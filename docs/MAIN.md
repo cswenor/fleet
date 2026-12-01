@@ -515,7 +515,7 @@ git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
 REVIEW_BASE=$(git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
-REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md) &&
+REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
     entry=$(git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
@@ -549,8 +549,7 @@ git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --su
 )
 ```
 
-If your project's review policy lives in other committed files, append their paths
-to the `REVIEW_POLICY_PATHS` array in the recipe before running it.
+Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it adds `AGENTS.md` and `.omp/AGENTS.md`.
 
 Supply only review scope, not the builder's intended verdict or suggested
 findings. The read/grep/glob allowlist removes shell, mutation and delegation
