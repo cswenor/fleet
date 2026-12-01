@@ -72,7 +72,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
-- **TASK-167:** The independent reviewer gets the pinned head archive and patch,
+- **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
   merge base and overlay. Consumer adoption remains separate from merge.
