@@ -235,7 +235,7 @@ post-publication handoff on a different next item. Next refs come from the resul
 or finished-item comments. Unknown/unreadable evidence keeps the alert. Positive
 proof is process-memory-only per launch until replacement/restart; other health
 alerts and raw snapshot flags are unchanged. No supervisor Pad writes.
-Outside the verified idle merge/park lane-free case, a settled canonical attempt
+Outside the verified idle lane-free case below, a settled canonical attempt
 with a verified next-ref handoff but no native ready message retains nonurgent
 `settled, no ready report` once
 per launch after `builder.ready_report_minutes` from settlement (positive finite,
@@ -566,11 +566,11 @@ fleet --config /private/project/fleet.yml thread ready NEXT --body 'Next-piece h
 When complete but no concrete next ref exists, settle `thread result`, then make
 `fleet --config CONFIG thread needs-next REF` the last lane action and end the
 turn. It proves a newer merged PR, explicit park completion or validated no-PR
-completion and sends one
-`NEEDS-NEXT-REF` native question per launch. Never substitute a status report.
-The supervisor also requests the next task once per launch for a canonically
-settled, positively idle OMP/shell with verified merge/park completion and no
-ready/needs-next report. Blocked, stalled or unknown idle never qualifies.
+completion and sends one `NEEDS-NEXT-REF` native question per launch. Never
+substitute a status report. The supervisor also requests the next task once per
+launch for a canonically settled, positively idle OMP/shell with any of those
+three completion proofs and no ready/needs-next report. Neither request needs
+a next-ref handoff. Blocked, stalled or unknown idle never qualifies.
 
 After a successful ready report, end your turn with a final message and do nothing
 else: no further tool calls, no background jobs, and never a job that waits on your
@@ -580,9 +580,10 @@ retires the idle session via the documented retirement path below.
 `--body TEXT` is optional. Use the same explicit config as `thread open` and
 replace NEXT with the proposed next ref. The caller must be the unbound terminal
 of the current authoritative primary launch, with a settled canonical attempt.
-Same-ref readiness retains the newer-merge/later-concrete-handoff guards,
-including a non-empty next-piece description after the ref; Pad done alone is
-insufficient. Never raw `orca send` for FRESH-READY or decisions; use
+For both same-ref and different-ref readiness, the Pad handoff on NEXT must
+name the finished ref and give a non-empty next-piece description after it. It must
+follow the new merge or, for a validated no-PR result, settlement. Pad done
+alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still
 raw-send native `status`, never keystrokes.
 
@@ -606,30 +607,39 @@ per-project pinning, and coordinates rollout/rollback and owner-only approvals.
 Do not change other projects, restart shared services or imply installation from
 merge alone. Verify actual deployed CLI/service/browser and report receipts.
 
-For a completed investigation with no PR, the configured Run-bound Main may use
+For a completed investigation, ordinary `restart`, `thread ready`,
+`thread needs-next` and the supervisor's lane-free request recognize Pad OLD done
+plus OLD's exact launch/slot/terminal canonical result settled after launch,
+with a standalone `No-PR: reason` line or an exact-launch Main no-PR retirement
+receipt matching the result. No PR is reported; publication gates are unchanged.
+
+The configured Run-bound Main can also supply evidence directly with
 `fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-evidence TEXT`.
-Require Pad OLD done and OLD's exact launch/slot/terminal settled canonical result.
-Record printable nonempty evidence (at most 2000 characters) on Pad before input
-and in the ordinary retirement receipt. All idle/session/foreground, preflight
-and verified-shell guards remain. OLD is the primary ref, even for carried NEXT.
-Builder ready/needs-next also accept Pad done plus a canonical exact-launch
-settled result marked by a standalone `No-PR: reason` line. Settlement must
-follow launch; ready still requires a concrete handoff on NEXT strictly after
-settlement, including same-ref. An exact-launch Main no-PR retirement receipt
-matching the result also qualifies. Publication gates are unchanged.
+This requires Pad OLD done and OLD's exact launch/slot/terminal canonical settled
+result, but bypasses the result-marker and handoff requirements. Main's evidence
+must be a nonempty printable line of at most 2000 characters; Fleet records it
+on Pad before input and in the retirement receipt. OLD is the primary ref,
+even for carried NEXT.
 
 
 For finished work, Main can use
 `fleet ... restart NEXT --slot /path/to/lane --finished-ref OLD`.
-For OLD != NEXT, an explicit `thread parked` completion receipt qualifies, or
-require a merged PR carrying OLD and Pad OLD done or a post-publication handoff
-on NEXT. For OLD == NEXT, a valid recorded park for the current launch qualifies
-without a merge; Main running restart confirms the fresh resume on the same
-branch. Otherwise require a PR carrying that ref merged strictly
-after the retiring launch timestamp and a handoff on that ref strictly after the
-merge, with a non-empty next-piece description after the ref; Pad done alone
-never suffices. Both paths retain exact launch/session/foreground ownership,
-positive idle/empty composer, next-task admission, and one journaled exit followed
+For publication-based completion, different-ref restart requires a merged PR
+carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
+restart requires a PR carrying OLD merged strictly after the retiring launch
+and a concrete handoff on that ref strictly after the merge. A valid park
+receipt for the current launch also qualifies without a merge; same-ref restart
+confirms a fresh resume on the parked branch.
+
+For validated no-PR completion, ordinary restart requires the configured
+Run-bound Main. Same-ref restart's completion check requires a concrete Pad
+handoff on the same ref strictly after settlement, with a non-empty next-piece
+description after the ref. Different-ref restart needs no handoff for that
+completion check. NEXT must still pass launch admission, including Pad status;
+a same-ref handoff does not make a `done` task launchable.
+
+All paths retain exact launch/session/foreground ownership, positive idle/empty
+composer, next-task admission, and one journaled exit followed
 by same-incarnation verified shell. No force, Esc, interrupt or blind retry.
 Only strict bounded terminal-reply residue permits one journaled Ctrl-U (no Enter):
 same-boot exact OMP PID/starttime exit, unchanged terminal incarnation, and sole
