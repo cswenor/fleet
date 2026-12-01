@@ -504,10 +504,12 @@ REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
   { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
-git fetch origin "refs/heads/$REVIEW_TARGET" &&
-TARGET_COMMIT=$(git rev-parse --verify 'FETCH_HEAD^{commit}') &&
-REVIEW_BASE=$(git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 REVIEW_DIR=$(mktemp -d) &&
+REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
+git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
+TARGET_COMMIT=$(git rev-parse --verify "$REVIEW_REF^{commit}") &&
+git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
+REVIEW_BASE=$(git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/src" &&
 git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 git -c diff.ignoreSubmodules=none diff --no-ext-diff --no-textconv --submodule=short --stat --patch \
@@ -516,8 +518,12 @@ git -c diff.ignoreSubmodules=none diff --name-only --diff-filter=d -z \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/paths" &&
 (
   while IFS= read -r -d '' path; do
-    mkdir -p -- "$(dirname -- "$REVIEW_DIR/src/$path")" &&
-    git show "$REVIEW_HEAD:$path" > "$REVIEW_DIR/src/$path" || exit 1
+    type=$(git --literal-pathspecs ls-tree --format='%(objecttype)' "$REVIEW_HEAD" -- "$path") || exit 1
+    # Gitlinks have no source blob; the short patch records their object IDs.
+    if [ "$type" = commit ]; then continue; fi
+    dest="$REVIEW_DIR/src/$path"
+    mkdir -p -- "${dest%/*}" &&
+    git show "$REVIEW_HEAD:$path" > "$dest" || exit 1
   done < "$REVIEW_DIR/paths"
 ) &&
 (
