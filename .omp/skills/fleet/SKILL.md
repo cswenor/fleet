@@ -495,7 +495,7 @@ git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --su
 (
   set -o pipefail
   git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
-    while IFS= read -r -d '' entry; do
+    while IFS= LC_ALL=C read -r -d '' entry; do
       path=${entry#*$'\t'}
       IFS=' ' read -r mode type oid <<< "${entry%%$'\t'*}"
       [ "$type" = blob ] || continue
