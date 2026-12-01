@@ -502,7 +502,8 @@ REVIEW_HEAD=$(git rev-parse HEAD) &&
 REVIEW_BASE=$(git merge-base origin/main "$REVIEW_HEAD") &&
 REVIEW_DIR=$(mktemp -d) &&
 mkdir "$REVIEW_DIR/session" &&
-git diff --no-color --no-ext-diff --no-textconv "$REVIEW_BASE..$REVIEW_HEAD" -- > "$REVIEW_DIR/diff.patch" &&
+git diff --no-color --no-ext-diff --no-textconv --ignore-submodules=none \
+  --submodule=short "$REVIEW_BASE..$REVIEW_HEAD" -- > "$REVIEW_DIR/diff.patch" &&
 for path in docs/MAIN.md .omp/skills/fleet/SKILL.md; do
   mkdir -p "$REVIEW_DIR/source/$(dirname "$path")" &&
   git cat-file blob "$REVIEW_HEAD:$path" > "$REVIEW_DIR/source/$path" || exit 1
@@ -531,9 +532,11 @@ Before accepting the verdict, inspect that new directory's session JSONL locally
 `thinking_level_change` must be `medium`. Verify no subsequent model/effort
 change or advisor/delegation occurred. Record session ID, both review SHAs,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
-or credential metadata. Before publishing, verify that the PR head and the merge
-base with its current target branch still match the recorded SHAs. If either
-changed, require a fresh review; a changed head also requires fresh CI.
+or credential metadata. Before a manual merge or arming auto-merge, verify the
+PR head and its merge base with the current target branch against the recorded
+SHAs. If either changed, require a fresh review; a changed head also requires
+fresh CI. GitHub's head-bound gates do not enforce the reviewed base after
+arming. Use manual publication when a last-minute base check is required.
 No model or stock command bypasses the two publication gates.
 
 ### Opt-in native auto-merge publication
