@@ -83,6 +83,11 @@ def read_environment(path):
         raise ValueError('service environment unavailable or unsafe') from None
 
 
+def _executable_identity(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def main():
     if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
         argv = sys.argv[2:]
@@ -92,7 +97,10 @@ def main():
             if not executable:
                 raise OSError
             executable = os.path.realpath(executable)
+            identity = _executable_identity(executable)
             check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=executable)
+            if _executable_identity(executable) != identity:
+                raise ValueError('launch withheld: omp executable changed during saved-reset check')
             os.execve(executable, argv, env)
         except ValueError as exc:
             print(exc, file=sys.stderr)

@@ -105,6 +105,7 @@ class RestartTests(unittest.TestCase):
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$3" = config ]; then\n'
+                '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
                 '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'
                 '    echo \'{"codexResets.autoRedeemWeekly":{"value":"yes"},'
                 '"claudeResets.autoRedeemWeekly":{"value":"no"}}\'\n'
@@ -128,6 +129,15 @@ class RestartTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
+            self.assertEqual(result.stdout, '')
+            (stable / 'unsafe').unlink()
+            replacement = stable / 'omp.next'
+            replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
+            replacement.chmod(0o755)
+            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('omp executable changed during saved-reset check', result.stderr)
             self.assertEqual(result.stdout, '')
 
     def test_manual_launch_does_not_require_review_bot_credentials(self):
