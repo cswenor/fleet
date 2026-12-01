@@ -74,11 +74,15 @@ skill and retain its skill read plus answer. File existence alone is not proof.
 4. Keep private config and token EnvironmentFiles mode 0600, outside Git. Never
    embed token values in config/argv/images/Pad. Configure the service's private
    EnvironmentFile using the Fleet README's host-specific instructions if central is used.
-5. Inspect effective `omp config get codexResets.autoRedeem --json` and
-   `omp config get claudeResets.autoRedeem --json`. Both must be `no`; arrange
-   authorized global/project configuration changes before starting sessions.
-   Builder/reviewer overlays also pin both to `no`. Running sessions may retain
-   older settings; do not claim hot reload. Never automatically spend saved resets.
+5. From the project, inspect recognized reset settings without printing unrelated config:
+   `omp config list --json | jq 'with_entries(select(.key | test("^(codex|claude)Resets\\."))) | map_values(.value)'`.
+   Require at least one `autoRedeem*` key per provider, all such values to be `no`,
+   and `codexResets.expirySalvage` to be `false` where recognized. Also run
+   `grep -n autoRedeem ~/.omp/agent/config.yml .omp/config.yml` and inspect the
+   raw settings, including legacy keys absent from the current schema. Require
+   every configured `autoRedeem*` to be `no`. Arrange authorized corrections
+   before starting sessions; see [saved reset policy](#quota-park-and-saved-resets)
+   for processes still running a replaced binary.
 6. Run `fleet status`, `fleet may-start --json`, then approved
    `fleet install-service` (delivery off). Verify `systemctl --user is-active
    fleet-owner-project.service`, fresh snapshot and real CLI state, not just unit
@@ -663,9 +667,18 @@ sends input to your own terminal. Main (or the owner) retires the idle session v
 the documented retirement path (`fleet restart` for eligible finished work, or
 manual idle-proof `/exit` + `fleet reconcile`). No next task or FRESH-READY.
 Main reconciles positive exit and confirms a **fresh** resume session.
-Timeout is escalation, not stop permission. Saved resets are never auto-spent; owner approval must be durably
-recorded **before** a separate manual spend. Main's cost authority is not budget
-or reset permission. Do not invoke a reset command merely to refresh usage.
+Timeout is escalation, not stop permission. Saved resets are never auto-spent;
+owner approval must be durably recorded **before** a separate manual spend.
+Main's cost authority is not budget or reset permission. Do not invoke a reset
+command merely to refresh usage.
+
+Builder/reviewer overlays disable the current reset switches and retain both
+legacy `autoRedeem: 'no'` pins. A current CLI omitting a legacy key does not prove a
+running session is safe: older binaries can still honor it. On Linux, run
+`readlink /proc/<pid>/exe` for each long-running omp session. A `(deleted)` suffix
+means it is still running a replaced binary; coordinate a safe restart after
+checking both effective and raw settings as in onboarding step 5. Neither
+upgrading the binary nor editing config proves a running session reloaded it.
 
 ## Orca shared-runtime restart / recovery
 

@@ -1,8 +1,11 @@
 """Service environment helpers and private literal launchd entry point."""
+import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+from subprocess import SubprocessError, run
 import sys
 
 
@@ -14,6 +17,39 @@ def service_path():
         if os.path.isabs(path) and not os.path.normpath(path).startswith('/tmp/.mount_')
         and not os.path.realpath(path).startswith(mount_prefix) and os.path.isdir(path)
     ) or '/usr/local/bin:/usr/bin:/bin'
+
+
+def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
+    """Require read-only evidence that automatic saved-reset spending is off."""
+    prefix = 'launch withheld: saved-reset guard: '
+    try:
+        response = run([executable, '--config', str(overlay), 'config', 'list', '--json'],
+                       cwd=cwd, env=env, capture_output=True, check=True, timeout=15)
+    except (OSError, SubprocessError):
+        raise ValueError(prefix + 'omp config list failed or timed out') from None
+    try:
+        settings = json.loads(response.stdout)
+    except ValueError:
+        raise ValueError(prefix + 'invalid omp config JSON') from None
+    if not isinstance(settings, dict):
+        raise ValueError(prefix + 'expected a JSON object from omp config list')
+
+    def require(key, entry, expected):
+        value = entry.get('value') if isinstance(entry, dict) else None
+        if type(value) is not type(expected) or value != expected:
+            raise ValueError(prefix + f'{key!r} must be {json.dumps(expected)}')
+
+    for provider in ('codexResets', 'claudeResets'):
+        found = False
+        for key, entry in settings.items():
+            if key.startswith(provider + '.autoRedeem'):
+                require(key, entry, 'no')
+                found = True
+        if not found:
+            raise ValueError(prefix + f'no recognized {provider}.autoRedeem* settings')
+    salvage = 'codexResets.expirySalvage'
+    if salvage in settings:
+        require(salvage, settings[salvage], False)
 
 
 def read_environment(path):
@@ -48,10 +84,19 @@ def read_environment(path):
 
 
 def main():
-    if sys.argv[1:2] == ['--exec-with-clean-path'] and len(sys.argv) >= 3:
+    if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
         argv = sys.argv[2:]
+        env = {**os.environ, 'PATH': service_path()}
+        executable = shutil.which(argv[0], path=env['PATH'])
         try:
-            os.execvpe(argv[0], argv, {**os.environ, 'PATH': service_path()})
+            if not executable:
+                raise OSError
+            executable = os.path.realpath(executable)
+            check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=executable)
+            os.execve(executable, argv, env)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
         except OSError:
             print('builder executable unavailable on filtered PATH', file=sys.stderr)
             return 2

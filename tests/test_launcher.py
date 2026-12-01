@@ -7,6 +7,7 @@ import subprocess
 from unittest.mock import patch
 import yaml
 from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import service_env
 from fleet.commands import CommandError
 
 
@@ -37,6 +38,14 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.reset_settings = {
+            'codexResets.autoRedeem5h': {'value': 'no'},
+            'codexResets.autoRedeemWeekly': {'value': 'no'},
+            'codexResets.expirySalvage': {'value': False},
+            'claudeResets.autoRedeem5h': {'value': 'no'},
+            'claudeResets.autoRedeemWeekly': {'value': 'no'},
+            'claudeResets.autoRedeemFable': {'value': 'no'},
+        }
         ancestry = patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {
             'ref': args[2], 'parent_ref': 'PLAN-1'} if args[2] != 'PLAN-1' else {'ref': 'PLAN-1'})
         ancestry.start()
@@ -67,7 +76,16 @@ class RestartTests(unittest.TestCase):
             return subprocess.run(argv, cwd=cwd, check=True, capture_output=True).stdout
         return ''
 
+    def reset_probe(self, *args, **kwargs):
+        if isinstance(self.reset_settings, bytes):
+            return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
+        return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
+
     def launch(self, snapshots=None, automatic=False, preparation=None, **selection):
+        with patch.object(service_env, 'run', side_effect=self.reset_probe):
+            return self.launch_with_probe(snapshots, automatic, preparation, **selection)
+
+    def launch_with_probe(self, snapshots, automatic, preparation, **selection):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
@@ -84,7 +102,18 @@ class RestartTests(unittest.TestCase):
             stable = root / 'lane tools'
             stable.mkdir()
             omp = stable / 'omp'
-            omp.write_text('#!/usr/bin/env sh\nprintf "%s\\n" "$PATH" "$1"\n')
+            omp.write_text(
+                '#!/bin/sh\n'
+                'if [ "$3" = config ]; then\n'
+                '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'
+                '    echo \'{"codexResets.autoRedeemWeekly":{"value":"yes"},'
+                '"claudeResets.autoRedeemWeekly":{"value":"no"}}\'\n'
+                '  else\n'
+                f"    echo '{json.dumps(self.reset_settings)}'\n"
+                '  fi\n'
+                'else\n'
+                '  printf "%s\\n" "$PATH" "$1"\n'
+                'fi\n')
             omp.chmod(0o755)
             self.launch()
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
@@ -94,6 +123,12 @@ class RestartTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), [f'{stable}:/usr/bin:/bin', '--model'])
+            (stable / 'unsafe').touch()
+            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
+            self.assertEqual(result.stdout, '')
 
     def test_manual_launch_does_not_require_review_bot_credentials(self):
         self.c['publication'] = {'mode': 'manual', 'release': 'none'}
@@ -195,9 +230,38 @@ class RestartTests(unittest.TestCase):
     def test_builder_cannot_automatically_spend_saved_resets(self):
         self.launch()
         overlay, = Path(self.c['_state']).glob('omp-*.yml')
-        settings = yaml.safe_load(overlay.read_text())
-        for key in ('codexResets', 'claudeResets'):
-            self.assertEqual(settings[key]['autoRedeem'], 'no')
+        for path in (overlay, Path('.omp/unadvised-review.yml')):
+            settings = yaml.safe_load(path.read_text())
+            self.assertEqual(settings['codexResets'], {
+                'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no', 'expirySalvage': False})
+            self.assertIs(settings['codexResets']['expirySalvage'], False)
+            self.assertEqual(settings['claudeResets'], {
+                'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no', 'autoRedeemFable': 'no'})
+
+    def test_legacy_reset_schema_is_accepted_when_both_providers_are_disabled(self):
+        self.reset_settings = {
+            'codexResets.autoRedeem': {'value': 'no'},
+            'claudeResets.autoRedeem': {'value': 'no'},
+        }
+        self.assertEqual(self.launch()['terminal'], 'old-shell')
+
+    def test_unsafe_or_unverified_reset_settings_withhold_before_terminal_input(self):
+        safe = self.reset_settings
+        for settings, reason in (
+            ({**safe, 'codexResets.autoRedeemWeekly': {'value': 'yes'}}, 'codexResets.autoRedeemWeekly'),
+            ({**safe, 'claudeResets.autoRedeemFable': {'value': 'unset'}}, 'claudeResets.autoRedeemFable'),
+            ({**safe, 'claudeResets.autoRedeemNew': {}}, 'claudeResets.autoRedeemNew'),
+            ({**safe, 'codexResets.expirySalvage': {'value': True}}, 'codexResets.expirySalvage'),
+            ({key: entry for key, entry in safe.items() if key.startswith('codex')}, 'no recognized claudeResets'),
+            ({}, 'no recognized codexResets'),
+            ([], 'expected a JSON object'),
+            (b'<invalid JSON>', 'invalid omp config JSON'),
+        ):
+            with self.subTest(reason=reason):
+                self.reset_settings = settings
+                with self.assertRaisesRegex(ValueError, 'saved-reset guard: .*' + reason):
+                    self.launch()
+                self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_eight_connected_terminals_with_one_exited_session_reuse_its_shell(self):
         self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
