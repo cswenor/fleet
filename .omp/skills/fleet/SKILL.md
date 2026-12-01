@@ -74,10 +74,12 @@ skill and retain its skill read plus answer. File existence alone is not proof.
 4. Keep private config and token EnvironmentFiles mode 0600, outside Git. Never
    embed token values in config/argv/images/Pad. Configure the service's private
    EnvironmentFile using the Fleet README's host-specific instructions if central is used.
-5. From the project, inspect recognized reset settings without printing unrelated config:
-   `omp config list --json | jq 'with_entries(select(.key | test("^(codex|claude)Resets\\."))) | map_values(.value)'`.
-   Require at least one `autoRedeem*` key per provider, all such values to be `no`,
-   and `codexResets.expirySalvage` to be `false` where recognized. Also run
+5. From the project, inspect effective settings without printing unrelated config:
+   `omp config list --json | jq 'with_entries(select(.key == "composer.predictions" or (.key | test("^(codex|claude)Resets\\.")))) | map_values(.value)'`.
+   Require `composer.predictions` to be `false`: ghost text can look like a draft
+   and block idle wakes. Require at least one `autoRedeem*` key per provider, all
+   such values to be `no`, and `codexResets.expirySalvage` to be `false` where
+   recognized. Also run
    `grep -n autoRedeem ~/.omp/agent/config.yml .omp/config.yml` and inspect the
    raw settings, including legacy keys absent from the current schema. Require
    every configured `autoRedeem*` to be `no`. Arrange authorized corrections

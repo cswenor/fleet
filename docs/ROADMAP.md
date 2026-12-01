@@ -90,6 +90,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Main approved stock unadvised-review overlay instead of improvised setup, plus
   native no-auto-reset pins in reviewer/builder overlays (owner never-auto-spend
   decision). TASK-33 owns installing the same overlay with the project skill.
+- **TASK-161:** Builder and independent-review overlays disable omp composer
+  predictions. Ghost text can look like a draft and block idle wakes; keep the
+  same setting off for Main in the effective omp config.
 - **TASK-31 stock-first lifecycle audit:** [live function-level table](orca-feature-map.md#task-31-stock-first-lifecycle-audit-2026-11-06).
   Orca 1.4.242 rejects OMP Sol `--effort medium`; model-only launch actually
   records Sol/high. Native transport/replay/ack/wake works, but standalone
