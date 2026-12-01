@@ -465,7 +465,10 @@ raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
 ```sh
-REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
+REVIEW_ORIGIN=$(git remote get-url origin) &&
+[[ $REVIEW_ORIGIN =~ [/:]([^/:]+)/([^/:]+)/?$ ]] &&
+REVIEW_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}" &&
+REVIEW_PR=$(gh pr view "$PR_NUMBER" --repo "$REVIEW_REPO" --json baseRefName,headRefOid) &&
 REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(git rev-parse HEAD) &&
@@ -490,7 +493,7 @@ REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md) &&
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+git diff --text --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
@@ -548,9 +551,11 @@ to the `REVIEW_POLICY_PATHS` array in the recipe before running it.
 
 Resolve findings.
 
-Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
-same PR head, and freshly fetch that target. Verify that the merge base with
-the PR head and the applicable policy paths are unchanged. Compare
+Before accepting a PASS, rerun
+`gh pr view "$PR_NUMBER" --repo "$REVIEW_REPO" --json baseRefName,headRefOid`
+with the same origin-derived `REVIEW_REPO`. Verify the live PR still targets
+`REVIEW_TARGET` at the same PR head, and freshly fetch that target. Verify that
+the merge base with the PR head and the applicable policy paths are unchanged. Compare
 `git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
