@@ -493,15 +493,17 @@ state during the move; do not interrupt builders:
 ### Independent review
 
 Use stock omp, not an improvised reviewer agent/runner. From the task checkout,
-after committing the final candidate and updating `origin/main`, run this as an
-async background command. Replace the example paths with the relevant source
-files at `REVIEW_HEAD`; the reviewer needs no shell access:
+after committing the final candidate and updating the PR target's remote-tracking
+ref, run this as an async background command. Replace `origin/main` for a different
+target and the example paths with relevant source files at `REVIEW_HEAD`:
 
 ```sh
 REVIEW_HEAD=$(git rev-parse HEAD) &&
-REVIEW_BASE=$(git merge-base origin/main "$REVIEW_HEAD") &&
+REVIEW_TARGET=$(git rev-parse origin/main) &&
+REVIEW_BASE=$(git merge-base "$REVIEW_TARGET" "$REVIEW_HEAD") &&
 REVIEW_DIR=$(mktemp -d) &&
 mkdir "$REVIEW_DIR/session" &&
+git show "$REVIEW_TARGET:.omp/unadvised-review.yml" > "$REVIEW_DIR/overlay.yml" &&
 git diff --no-color --no-ext-diff --no-textconv --ignore-submodules=none \
   --submodule=short "$REVIEW_BASE..$REVIEW_HEAD" -- > "$REVIEW_DIR/diff.patch" &&
 git diff --name-status --no-color --ignore-submodules=none \
@@ -510,7 +512,7 @@ for path in docs/MAIN.md .omp/skills/fleet/SKILL.md; do
   mkdir -p "$REVIEW_DIR/source/$(dirname "$path")" &&
   git cat-file blob "$REVIEW_HEAD:$path" > "$REVIEW_DIR/source/$path" || exit 1
 done &&
-omp --config .omp/unadvised-review.yml --model @review --thinking medium \
+omp --config "$REVIEW_DIR/overlay.yml" --model @review --thinking medium \
   --no-prewalk --no-extensions --no-skills --no-context-files \
   --tools read,grep,glob --session-dir "$REVIEW_DIR/session" --print \
   "Independent read-only unadvised review: base $REVIEW_BASE, final head $REVIEW_HEAD.
@@ -538,13 +540,14 @@ checklist and retain fresh project-local discovery evidence.
 Before accepting the verdict, inspect that new directory's session JSONL locally:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Verify no subsequent model/effort
-change or advisor/delegation occurred. Record session ID, both review SHAs,
-findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
-or credential metadata. Before a manual merge or arming auto-merge, verify the
-PR head and its merge base with the current target branch against the recorded
-SHAs. If either changed, require a fresh review; a changed head also requires
-fresh CI. GitHub's head-bound gates do not enforce the reviewed base after
-arming. Use manual publication when a last-minute base check is required.
+change or advisor/delegation occurred. Record the session ID, target tip, review
+base and head, findings/resolutions and final-head CI URL on Pad/PR; never upload
+raw logs or credential metadata. Before a manual merge or arming auto-merge,
+compare the current PR head and merge base with the recorded SHAs. If either
+changed, require a fresh review; a changed head also requires fresh CI. If the
+target tip moved, also confirm the review still satisfies its current policy.
+GitHub's head-bound gates do not enforce the reviewed base after arming.
+Use manual publication when a last-minute base check is required.
 No model or stock command bypasses the two publication gates.
 
 ### Opt-in native auto-merge publication
