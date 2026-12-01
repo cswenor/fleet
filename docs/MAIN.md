@@ -528,7 +528,7 @@ REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md) &&
 git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
-  set -o pipefail
+  set -o pipefail -o noclobber
   git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
     while IFS= LC_ALL=C read -r -d '' entry; do
       path=${entry#*$'\t'}
