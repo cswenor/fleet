@@ -1050,9 +1050,10 @@ Before a new send, its live incarnation and worktree routing must still match th
 launch receipt, and the terminal must be connected, writable and non-orphaned.
 Ready verifies either a PR carrying the current ref merged strictly after launch
 or validated no-PR completion. For either same-ref or different-ref readiness,
-write a concrete Pad handoff on NEXT strictly after the merge or no-PR
-settlement, naming the finished ref with a non-empty next-piece description
-after it. Pad done alone and inherited boundaries do not qualify.
+post a Pad comment on NEXT such as `TASK-123 handoff: document the findings`,
+using the finished ref and a non-empty next-piece description. Post it strictly
+after the merge or no-PR settlement. Pad done alone and inherited boundaries
+do not qualify.
 
 Ready sends one native `question` to Main so decision-filtered waits wake, and saves an idempotent receipt with
 `next_ref`, native `message_id`, timestamp and Pad-recording state. It then writes
@@ -1289,12 +1290,15 @@ A concrete handoff includes a non-empty next-piece description after the
 ref (not just a bare handoff marker).
 
 Ordinary restart also recognizes Pad OLD done plus an exact launch/slot/terminal
-canonical result settled after launch with a standalone `No-PR: reason` line or
-a matching exact-launch Main no-PR retirement receipt. For this completion
-check, same-ref restart requires a concrete Pad handoff on that ref strictly
-after settlement; different-ref restart needs no handoff. NEXT still has to
-pass launch admission, including Pad status. Handoff ordering uses timezone-aware
-timestamps; missing, malformed or timezone-less evidence refuses.
+canonical result settled after launch with a standalone `No-PR: reason` line.
+A matching Main no-PR retirement receipt can count for reporting, but ordinary
+restart refuses an existing retirement attempt for the current launch. Same-ref
+restart's no-PR completion check requires a concrete Pad handoff on that ref
+strictly after settlement; different-ref restart needs no handoff. The default
+admission policy rejects a `done` NEXT, so same-ref no-PR completion cannot
+lead to a same-ref restart under that policy. Use an eligible different NEXT.
+Handoff ordering uses timezone-aware timestamps; missing, malformed or
+timezone-less evidence refuses.
 
 Both no-PR restart paths require Run-bound Main. With `--no-pr-evidence TEXT`,
 Pad OLD done and its exact-launch canonical settled result are still required,

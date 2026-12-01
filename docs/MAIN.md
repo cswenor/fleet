@@ -952,16 +952,20 @@ It records Main's evidence and result on Pad before input and in the ordinary
 retirement receipt. Idle/session/foreground, preflight and verified-shell proofs
 below are unchanged. Use the primary launch ref as OLD, even when NEXT was carried.
 Without the flag, ordinary `restart` recognizes a standalone `No-PR: reason`
-line in OLD's canonical result or an exact-launch Main no-PR retirement receipt
-matching the result. Pad OLD must be done and the exact launch/slot/terminal
-result must settle after launch. This path also requires the configured
-Run-bound Main. For completion proof, same-ref restart requires a concrete Pad
-handoff on NEXT strictly after settlement; different-ref restart needs none.
-NEXT still faces normal launch admission, so Pad `done` is not launchable.
+line in OLD's canonical result. Pad OLD must be done and the exact
+launch/slot/terminal result must settle after launch. This path also requires
+the configured Run-bound Main. Same-ref restart's completion check requires a
+concrete Pad handoff on NEXT strictly after settlement; different-ref restart
+needs none. The default admission policy rejects a `done` NEXT, so this
+completion check does not enable same-ref restart under that policy. Use an
+eligible different NEXT.
+
 `thread ready NEXT` requires the post-settlement handoff for either ref choice.
-`thread needs-next` and the supervisor's lane-free request accept the same
-no-PR completion without a handoff. No fake PR URL is stored or reported.
-Publication gates remain.
+`thread needs-next` and the supervisor's lane-free request need no handoff.
+These reporting paths also recognize a matching exact-launch Main no-PR
+retirement receipt. Ordinary restart refuses any existing retirement attempt for
+the current launch, so the receipt does not authorize retrying restart.
+No fake PR URL is stored or reported. Publication gates remain.
 
 Its launch must have a canonical `launches.json` binding, dedicated session log
 and live lease. Local Linux `/proc` must bind
