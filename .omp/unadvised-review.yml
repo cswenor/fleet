@@ -11,6 +11,8 @@ retry:
     openai-codex/gpt-6.2-sol: []
 autoResume: false
 extendedContext: false
+composer:
+  predictions: false
 prewalk:
   enabled: false
   auto: false

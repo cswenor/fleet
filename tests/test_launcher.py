@@ -248,6 +248,13 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(settings['claudeResets'], {
                 'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no', 'autoRedeemFable': 'no'})
 
+    def test_builder_and_reviewer_disable_composer_predictions(self):
+        overlay = Path(self.launch()['overlay'])
+        for path in (overlay, Path('.omp/unadvised-review.yml')):
+            with self.subTest(overlay=path.name):
+                settings = yaml.safe_load(path.read_text())
+                self.assertIs(settings['composer']['predictions'], False)
+
     def test_legacy_reset_schema_is_accepted_when_both_providers_are_disabled(self):
         self.reset_settings = {
             'codexResets.autoRedeem': {'value': 'no'},

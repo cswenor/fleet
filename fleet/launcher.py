@@ -443,6 +443,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         prompt_path = path / ('prompt-' + nonce + '.txt')
         overlay = path / ('omp-' + nonce + '.yml')
         overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
+            'composer': {'predictions': False},
             # Keep the legacy autoRedeem switches for older omp binaries.
             'codexResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
                            'expirySalvage': False},
