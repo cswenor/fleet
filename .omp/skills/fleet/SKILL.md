@@ -466,8 +466,10 @@ plain files containing their link text; submodule trees are not traversed.
 
 ```sh
 REVIEW_ORIGIN=$(git remote get-url origin) &&
-[[ $REVIEW_ORIGIN =~ [/:]([^/:]+)/([^/:]+)/?$ ]] &&
-REVIEW_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}" &&
+[[ $REVIEW_ORIGIN =~ ^((https?|ssh|git)://)?([^/@]+@)?([[:alnum:].-]+)(:[0-9]+)?[/:]([^/:]+)/([^/:]+)/?$ ]] &&
+REVIEW_HOST=${BASH_REMATCH[4],,} &&
+case "$REVIEW_HOST" in ssh.github.com) REVIEW_HOST=github.com ;; esac &&
+REVIEW_REPO="$REVIEW_HOST/${BASH_REMATCH[6]}/${BASH_REMATCH[7]%.git}" &&
 REVIEW_PR=$(gh pr view "$PR_NUMBER" --repo "$REVIEW_REPO" --json baseRefName,headRefOid) &&
 REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
