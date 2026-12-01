@@ -113,6 +113,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-159 — Saved-reset launch guard
+
+Builder and reviewer overlays disable current and legacy automatic redemption
+and Codex expiry salvage. Builder launch withholds on unsafe or unverified
+effective reset settings. Existing omp sessions on replaced binaries require
+separate operator review and safe restart; merge does not update shared installs.
+
 ### TASK-158 — Same-task restart accepts the next brief
 
 After a PR carrying the task ref merges during the retiring launch, Main can

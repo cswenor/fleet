@@ -17,6 +17,12 @@ prewalk:
 plan:
   defaultOnStartup: false
 codexResets:
-  autoRedeem: 'no'
+  autoRedeem: 'no' # Older omp binaries still honor this legacy switch.
+  autoRedeem5h: 'no'
+  autoRedeemWeekly: 'no'
+  expirySalvage: false
 claudeResets:
-  autoRedeem: 'no'
+  autoRedeem: 'no' # Older omp binaries still honor this legacy switch.
+  autoRedeem5h: 'no'
+  autoRedeemWeekly: 'no'
+  autoRedeemFable: 'no'

@@ -250,8 +250,15 @@ and `reconciled` explicit Main evidence. This command neither stops a builder
 nor reconciles launch-slot admission; `fleet reconcile` remains separate.
 
 Builder launch overlays and the stock `.omp/unadvised-review.yml` review overlay
-pin `codexResets.autoRedeem: 'no'` and `claudeResets.autoRedeem: 'no'`, preventing
-native automatic spending even when inherited user settings allow it.
+set every current Codex and Claude `autoRedeem*` switch to `'no'` and Codex
+`expirySalvage` to `false`. Both legacy `autoRedeem` switches remain pinned for
+older omp binaries. Before spawning a builder, Fleet checks effective settings
+under its overlay and withholds launch unless both providers have a recognized
+`autoRedeem*` key and every such key is `no`. Recognized Codex expiry salvage
+must also be `false`.
+The lane repeats the check with the omp executable it will run and refuses
+if it detects replacement during the probe. Orca acceptance confirms dispatch,
+not startup: a lane-side refusal is printed to lane stderr without starting omp.
 An explicitly approved manual spend remains a separate owner-authorized action.
 
 Test/drill only: `status`, `may-start`, `serve`, and `launch` accept

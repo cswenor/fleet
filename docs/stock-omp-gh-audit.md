@@ -92,6 +92,13 @@ Effective ordinary-session reserve was 0/auto, Codex resets yes, Claude unset.
 These are inspection facts, not permission to change global policy or spend.
 Never run `omp usage reset TARGET` without recorded owner approval.
 
+TASK-159 update: omp 19.4.0 no longer recognizes either legacy `autoRedeem`
+key. Inspect `omp config list --json` for the effective `codexResets.*` and
+`claudeResets.*` keys, plus the raw user/project YAML for legacy pins that older
+binaries still honor. A process using a replaced binary can keep the old
+semantics; on Linux, `readlink /proc/<pid>/exe` shows `(deleted)` for that case.
+Coordinate a safe restart; a current CLI config read alone does not clear it.
+
 ### E — existing stock service manager and command inventory
 
 ```sh

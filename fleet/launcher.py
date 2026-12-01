@@ -12,6 +12,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
+from .service_env import check_saved_resets, service_path
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -440,23 +441,28 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         path = state.directory(c)
         nonce = str(time.time_ns())
         prompt_path = path / ('prompt-' + nonce + '.txt')
-        prompt_path.write_text(prompt)
-        prompt_path.chmod(0o600)
         overlay = path / ('omp-' + nonce + '.yml')
         overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
-            'codexResets': {'autoRedeem': 'no'}, 'claudeResets': {'autoRedeem': 'no'},
+            # Keep the legacy autoRedeem switches for older omp binaries.
+            'codexResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
+                           'expirySalvage': False},
+            'claudeResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
+                            'autoRedeemFable': 'no'},
             'retry': {'modelFallback': False, 'usageAwareFallback': False,
                       'usageReservePct': c['quota']['reserve_percent'], 'usageReservePolicy': 'fail-closed',
                       'fallbackChains': {b['resolved_model']: []}},
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
+        check_saved_resets(overlay, cwd=w['path'], env={**os.environ, 'PATH': service_path()})
+        prompt_path.write_text(prompt)
+        prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '@' + str(prompt_path)]
         command = 'cd -- ' + shlex.quote(w['path']) + ' && ' + shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
-             '--exec-with-clean-path', *argv])
+             '--exec-builder', *argv])
         handle = None
         terminal = None
         reason = 'no_ready_shell'
