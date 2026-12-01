@@ -1076,9 +1076,10 @@ Main (or the owner) retires the idle session via the documented retirement path.
 
 If the current primary attempt is settled but no concrete next ref exists, use
 `fleet --config CONFIG thread needs-next REF` as the last lane action, then end
-the turn. It verifies a PR carrying REF merged after this launch, or a recorded
-explicit park completion. It sends `NEEDS-NEXT-REF` as one native question to
-Main, classified as `builder_decision_request`, without inventing a handoff or
+the turn. It verifies a PR carrying REF merged after this launch, a recorded
+explicit park completion, or validated no-PR completion. It sends `NEEDS-NEXT-REF`
+as one native question to Main, classified as `builder_decision_request`,
+without requiring a next-ref handoff or
 scheduling a launch. The receipt deduplicates per launch; a known-ID Pad failure
 can be retried without resending, while an ambiguous native send requires
 reconciliation. A launch cannot send both ready and needs-next reports.
