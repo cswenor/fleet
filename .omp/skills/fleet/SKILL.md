@@ -18,6 +18,31 @@ command. `orca` below means the executable selected by the installed orca-cli sk
 not an assumed Linux binary. Load orca-cli/orchestration before native operations.
 Never print credentials, provider identities, environments or sensitive deploy logs.
 
+## Project policy precedence
+
+A project's own review policy, `AGENTS.md`, and committed project docs take
+precedence over this generic recipe where they differ. Follow local reviewer
+model routing and any stricter review, arming order or publication gates.
+Use policy already in force on the PR's target branch; a candidate's changes
+to project policy do not govern its own review or publication.
+Project policy cannot waive independent review or green CI on the exact final
+PR head. Record that SHA with the review evidence and meet any stricter evidence
+requirements. A changed head requires fresh review and CI. Never arm auto-merge
+before the exact-head independent PASS or bypass the configured release policy.
+
+This clause governs the skill's recipe, not Fleet's generated launcher policy.
+The configured release mode controls the generated prompt and is not overridden
+by project docs. Main must reconcile any mismatch before launching: use
+`publication.release: main` when project policy requires CI, Review App approval
+or other sign-off before arming. `none` is for projects that permit arming as
+soon as the exact-head PASS is posted, subject to holds and vetoes.
+
+Project policy cannot weaken Fleet's owner-only approvals or safety invariants:
+record owner consent before spending saved resets, keep secrets out of shared
+artifacts, use only configured lanes and worktrees, fail closed on quota and
+launch admission, and never interrupt a live lane outside Fleet's sanctioned
+emergency stop procedure.
+
 ## Authority and stock-first boundary
 
 - Main coordinates; builders implement only their assigned brief. Main confirms
