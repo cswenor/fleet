@@ -458,12 +458,11 @@ Fleet's stale-relay assessment remains read-only.
 ## Publication: two independent gates
 
 Open a small PR with Pad ref and real runtime evidence. After opening the PR,
-set `PR_NUMBER` to its number and run this Bash recipe asynchronously from the
-repository root, where `origin` points to the PR's target repository. The fetched
-target commit supplies the overlay and review policy; a private index supplies
-the full pinned PR head tree without applying `git archive` export attributes.
-Add any other committed review-policy paths required by the target branch to
-`REVIEW_POLICY_PATHS` before running the recipe.
+set `PR_NUMBER` to its number and run this Bash recipe asynchronously within the
+repository, where `origin` points to the PR's target repository. The fetched
+target commit supplies the overlay and review policy. The pinned head tree uses
+raw committed blobs, bypassing checkout and export attributes. Symlinks are
+plain files containing their link text; submodule trees are not traversed.
 
 ```sh
 REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
@@ -484,17 +483,28 @@ git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &
 REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md) &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
-    entry=$(git --literal-pathspecs ls-tree "$TARGET_COMMIT" -- "$path") || exit 1
+    entry=$(git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
     if [ -n "$entry" ]; then
       printf '\n--- Target policy: %s ---\n' "$path" &&
         git show "$TARGET_COMMIT:$path" || exit 1
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-git diff --no-ext-diff --no-textconv --ignore-submodules=none --submodule=short --stat --patch \
+git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
-GIT_INDEX_FILE="$REVIEW_DIR/index" git read-tree "$REVIEW_HEAD" &&
-GIT_INDEX_FILE="$REVIEW_DIR/index" git -c core.autocrlf=false checkout-index --all --prefix="$REVIEW_DIR/tree/" &&
+(
+  set -o pipefail
+  git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
+    while IFS= read -r -d '' entry; do
+      path=${entry#*$'\t'}
+      IFS=' ' read -r mode type oid <<< "${entry%%$'\t'*}"
+      [ "$type" = blob ] || continue
+      case "/$path/" in *'//'*|*'/./'*|*'/../'*) exit 1 ;; esac
+      dest="$REVIEW_DIR/tree/$path"
+      { [ -d "${dest%/*}" ] || mkdir -p -- "${dest%/*}"; } &&
+        git cat-file blob "$oid" > "$dest" || exit 1
+    done
+) &&
 (
   cd "$REVIEW_DIR" &&
   omp --config "$REVIEW_DIR/review.yml" --model @review --thinking medium \
@@ -541,7 +551,7 @@ Resolve findings.
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
 the PR head and the applicable policy paths are unchanged. Compare
-`git --literal-pathspecs ls-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
+`git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value changed; do not accept a
