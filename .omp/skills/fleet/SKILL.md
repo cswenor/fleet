@@ -58,9 +58,10 @@ emergency stop procedure.
   pins, exact retirement, Pad durability or whole-PR events. CI-only watches do not
   cover conflicts/reviews/closure/merge-group failure. Standalone builders cannot
   use Dispatch-only native `ask` or claim supervised `worker_done`.
-- Audit evidence lives in the Fleet source's `docs/orca-feature-map.md` (TASK-31)
-  and `docs/stock-omp-gh-audit.md` (TASK-32). Recheck installed capabilities before
-  proposing replacements; do not delete guards based on similar command names.
+- See the [Orca lifecycle audit (TASK-31)](https://github.com/cswenor/fleet/blob/main/docs/orca-feature-map.md#task-31-stock-first-lifecycle-audit-2026-11-06)
+  and the [omp/gh audit (TASK-32)](https://github.com/cswenor/fleet/blob/main/docs/stock-omp-gh-audit.md).
+  Recheck installed capabilities before proposing replacements; do not delete
+  guards based on similar command names.
 
 ## Onboard / update a project
 
@@ -86,8 +87,9 @@ session started inside the project: ask a workflow question without naming the
 skill and retain its skill read plus answer. File existence alone is not proof.
 
 1. Install Fleet with `pipx install /path/to/fleet` (or a venv + `pip install`).
-   Adopt Fleet's `templates/AGENTS.decision-rights.md`, filling project/Main/review/
-   CI/approval bindings; point `builder.rules_file` at those project instructions.
+   Adopt the [Fleet decision-rights template](https://github.com/cswenor/fleet/blob/main/templates/AGENTS.decision-rights.md),
+   filling project/Main/review/CI/approval bindings; point `builder.rules_file`
+   at those project instructions.
 2. Fill `fleet.yml`: repository, root, Orca repo ID, Pad workspace/status mapping,
    resolved model/thinking, configured reusable slots, disk/quota, coordinator and
    optional central URL/token *environment variable name*. Link the project to Pad.
@@ -98,7 +100,8 @@ skill and retain its skill read plus answer. File existence alone is not proof.
    scratch terminals, Run, config and state, closed afterward.
 4. Keep private config and token EnvironmentFiles mode 0600, outside Git. Never
    embed token values in config/argv/images/Pad. Configure the service's private
-   EnvironmentFile using the Fleet README's host-specific instructions if central is used.
+   EnvironmentFile using the [Fleet README's host-specific instructions](https://github.com/cswenor/fleet/blob/main/README.md#connect-project-supervisors)
+   if central is used.
 5. From the project, inspect effective settings without printing unrelated config:
    `omp config list --json | jq 'with_entries(select(.key == "composer.predictions" or (.key | test("^(codex|claude)Resets\\.")))) | map_values(.value)'`.
    Require `composer.predictions` to be `false`: ghost text can look like a draft
@@ -545,7 +548,8 @@ trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflo
 Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
 queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
 merge method from `publication.merge_method`. Dry-run exposes effective values;
-live protection must match. See the Main runbook for API ranges.
+live protection must match. See the [Main runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#native-merge-queue)
+for API ranges.
 Main rollback disarms/dequeues with verified removal, sets false and reviews/reapplies
 the ruleset, restoring `codex-review`. Only the selected Fleet-owned ruleset is migrated.
 Plan human approval count 0:
@@ -726,8 +730,9 @@ upgrading the binary nor editing config proves a running session reloaded it.
 Distinct from `fleet restart` (one builder). Builders never restart Orca.
 TASK-13's 2026-11-10 live service restart preserved terminal handles and omp
 processes: PTYs run outside the service. Consult Fleet's
-`docs/orca-feature-map.md` restart-and-verify runbook and owner-approved host
-procedure; a different host/version still requires its own evidence.
+[restart-and-verify runbook](https://github.com/cswenor/fleet/blob/main/docs/orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
+and owner-approved host procedure; a different host/version still requires its
+own evidence.
 
 1. Main obtains owner approval and gives every affected project Main notice.
    Keep supervisors and all Main inbox wait jobs running; do not go quiet.

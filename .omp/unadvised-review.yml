@@ -1,4 +1,5 @@
-# Stock omp overlay; use the fresh read-only invocation in docs/MAIN.md.
+# Stock omp overlay; use the fresh read-only invocation at:
+# https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#independent-review
 # No host paths: copy unchanged with the project workflow skill.
 modelRoles:
   review: openai-codex/gpt-6.2-sol:medium
