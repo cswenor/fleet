@@ -492,17 +492,24 @@ state during the move; do not interrupt builders:
 
 ### Independent review
 
-Use stock omp, not an improvised reviewer agent/runner. From the task checkout,
-after committing the final candidate, run this as an async background command.
-Use the PR's refreshed target ref in place of `origin/main` if different, and
-substitute the source files relevant to the review:
+Use stock omp, not an improvised reviewer agent/runner. After opening the PR,
+set `PR_NUMBER` to its number and run this asynchronously from the task checkout,
+where `origin` points to the PR's target repository. Substitute the source files
+relevant to the review:
 
 ```sh
+REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
+REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
+REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(git rev-parse HEAD) &&
-REVIEW_BASE=$(git merge-base origin/main "$REVIEW_HEAD") &&
+{ test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
+  { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
+git fetch origin "refs/heads/$REVIEW_TARGET" &&
+REVIEW_BASE=$(git merge-base FETCH_HEAD "$REVIEW_HEAD") &&
 REVIEW_DIR=$(mktemp -d) &&
 mkdir "$REVIEW_DIR/session" &&
-git diff --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+git -c diff.ignoreSubmodules=none diff --no-ext-diff --no-textconv --submodule=short --stat --patch \
+  "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 git show "$REVIEW_HEAD:docs/MAIN.md" > "$REVIEW_DIR/MAIN.md" &&
 git show "$REVIEW_HEAD:.omp/skills/fleet/SKILL.md" > "$REVIEW_DIR/SKILL.md" &&
 omp --config .omp/unadvised-review.yml --model @review --thinking medium \
