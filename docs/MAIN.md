@@ -199,8 +199,9 @@ terminal/idle state or send input to its own terminal. Main (or the owner) retir
 the idle session via the documented retirement path below. Never raw
 `orca send` for FRESH-READY or decisions; use `thread question` for decisions.
 Ordinary progress/PARK reports may still raw-send native `status`. Same-ref
-readiness retains the newer-merge/later-concrete-handoff guards; Pad done alone
-is insufficient. Ready reports do not schedule launches; Main confirms them.
+readiness requires a concrete handoff strictly after the new merge or validated
+no-PR settlement; Pad done alone is insufficient. Ready reports do not schedule
+launches; Main confirms them.
 FRESH-READY uses native `question`, waking the decision-filtered Main wait and
 classifying as `builder_decision_request`. Reply in its native thread with the
 launch ruling; the builder stops after sending and does not wait for the reply.
@@ -210,8 +211,9 @@ needs-next REF` after primary settlement, then ends the turn. It sends one
 `NEEDS-NEXT-REF` decision request per launch after proving a newer merged PR,
 explicit pushed-WIP park completion, or the no-PR completion below.
 The supervisor's once-per-launch `Lane free: … needs next task` question covers
-settled, positively idle OMP/shell lanes with verified completion and no report;
-it replaces generic idle/missing-ready relays only for those proven lanes.
+settled, positively idle OMP/shell lanes with the same merge, park or validated
+no-PR proof and no report. Neither path requires a next-ref handoff; the
+supervisor question replaces generic idle/missing-ready relays for proven lanes.
 Blocked/stalled/unknown observations retain their existing health treatment.
 Neither path dispatches or authorizes a fresh launch.
 
@@ -317,7 +319,7 @@ canonical thread result plus Pad done or a verified post-publication handoff on
 a different next item. Unknown evidence still alerts. Positive completion is
 cached only in supervisor memory per launch; replacement/restart rechecks it.
 Raw health flags and other urgent kinds remain unchanged.
-Outside TASK-83's verified idle merge/park lane-free case, a settled attempt with
+Outside TASK-83's verified idle lane-free case, a settled attempt with
 a verified next-ref handoff but no ready message retains nonurgent
 `settled, no ready report` once per
 launch after `builder.ready_report_minutes` (positive finite, default 15) from
@@ -928,14 +930,13 @@ checkout (or a neutral directory with its `PYTHONPATH`), never another Fleet
 checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
 checks still use the authoritative launch slot, not the invocation directory.
 
-For OLD != NEXT, `restart` requires an explicit park completion receipt, or a
-merged PR carrying OLD and Pad OLD done or a post-publication handoff on NEXT.
-For OLD == NEXT, a fully recorded valid park for the current launch also qualifies.
-Otherwise require a PR carrying that ref merged strictly after the retiring
-launch timestamp, then a concrete handoff on that ref strictly after the merge.
-Alternatively, start the comment with `TASK-N brief:` followed by the next piece
-on that same line. Fleet checks the brief's format and timing; Main owns the
-content of the declaration. Pad done alone never suffices.
+For publication-based completion, different-ref `restart` requires a merged PR
+carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
+restart requires a PR carrying OLD merged strictly after the retiring launch
+and a concrete handoff on that ref strictly after the merge. For that same-ref
+PR path, a comment starting with `TASK-N brief:` followed by the next piece on
+the same line also qualifies. A valid park receipt for the current launch
+qualifies for either restart without a merge.
 
 For an investigation finished without a PR, Main may instead run:
 
@@ -945,17 +946,26 @@ fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-eviden
 
 This explicit exception requires the configured Run-bound Main terminal, Pad OLD
 `done`, and OLD's exact launch/slot/terminal canonical settled thread result.
-Evidence must be a nonempty printable single line (at most 2000 characters).
+No result marker or handoff is needed. Evidence must be a nonempty printable
+single line (at most 2000 characters).
 It records Main's evidence and result on Pad before input and in the ordinary
 retirement receipt. Idle/session/foreground, preflight and verified-shell proofs
 below are unchanged. Use the primary launch ref as OLD, even when NEXT was carried.
-Builder-side handoff also supports no-PR completion: put a standalone
-`No-PR: reason` line in the canonical `thread result` and set Pad OLD done.
-The exact launch/slot/terminal result must settle after launch. `thread needs-next`
-then accepts it without a handoff; `thread ready NEXT` still requires a concrete
-handoff on NEXT strictly after that settlement, including same-ref readiness.
-An exact-launch Main no-PR retirement completion receipt matching the result
-also qualifies. No fake PR URL is stored or reported. Publication gates remain.
+Without the flag, ordinary `restart` recognizes a standalone `No-PR: reason`
+line in OLD's canonical result. Pad OLD must be done and the exact
+launch/slot/terminal result must settle after launch. This path also requires
+the configured Run-bound Main. Same-ref restart's completion check requires a
+concrete Pad handoff on NEXT strictly after settlement; different-ref restart
+needs none. The default admission policy rejects a `done` NEXT, so this
+completion check does not enable same-ref restart under that policy. Use an
+eligible different NEXT.
+
+`thread ready NEXT` requires the post-settlement handoff for either ref choice.
+`thread needs-next` and the supervisor's lane-free request need no handoff.
+These reporting paths also recognize a matching exact-launch Main no-PR
+retirement receipt. Ordinary restart refuses any existing retirement attempt for
+the current launch, so the receipt does not authorize retrying restart.
+No fake PR URL is stored or reported. Publication gates remain.
 
 Its launch must have a canonical `launches.json` binding, dedicated session log
 and live lease. Local Linux `/proc` must bind
