@@ -119,7 +119,7 @@ class RestartTests(unittest.TestCase):
             omp.chmod(0o755)
             library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
                                                        str(root / "loader's path"))))
-            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path}):
+            with patch.dict(os.environ, {'LD_LIBRARY_PATH': f':{library_path};relative:'}):
                 self.launch()
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]

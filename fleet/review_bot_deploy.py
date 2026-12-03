@@ -13,7 +13,7 @@ import tempfile
 from .review_bot_config import validate
 from .review_bot_api import GitHub, app_client, verify_pin
 from .review_bot_apps import verify_app, verify_installation
-from .service_env import LOADER_ENV_KEYS, read_environment
+from .service_env import loader_environment, read_environment
 from .review_bot_files import private_parent
 from .review_bot_ruleset import verify_live_ruleset
 
@@ -55,8 +55,8 @@ def docker(context, args, *, input=None, anonymous=False):
     if not isinstance(context, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', context):
         raise ValueError('an explicit Docker context is required')
     environment = {key: value for key, value in os.environ.items()
-                   if key in ('PATH', 'HOME', 'DOCKER_CONFIG', 'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR',
-                              *LOADER_ENV_KEYS)}
+                   if key in ('PATH', 'HOME', 'DOCKER_CONFIG', 'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR')}
+    environment.update(loader_environment())
     command = ['docker', '--context', context, *args]
     if anonymous:
         endpoint = docker(context, ['context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}']).strip()

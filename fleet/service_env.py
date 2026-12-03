@@ -9,7 +9,17 @@ from subprocess import SubprocessError, run
 import sys
 
 
-LOADER_ENV_KEYS = ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH')
+def loader_environment():
+    """Keep loader search paths independent of the subprocess working directory."""
+    variables = {}
+    for key in ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH'):
+        value = os.environ.get(key, '')
+        if key == 'LD_LIBRARY_PATH':
+            value = value.replace(';', os.pathsep)  # glibc accepts both separators
+        directories = os.pathsep.join(path for path in value.split(os.pathsep) if os.path.isabs(path))
+        if directories:
+            variables[key] = directories
+    return variables
 
 
 def service_path():
