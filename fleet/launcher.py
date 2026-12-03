@@ -12,7 +12,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import check_saved_resets, service_path
+from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -461,9 +461,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         session_dir.mkdir(mode=0o700)
         argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '@' + str(prompt_path)]
-        command = 'cd -- ' + shlex.quote(w['path']) + ' && ' + shlex.join(
+        # The lane shell may not inherit the loader paths for Fleet's Python.
+        loader = ''.join(f'{key}={shlex.quote(os.environ[key])} '
+                         for key in LOADER_ENV_KEYS if key in os.environ)
+        invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              '--exec-builder', *argv])
+        command = f'cd -- {shlex.quote(w["path"])} && {loader}{invocation}'
         handle = None
         terminal = None
         reason = 'no_ready_shell'

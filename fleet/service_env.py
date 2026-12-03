@@ -9,6 +9,9 @@ from subprocess import SubprocessError, run
 import sys
 
 
+LOADER_ENV_KEYS = ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH')
+
+
 def service_path():
     """Keep existing absolute PATH directories outside ephemeral AppImage mounts."""
     mount_prefix = os.path.realpath('/tmp') + '/.mount_'

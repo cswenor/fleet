@@ -1,6 +1,7 @@
 from copy import deepcopy
 from pathlib import Path
 import json
+import os
 import tempfile
 import unittest
 import subprocess
@@ -113,17 +114,21 @@ class RestartTests(unittest.TestCase):
                 f"    echo '{json.dumps(self.reset_settings)}'\n"
                 '  fi\n'
                 'else\n'
-                '  printf "%s\\n" "$PATH" "$1"\n'
+                '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            self.launch()
+            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
+                                                       str(root / "loader's path"))))
+            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path}):
+                self.launch()
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), [f'{stable}:/usr/bin:/bin', '--model'])
+            self.assertEqual(result.stdout.splitlines(),
+                             [f'{stable}:/usr/bin:/bin', '--model', library_path])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
