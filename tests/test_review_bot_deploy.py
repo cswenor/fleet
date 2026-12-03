@@ -2,11 +2,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import shlex
 import shutil
 import subprocess
 import sys
-import sysconfig
 import unittest
 from unittest.mock import patch
 
@@ -76,12 +74,10 @@ class DeploymentTests(unittest.TestCase):
             credentials.mkdir()
             (credentials / 'config.json').write_text('{"auths":{"ghcr.io":{"auth":"bogus"}}}')
             executable = root / 'docker'
-            python_lib = sysconfig.get_config_var('LIBDIR') or '/usr/lib'
-            library_path = os.pathsep.join((python_lib, str(root / 'loader path')))
+            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
+                                                       str(root / 'loader path'))))
             executable.write_text(
-                '#!/bin/sh\n'
-                f'exec {shlex.quote(sys.executable)} - "$@" <<\'PY\'\n'
-                'import json, os, sys\nfrom pathlib import Path\n'
+                f'#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n'
                 f'assert os.environ["LD_LIBRARY_PATH"] == {library_path!r}\n'
                 'if sys.argv[1:3] == ["--context", "owned-context"]:\n'
                 ' print("ssh://configured-target")\n'
@@ -89,12 +85,11 @@ class DeploymentTests(unittest.TestCase):
                 ' p = Path(os.environ["DOCKER_CONFIG"])\n'
                 ' assert json.loads((p / "config.json").read_text()) == {"auths": {"ghcr.io": {}}}\n'
                 ' assert sys.argv[1:3] == ["--host", "ssh://configured-target"]\n'
-                ' print(str(p))\n'
-                'PY\n')
+                ' print(str(p))\n')
             executable.chmod(0o700)
             with patch.dict(os.environ, {'PATH': directory + os.pathsep + os.environ['PATH'],
                                          'DOCKER_CONFIG': str(credentials),
-                                         'LD_LIBRARY_PATH': f':{library_path};relative:'}):
+                                         'LD_LIBRARY_PATH': library_path}):
                 temporary = docker('owned-context', ['image', 'pull', 'public-pin'], anonymous=True).strip()
             self.assertFalse(Path(temporary).exists())
             self.assertEqual(json.loads((credentials / 'config.json').read_text())['auths']['ghcr.io']['auth'], 'bogus')

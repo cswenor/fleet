@@ -12,19 +12,6 @@ import sys
 LOADER_ENV_KEYS = ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH')
 
 
-def loader_environment():
-    """Keep loader search paths independent of the subprocess working directory."""
-    variables = {}
-    for key in LOADER_ENV_KEYS:
-        value = os.environ.get(key, '')
-        if key == 'LD_LIBRARY_PATH':
-            value = value.replace(';', os.pathsep)  # glibc accepts both separators
-        directories = os.pathsep.join(path for path in value.split(os.pathsep) if os.path.isabs(path))
-        if directories:
-            variables[key] = directories
-    return variables
-
-
 def service_path():
     """Keep existing absolute PATH directories outside ephemeral AppImage mounts."""
     mount_prefix = os.path.realpath('/tmp') + '/.mount_'
@@ -105,14 +92,9 @@ def _executable_identity(path):
 
 
 def main():
-    if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 5:
-        argv = sys.argv[4:]
+    if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
+        argv = sys.argv[2:]
         env = {**os.environ, 'PATH': service_path()}
-        for key, original in zip(LOADER_ENV_KEYS, sys.argv[2:4]):
-            if original:
-                env[key] = original[1:]
-            else:
-                env.pop(key, None)
         executable = shutil.which(argv[0], path=env['PATH'])
         try:
             if not executable:

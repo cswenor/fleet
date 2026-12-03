@@ -2,7 +2,6 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import os
-import sysconfig
 import tempfile
 import unittest
 import subprocess
@@ -115,27 +114,21 @@ class RestartTests(unittest.TestCase):
                 f"    echo '{json.dumps(self.reset_settings)}'\n"
                 '  fi\n'
                 'else\n'
-                '  printf "%s\\n" "$PATH" "$1" "${LD_LIBRARY_PATH-unset}"\n'
+                '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            python_lib = sysconfig.get_config_var('LIBDIR') or '/usr/lib'
-            library_path = os.pathsep.join((python_lib, str(root / "loader's path")))
-            with patch.dict(os.environ, {'LD_LIBRARY_PATH': f':{library_path};relative:'}):
+            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
+                                                       str(root / "loader's path"))))
+            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path}):
                 self.launch()
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
-            for lane_loader in (None, '', str(root / "lane's loader path")):
-                with self.subTest(lane_loader=lane_loader):
-                    env = {'PATH': paths}
-                    if lane_loader is not None:
-                        env['LD_LIBRARY_PATH'] = lane_loader
-                    result = subprocess.run(['/bin/sh', '-c', command], env=env,
-                                            capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines(),
-                                     [f'{stable}:/usr/bin:/bin', '--model',
-                                      'unset' if lane_loader is None else lane_loader])
+            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(),
+                             [f'{stable}:/usr/bin:/bin', '--model', library_path])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
