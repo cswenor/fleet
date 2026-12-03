@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import unittest
 from unittest.mock import patch
 
@@ -75,8 +76,8 @@ class DeploymentTests(unittest.TestCase):
             credentials.mkdir()
             (credentials / 'config.json').write_text('{"auths":{"ghcr.io":{"auth":"bogus"}}}')
             executable = root / 'docker'
-            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
-                                                       str(root / 'loader path'))))
+            python_lib = sysconfig.get_config_var('LIBDIR') or '/usr/lib'
+            library_path = os.pathsep.join((python_lib, str(root / 'loader path')))
             executable.write_text(
                 '#!/bin/sh\n'
                 f'exec {shlex.quote(sys.executable)} - "$@" <<\'PY\'\n'
