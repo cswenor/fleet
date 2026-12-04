@@ -122,7 +122,11 @@ class RestartTests(unittest.TestCase):
             first = str(root / "loader's path")
             second = str(root / 'other loader path')
             separator = ';' if sys.platform == 'linux' else ':'
-            library_path = f':relative:{first}{separator}relative2{separator}{second}::'
+            # The runner's Python may require its inherited shared-library directories.
+            inherited = os.environ.get('LD_LIBRARY_PATH', '')
+            library_path = f':relative:{first}{separator}relative2{separator}{second}::{inherited}'
+            inherited_absolute = [entry for entry in inherited.replace(separator, ':').split(':')
+                                  if entry.startswith('/')]
             dyld_path = str(root / 'dyld;path')
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative'}):
@@ -135,7 +139,8 @@ class RestartTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', f'{first}:{second}'])
+                             [f'{stable}:/usr/bin:/bin', '--model',
+                              ':'.join([first, second, *inherited_absolute])])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
