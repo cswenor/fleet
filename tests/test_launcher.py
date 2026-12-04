@@ -2,6 +2,8 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import os
+import shlex
+import sys
 import tempfile
 import unittest
 import subprocess
@@ -106,6 +108,7 @@ class RestartTests(unittest.TestCase):
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$3" = config ]; then\n'
+                '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
                 '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'
                 '    echo \'{"codexResets.autoRedeemWeekly":{"value":"yes"},'
@@ -117,18 +120,31 @@ class RestartTests(unittest.TestCase):
                 '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
-                                                       str(root / "loader's path"))))
-            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path}):
-                self.launch()
+            first = str(root / "loader's path")
+            second = str(root / 'other loader path')
+            separator = ';' if sys.platform == 'linux' else ':'
+            # The runner's Python may require its inherited shared-library directories.
+            inherited = os.environ.get('LD_LIBRARY_PATH', '')
+            library_path = f':relative:{first}{separator}relative2{separator}{second}::{inherited}'
+            inherited_absolute = [entry for entry in inherited.replace(separator, ':').split(':')
+                                  if entry.startswith('/')]
+            expected_library_path = ':'.join([first, second, *inherited_absolute])
+            dyld_path = str(root / 'dyld;path')
+            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
+                                         'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
+                                         'PATH': f'{stable}:/usr/bin:/bin'}):
+                self.launch_with_probe(None, False, None)
+            self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
+                             [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
+            self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
             paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', library_path])
+                             [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
@@ -144,6 +160,22 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('omp executable changed during saved-reset check', result.stderr)
             self.assertEqual(result.stdout, '')
+
+    def test_injected_command_unsets_lane_loader_exports_without_absolute_entries(self):
+        probe = Path(self.directory.name) / 'python probe'
+        probe.write_text('#!/bin/sh\nprintf "%s\\n" "${LD_LIBRARY_PATH-unset}" "${DYLD_LIBRARY_PATH-unset}"\n')
+        probe.chmod(0o755)
+        with patch.dict(os.environ, {'LD_LIBRARY_PATH': ':.:relative::', 'DYLD_LIBRARY_PATH': ''}), \
+                patch.object(sys, 'executable', str(probe)):
+            self.launch()
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        command = send[send.index('--text') + 1]
+        result = subprocess.run(['/bin/sh', '-ec',
+            'export LD_LIBRARY_PATH=lane-relative DYLD_LIBRARY_PATH=lane-relative\n'
+            f'{command}\n'
+            'printf "%s\\n" "$LD_LIBRARY_PATH" "$DYLD_LIBRARY_PATH"\n'],
+            capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ['unset', 'unset', 'lane-relative', 'lane-relative'])
 
     def test_manual_launch_does_not_require_review_bot_credentials(self):
         self.c['publication'] = {'mode': 'manual', 'release': 'none'}

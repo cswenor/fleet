@@ -454,20 +454,30 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                       'fallbackChains': {b['resolved_model']: []}},
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
-        check_saved_resets(overlay, cwd=w['path'], env={**os.environ, 'PATH': service_path()})
+        # Both invocations run in the lane, where empty and relative entries are unsafe.
+        probe_env = {**os.environ, 'PATH': service_path()}
+        loader = []
+        for key in LOADER_ENV_KEYS:
+            value = probe_env.pop(key, '')
+            # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
+            entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
+                       else value.split(':'))
+            if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
+                probe_env[key] = absolute
+                loader.append(f'{key}={shlex.quote(absolute)} ')
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '@' + str(prompt_path)]
-        # The lane shell may not inherit the loader paths for Fleet's Python.
-        loader = ''.join(f'{key}={shlex.quote(os.environ[key])} '
-                         for key in LOADER_ENV_KEYS if key in os.environ)
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              '--exec-builder', *argv])
-        command = f'cd -- {shlex.quote(w["path"])} && {loader}{invocation}'
+        # Clear old exports for this child only, then supply the filtered values.
+        command = (f'cd -- {shlex.quote(w["path"])} && '
+                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {"".join(loader)}exec {invocation})')
         handle = None
         terminal = None
         reason = 'no_ready_shell'
