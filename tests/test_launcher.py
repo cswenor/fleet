@@ -2,6 +2,8 @@ from copy import deepcopy
 from pathlib import Path
 import json
 import os
+import shlex
+import sys
 import tempfile
 import unittest
 import subprocess
@@ -117,18 +119,23 @@ class RestartTests(unittest.TestCase):
                 '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            library_path = os.pathsep.join(filter(None, (os.environ.get('LD_LIBRARY_PATH'),
-                                                       str(root / "loader's path"))))
-            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path}):
+            first = str(root / "loader's path")
+            second = str(root / 'other loader path')
+            separator = ';' if sys.platform == 'linux' else ':'
+            library_path = f':relative:{first}{separator}relative2{separator}{second}::'
+            dyld_path = str(root / 'dyld;path')
+            with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
+                                         'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative'}):
                 self.launch()
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
+            self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
             paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', library_path])
+                             [f'{stable}:/usr/bin:/bin', '--model', f'{first}:{second}'])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
@@ -144,6 +151,14 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('omp executable changed during saved-reset check', result.stderr)
             self.assertEqual(result.stdout, '')
+
+    def test_injected_command_omits_loader_variables_without_absolute_entries(self):
+        with patch.dict(os.environ, {'LD_LIBRARY_PATH': ':.:relative::', 'DYLD_LIBRARY_PATH': ''}):
+            self.launch()
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        words = shlex.split(send[send.index('--text') + 1])
+        self.assertFalse(any(word.startswith(('LD_LIBRARY_PATH=', 'DYLD_LIBRARY_PATH='))
+                             for word in words))
 
     def test_manual_launch_does_not_require_review_bot_credentials(self):
         self.c['publication'] = {'mode': 'manual', 'release': 'none'}

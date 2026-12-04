@@ -462,12 +462,19 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '@' + str(prompt_path)]
         # The lane shell may not inherit the loader paths for Fleet's Python.
-        loader = ''.join(f'{key}={shlex.quote(os.environ[key])} '
-                         for key in LOADER_ENV_KEYS if key in os.environ)
+        # Relative and empty entries would be interpreted in the lane worktree.
+        loader = []
+        for key in LOADER_ENV_KEYS:
+            value = os.environ.get(key, '')
+            # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
+            entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
+                       else value.split(':'))
+            if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
+                loader.append(f'{key}={shlex.quote(absolute)} ')
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              '--exec-builder', *argv])
-        command = f'cd -- {shlex.quote(w["path"])} && {loader}{invocation}'
+        command = f'cd -- {shlex.quote(w["path"])} && {"".join(loader)}{invocation}'
         handle = None
         terminal = None
         reason = 'no_ready_shell'
