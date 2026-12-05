@@ -41,7 +41,14 @@ class InstructionDocsTests(unittest.TestCase):
                 ("[Runbook](/docs/runbook.md)\n", 0),
                 ("[Runbook](docs/runbook.md)\n", 1),
                 ("<!--\n[Runbook](../docs/runbook.md)\n-->\n", 1),
+                ("Example: `[Runbook](../docs/runbook.md)`\n", 1),
+                ("Example: `` `[Runbook](../docs/runbook.md)` ``\n", 1),
+                ("```markdown\n[Runbook](../docs/runbook.md)\n````\n", 1),
+                ("~~~markdown\n[Runbook](../docs/runbook.md)\n~~~\n", 1),
+                ("`docs/runbook.md`\n@docs/runbook.md\n", 1),
                 ("<!-- `docs/runbook.md` -->\n[Runbook](../docs/runbook.md)\n", 0),
+                ("```sh\n# <!-- literal example\n```\n[Read `Runbook`](../docs/runbook.md)\n", 0),
+                ("~~~~markdown\n~~~\n[Example](../bad.md)\n~~~~\n[Runbook](../docs/runbook.md)\n", 0),
             ):
                 with self.subTest(source=source):
                     entry.write_text(source, encoding="utf-8")

@@ -3,9 +3,11 @@
 
 A rule an agent never opens is not a rule it follows. This walks the chain an
 agent walks: it starts at the entry files every session loads (AGENTS.md,
-CLAUDE.md), follows every reference to another file — markdown links, paths in
-backticks, `@path` imports — and reports the markdown files under the scope
-directories that no chain reaches.
+CLAUDE.md), follows explicit inline Markdown links in prose and reports the
+Markdown files under the scope directories that no chain reaches. Use
+`[label](path.md)` for a route; HTML comments, code spans, fenced examples,
+bare paths and `@path` imports do not count. This is not a Markdown renderer
+or a link/fragment validator.
 
     python <skill dir>/scripts/check_reachable.py <repo>
     python <skill dir>/scripts/check_reachable.py <repo> --scope docs --scope .claude/skills
@@ -27,58 +29,45 @@ from collections import deque
 from fnmatch import fnmatch
 from pathlib import Path
 
-LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")       # [text](path "title")
-TICK = re.compile(r"`([^`\n]+)`")                             # `path § section`
-IMPORT = re.compile(r"(?:^|\s)@([\w./-]+\.md)\b", re.M)       # @AGENTS.md
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Match in source order so a comment or code span consumes any link examples
+# inside it. Only the explicit prose-link alternative has a destination.
+ROUTE = re.compile(
+    r"<!--[\s\S]*?(?:-->|\Z)"
+    r"|^ {0,3}(?P<fence>(?P<marker>`|~)(?P=marker){2,})(?!(?P=marker))[^\n]*(?:\n|\Z)"
+    r"[\s\S]*?(?:^ {0,3}(?P=fence)(?P=marker)*[ \t]*(?=\n|\Z)|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
+    r'|(?<![!\\])\[[^\]\n]*\]\((?P<path>[^\s)]+)(?: +"[^"\n]*")?\)',
+    re.MULTILINE,
+)
 INDEX_NAMES = ("README.md", "SKILL.md", "INDEX.md", "index.md")
 SKIP_DIRS = {".git", "node_modules", ".next", "dist", "build", ".venv", "venv"}
 
 
 def candidates(text):
-    """Yield candidate paths with whether they came from a Markdown link."""
-    # A commented-out route is not an instruction, whatever syntax it used.
-    text = COMMENT.sub("\n", text)
-    for m in LINK.finditer(text):
-        yield m.group(1), True
-    for m in TICK.finditer(text):
-        token = m.group(1).strip().split()[0] if m.group(1).strip() else ""
-        yield token, False
-    for m in IMPORT.finditer(text):
-        yield m.group(1), False
+    """Yield explicit link destinations, never link examples."""
+    for match in ROUTE.finditer(text):
+        if (path := match.group("path")) is not None:
+            yield path
 
 
-def resolve(raw, here, root, *, markdown_link):
-    """Resolve one reference to existing files, or nothing."""
-    ref = raw.split("#", 1)[0].split("?", 1)[0].strip()
-    if not markdown_link:
-        ref = ref.strip(",;:)(\"'").rstrip(".")
+def resolve(raw, here, root):
+    """Resolve a file-relative or repository-root Markdown destination."""
+    ref = raw.split("#", 1)[0].split("?", 1)[0]
     if not ref or "://" in ref or ref.startswith(("mailto:", "//")) or "<" in ref or "*" in ref:
         return []
-    if ref.startswith("/"):
-        ref = ref.lstrip("/")
-        bases = [root]
-    elif markdown_link:
-        # A clickable relative link resolves from its source, not the repo root.
-        bases = [here]
-    else:
-        bases = [here, root]
-    out = []
-    for base in bases:
-        try:
-            target = (base / ref).resolve()
-        except (OSError, ValueError):
-            continue
-        if root not in target.parents and target != root:
-            continue
-        if target.is_file():
-            out.append(target)
-            break
-        if target.is_dir():
-            index = [target / n for n in INDEX_NAMES if (target / n).is_file()]
-            out.extend(index or sorted(target.glob("*.md")))
-            break
-    return out
+    path = root / ref.lstrip("/") if ref.startswith("/") else here / ref
+    try:
+        target = path.resolve()
+    except (OSError, ValueError):
+        return []
+    if root not in target.parents and target != root:
+        return []
+    if target.is_file():
+        return [target]
+    if target.is_dir():
+        index = [target / n for n in INDEX_NAMES if (target / n).is_file()]
+        return index or sorted(target.glob("*.md"))
+    return []
 
 
 def walk(root, entries):
@@ -93,8 +82,8 @@ def walk(root, entries):
             text = current.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for raw, markdown_link in candidates(text):
-            for target in resolve(raw, current.parent, root, markdown_link=markdown_link):
+        for raw in candidates(text):
+            for target in resolve(raw, current.parent, root):
                 if target not in reached:
                     reached[target] = current
                     queue.append(target)

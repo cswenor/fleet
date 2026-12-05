@@ -5,10 +5,12 @@
 Fleet itself remains `publication.mode: manual` unless separately approved.
 Its exact-head Main GO requirement, including for the current PR, is unchanged.
 Projects opting into `auto_merge` bind `publication.review_app` to the installed
-GitHub App slug, `hold_label` (default `hold`) and `merge_method` (default
-`squash`; also `merge`/`rebase`). `publication.release` accepts `main` (default)
-or `none` and is ignored in manual mode. This does not install a bot, deploy
-anything or enable dispatch.
+GitHub App slug. Guarded ruleset verification requires `publication.hold_label`
+to be exactly `hold` (the default), even though config parsing accepts other
+spellings. `merge_method` defaults to `squash` and also accepts `merge` or
+`rebase`. `publication.release` accepts `main` (default) or `none` and is
+ignored in manual mode. This does not install a bot, deploy anything or enable
+dispatch.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
