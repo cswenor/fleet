@@ -389,7 +389,7 @@ def urgent_event(c, event):
         kind = key.split(':', 1)[1]
     elif key.startswith('stray:'):
         kind = 'stray_worktree'
-    elif key.startswith('group:') and not event.get('supersession_proven'):
+    elif key.startswith('group:') and not event.get('superseded_cancelled'):
         kind = 'merge_group_failure'
     elif key.startswith('pr_stuck:'):
         kind = 'pr_stuck'
@@ -569,39 +569,16 @@ def push(c, s, receipt):
     return {'signature': signature, 'at': now}
 
 
-def _superseded_cancellations(current):
-    if ('merge_queue' not in current or current.get('merge_queue_unknown')
-            or current.get('merge_group_unknown')):
-        return {}
-    queued_heads = set()
-    replacement_heads = set()
-    for entry in current['merge_queue']:
-        head = (entry.get('headCommit') or {}).get('oid')
-        if head:
-            queued_heads.add(head)
-            if entry.get('state') in ('AWAITING_CHECKS', 'LOCKED', 'MERGEABLE'):
-                replacement_heads.add(head)
-    runs = current.get('merge_group_runs', [])
-    candidates = {
-        str(run['id']): run for run in runs
-        if run['conclusion'] == 'cancelled' and run.get('head_sha')
-        and run['head_sha'] not in queued_heads and run.get('membership_complete')
-        and run.get('prs')}
-    if not candidates:
-        return candidates
-    # Workflow creation order is not queue-group order. A different head
-    # currently in the queue is positive replacement evidence for its members.
-    queued_members = {number for run in runs
-                      if run.get('head_sha') in replacement_heads
-                      and run.get('membership_complete')
-                      for number in run.get('prs', [])}
-    return {key: run for key, run in candidates.items() if queued_members.issuperset(run['prs'])}
-
-
-def _group_alerts(events, superseded):
+def _group_alerts(events, current):
     """Downgrade only positively superseded cancellations, once per run."""
-    if not superseded:
+    if 'merge_queue' not in current or current.get('merge_queue_unknown'):
         return events
+    heads = {(entry.get('headCommit') or {}).get('oid')
+             for entry in current['merge_queue']}
+    superseded = {
+        str(run['id']): run for run in current.get('merge_group_runs', [])
+        if run['conclusion'] == 'cancelled' and run.get('head_sha')
+        and run['head_sha'] not in heads}
     result = []
     seen = set()
     for event in events:
@@ -616,8 +593,7 @@ def _group_alerts(events, superseded):
                      'subject': f'Merge group {run["id"]} superseded, cancelled',
                      'body': run['url'] + '\nsuperseded, cancelled',
                      'branch': None, 'pr': None, 'type': 'status',
-                     'supersession_proven': True}
-            event.pop('superseded_cancelled', None)
+                     'superseded_cancelled': True}
         result.append(event)
     return result
 
@@ -865,7 +841,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                         'pr': None, 'branch': None})
         ledger['github_budget_window'] = reset
     pr_alerts = []
-    superseded = {}
     previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
         if current_g.get('merge_group_unknown'):
@@ -878,8 +853,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         diagnosed = {e['pr'] for e in initial}
         # A saved baseline from before initial-state support is not a notification receipt.
         changes = [e for e in changes if not (e.get('pr') in diagnosed and e['key'].startswith('pr:'))]
-        superseded = _superseded_cancellations(current_g)
-        changes = _group_alerts(changes + initial, superseded)
+        changes = _group_alerts(changes + initial, current_g)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
             critical_prs = critical_path.listed_prs(c)
@@ -997,52 +971,34 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         period = max(period, finished - prior)
     s['collection'] = {'started_at': started, 'finished_at': finished,
                        'period_seconds': period, 'expected_next_at': finished + period}
+    if not c.get('github', {}).get('relay_status_events', False):
+        # Consume PR transitions in the snapshot and dedup ledger without
+        # delivering them, including retries queued while opted in.
+        pending = [event for event in pending
+                   if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
+        ledger['pending'] = pending
+    state.write(c, 'snapshot', s)
+    state.write(c, 'supervisor', ledger)
     inventory = s.get('inventory')
     remaining = []
     failures = []
     protected = set()
     paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)} if current_g else set()
-    relay_status = c.get('github', {}).get('relay_status_events', False)
-    deliverable = []
-    normalized_groups = set()
+    if current_g is not None:
+        reclassified = []
+        for event in pending:
+            updated = _group_alerts([event], current_g)[0]
+            if updated.get('superseded_cancelled'):
+                # Reclassify retries too; keep a successful coordinator receipt
+                # when collapsing old per-member urgent relays to one run status.
+                recipient = 'run:' + c['coordinator']['run']
+                old_key = digest([event['key'], recipient])
+                new_key = digest([updated['key'], recipient])
+                if old_key in ledger['sent']:
+                    ledger['sent'][new_key] = ledger['sent'][old_key]
+            reclassified.append(updated)
+        pending = reclassified
     for event in pending:
-        updated = _group_alerts([event], superseded)[0] if superseded else event
-        if updated.get('superseded_cancelled'):
-            # Old ledgers downgraded cancellations based on queue absence alone.
-            # Without newer-group proof restore the pending alert, not the mail opt-out.
-            group_key = ':'.join(updated['key'].split(':')[:3])
-            run_id = group_key.split(':')[1]
-            updated = {**updated, 'key': group_key + ':unverified',
-                       'subject': f'Merge group {run_id} cancelled',
-                       'body': updated['body'].split('\n', 1)[0] + '\nReplacement unverified.'}
-            updated.pop('superseded_cancelled')
-            updated = urgent_event(c, updated)
-        proven = updated.get('supersession_proven')
-        if proven and updated is not event:
-            # Retry reclassification may be the first observation of this
-            # superseded stream. Later membership is not a new occurrence.
-            ledger['github_relays'][updated['key']] = {'signature': event_signature(updated)}
-        # Consume routine transitions in the baseline and dedup ledger without
-        # enqueuing them, including retries from a previous opt-in.
-        if (not relay_status and updated.get('type', 'status') == 'status'
-                and (updated['key'].startswith('pr:') or proven)):
-            continue
-        if proven:
-            # Keep a successful coordinator receipt when collapsing old
-            # per-member urgent relays to one run status.
-            recipient = 'run:' + c['coordinator']['run']
-            old_key = digest([event['key'], recipient])
-            if old_key in ledger['sent']:
-                ledger['sent'][digest([updated['key'], recipient])] = ledger['sent'][old_key]
-            # All member receipts must be considered, even for coalesced rows.
-            if updated['key'] in normalized_groups:
-                continue
-            normalized_groups.add(updated['key'])
-        deliverable.append(updated)
-    ledger['pending'] = deliverable
-    state.write(c, 'snapshot', s)
-    state.write(c, 'supervisor', ledger)
-    for event in deliverable:
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.

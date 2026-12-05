@@ -1410,16 +1410,12 @@ review progress, not comments or `updated_at`. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 
-Supervisors do not enqueue routine GitHub status mail by default. Set
-`github.relay_status_events: true` to opt in to PR status changes and
-confirmed superseded merge-group cancellations. An empty queue, PR head
-mismatch, or workflow creation order does not prove supersession. Each member
-must be covered by a replacement head awaiting checks, locked, or mergeable
-in the queue, with verified membership.
+Supervisors do not enqueue routine PR status mail by default. Set
+`github.relay_status_events: true` to opt in to PR status changes.
 On Orca versions that notify the terminal on enqueue, routine status mail
 can interrupt a filtered wait.
 Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
-merge-group failures, stuck-PR detection, and health/decision alerts continue.
+merge-group relays, stuck-PR detection, and health/decision alerts continue.
 The local `hooks.event` command runs after delivery; a suppressed relay does not
 invoke it. Leave `github.relay_status_events` enabled if your hook requires those
 events.

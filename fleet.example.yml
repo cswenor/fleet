@@ -111,7 +111,7 @@ coordinator:
   escalation_run: null
 interval_seconds: 60
 github:
-  # Opt in to routine PR and superseded cancellation status mail to Main.
+  # Opt in to routine PR status mail to Main.
   relay_status_events: false
   # Case-insensitive names; [] disables label exclusion, never draft exclusion.
   parked_labels: [parked]

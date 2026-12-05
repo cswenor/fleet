@@ -368,10 +368,10 @@ pending events and successful per-recipient delivery receipts survive process
 restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
 is at-least-once across a crash between Orca accepting a send and the local
 receipt write; no exactly-once guarantee. Read-only runs retain pending
-deliverable events until delivery is enabled. Routine GitHub status mail is off
-by default. Set `github.relay_status_events: true` to receive PR status mail,
+deliverable events until delivery is enabled. Routine PR status mail is off
+by default. Set `github.relay_status_events: true` to receive it,
 including first sightings of DIRTY, failing checks, merged, and closed PRs in
-the recent history, and confirmed superseded merge-group cancellations.
+the recent history.
 `fleet watch-pr` still reports initial diagnostics and later transitions.
 Subsequent identical snapshots are quiet.
 Alerts dedupe unchanged content until recovery; content changes and recurrence
@@ -538,9 +538,8 @@ Only one watch owns each repo/PR/resolved caller key (anonymous is a key too).
 A replacement registers a new generation; the older process returns
 `event: superseded` at its next interval or after an in-flight collection, without
 signals or kills. Do not re-arm that superseded process.
-When enabled, PR status and confirmed superseded cancellation relays target
-Main's Run only, as do actionable merge-group failures. The supervisor-specific
-`pr_stuck` inactivity timer retains a builder copy.
+PR/check/comment/review/merge-group supervisor relays target Main's Run only;
+only the supervisor-specific `pr_stuck` inactivity timer retains a builder copy.
 Supervisor and `watch-pr` check events compare head and overall
 pending/success/failure, not individual job progress. Named callers retain their
 last observed checks across watch invocations, so completion between timeout and

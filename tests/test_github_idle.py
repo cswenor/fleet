@@ -88,22 +88,6 @@ class IdleCollectionTests(unittest.TestCase):
         self.assertEqual(queued['merge_queue'][0]['runs'], [])
         self.assertTrue(any('head_sha=group' in path for path in self.paths))
 
-    def test_queue_snapshot_follows_actions_history_for_open_prs(self):
-        quiet = self.collect({})
-        self.prs = [self.pr()]
-        self.entries = [{'position': 1, 'state': 'AWAITING_CHECKS',
-                         'headCommit': {'oid': 'removed'}, 'pullRequest': {'number': 7}}]
-
-        def response(c, *args):
-            if '/actions/runs?' in args[-1]:
-                self.entries.clear()  # The head disappeared by the time Actions returned.
-            return self.response(c, *args)
-
-        with patch.object(github, 'gh', side_effect=response):
-            observed = self.collect(quiet)
-        self.assertEqual(observed['merge_queue'], [])
-        self.assertFalse(observed['merge_queue_unknown'])
-
     def test_push_rescans_commits_then_stable_probe_reenters_idle(self):
         first = self.collect({})
         self.tip = 'pushed'
