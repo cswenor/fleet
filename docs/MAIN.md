@@ -576,9 +576,11 @@ checklist and retain fresh project-local discovery evidence.
 Before accepting the verdict, inspect that new directory's session JSONL locally:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Verify no subsequent model/effort
-change or advisor/delegation occurred. Match at least one successful `read`,
-`grep` or `glob` tool result to its call on the review inputs. Reject a PASS
-with no successful read; a tool-call request or error alone does not count.
+change or advisor/delegation occurred. Match successful `read`/`grep`/`glob`
+results to their calls. Require successful reads covering the whole pinned
+patch, following any truncation, and inspection of relevant pinned head content
+when needed to resolve the review. A tree listing alone, error, or partial
+patch cannot support a PASS.
 
 Before changing code for a finding, ask **Question Zero**: what concrete harm
 can occur? Require the literal sequence, evidence the system allows it, and a

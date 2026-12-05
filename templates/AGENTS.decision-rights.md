@@ -96,8 +96,9 @@ the workflow skill and use its stock omp review procedure. Bind `@review`
 explicitly in the overlay;
 do not invent a reviewer runner or inherit fallback/advisor/auto-spend policy.
 Retain the exact head, actual model/thinking events, absence of advisor use,
-and at least one successful review-input `read`/`grep`/`glob` result from the
-fresh JSONL. Reject a PASS without positive read evidence.
+and matched successful tool results in the fresh JSONL: reads covering the full
+pinned patch and inspection of relevant pinned head content where needed.
+A listing, failed call, or partial patch cannot support a PASS.
 Other reviewer bindings require Main-approved project policy, not a silent
 model substitution.
 

@@ -532,10 +532,11 @@ Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it 
    self-review, a custom runner/bot or requested argv for evidence. Inspect the
    new session JSONL locally: actual `model_change=openai-codex/gpt-6.2-sol`,
    `thinking_level_change=medium`, no later model/effort change, fallback,
-   advisor or delegation, and at least one successful `read`, `grep` or `glob`
-   tool result from this session for the review inputs. A call alone or a
-   failed result is not proof; reject a zero-read PASS. The tool allowlist is
-   policy, not an OS sandbox. Escalate unreachable evidence without widening it.
+   advisor or delegation. Match successful `read`/`grep`/`glob` results to
+   their calls. Verify that the reviewer read the full pinned patch (follow
+   truncation through the last page) and inspected pinned head content needed
+   to resolve the review. A listing, failed call, or partial patch is not proof.
+   The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER` armed as an async
    background command. Process each event and re-arm after every completion
