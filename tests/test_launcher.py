@@ -214,6 +214,12 @@ class RestartTests(unittest.TestCase):
                 self.launch(snapshots=[before, after])
         self.assertEqual((self.sent, self.created), ([], 0))
 
+    def test_builder_disables_auxiliary_widgets_and_title_refresh(self):
+        overlay = Path(self.launch()['overlay'])
+        settings = yaml.safe_load(overlay.read_text())
+        self.assertIs(settings['async']['widgets'], False)
+        self.assertIs(settings['title']['refreshOnReplan'], False)
+
     def test_plan_and_override_launches_keep_next_launch_default(self):
         self.c['builder'].update(
             plan_models={'PLAN-1': {'model': 'other/planned', 'thinking': 'high'}},
@@ -230,12 +236,24 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(overridden['model_source'], 'override')
         self.assertEqual(overridden['argv'][1:5], ['--model', 'third/override', '--thinking', 'low'])
         self.assertEqual(self.c['builder']['resolved_model'], 'provider/model')
+        self.c['builder']['model'] = '@builder'
         self.c['builder']['plan_models'] = {}
         self.c['_state'] = str(Path(self.directory.name) / 'default-state')
         self.prompt = 'user@host:~/slot$ '
         default = self.launch()
         self.assertEqual((default['resolved_model'], default['thinking'], default['model_source']),
                          ('provider/model', 'medium', 'default'))
+        for receipt, role_model in (
+            (planned, 'other/planned:high'),
+            (overridden, 'third/override:low'),
+            (default, 'provider/model:medium'),
+        ):
+            with self.subTest(role_model=role_model):
+                settings = yaml.safe_load(Path(receipt['overlay']).read_text())
+                self.assertEqual(settings['modelRoles'], dict.fromkeys((
+                    'default', 'smol', 'fast_worker', 'good_worker', 'task',
+                    'review', 'designer', 'plan', 'advisor', 'widget',
+                ), role_model))
 
     def test_disallowed_override_sends_no_terminal_input(self):
         with self.assertRaises(ValueError):
