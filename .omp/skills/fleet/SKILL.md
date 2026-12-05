@@ -567,17 +567,17 @@ Triage before editing. **Question Zero:** what concrete harm can occur? Then
 require a literal sequence, evidence the system permits it, and a plausible
 actor or trigger. Record why a finding does not survive. For a code fix, run a
 regression assertion on the pre-fix code; it must fail for the claimed reason.
-If it passes, drop the fix and keep the assertion. If the same mechanism draws
-findings in two consecutive review rounds, stop patching: cut it, redesign
+If it passes, drop the patch and keep the assertion. If other evidence confirms
+the defect, repair the reproducer before reapplying a fix. If the same mechanism
+draws findings in two consecutive review rounds, stop patching: cut it, redesign
 by removing machinery, or pause it behind a flag. Escalate changes to scope
 or contracts to Main; this is not a review waiver.
-Review policy rechecks also use `review_git` so replacement refs cannot change
-the evidence.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
-the PR head and the applicable policy paths are unchanged. Compare
-`git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
+the PR head and the applicable policy paths are unchanged. Use `review_git`
+throughout the recheck. Compare
+`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value changed; do not accept a

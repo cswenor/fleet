@@ -105,9 +105,10 @@ Before fixing findings, apply **Question Zero** (what concrete harm?) and
 require a literal sequence, evidence the system permits it, and a plausible
 actor or trigger. Record why any finding is rejected. For code fixes, require
 a regression assertion that fails pre-fix for the claimed reason; if it passes,
-drop the fix and keep the assertion. Two consecutive rounds finding faults in
-one mechanism mean stop patching: cut it, remove machinery in a redesign, or
-pause behind a flag. Escalate changes to scope or contracts to Main.
+drop the patch and keep the assertion. If other evidence confirms the defect,
+repair the reproducer before reapplying a fix. After two consecutive rounds
+finding faults in one mechanism, stop patching: cut it, remove machinery in a
+redesign, or pause behind a flag. Escalate changes to scope or contracts to Main.
 
 Do not assume a review bot exists or count CI as a second model review. A project
 may require its own bot in addition to these gates. Verify the actual changed

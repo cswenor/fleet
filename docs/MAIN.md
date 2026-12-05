@@ -587,10 +587,11 @@ Before changing code for a finding, ask **Question Zero**: what concrete harm
 can occur? Require the literal sequence, evidence the system allows it, and a
 plausible actor or trigger. Record evidence for rejecting findings. Run the
 regression assertion on pre-fix code and require it to fail for the claimed
-reason; if it passes, drop the fix and keep the assertion. If two consecutive
-review rounds find faults in the same mechanism, stop patching. Choose between
-cutting it, redesigning to remove machinery, or pausing behind a flag. Main
-decides changes to scope or contracts; neither triage nor a pause waives review.
+reason. If it passes, drop the patch and keep the assertion; if other evidence
+confirms the defect, repair the reproducer before reapplying a fix. If two
+consecutive review rounds find faults in the same mechanism, stop patching.
+Cut it, redesign to remove machinery, or pause behind a flag. Main decides
+changes to scope or contracts; neither triage nor a pause waives review.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
