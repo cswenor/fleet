@@ -1,21 +1,127 @@
 """Account-pool capacity by quota window; strip identities before persistence."""
-import math
+import os
+from pathlib import Path
+import re
+import stat
 import time
-from .commands import json_run, run
+
+from . import state
+from .commands import CommandError, json_run, run
+
+
+_BACKOFF = (60, 120, 240, 480, 600)
+_CACHE_MISSING = object()
+
+
+def _label(value):
+    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', value)
+
+
+def _in_range(value, low, high):
+    return type(value) in (int, float) and low <= value <= high
+
+
+def _result(config, sample=None, *, unavailable=None):
+    provider, reserve = config['provider'], config['reserve_percent']
+    windows = sample['windows'] if sample else []
+    allowed = bool(windows) and all(w['remaining_percent'] > reserve for w in windows)
+    reason = (('capacity available' if allowed else 'quota reserve reached') if windows
+              else f'{provider} usage {unavailable or "unavailable or stale"}')
+    return {'provider': provider, 'reserve_percent': reserve, 'windows': windows,
+            'known': bool(windows), 'may_start': allowed, 'reason': reason}
 
 
 def collect(c):
-    """Refresh unknown cached usage once; never reuse an older passing result."""
+    """Share observations, not the project's reserve/admission decision."""
     config = {**c['quota'], 'provider': c['builder']['resolved_model'].split('/')[0]}
-    command = ['omp', 'usage', '--json', '--provider', config['provider']]
-    data = json_run(command, c['root'])
-    result = evaluate(data, config, time.time())
-    if not result['known']:
-        # This invalidates reports, not saved resets or credentials.
-        run(['omp', 'usage', 'invalidate', '--provider', config['provider']], c['root'])
-        data = json_run(command, c['root'])
-        result = evaluate(data, config, time.time())
-    return result
+    provider = config['provider']
+    if not _label(provider):
+        return _result(config)
+    shared = {'_state': Path(c['_state']).with_name('_shared')}
+    name = f'quota-{provider}'
+    try:
+        # A concurrent reader must not admit on capacity being refreshed.
+        with state.lock(shared, name, track_holder=False):
+            return _collect_locked(c['root'], config, shared, name)
+    except (OSError, ValueError):
+        return _result(config, unavailable='cache unavailable (busy or invalid)')
+
+
+def _read_cache(shared, name):
+    path = state.directory(shared) / (name + '.json')
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return _CACHE_MISSING
+    if metadata.st_uid != os.getuid() or metadata.st_mode != (stat.S_IFREG | 0o600):
+        raise ValueError('unsafe quota cache file')
+    return state.read(shared, name)
+
+
+def _cache_state(record, now, max_age, refresh):
+    """Return a reusable observation or the prior failure count and retry state."""
+    if record is _CACHE_MISSING:
+        return None, 0, False
+    if not isinstance(record, dict) or not _in_range(record.get('checked_at'), 0, now):
+        raise ValueError('invalid quota cache timestamp')
+    elapsed = now - record['checked_at']
+    if record.keys() == {'checked_at', 'failures'}:
+        failures = record['failures']
+        if type(failures) is not int or not 1 <= failures <= len(_BACKOFF):
+            raise ValueError('invalid quota failure count')
+        return None, failures, elapsed < _BACKOFF[failures - 1]
+    if (record.keys() != {'checked_at', 'fetched_at', 'windows'}
+            or not _in_range(record['fetched_at'], 0, record['checked_at'])
+            or not isinstance(record['windows'], list) or not record['windows']):
+        raise ValueError('invalid quota cache observation')
+    for window in record['windows']:
+        if (not isinstance(window, dict)
+                or window.keys() != {'window', 'accounts', 'remaining_percent'}
+                or not _label(window['window'])
+                or type(window['accounts']) is not int or window['accounts'] < 1
+                or not _in_range(window['remaining_percent'], 0, 100)):
+            raise ValueError('invalid quota cache window')
+    if elapsed < refresh and now - record['fetched_at'] <= max_age:
+        return record, 0, False
+    return None, 0, False
+
+
+def _collect_locked(root, config, shared, name):
+    max_age = config['max_age_seconds']
+    refresh = min(config.get('refresh_seconds', 180), max_age)
+    record = _read_cache(shared, name)
+    now = time.time()
+    cached, failures, backed_off = _cache_state(record, now, max_age, refresh)
+    if cached:
+        return _result(config, cached)
+    if backed_off:
+        return _result(config, unavailable='refresh backed off')
+
+    # Replace old passing evidence before invoking omp, even if killed mid-refresh.
+    failure = {'checked_at': now, 'failures': min(failures + 1, len(_BACKOFF))}
+    state.write(shared, name, failure)
+    provider = config['provider']
+    command = ['omp', 'usage', '--json', '--provider', provider]
+    sample = None
+    try:
+        data = json_run(command, root)
+        now = time.time()
+        sample = _sample(data, provider, now)
+        if sample and now - sample['fetched_at'] > max_age:
+            sample = None
+            # One recovery attempt only for stale omp reports, never for errors/429s.
+            run(['omp', 'usage', 'invalidate', '--provider', provider], root)
+            data = json_run(command, root)
+            now = time.time()
+            sample = _sample(data, provider, now)
+    except (CommandError, UnicodeError):
+        now = time.time()
+    if sample and now - sample['fetched_at'] <= max_age:
+        state.write(shared, name, sample)
+        return _result(config, sample)
+    failure['checked_at'] = now
+    state.write(shared, name, failure)
+    return _result(config)
 
 
 def bound_provider(c, builder, launches):
@@ -32,34 +138,52 @@ def bound_provider(c, builder, launches):
     return model.split('/')[0] if isinstance(model, str) and '/' in model else None
 
 
-def evaluate(data, config, now):
-    provider = config['provider']
-    reserve = config['reserve_percent']
-    reports = [r for r in data.get('reports', []) if r.get('provider') == provider]
+def _sample(data, provider, now):
+    """Project provider data to aggregate windows and the oldest source timestamp."""
+    if not isinstance(data, dict) or data.get('error') or not isinstance(data.get('reports'), list):
+        return None
     pools = {}
-    unknown = not reports
-    for report in reports:
-        fresh = 0 <= now - report.get('fetchedAt', 0) / 1000 <= config['max_age_seconds']
-        if not fresh or not report.get('limits') or report.get('error'):
-            unknown = True
-        for limit in report.get('limits', []):
+    oldest = now
+    for report in data['reports']:
+        if not isinstance(report, dict):
+            return None
+        if report.get('provider') != provider:
+            continue
+        fetched, limits = report.get('fetchedAt'), report.get('limits')
+        if (report.get('error') or not isinstance(limits, list) or not limits
+                or not _in_range(fetched, 0, now * 1000)):
+            return None
+        oldest = min(oldest, fetched / 1000)
+        for limit in limits:
+            if not isinstance(limit, dict):
+                return None
             scope = limit.get('scope', {})
-            # Tier-specific meters are not shared builder capacity.
+            if not isinstance(scope, dict):
+                return None
             if scope.get('tier'):
                 continue
-            key = limit.get('window', {}).get('id') or limit.get('id')
-            amount = limit.get('amount', {})
+            window, amount = limit.get('window', {}), limit.get('amount', {})
+            if not isinstance(window, dict) or not isinstance(amount, dict):
+                return None
+            key = window.get('id') or limit.get('id')
             remaining = amount.get('remainingFraction')
-            if remaining is None and amount.get('limit'):
-                remaining = amount.get('remaining', 0) / amount['limit']
-            if not isinstance(remaining, (int, float)) or not math.isfinite(remaining) or not 0 <= remaining <= 1:
-                unknown = True
-                continue
+            if remaining is None:
+                available, total = amount.get('remaining', 0), amount.get('limit')
+                if _in_range(total, 0, float('inf')) and 0 < total < float('inf') and _in_range(available, 0, total):
+                    remaining = available / total
+            if not _label(key) or not _in_range(remaining, 0, 1):
+                return None
             pools.setdefault(key, []).append(remaining * 100)
-    windows = [{'window': k, 'accounts': len(v), 'remaining_percent': round(sum(v) / len(v), 2)}
-               for k, v in sorted(pools.items())]
-    unknown = unknown or not windows
-    allowed = not unknown and all(w['remaining_percent'] > reserve for w in windows)
-    return {'provider': provider, 'reserve_percent': reserve, 'windows': windows,
-            'known': not unknown, 'may_start': allowed,
-            'reason': f'{provider} usage unavailable or stale' if unknown else ('capacity available' if allowed else 'quota reserve reached')}
+    if not pools:
+        return None
+    return {'checked_at': now, 'fetched_at': oldest, 'windows': [
+        {'window': key, 'accounts': len(values),
+         'remaining_percent': round(sum(values) / len(values), 2)}
+        for key, values in sorted(pools.items())]}
+
+
+def evaluate(data, config, now):
+    sample = _sample(data, config['provider'], now)
+    if sample and now - sample['fetched_at'] > config['max_age_seconds']:
+        sample = None
+    return _result(config, sample)

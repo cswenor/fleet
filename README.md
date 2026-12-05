@@ -176,9 +176,14 @@ credentials are never persisted in the snapshot. `may-start` exits 1 when quota,
 disk, builder cap, or incomplete collection prevents a launch.
 Usage is evaluated against the clock **after** `omp usage` completes, not the
 snapshot's start time: a report fetched during collection is not future-dated.
-An unknown cached result triggers one provider-scoped `omp usage invalidate`
-and one re-read, each bounded by the command timeout (60 seconds). If still
-unknown/erroring, admission stays closed; known reserve results never retry.
+Projects using the same Fleet state root share one private cache per provider.
+`quota.refresh_seconds` defaults to 180 seconds (capped by `quota.max_age_seconds`
+when omitted) and cannot exceed `quota.max_age_seconds`. Every read checks the oldest
+source report's age and applies the requesting project's reserve. A stale OMP report
+gets one provider-scoped `omp usage invalidate` and re-read on refresh; errors and
+missing reports do not trigger invalidation. An unsuccessful refresh drops the
+previous observation and backs off for 60, 120, 240, 480, then up to 600 seconds
+across projects. Backoff, lock contention and invalid cache files withhold starts.
 Invalidation refreshes reports only; it does not spend saved resets.
 
 With **known** usage at/below reserve, `serve` requests cooperative PARK of one

@@ -122,8 +122,14 @@ def load(path):
         raise ValueError('quota.unknown_alert_cycles must be a positive integer')
     if not isinstance(q['park_timeout_seconds'], (int, float)) or not 0 < q['park_timeout_seconds'] <= 86400:
         raise ValueError('quota.park_timeout_seconds must be positive and at most 86400')
-    if not 0 <= q['reserve_percent'] <= 100 or q['max_age_seconds'] <= 0:
+    max_age = q['max_age_seconds']
+    if (not 0 <= q['reserve_percent'] <= 100
+            or type(max_age) not in (int, float) or not 0 < max_age <= sys.float_info.max):
         raise ValueError('invalid quota thresholds')
+    q.setdefault('refresh_seconds', min(180, max_age))
+    refresh = q['refresh_seconds']
+    if type(refresh) not in (int, float) or not 0 < refresh <= max_age:
+        raise ValueError('quota.refresh_seconds must be positive and no greater than quota.max_age_seconds')
     d = c.setdefault('disk', {})
     d.setdefault('path', c['root'])
     d.setdefault('min_free_gb', 10)

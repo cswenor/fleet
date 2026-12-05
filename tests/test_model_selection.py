@@ -1,4 +1,6 @@
 import copy
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -239,12 +241,15 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(self.c, before)
 
     def test_quota_queries_and_evaluates_selected_provider_not_default_or_reviewer(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         for source, override, provider in (
                 ('plan', {}, 'anthropic'),
                 ('override', {'model': OVERRIDE_MODEL, 'thinking': 'low'}, 'other')):
             for remaining, allowed in ((.81, True), (.05, False)):
                 with self.subTest(source=source, remaining=remaining):
                     selected = launcher.resolve_model(self.c, 'TASK-1', **override)
+                    selected['_state'] = Path(tmp.name) / f'{source}-{remaining}' / 'project'
                     # Conflicting capacity ensures the real quota evaluator must
                     # select the chosen provider, not merely echo command args.
                     reports = {'reports': [

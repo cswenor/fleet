@@ -120,6 +120,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-179 — Share provider quota observations on the host
+
+Projects with the same Fleet state root reuse private, aggregate per-provider usage.
+The default 180-second refresh window never overrides source staleness or a project's
+reserve. Failed refreshes replace passing observations and back off across projects;
+unknown quota remains an admission refusal, not a PARK signal. Main owns rollout.
+
 ### TASK-159 — Saved-reset launch guard
 
 Builder and reviewer overlays disable current and legacy automatic redemption
