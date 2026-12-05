@@ -971,28 +971,32 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         period = max(period, finished - prior)
     s['collection'] = {'started_at': started, 'finished_at': finished,
                        'period_seconds': period, 'expected_next_at': finished + period}
-    state.write(c, 'snapshot', s)
-    state.write(c, 'supervisor', ledger)
     inventory = s.get('inventory')
     remaining = []
     failures = []
     protected = set()
     paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)} if current_g else set()
-    if current_g is not None:
-        reclassified = []
-        for event in pending:
-            updated = _group_alerts([event], current_g)[0]
-            if updated.get('superseded_cancelled'):
-                # Reclassify retries too; keep a successful coordinator receipt
-                # when collapsing old per-member urgent relays to one run status.
-                recipient = 'run:' + c['coordinator']['run']
-                old_key = digest([event['key'], recipient])
-                new_key = digest([updated['key'], recipient])
-                if old_key in ledger['sent']:
-                    ledger['sent'][new_key] = ledger['sent'][old_key]
-            reclassified.append(updated)
-        pending = reclassified
+    relay_status = c.get('github', {}).get('relay_status_events', False)
+    deliverable = []
     for event in pending:
+        updated = _group_alerts([event], current_g)[0] if current_g is not None else event
+        # Consume routine transitions in the baseline and dedup ledger without
+        # enqueuing them, including retries from a previous opt-in.
+        if (not relay_status and updated.get('type', 'status') == 'status'
+                and (updated['key'].startswith('pr:') or updated.get('superseded_cancelled'))):
+            continue
+        if updated.get('superseded_cancelled'):
+            # Keep a successful coordinator receipt when collapsing old
+            # per-member urgent relays to one run status.
+            recipient = 'run:' + c['coordinator']['run']
+            old_key = digest([event['key'], recipient])
+            if old_key in ledger['sent']:
+                ledger['sent'][digest([updated['key'], recipient])] = ledger['sent'][old_key]
+        deliverable.append(updated)
+    ledger['pending'] = deliverable
+    state.write(c, 'snapshot', s)
+    state.write(c, 'supervisor', ledger)
+    for event in deliverable:
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.

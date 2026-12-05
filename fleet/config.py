@@ -139,6 +139,9 @@ def load(path):
     github = c.setdefault('github', {})
     if not isinstance(github, dict):
         raise ValueError('github must be a mapping')
+    github.setdefault('relay_status_events', False)
+    if type(github['relay_status_events']) is not bool:
+        raise ValueError('github.relay_status_events must be a boolean')
     github.setdefault('parked_labels', ['parked'])
     if (not isinstance(github['parked_labels'], list) or
             any(not isinstance(label, str) or not label.strip() for label in github['parked_labels'])):

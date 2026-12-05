@@ -103,7 +103,8 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(self.urgent_calls(), [])
         self.s['github']['prs'][0].update(updated_at='later', comments=[{'id': 9}])
         self.cycle(2800)
-        self.assertEqual([r for _, r in self.urgent_calls()], ['run:r', 'builder'])
+        self.assertEqual([(e['subject'], r) for e, r in self.calls],
+                         [('[urgent] PR #1 stuck', r) for r in ('run:r', 'builder')])
         self.assertEqual(state.read(self.c, 'supervisor')['pr_progress']['1']['since'], 100)
         self.cycle(5000)
         self.assertEqual(len(self.urgent_calls()), 2)
@@ -235,7 +236,7 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_auto_merge_hold_resets_timer_without_hiding_failures(self):
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'release hold'}
-        self.c['github'] = {'parked_labels': []}
+        self.c['github'] = {'parked_labels': [], 'relay_status_events': True}
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             self.cycle(2700)
@@ -264,6 +265,7 @@ class UrgentRelayTests(unittest.TestCase):
             self.c, ledger, current, 2700)], [1])
 
     def test_pause_discards_pending_stuck_but_keeps_other_relays(self):
+        self.c['github'] = {'relay_status_events': True}
         for pause in ({'draft': True}, {'labels': ['parked']}):
             with self.subTest(pause=pause):
                 self.s = snapshot()
@@ -376,6 +378,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertTrue(all(e['key'].startswith('group:') for e, _ in self.urgent_calls()))
 
     def test_superseded_cancelled_group_is_one_status_per_run(self):
+        self.c['github'] = {'relay_status_events': True}
         self.s['github']['merge_queue'] = [
             {'headCommit': {'oid': 'current'}, 'pullRequest': {'number': 1}}]
         group = {'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled',
@@ -421,6 +424,7 @@ class UrgentRelayTests(unittest.TestCase):
                                     for e, _ in self.calls))
 
     def test_pending_cancelled_group_downgrades_after_supersession(self):
+        self.c['github'] = {'relay_status_events': True}
         self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
         self.s['github']['merge_group_runs'] = [{
             'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1, 2],
@@ -435,6 +439,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
     def test_supersession_retry_preserves_successful_coordinator_receipt(self):
+        self.c['github'] = {'relay_status_events': True}
         self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
         self.s['github']['merge_group_runs'] = [{
             'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1],
@@ -464,8 +469,25 @@ class UrgentRelayTests(unittest.TestCase):
         failures = [(e, r) for e, r in self.calls if ':failure:' in e['key']]
         self.assertEqual([(e['type'], r) for e, r in failures],
                          [('question', 'run:r')])
-        self.assertEqual([(e['type'], r) for e, r in self.calls if ':cancelled:' in e['key']],
-                         [('status', 'run:r')])
+        self.assertEqual([(e, r) for e, r in self.calls if ':cancelled:' in e['key']], [])
+        self.c['github'] = {'relay_status_events': True}
+        self.cycle(2)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_pending_cancellation_is_dropped_when_superseded_with_default_settings(self):
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
+        self.s['github']['merge_group_runs'] = [{
+            'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1],
+            'url': 'https://example/group/42', 'membership_complete': True}]
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            _, report = self.cycle(0)
+            self.assertEqual(report['pending'], 1)
+        self.s['github']['merge_queue'] = []
+        _, report = self.cycle(1)
+        self.assertEqual(report['pending'], 0)
+        self.c['github'] = {'relay_status_events': True}
+        self.cycle(2)
+        self.assertEqual(self.calls, [])
 
 
 class CompletedIdleTests(unittest.TestCase):
@@ -1025,6 +1047,16 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                 c['github'] = {'parked_labels': labels}
                 path.write_text(yaml.safe_dump(c))
                 self.assertEqual(config.load(path)['github']['parked_labels'], labels)
+            self.assertIs(config.load(path)['github']['relay_status_events'], False)
+            for value in (True, False, 'true', 'false', 0, 1, None, [], {}):
+                with self.subTest(relay_status_events=value):
+                    c['github'] = {'relay_status_events': value}
+                    path.write_text(yaml.safe_dump(c))
+                    if isinstance(value, bool):
+                        self.assertIs(config.load(path)['github']['relay_status_events'], value)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'github.relay_status_events'):
+                            config.load(path)
             c.pop('github')
             for urgent in [{'events': []}, {'events': ['wrong_model'], 'pr_stuck_minutes': 0.5,
                                             'critical_path_stall_minutes': 1.5}]:
