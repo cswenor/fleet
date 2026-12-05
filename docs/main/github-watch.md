@@ -44,6 +44,8 @@ pending-only heads need no extra workflow reads; process-local memoization avoid
 repeat reads for unchanged head/check-suite/conclusion evidence.
 CI Actions-only watches may additionally use `gh run watch` or run_watch, but never
 replace the full PR watcher with those or retired `pr-wait.sh` scripts. No model-turn polling.
+See the [stock omp/gh audit](../stock-omp-gh-audit.md) for what stock watches
+cover and why Fleet keeps the whole-PR watcher.
 
 ## Watch events and baselines
 

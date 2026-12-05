@@ -5,10 +5,12 @@ A rule an agent never opens is not a rule it follows. This walks the chain an
 agent walks: it starts at the entry files every session loads (AGENTS.md,
 CLAUDE.md), follows explicit inline Markdown links in prose and reports the
 Markdown files under the scope directories that no chain reaches. Use
-`[label](path.md)` in ordinary prose or a router table. HTML comments, code
-spans, fenced examples, blockquote-prefixed lines, lines starting with four
-spaces or an indentation tab, bare paths and `@path` imports do not count.
-This is not a Markdown renderer or a link/fragment validator.
+`[label](path.md)` on an unindented prose line or router-table row.
+Indented lines, list items, and blockquote lines are not route sources.
+Keep top-level fences at column zero. Top-level HTML comments, code spans,
+fenced examples, bare paths and `@path` imports do not count.
+This is a line-based authoring convention, not a CommonMark parser or a
+link/fragment validator.
 
     python <skill dir>/scripts/check_reachable.py <repo>
     python <skill dir>/scripts/check_reachable.py <repo> --scope docs --scope .claude/skills
@@ -34,9 +36,9 @@ from pathlib import Path
 # inside it. Only the explicit prose-link alternative has a destination.
 ROUTE = re.compile(
     r"<!--[\s\S]*?(?:-->|\Z)"
-    r"|^(?: {0,3}[>\t]| {4})[^\n]*"
-    r"|^ {0,3}(?P<fence>(?P<marker>`|~)(?P=marker){2,})(?!(?P=marker))[^\n]*(?:\n|\Z)"
-    r"[\s\S]*?(?:^ {0,3}(?P=fence)(?P=marker)*[ \t]*(?=\n|\Z)|\Z)"
+    r"|^(?:[ \t>]|(?:[-+*]|[0-9]{1,9}[.)])[ \t])[^\n]*"
+    r"|^(?P<fence>(?P<marker>`|~)(?P=marker){2,})(?!(?P=marker))[^\n]*(?:\n|\Z)"
+    r"[\s\S]*?(?:^(?P=fence)(?P=marker)*[ \t]*(?=\n|\Z)|\Z)"
     r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
     r'|(?<![!\\])\[[^\]\n]*\]\((?P<path>[^\s)]+)(?: +"[^"\n]*")?\)',
     re.MULTILINE,
