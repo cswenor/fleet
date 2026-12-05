@@ -389,7 +389,7 @@ def urgent_event(c, event):
         kind = key.split(':', 1)[1]
     elif key.startswith('stray:'):
         kind = 'stray_worktree'
-    elif key.startswith('group:') and not event.get('superseded_cancelled'):
+    elif key.startswith('group:') and not event.get('supersession_proven'):
         kind = 'merge_group_failure'
     elif key.startswith('pr_stuck:'):
         kind = 'pr_stuck'
@@ -614,7 +614,8 @@ def _group_alerts(events, superseded):
                      'subject': f'Merge group {run["id"]} superseded, cancelled',
                      'body': run['url'] + '\nsuperseded, cancelled',
                      'branch': None, 'pr': None, 'type': 'status',
-                     'superseded_cancelled': True}
+                     'supersession_proven': True}
+            event.pop('superseded_cancelled', None)
         result.append(event)
     return result
 
@@ -1003,16 +1004,26 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     deliverable = []
     for event in pending:
         updated = _group_alerts([event], superseded)[0] if superseded else event
+        if updated.get('superseded_cancelled'):
+            # Old ledgers downgraded cancellations based on queue absence alone.
+            # Without newer-group proof restore the pending alert, not the mail opt-out.
+            group_key = ':'.join(updated['key'].split(':')[:3])
+            run_id = group_key.split(':')[1]
+            updated = {**updated, 'key': group_key + ':unverified',
+                       'subject': f'Merge group {run_id} cancelled',
+                       'body': updated['body'].split('\n', 1)[0] + '\nReplacement unverified.'}
+            updated.pop('superseded_cancelled')
+            updated = urgent_event(c, updated)
         # Consume routine transitions in the baseline and dedup ledger without
         # enqueuing them, including retries from a previous opt-in.
         if (not relay_status and updated.get('type', 'status') == 'status'
-                and (updated['key'].startswith('pr:') or updated.get('superseded_cancelled'))):
-            if updated is not event and updated.get('superseded_cancelled'):
+                and (updated['key'].startswith('pr:') or updated.get('supersession_proven'))):
+            if updated is not event and updated.get('supersession_proven'):
                 # Retry reclassification may be the first observation of this
                 # superseded stream. Later membership is not a new occurrence.
                 ledger['github_relays'][updated['key']] = {'signature': event_signature(updated)}
             continue
-        if updated.get('superseded_cancelled'):
+        if updated.get('supersession_proven'):
             # Keep a successful coordinator receipt when collapsing old
             # per-member urgent relays to one run status.
             recipient = 'run:' + c['coordinator']['run']

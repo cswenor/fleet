@@ -464,6 +464,27 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([(e['subject'], r) for e, r in self.urgent_calls()],
                          [('[urgent] Merge group 42 cancelled', 'run:r')])
 
+    def test_upgrade_revalidates_legacy_downgraded_pending_cancellations(self):
+        group = {'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1],
+                 'url': 'https://example/group/42', 'membership_complete': True}
+        legacy_event = {'key': 'group:42:cancelled:superseded',
+                        'subject': 'Merge group 42 superseded, cancelled',
+                        'body': group['url'] + '\nsuperseded, cancelled', 'type': 'status',
+                        'pr': None, 'branch': None, 'superseded_cancelled': True}
+        for proven in (False, True):
+            with self.subTest(proven=proven):
+                self.calls.clear()
+                runs = [group, replacement_group(1)] if proven else [group]
+                self.s['github'].update(merge_queue=[], merge_group_runs=runs)
+                state.write(self.c, 'supervisor', {
+                    'github': self.s['github'], 'pending': [legacy_event],
+                    'sent': {}, 'active_alerts': {}})
+                self.cycle(0)
+                self.cycle(1)
+                expected = [] if proven else [('[urgent] Merge group 42 cancelled', 'run:r')]
+                self.assertEqual([(e['subject'], r) for e, r in self.calls], expected)
+                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+
     def test_pending_cancelled_group_downgrades_after_supersession(self):
         self.c['github'] = {'relay_status_events': True}
         self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
