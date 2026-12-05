@@ -1,0 +1,8 @@
+{
+  ".omp/AGENTS.md": 2000,
+  ".omp/skills/fleet/SKILL.md": 3200,
+  ".omp/skills/fleet/references/*.md": 2200,
+  "templates/AGENTS.decision-rights.md": 2200,
+  "docs/MAIN.md": 3500,
+  "docs/main/*.md": 2200
+}

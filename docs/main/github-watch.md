@@ -1,0 +1,139 @@
+# Watch PRs and troubleshoot GitHub collection
+
+## Keep the builder watch armed
+
+Finite long work runs via omp async shell; completion wakes the owning session.
+Its job timeout may exceed 600 seconds. Every foreground/background inbox or CI
+wait segment, including wait-tool calls and watcher timeouts, is at most
+**600 seconds (10 minutes)**, not an overall job-runtime limit. Between waits,
+builders run `thread check REF`, process each message before `--ack TOKEN`, and
+inspect all native inbox types at natural checkpoints. Never re-wait before
+acting. Bounded event waits plus checkpoints are not model-turn status polling.
+For PR state (including initial failure/DIRTY, reviews, queue failures and merge):
+
+```sh
+fleet --config ~/.config/fleet/fleet.yml watch-pr PR_NUMBER --timeout 600
+```
+
+While owning an open PR, builders **MUST** keep this armed as an **async background
+command** with `--timeout 600` (or less). Process each event and the steering
+checkpoint before re-arming after every completion (including timeout/error)
+until merged or closed; work on actionable items or use a wait of at most 600
+seconds only when blocked. Unchanged initial events are deduped per caller terminal/repo/PR
+in private state; `--include-seen` re-emits them. Native `ORCA_TERMINAL_HANDLE` wins
+over the `--terminal` fallback; anonymous calls retain repeated initial delivery.
+Terminal `event: merged`/`closed` always returns immediately, even with a prior
+receipt: stop looping. `github_budget_deferred` exits 5 with Unix `until`; wait
+until reset in bounded async segments with steering checkpoints before re-arming.
+Watches reuse matching supervisor snapshots for one measured completion-to-completion
+cycle plus 15 seconds, including collection duration (legacy: publication mtime).
+`--debug` gives age, period, expected next completion, source and request counters.
+No resolved App read identity means no direct stock/user-token polling:
+wait for publication, then `snapshot_unavailable` (exit 6) after three missed
+cycles plus slack or the bounded watch timeout. Diagnose the supervisor before
+re-arming. Only a resolved App identity permits direct fallback; invalid App
+credentials never permit stock reads. `status` reuses fresh shared GitHub data
+while still refreshing local health/quota; admission remains independent.
+Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
+`fleet status` / JSON `github_usage` shows top hourly process consumers (60-second
+buckets, bounded history), including command kind, PR/ref, PID and REST/GraphQL.
+Fix reported failures even if re-arm now waits; inbox silence is not success.
+Cancelled/non-success head workflow checks are omitted only with a proven newer
+same-workflow/head run; bounded or unknown linkage retains failures. Healthy or
+pending-only heads need no extra workflow reads; process-local memoization avoids
+repeat reads for unchanged head/check-suite/conclusion evidence.
+CI Actions-only watches may additionally use `gh run watch` or run_watch, but never
+replace the full PR watcher with those or retired `pr-wait.sh` scripts. No model-turn polling.
+See the [stock omp/gh audit](../stock-omp-gh-audit.md) for what stock watches
+cover and why Fleet keeps the whole-PR watcher.
+
+## Watch events and baselines
+
+TASK-118 routes PR/head/check/comment/review/merge-group relays only to the
+coordinator Run; builders receive those transitions through `watch-pr`, not
+duplicate terminal mail. The supervisor-only `pr_stuck` inactivity timer retains
+a builder copy because `watch-pr` has no equivalent timer. PARK and other
+explicitly addressed task messages keep their existing destinations.
+Supervisor check relays compare only `(head SHA, overall conclusion)`; pending,
+success and failure changes relay, individual job transitions do not. Same-name/
+head attempts supersede old check runs only with matching App/check-suite proof;
+workflow-history supersession retains its existing same-workflow/head proof.
+Independent or unknown producers keep their failures, including legacy snapshots.
+
+`watch-pr` is newest-wins per repository, PR and resolved terminal identity
+(`ORCA_TERMINAL_HANDLE`, otherwise `--terminal`, otherwise anonymous). Starting a
+replacement changes a private generation receipt; older watches return
+`{"pr": N, "event": "superseded"}` at their next interval or after an in-flight
+collection. No process is signalled or killed. Do not re-arm a superseded job:
+its newer watch owns the wait.
+
+TASK-148 retains head-specific check baselines across watch invocations for named
+callers. Completion between timeout and re-arm emits one aggregate checks event;
+first-ever green stays quiet. Individual job progress is silent while the overall
+rollup is unchanged. Private baselines expire after 24 hours, cap at 128 entries
+per project, and are cleared on observed merge/closure or replaced on head change.
+`--include-seen` remains an initial-attention override, not a success replay flag.
+
+TASK-133 limits initial-state attention to merged/closed, DIRTY, failing checks,
+hold active and draft. An already armed or queued PR keeps waiting, including
+when only its update timestamp changes. Actual armed/disarmed and queue
+entry/exit transitions still wake the watch. Initial-event keys label their
+dedup evidence `failing=[]`: an empty list means no failing-check evidence,
+not that the PR has no checks. Human-readable subject/body omit that list.
+
+TASK-141 treats a cleared auto-merge request with a queue entry as consumed,
+not disarmed. Enqueue reports `merge_queue entered (auto-merge consumed)`;
+merge reports its terminal state without disarm/queue-exit noise. Known-absent
+queue evidence still permits a real disarm; unavailable queue evidence reports
+`auto_merge cleared; queue state unknown`.
+
+## GitHub read identity and budgets
+
+TASK-65 adds conditional REST reads and private supervisor caches. Use
+`watch-pr N --debug` / `serve --once --no-deliver --debug` for request/304 evidence.
+Compare budgets only within the same token pool; builder App tokens need the
+README's read permissions. Below 10% REST remaining, GitHub collection backs off
+without stopping local health; one nonurgent budget report marks the reset window.
+Optional Actions/queue permission failures retain check/group failures and report
+unknown data instead of terminating a watch. Required errors include sanitized
+endpoint paths and bounded diagnostics. Never transfer another project's token
+for a probe; its owning Main runs post-deployment installation-token acceptance.
+
+TASK-144: configure `github.read_auth.app_env_file` and `installation_id` to
+isolate supervisor/status/watch reads from the shared personal GitHub pool.
+Use the project's owned 0600 Builder App EnvironmentFile outside Git; an existing
+review-bot Builder receipt can be named explicitly. The installation must select
+only that project's repository. Fleet injects short-lived read-only tokens through
+the child environment, never cwd credential helpers, argv or persisted state.
+`status` shows App-installation versus stock identity and the last REST budget.
+App credential/mint/scope failures report sanitized stock fallback.
+Missing installation grants report `read_auth App lacks NAME:read` and fall back
+before collection. Required grants: metadata, contents, pull_requests, issues,
+checks, statuses, actions and merge_queues, each read (write grants satisfy read;
+tokens request only read). Subsequent permission errors/low budget do not switch
+pools or silently discard statuses/checks. Compare only like identities.
+Request-attribution consumer rows include the selected identity pool; legacy
+rows remain `unknown`. App JWT maintenance requests are separate from
+installation-token reads. Stock labels describe the existing gh credential
+source, not proof of a personal account.
+The owning project's Main configures/proves its own installation; never borrow
+another project's private file. Writes, publication gates and rollout approvals
+are unchanged. Merge does not authorize shared installation or service restart.
+
+## Supervisor PR relays and critical paths
+
+Supervisors do not enqueue routine PR status mail by default. Set
+`github.relay_status_events: true` to opt in to PR status changes.
+On Orca versions that notify the terminal on enqueue, routine status mail
+can interrupt a filtered wait.
+Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
+merge-group relays, stuck-PR detection, and health/decision alerts continue.
+The local `hooks.event` command runs after delivery; a suppressed relay does not
+invoke it. Leave `github.relay_status_events` enabled if your hook requires those
+events.
+
+Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
+terminal. The local list takes effect on the next supervisor cycle without
+touching GitHub or restarting CI. Listed open PRs replace the ordinary stuck
+alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
+(default 60), with the same `pr_stuck` urgency and draft/parked exclusions.

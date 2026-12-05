@@ -108,7 +108,7 @@ of merge actor; a queued or auto-merge-armed PR does not qualify.
 pipx install .
 # Inspect existing target files first; preserve project-local customization.
 mkdir -p /path/to/project/.omp/skills/fleet
-cp .omp/skills/fleet/SKILL.md /path/to/project/.omp/skills/fleet/SKILL.md
+cp -R .omp/skills/fleet/. /path/to/project/.omp/skills/fleet/
 cp .omp/unadvised-review.yml /path/to/project/.omp/unadvised-review.yml
 cp -n fleet.example.yml /path/to/project/fleet.yml
 # Fill project policy, private config/env, Pad workspace, Run and configured slots.
@@ -124,9 +124,11 @@ Without pipx, use a virtual environment and `pip install .`. On Debian install
 
 Run the copies from the reviewed Fleet source checkout. On update, repeat only
 the skill/overlay copies after inspecting local differences; never overwrite
-configured `fleet.yml`, project instructions or private settings. Commit both
-copied files in the target project. Copies pin policy to the adopted version;
-no moving symlinks, installer code or public skill registry are required.
+configured `fleet.yml`, project instructions or private settings. Commit the
+entire `.omp/skills/fleet/` directory, including `references/`, plus
+`.omp/unadvised-review.yml` in the target project. Copies pin policy to the
+adopted version; no moving symlinks, installer code or public skill registry
+are required.
 `omp skill` manages registry packages, `omp plugin` manages plugins, and
 `orca skills install/update` manages bundled Orca skills; none is needed for this
 plain project-local skill plus separate config overlay.
@@ -139,9 +141,10 @@ Keep the copied skill and overlay byte-identical. If the target formatter would
 rewrite them, exclude just these vendored files using its existing vendor-ignore
 convention; continue checking all project-authored policy and configuration.
 
-Prove stock discovery with a **fresh** omp session inside the target checkout:
-ask how a Fleet builder requests a decision and publishes safely, without naming
-the skill. Retain the discovered skill read and answer. Configure effective reset
+Prove stock discovery with a **fresh** omp session in a fresh checkout of
+the target project. Ask how a Fleet builder requests a decision and publishes
+safely, without naming the skill. Retain the successful skill and routed
+reference reads, along with the answer. Configure effective reset
 auto-redemption to `no` for both providers before sessions start (see the skill);
 existing running sessions may retain old settings. Then complete the private
 config, Run binding, supervisor and actual delivery checks in the skill.
