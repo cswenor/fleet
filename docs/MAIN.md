@@ -1412,8 +1412,10 @@ stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 
 Supervisors do not enqueue routine GitHub status mail by default. Set
 `github.relay_status_events: true` to opt in to PR status changes and
-superseded merge-group cancellations. On Orca versions that notify the
-terminal on enqueue, this can interrupt Main even with a filtered wait.
+confirmed superseded merge-group cancellations. An empty queue alone is not
+supersession evidence; a cancellation without replacement or recovery proof
+remains actionable. On Orca versions that notify the terminal on enqueue,
+routine status mail can interrupt Main even with a filtered wait.
 Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
 merge-group failures, stuck-PR detection, and health/decision alerts continue.
 The local `hooks.event` command runs after delivery; a suppressed relay does not

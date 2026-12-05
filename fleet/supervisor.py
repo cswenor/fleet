@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, github, github_idle, health, snapshot, state, governor
+from . import critical_path, github, github_idle, groups, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 
@@ -569,16 +569,43 @@ def push(c, s, receipt):
     return {'signature': signature, 'at': now}
 
 
-def _group_alerts(events, current):
-    """Downgrade only positively superseded cancellations, once per run."""
-    if 'merge_queue' not in current or current.get('merge_queue_unknown'):
-        return events
-    heads = {(entry.get('headCommit') or {}).get('oid')
-             for entry in current['merge_queue']}
-    superseded = {
-        str(run['id']): run for run in current.get('merge_group_runs', [])
+def _superseded_cancellations(current):
+    if ('merge_queue' not in current or current.get('merge_queue_unknown')
+            or current.get('merge_group_unknown')):
+        return {}
+    queued_heads = {(entry.get('headCommit') or {}).get('oid')
+                    for entry in current['merge_queue']}
+    runs = current.get('merge_group_runs', [])
+    candidates = {
+        str(run['id']): run for run in runs
         if run['conclusion'] == 'cancelled' and run.get('head_sha')
-        and run['head_sha'] not in heads}
+        and run['head_sha'] not in queued_heads and run.get('membership_complete')
+        and run.get('prs')}
+    if not candidates:
+        return candidates
+    runs_by_pr = {}
+    for run in runs:
+        if run.get('membership_complete'):
+            for number in run.get('prs', []):
+                runs_by_pr.setdefault(number, []).append(run)
+    prs = {p['number']: p for p in current['prs']}
+
+    def replaced(number, run):
+        pr = prs.get(number, {})
+        member_head = run.get('member_heads', {}).get(str(number))
+        return (pr.get('state') in ('merged', 'closed')
+                or bool(member_head and pr.get('head') and member_head != pr['head'])
+                or any(groups.newer_group(other, run) for other in runs_by_pr.get(number, ())))
+
+    # Disappearance from the queue is not proof: an unexpected cancellation
+    # can leave the queue empty with every member still open on the same head.
+    return {key: run for key, run in candidates.items() if all(replaced(n, run) for n in run['prs'])}
+
+
+def _group_alerts(events, superseded):
+    """Downgrade only positively superseded cancellations, once per run."""
+    if not superseded:
+        return events
     result = []
     seen = set()
     for event in events:
@@ -841,6 +868,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                         'pr': None, 'branch': None})
         ledger['github_budget_window'] = reset
     pr_alerts = []
+    superseded = {}
     previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
         if current_g.get('merge_group_unknown'):
@@ -853,7 +881,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         diagnosed = {e['pr'] for e in initial}
         # A saved baseline from before initial-state support is not a notification receipt.
         changes = [e for e in changes if not (e.get('pr') in diagnosed and e['key'].startswith('pr:'))]
-        changes = _group_alerts(changes + initial, current_g)
+        superseded = _superseded_cancellations(current_g)
+        changes = _group_alerts(changes + initial, superseded)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
             critical_prs = critical_path.listed_prs(c)
@@ -979,7 +1008,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     relay_status = c.get('github', {}).get('relay_status_events', False)
     deliverable = []
     for event in pending:
-        updated = _group_alerts([event], current_g)[0] if current_g is not None else event
+        updated = _group_alerts([event], superseded)[0] if superseded else event
         # Consume routine transitions in the baseline and dedup ledger without
         # enqueuing them, including retries from a previous opt-in.
         if (not relay_status and updated.get('type', 'status') == 'status'
