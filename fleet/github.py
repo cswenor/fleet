@@ -354,8 +354,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                 except (CommandError, ValueError, KeyError, TypeError):
                     pass
             raise
-    probe = None
-    quiet = False
+    metadata = None
     idle_signature = None
     probe_runs = None
     if pr_number is None and idle_previous is not None:
@@ -389,10 +388,6 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
         skip_queue = (not idle_full and unchanged and
                       idle_previous.get('merge_queue') == [] and
                       idle_previous.get('merge_queue_unknown') is False)
-        probe = ((metadata, [], False) if skip_queue else
-                 _repository_queue(c, unavailable, metadata))
-        _, entries, queue_unknown = probe
-        quiet = no_open and not entries and not queue_unknown and not repo_move_error(c, metadata)
         if skip_queue:
             return _idle_history(idle_previous, cutoff, since)
     result = []
@@ -496,7 +491,11 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     if pr_number is not None:
         return {'prs': result, 'merge_group_runs': runs, 'unavailable': unavailable,
                 'merge_group_unknown': merge_group_unknown}
-    repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable)
+    # Read the queue after Actions history so relay classification cannot use
+    # a head that was replaced before the cancellation was observed.
+    repo_metadata, entries, queue_unknown = _repository_queue(c, unavailable, metadata)
+    quiet = idle_previous is not None and no_open and not entries and not queue_unknown
+    move_error = repo_move_error(c, repo_metadata)
     default_branch = repo_metadata['default_branch']
     _queue_progress(c, entries, unavailable)
     runs = groups.resolve(c, runs, queued_heads={
@@ -508,9 +507,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             'merge_queue_unknown': queue_unknown,
             'merge_group_runs': runs, 'merge_group_unknown': merge_group_unknown,
             'default_branch': default_branch, 'unavailable': unavailable,
-            'repo_move_error': repo_move_error(c, repo_metadata),
+            'repo_move_error': move_error,
             'commits': [{'sha': x['sha'], 'url': x['html_url'], 'date': x['commit']['committer']['date']} for x in commits], 'since': since,
-            **({'idle': quiet and not unavailable and _idle_groups(runs)
+            **({'idle': quiet and not move_error and not unavailable and _idle_groups(runs)
                        and (not idle_previous or idle_signature == idle_previous.get('_idle_signature')),
                 'full_collection': True,
                 '_idle_signature': idle_signature} if idle_previous is not None else {})}
