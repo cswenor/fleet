@@ -572,6 +572,8 @@ review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relati
       [[ ! -L $dir ]] && review_host_file "$file" || continue
       REVIEW_SKILL_FILES+=$'\n'"$skill: $file"
       if [[ $skill == code-review && -d $dir/references && ! -L $dir/references ]]; then
+        shopt -u failglob
+        shopt -s nullglob
         for ref in "$dir"/references/*.md; do
           review_host_file "$ref" || continue
           REVIEW_SKILL_FILES+=$'\n'"code-review reference: $ref"
