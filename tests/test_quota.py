@@ -129,6 +129,28 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(usage.call_count, 2)
             invalidate.assert_called_once()
 
+    def test_looser_refresh_does_not_clear_stale_cooldown_without_fresher_reports(self):
+        self.c['quota'] = {**self.c['quota'], 'max_age_seconds': 10}
+        self.other['quota'] = {**self.other['quota'], 'refresh_seconds': 30}
+        with patch.object(quota, 'json_run', return_value=self.report(980)) as usage, \
+                patch.object(quota, 'run') as invalidate, \
+                patch.object(quota.time, 'time', return_value=1000) as clock:
+            self.assert_unknown(quota.collect(self.c))
+            clock.return_value = 1030
+            self.assertTrue(quota.collect(self.other)['may_start'])
+            self.assertIn('backed off', quota.collect(self.c)['reason'])
+            self.assertEqual(invalidate.call_count, 1)
+            self.assertEqual(usage.call_count, 3)
+            clock.return_value = 1060
+            self.assert_unknown(quota.collect(self.c))
+            self.assertEqual(invalidate.call_count, 2)
+            clock.return_value = 1179
+            self.assertTrue(quota.collect(self.other)['may_start'])
+            self.assertIn('backed off', quota.collect(self.c)['reason'])
+            clock.return_value = 1180
+            usage.return_value = self.report(1180)
+            self.assertTrue(quota.collect(self.c)['may_start'])
+
     def test_clock_rollback_refreshes_without_reusing_a_future_sample_or_retry(self):
         with patch.object(quota, 'json_run', side_effect=[
                 self.report(1100), CommandError('429'), self.report(980, 0)]) as usage, \
