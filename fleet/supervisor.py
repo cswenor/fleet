@@ -971,6 +971,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         period = max(period, finished - prior)
     s['collection'] = {'started_at': started, 'finished_at': finished,
                        'period_seconds': period, 'expected_next_at': finished + period}
+    if not c.get('github', {}).get('relay_status_events', False):
+        # Consume PR transitions in the snapshot and dedup ledger without
+        # delivering them, including retries queued while opted in.
+        pending = [event for event in pending
+                   if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
+        ledger['pending'] = pending
     state.write(c, 'snapshot', s)
     state.write(c, 'supervisor', ledger)
     inventory = s.get('inventory')

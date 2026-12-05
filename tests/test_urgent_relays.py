@@ -103,7 +103,8 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(self.urgent_calls(), [])
         self.s['github']['prs'][0].update(updated_at='later', comments=[{'id': 9}])
         self.cycle(2800)
-        self.assertEqual([r for _, r in self.urgent_calls()], ['run:r', 'builder'])
+        self.assertEqual([(e['subject'], r) for e, r in self.calls],
+                         [('[urgent] PR #1 stuck', r) for r in ('run:r', 'builder')])
         self.assertEqual(state.read(self.c, 'supervisor')['pr_progress']['1']['since'], 100)
         self.cycle(5000)
         self.assertEqual(len(self.urgent_calls()), 2)
@@ -235,7 +236,7 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_auto_merge_hold_resets_timer_without_hiding_failures(self):
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'release hold'}
-        self.c['github'] = {'parked_labels': []}
+        self.c['github'] = {'parked_labels': [], 'relay_status_events': True}
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             self.cycle(2700)
@@ -264,6 +265,7 @@ class UrgentRelayTests(unittest.TestCase):
             self.c, ledger, current, 2700)], [1])
 
     def test_pause_discards_pending_stuck_but_keeps_other_relays(self):
+        self.c['github'] = {'relay_status_events': True}
         for pause in ({'draft': True}, {'labels': ['parked']}):
             with self.subTest(pause=pause):
                 self.s = snapshot()
@@ -1025,6 +1027,16 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                 c['github'] = {'parked_labels': labels}
                 path.write_text(yaml.safe_dump(c))
                 self.assertEqual(config.load(path)['github']['parked_labels'], labels)
+            self.assertIs(config.load(path)['github']['relay_status_events'], False)
+            for value in (True, False, 'true', 'false', 0, 1, None, [], {}):
+                with self.subTest(relay_status_events=value):
+                    c['github'] = {'relay_status_events': value}
+                    path.write_text(yaml.safe_dump(c))
+                    if isinstance(value, bool):
+                        self.assertIs(config.load(path)['github']['relay_status_events'], value)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'github.relay_status_events'):
+                            config.load(path)
             c.pop('github')
             for urgent in [{'events': []}, {'events': ['wrong_model'], 'pr_stuck_minutes': 0.5,
                                             'critical_path_stall_minutes': 1.5}]:

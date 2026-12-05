@@ -1348,8 +1348,9 @@ An explicit `--terminal` fallback is only for environments without the variable.
 
 `--wake-on KINDS` accepts comma-separated `question`, `escalation`, `urgent`,
 `builder`, `status`, or `all` (default `all`). Main selects
-`question,escalation,urgent,builder`: builder reports wake, routine supervisor
-status relays stay quiet. `builder` matches `builder_report` and
+`question,escalation,urgent,builder`: builder reports match the wait; routine
+supervisor status relays do not. This filter does not prevent Orca's own
+terminal notification on enqueue. `builder` matches `builder_report` and
 `builder_decision_request` classifications; sender/relay markers are advisory,
 not authenticated identity. `urgent` aliases native `question`; escalation
 remains selectable for supervised workers. Existing native-only selections
@@ -1408,6 +1409,16 @@ timer starts at first observation and resets on state/head/merge-state/check/
 review progress, not comments or `updated_at`. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
+
+Supervisors do not enqueue routine PR status mail by default. Set
+`github.relay_status_events: true` to opt in to PR status changes.
+On Orca versions that notify the terminal on enqueue, routine status mail
+can interrupt a filtered wait.
+Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
+merge-group relays, stuck-PR detection, and health/decision alerts continue.
+The local `hooks.event` command runs after delivery; a suppressed relay does not
+invoke it. Leave `github.relay_status_events` enabled if your hook requires those
+events.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. The local list takes effect on the next supervisor cycle without
