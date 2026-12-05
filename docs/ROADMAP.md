@@ -126,7 +126,8 @@ The target-pinned overlay allows only host `code-review` and
 `intended-vs-implemented` skills. Reviewers without them use the same methods
 from the prompt; candidate skills remain disabled. All reviewer model roles
 are pinned to Sol medium, with background widgets and replan title refresh off.
-Read-only tools and publication gates are unchanged. Consumer resync is Main-owned.
+The CLI restricts startup to built-in `read`, `grep` and `glob`, without MCP,
+LSP or custom tools. Publication gates are unchanged. Consumer resync is Main-owned.
 
 ### TASK-180 — Fleet review, verification and handoff guidance
 

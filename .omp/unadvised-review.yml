@@ -28,6 +28,8 @@ async:
 title:
   refreshOnReplan: false
 skillful: true
+# Stock omp 19.4 skill providers not covered by the per-source toggles below.
+disabledProviders: [agent-plugins, claude-plugins, codex, omp-managed, omp-plugins, opencode, skillshare]
 skills:
   enabled: true
   enableAgentsProject: false
