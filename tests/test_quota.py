@@ -99,6 +99,14 @@ class CollectionTests(unittest.TestCase):
             self.assert_unknown(quota.collect(self.other))
             usage.assert_called_once()
 
+    def test_out_of_range_balance_cannot_crash_collector(self):
+        data = self.report(1000)
+        data['reports'][0]['limits'][0]['amount'] = {'remaining': 1.0, 'limit': 10**400}
+        self.assert_unknown(quota.evaluate(data, {**self.c['quota'], 'provider': 'p'}, 1000))
+        with patch.object(quota, 'json_run', return_value=data), \
+                patch.object(quota.time, 'time', return_value=1000):
+            self.assert_unknown(quota.collect(self.c))
+
     def test_failed_refresh_discards_success_even_for_project_with_longer_refresh(self):
         self.c['quota'] = {**self.c['quota'], 'refresh_seconds': 30}
         refresh_failure = CommandError('429 synthetic sensitive diagnostic')

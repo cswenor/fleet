@@ -232,7 +232,7 @@ def _sample(data, provider, now):
             remaining = amount.get('remainingFraction')
             if remaining is None:
                 available, total = amount.get('remaining'), amount.get('limit')
-                if (_in_range(total, 0, float('inf')) and 0 < total < float('inf')
+                if (_in_range(total, 0, sys.float_info.max) and total > 0
                         and _in_range(available, 0, total)):
                     remaining = available / total
             if not isinstance(key, str) or not key or not _in_range(remaining, 0, 1):
