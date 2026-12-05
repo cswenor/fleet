@@ -15,11 +15,13 @@ cp -n /path/to/fleet/fleet.example.yml /path/to/project/fleet.yml
 This is the install/update mechanism; no plugin or registry needed. Registry
 publication is planned pending owner access; version metadata is not proof of a
 published package. No registry scope or install spec is assigned yet.
-Commit the entire skill folder (including `references/`) and the unchanged review overlay with project policy. A copied skill is
-version-pinned until explicitly updated; no symlink to a moving shared checkout.
+Commit the entire skill folder (including `references/`) and the unchanged
+review overlay with project policy. A copied skill is version-pinned until
+explicitly updated; no symlink to a moving shared checkout.
 Stock omp loads `<repo>/.omp/skills/<name>/SKILL.md`. Prove discovery in a fresh
 session started inside the project: ask a workflow question without naming the
-skill and retain its `SKILL.md` read, the routed reference read, and the answer. File existence alone is not proof.
+skill and retain its `SKILL.md` read, the routed reference read, and the answer.
+File existence alone is not proof.
 
 1. Install Fleet with `pipx install /path/to/fleet` (or a venv + `pip install`).
    Adopt the [Fleet decision-rights template](https://github.com/cswenor/fleet/blob/main/templates/AGENTS.decision-rights.md),
@@ -49,11 +51,13 @@ skill and retain its `SKILL.md` read, the routed reference read, and the answer.
    before starting sessions; see [saved reset policy](quota-and-park.md)
    for processes still running a replaced binary.
 6. Run `fleet status`, `fleet may-start --json`, then approved
-   `fleet install-service` (delivery off). Verify `systemctl --user is-active
-   fleet-owner-project.service`, fresh snapshot and real CLI state, not just unit
-   creation. Enable delivery with `install-service --deliver` only after Main's
-   receiving wait is proven. This restarts that supervisor, not Orca/builders;
-   obtain required project approval. Optional central ingestion/browser proof is
-   separate; central outage must not stop local supervision.
+   `fleet install-service` (delivery off). On Linux verify
+   `systemctl --user is-active fleet-owner-project.service`; on macOS use the
+   [LaunchAgent running-state and PID check](macos-onboarding.md). On both,
+   verify a fresh snapshot and real CLI state, not just unit creation. Enable
+   delivery with `install-service --deliver` only after Main's receiving wait
+   is proven. This restarts that supervisor, not Orca/builders; obtain required
+   project approval. Optional central ingestion/browser proof is separate;
+   central outage must not stop local supervision.
 
 On macOS also apply the [platform-specific steps](macos-onboarding.md).

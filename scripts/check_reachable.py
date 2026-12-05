@@ -35,24 +35,29 @@ SKIP_DIRS = {".git", "node_modules", ".next", "dist", "build", ".venv", "venv"}
 
 
 def candidates(text):
-    """Every string in a markdown file that might name another file."""
+    """Yield candidate paths with whether they came from a Markdown link."""
     for m in LINK.finditer(text):
-        yield m.group(1)
+        yield m.group(1), True
     for m in TICK.finditer(text):
         token = m.group(1).strip().split()[0] if m.group(1).strip() else ""
-        yield token
+        yield token, False
     for m in IMPORT.finditer(text):
-        yield m.group(1)
+        yield m.group(1), False
 
 
-def resolve(raw, here, root):
+def resolve(raw, here, root, *, markdown_link):
     """Resolve one reference to existing files, or nothing."""
-    ref = raw.split("#", 1)[0].split("?", 1)[0].strip().strip(",;:.)(\"'")
-    if not ref or "://" in ref or ref.startswith("mailto:") or "<" in ref or "*" in ref:
+    ref = raw.split("#", 1)[0].split("?", 1)[0].strip()
+    if not markdown_link:
+        ref = ref.strip(",;:)(\"'").rstrip(".")
+    if not ref or "://" in ref or ref.startswith(("mailto:", "//")) or "<" in ref or "*" in ref:
         return []
     if ref.startswith("/"):
         ref = ref.lstrip("/")
         bases = [root]
+    elif markdown_link:
+        # A clickable relative link resolves from its source, not the repo root.
+        bases = [here]
     else:
         bases = [here, root]
     out = []
@@ -85,8 +90,8 @@ def walk(root, entries):
             text = current.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for raw in candidates(text):
-            for target in resolve(raw, current.parent, root):
+        for raw, markdown_link in candidates(text):
+            for target in resolve(raw, current.parent, root, markdown_link=markdown_link):
                 if target not in reached:
                     reached[target] = current
                     queue.append(target)
