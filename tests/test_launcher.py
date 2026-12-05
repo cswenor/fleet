@@ -310,6 +310,19 @@ class RestartTests(unittest.TestCase):
                 settings = yaml.safe_load(path.read_text())
                 self.assertIs(settings['composer']['predictions'], False)
 
+    def test_reviewer_isolates_auxiliary_model_routing(self):
+        settings = yaml.safe_load(Path('.omp/unadvised-review.yml').read_text())
+        self.assertIs(settings['async']['widgets'], False)
+        self.assertIs(settings['title']['refreshOnReplan'], False)
+        self.assertEqual(settings['modelRoles'], dict.fromkeys((
+            'default', 'smol', 'fast_worker', 'good_worker', 'task',
+            'review', 'designer', 'plan', 'advisor', 'widget',
+        ), 'openai-codex/gpt-6.2-sol:medium'))
+        self.assertIs(settings['advisor']['enabled'], False)
+        self.assertIs(settings['retry']['modelFallback'], False)
+        self.assertIs(settings['retry']['usageAwareFallback'], False)
+        self.assertEqual(settings['retry']['fallbackChains']['openai-codex/gpt-6.2-sol'], [])
+
     def test_legacy_reset_schema_is_accepted_when_both_providers_are_disabled(self):
         self.reset_settings = {
             'codexResets.autoRedeem': {'value': 'no'},
