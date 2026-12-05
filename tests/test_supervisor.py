@@ -589,6 +589,18 @@ class QuotaAlertTests(unittest.TestCase):
         supervisor.cycle(self.c)
         self.assertEqual(len(self.calls), 1)
 
+    def test_quota_retry_details_do_not_realert_during_one_unknown_episode(self):
+        primary = self.s['quota']
+        alternate = {'provider': 'alternate', **primary}
+        self.s['quota_by_provider'] = {'primary': primary, 'alternate': alternate}
+        for _ in range(3):
+            supervisor.cycle(self.c)
+        self.assertEqual(len(self.calls), 2)
+        for reason in ('usage refresh backed off', 'usage unavailable or stale'):
+            primary['reason'] = alternate['reason'] = reason
+            supervisor.cycle(self.c)
+        self.assertEqual(len(self.calls), 2)
+
     def test_recovery_resets_configurable_threshold_and_recurrence(self):
         self.c['quota'] = {'unknown_alert_cycles': 2}
         supervisor.cycle(self.c)

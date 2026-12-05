@@ -58,6 +58,18 @@ class CollectionTests(unittest.TestCase):
             self.assertFalse(quota.collect(self.other)['may_start'])
             self.assertEqual(usage.call_count, 2)
 
+    def test_scoped_pools_isolate_capacity_and_provider_backoff(self):
+        self.other['quota'] = {**self.c['quota'], 'cache_scope': 'Isolated.Pool'}
+        peer = {**self.c, 'quota': {**self.c['quota'], 'cache_scope': 'isolated.pool'}}
+        with patch.object(quota, 'json_run', side_effect=[
+                self.report(1000), CommandError('429')]) as usage, \
+                patch.object(quota.time, 'time', return_value=1000):
+            self.assertTrue(quota.collect(self.c)['may_start'])
+            self.assert_unknown(quota.collect(self.other))
+            self.assertIn('backed off', quota.collect(peer)['reason'])
+            self.assertTrue(quota.collect(self.c)['may_start'])
+            self.assertEqual(usage.call_count, 2)
+
     def test_failed_refresh_discards_success_even_for_project_with_longer_refresh(self):
         self.c['quota'] = {**self.c['quota'], 'refresh_seconds': 30}
         refresh_failure = CommandError('429 synthetic sensitive diagnostic')
@@ -276,4 +288,10 @@ class RefreshConfigTests(unittest.TestCase):
                 path.write_text(yaml.safe_dump({**fixture, 'quota': {
                     'max_age_seconds': 30, 'refresh_seconds': invalid}}))
                 with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'quota.refresh_seconds'):
+                    config.load(path)
+            path.write_text(yaml.safe_dump({**fixture, 'quota': {'cache_scope': 'Pool.Name-1'}}))
+            self.assertEqual(config.load(path)['quota']['cache_scope'], 'Pool.Name-1')
+            for scope in (None, '', '..', 'a/b', '\\a', 'a b', True, 'x' * 65):
+                path.write_text(yaml.safe_dump({**fixture, 'quota': {'cache_scope': scope}}))
+                with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, 'quota.cache_scope'):
                     config.load(path)

@@ -177,6 +177,8 @@ disk, builder cap, or incomplete collection prevents a launch.
 Usage is evaluated against the clock **after** `omp usage` completes, not the
 snapshot's start time: a report fetched during collection is not future-dated.
 Projects using the same Fleet state root share one private cache per provider.
+Projects with different OMP account pools must set distinct, non-secret
+`quota.cache_scope` slugs; scope names are case-insensitive.
 `quota.refresh_seconds` defaults to 180 seconds (capped by `quota.max_age_seconds`
 when omitted) and cannot exceed `quota.max_age_seconds`. Every read checks the oldest
 source report's age and applies the requesting project's reserve. A stale OMP report

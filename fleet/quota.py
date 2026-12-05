@@ -51,6 +51,8 @@ def collect(c):
     shared = {'_state': Path(c['_state']).with_name('_shared')}
     name = f'quota-{provider}'
     try:
+        if scope := config.get('cache_scope'):
+            shared['_state'] = state.directory(shared) / ('pool-' + scope.lower())
         # A concurrent reader must not admit on capacity being refreshed.
         with state.lock(shared, name, track_holder=False):
             return _collect_locked(c['root'], config, shared, name)

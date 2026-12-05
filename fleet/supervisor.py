@@ -315,14 +315,19 @@ def alerts(s, c, lane_free=None):
             add('stray:' + path, 'Stray project worktree', path)
     if not s.get('quota', {}).get('may_start', False):
         q = s.get('quota', {})
-        add('quota:' + q.get('reason', 'unavailable'), 'Fleet quota reserve: new builders withheld',
+        key = 'quota:' + q.get('reason', 'unavailable') if q.get('known') else 'quota:unknown'
+        add(key, 'Fleet quota reserve: new builders withheld',
             json.dumps(q, sort_keys=True) + ' ' + governor.CONSENT)
+        if not q.get('known'):
+            result[-1]['occurrence'] = 'unknown'
     for provider, q in s.get('quota_by_provider', {}).items():
         if q is s.get('quota') or q == s.get('quota'):
             continue
         if not q.get('may_start', False):
             add('quota-provider:' + provider, 'Fleet quota reserve: ' + provider + ' builders withheld',
                 json.dumps(q, sort_keys=True) + ' ' + governor.CONSENT)
+            if not q.get('known'):
+                result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
         add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
     return result

@@ -130,6 +130,10 @@ def load(path):
     refresh = q['refresh_seconds']
     if type(refresh) not in (int, float) or not 0 < refresh <= max_age:
         raise ValueError('quota.refresh_seconds must be positive and no greater than quota.max_age_seconds')
+    if 'cache_scope' in q:
+        scope = q['cache_scope']
+        if not isinstance(scope, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', scope):
+            raise ValueError('quota.cache_scope must be a safe local slug')
     d = c.setdefault('disk', {})
     d.setdefault('path', c['root'])
     d.setdefault('min_free_gb', 10)
