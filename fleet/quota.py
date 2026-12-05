@@ -1,4 +1,5 @@
 """Account-pool capacity by quota window; strip identities before persistence."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -19,8 +20,12 @@ _PUBLIC_WINDOWS = frozenset({
 })
 
 
-def _label(value):
-    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', value)
+def _cache_name(provider):
+    # Keep ordinary names readable; the disjoint prefix and lowercase digest
+    # preserve exact provider identity on case-insensitive filesystems too.
+    if re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', provider):
+        return f'quota-{provider}'
+    return 'quota-hash.' + hashlib.sha256(os.fsencode(provider)).hexdigest()
 
 
 def _public_window(value):
@@ -32,24 +37,25 @@ def _in_range(value, low, high):
     return type(value) in (int, float) and low <= value <= high
 
 
-def _result(config, sample=None, *, unavailable=None):
+def _result(config, sample=None, *, unavailable=None, command_failed=False):
     provider, reserve = config['provider'], config['reserve_percent']
     windows = sample['windows'] if sample else []
     allowed = bool(windows) and all(w['remaining_percent'] > reserve for w in windows)
     reason = (('capacity available' if allowed else 'quota reserve reached') if windows
               else f'{provider} usage {unavailable or "unavailable or stale"}')
-    return {'provider': provider, 'reserve_percent': reserve, 'windows': windows,
-            'known': bool(windows), 'may_start': allowed, 'reason': reason}
+    result = {'provider': provider, 'reserve_percent': reserve, 'windows': windows,
+              'known': bool(windows), 'may_start': allowed, 'reason': reason}
+    if command_failed:
+        result['error'] = 'OMP usage command failed'
+    return result
 
 
 def collect(c):
     """Share observations, not the project's reserve/admission decision."""
     config = {**c['quota'], 'provider': c['builder']['resolved_model'].split('/')[0]}
     provider = config['provider']
-    if not _label(provider):
-        return _result(config)
     shared = {'_state': Path(c['_state']).with_name('_shared')}
-    name = f'quota-{provider}'
+    name = _cache_name(provider)
     try:
         if scope := config.get('cache_scope'):
             shared['_state'] = state.directory(shared) / ('pool-' + scope.lower())
@@ -99,7 +105,9 @@ def _cache_state(record, now, max_age, refresh):
             raise ValueError('invalid stale quota retry')
         _failure_count(stale_retry)
     fields = record.keys() - {'stale_retry'}
-    if fields == {'checked_at', 'failures'}:
+    if fields in ({'checked_at', 'failures'}, {'checked_at', 'failures', 'command_failed'}):
+        if 'command_failed' in record and record['command_failed'] is not True:
+            raise ValueError('invalid quota command failure')
         failures = _failure_count(record)
         if elapsed < 0:
             return None, 0, None, False
@@ -131,7 +139,8 @@ def _collect_locked(root, config, shared, name):
     if cached:
         return _result(config, cached)
     if backed_off:
-        return _result(config, unavailable='refresh backed off')
+        return _result(config, unavailable='refresh backed off',
+                       command_failed=record.get('command_failed', False))
 
     # Replace old passing evidence before invoking omp, even if killed mid-refresh.
     failure = {'checked_at': now, 'failures': min(failures + 1, len(_BACKOFF))}
@@ -153,6 +162,7 @@ def _collect_locked(root, config, shared, name):
             now = time.time()
             sample = _sample(data, provider, now)
     except (CommandError, UnicodeError, RecursionError):
+        failure['command_failed'] = True
         now = time.time()
     if stale_retry and stale_retry['checked_at'] > now:
         stale_retry = None
@@ -174,7 +184,7 @@ def _collect_locked(root, config, shared, name):
         return _result(config, None if stale else sample)
     failure['checked_at'] = now
     state.write(shared, name, failure)
-    return _result(config)
+    return _result(config, command_failed=failure.get('command_failed', False))
 
 
 def bound_provider(c, builder, launches):

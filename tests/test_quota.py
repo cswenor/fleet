@@ -70,6 +70,23 @@ class CollectionTests(unittest.TestCase):
             self.assertTrue(quota.collect(self.c)['may_start'])
             self.assertEqual(usage.call_count, 2)
 
+    def test_exact_provider_ids_do_not_share_casefolded_cache_paths(self):
+        def usage(argv, root):
+            provider = argv[-1]
+            remaining = 0 if provider == 'p' else .5
+            return {'reports': [{'provider': provider, 'fetchedAt': 1000000,
+                                 'limits': [{'id': 'weekly', 'amount': {'remainingFraction': remaining}}]}]}
+        with patch.object(quota, 'json_run', side_effect=usage) as fetch, \
+                patch.object(quota.time, 'time', return_value=1000):
+            for provider, allowed in (('p', False), ('P', True), ('corp.prod', True), ('p', False)):
+                self.c['builder']['resolved_model'] = f'{provider}/model'
+                result = quota.collect(self.c)
+                self.assertTrue(result['known'])
+                self.assertEqual(result['may_start'], allowed)
+            self.assertEqual(fetch.call_count, 3)
+            files = [p.name.casefold() for p in self.cache.parent.glob('*.json')]
+            self.assertEqual(len(set(files)), 3)
+
     def test_failed_refresh_discards_success_even_for_project_with_longer_refresh(self):
         self.c['quota'] = {**self.c['quota'], 'refresh_seconds': 30}
         refresh_failure = CommandError('429 synthetic sensitive diagnostic')
@@ -82,7 +99,9 @@ class CollectionTests(unittest.TestCase):
             blocked = quota.collect(self.other)
             self.assert_unknown(blocked)
             self.assertIn('backed off', blocked['reason'])
-            self.assertEqual(json.loads(self.cache.read_text()), {'checked_at': 1030, 'failures': 1})
+            self.assertEqual(blocked['error'], 'OMP usage command failed')
+            self.assertEqual(json.loads(self.cache.read_text()), {
+                'checked_at': 1030, 'failures': 1, 'command_failed': True})
             self.assertEqual(usage.call_count, 2)
             invalidate.assert_not_called()
 

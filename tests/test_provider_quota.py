@@ -84,6 +84,28 @@ class ProviderQuotaTests(unittest.TestCase):
                 self.assertTrue(snapshot.may_start(project, result)['may_start'])
                 self.assertFalse(result['quota_by_provider']['alternate']['known'])
                 self.assertFalse(result['quota_by_provider']['alternate']['may_start'])
+                self.assertEqual(result['quota_by_provider']['alternate']['error'],
+                                 'OMP usage command failed')
                 self.assertEqual(result['errors'], [])
             self.assertEqual([call.args[0][-1] for call in usage.call_args_list],
                              ['default', 'alternate'])
+
+    def test_primary_command_failure_is_a_collection_error_even_during_backoff(self):
+        base = Path(self.c['_state'])
+        self.c['_state'] = base / 'first'
+        self.c['quota'] = {'reserve_percent': 10, 'max_age_seconds': 900}
+        other = {**self.c, '_state': base / 'second', 'repo': 'owner/second'}
+        with patch.object(snapshot.health, 'collect', return_value={
+                'builders': [], 'errors': []}), patch.object(
+                snapshot.health, 'coordinator', return_value={}), patch.object(
+                snapshot.health, 'add_pr_stalls'), patch.object(
+                snapshot, '_github', return_value={}), patch.object(
+                quota, 'json_run', side_effect=CommandError('sensitive diagnostic')) as usage, patch.object(
+                quota.time, 'time', return_value=1000):
+            for project in (self.c, other):
+                result = snapshot.collect(project)
+                self.assertFalse(snapshot.may_start(project, result)['may_start'])
+                self.assertIn('quota collection unavailable', result['errors'])
+                self.assertEqual(result['error_details']['quota collection unavailable'],
+                                 'OMP usage command failed')
+            usage.assert_called_once()

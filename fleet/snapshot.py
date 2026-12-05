@@ -114,6 +114,10 @@ def collect(c, *, shared_github=False, github_scheduler=None):
             label = key + ' collection unavailable'
             result['errors'].append(label)
             result.setdefault('error_details', {})[label] = _collection_reason(error)
+    if error := result.get('quota', {}).get('error'):
+        label = 'quota collection unavailable'
+        result['errors'].append(label)
+        result.setdefault('error_details', {})[label] = error
     if result.get('inventory') is not None and result.get('github') is not None:
         health.add_pr_stalls(c, result['inventory'], result['github'], now)
     if c.get('_drill_usage_file'):
