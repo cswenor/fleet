@@ -102,10 +102,11 @@ Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it 
    unlisted skill uses the prompt; a failed read of a listed one is not fallback.
    The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
-   **MUST** keep `fleet --config CONFIG watch-pr NUMBER` armed as an async
-   background command. Process each event and re-arm after every completion
-   (including timeout/error) until merged or closed. Exception: `superseded`
-   means a newer watch owns the same repo/PR/terminal; do not re-arm the old job.
+   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
+   as an async background command. Process each event and re-arm after every
+   completion (including timeout/error) until merged or closed. Exception:
+   `superseded` means a newer watch owns the same repo/PR/terminal; do not
+   re-arm the old job.
    Stop looping on `event: merged` or `closed` (exit 0), including already-terminal
    PRs. `github_budget_deferred` (exit 5) carries Unix `until`: wait until reset
    in bounded async segments, processing steering between segments, before
