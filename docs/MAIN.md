@@ -1414,7 +1414,8 @@ Supervisors do not enqueue routine GitHub status mail by default. Set
 `github.relay_status_events: true` to opt in to PR status changes and
 confirmed superseded merge-group cancellations. An empty queue, PR head
 mismatch, or workflow creation order does not prove supersession. Each member
-must be covered by an active replacement queue head with verified membership.
+must be covered by a replacement head awaiting checks, locked, or mergeable
+in the queue, with verified membership.
 On Orca versions that notify the terminal on enqueue, routine status mail
 can interrupt a filtered wait.
 Disabling the setting drops pending routine retries; snapshots, `watch-pr`,

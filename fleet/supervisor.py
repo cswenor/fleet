@@ -573,8 +573,14 @@ def _superseded_cancellations(current):
     if ('merge_queue' not in current or current.get('merge_queue_unknown')
             or current.get('merge_group_unknown')):
         return {}
-    queued_heads = {(entry.get('headCommit') or {}).get('oid')
-                    for entry in current['merge_queue']}
+    queued_heads = set()
+    replacement_heads = set()
+    for entry in current['merge_queue']:
+        head = (entry.get('headCommit') or {}).get('oid')
+        if head:
+            queued_heads.add(head)
+            if entry.get('state') in ('AWAITING_CHECKS', 'LOCKED', 'MERGEABLE'):
+                replacement_heads.add(head)
     runs = current.get('merge_group_runs', [])
     candidates = {
         str(run['id']): run for run in runs
@@ -586,7 +592,7 @@ def _superseded_cancellations(current):
     # Workflow creation order is not queue-group order. A different head
     # currently in the queue is positive replacement evidence for its members.
     queued_members = {number for run in runs
-                      if run.get('head_sha') in queued_heads and run.get('head_sha')
+                      if run.get('head_sha') in replacement_heads
                       and run.get('membership_complete')
                       for number in run.get('prs', [])}
     return {key: run for key, run in candidates.items() if queued_members.issuperset(run['prs'])}
