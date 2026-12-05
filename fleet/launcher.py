@@ -442,8 +442,15 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         nonce = str(time.time_ns())
         prompt_path = path / ('prompt-' + nonce + '.txt')
         overlay = path / ('omp-' + nonce + '.yml')
+        role_model = f"{b['resolved_model']}:{b['thinking']}"
         overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
             'composer': {'predictions': False},
+            'async': {'widgets': False},
+            'title': {'refreshOnReplan': False},
+            'modelRoles': dict.fromkeys((
+                'default', 'smol', 'fast_worker', 'good_worker', 'task',
+                'review', 'designer', 'plan', 'advisor', 'widget',
+            ), role_model),
             # Keep the legacy autoRedeem switches for older omp binaries.
             'codexResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
                            'expirySalvage': False},

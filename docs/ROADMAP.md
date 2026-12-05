@@ -120,6 +120,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-178 — Builder auxiliary model routing
+
+Fresh builder launches disable background job widgets and replan title refresh.
+Builder model roles use the exact resolved model and thinking selected for that
+launch, including plan and one-shot selections, instead of inheriting
+cross-provider role bindings. Existing sessions are unchanged; rollout is Main-owned.
+
 ### TASK-159 — Saved-reset launch guard
 
 Builder and reviewer overlays disable current and legacy automatic redemption
