@@ -231,7 +231,7 @@ def _sample(data, provider, now):
             key = window.get('id') or limit.get('id')
             remaining = amount.get('remainingFraction')
             if remaining is None:
-                available, total = amount.get('remaining', 0), amount.get('limit')
+                available, total = amount.get('remaining'), amount.get('limit')
                 if (_in_range(total, 0, float('inf')) and 0 < total < float('inf')
                         and _in_range(available, 0, total)):
                     remaining = available / total

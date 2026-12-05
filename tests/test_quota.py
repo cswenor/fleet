@@ -87,6 +87,18 @@ class CollectionTests(unittest.TestCase):
             files = [p.name.casefold() for p in self.cache.parent.glob('*.json')]
             self.assertEqual(len(set(files)), 3)
 
+    def test_missing_balance_is_unknown_not_known_reserve(self):
+        data = self.report(1000)
+        amount = data['reports'][0]['limits'][0]['amount']
+        amount.clear()
+        amount['limit'] = 100
+        self.assert_unknown(quota.evaluate(data, {**self.c['quota'], 'provider': 'p'}, 1000))
+        with patch.object(quota, 'json_run', return_value=data) as usage, \
+                patch.object(quota.time, 'time', return_value=1000):
+            self.assert_unknown(quota.collect(self.c))
+            self.assert_unknown(quota.collect(self.other))
+            usage.assert_called_once()
+
     def test_failed_refresh_discards_success_even_for_project_with_longer_refresh(self):
         self.c['quota'] = {**self.c['quota'], 'refresh_seconds': 30}
         refresh_failure = CommandError('429 synthetic sensitive diagnostic')
