@@ -127,9 +127,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 [Fleet skill](../.omp/skills/fleet/SKILL.md) routes to references bundled in the
 same folder. Existing Main links still lead to their procedures. Copy the
 entire skill folder for consumer adoption; do not copy Fleet-only runbooks.
-[Word budgets](../budgets.json) and reachability from `.omp/AGENTS.md` are
-publication checks in the normal test suite. Independent review policy and
-operator approval requirements are unchanged; consumer resync is Main-owned.
+[Word budgets](../budgets.json) are checked in the normal test suite. This
+change verifies all 29 document routes; automated reachability checking is
+out of scope for PR #53. Independent review policy and operator approval
+requirements are unchanged; consumer resync is Main-owned.
 
 ### TASK-181 — Host skills for standalone independent review
 
