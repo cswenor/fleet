@@ -588,18 +588,12 @@ def _superseded_cancellations(current):
         if run.get('membership_complete'):
             for number in run.get('prs', []):
                 runs_by_pr.setdefault(number, []).append(run)
-    prs = {p['number']: p for p in current['prs']}
 
-    def replaced(number, run):
-        pr = prs.get(number, {})
-        member_head = run.get('member_heads', {}).get(str(number))
-        return (pr.get('state') in ('merged', 'closed')
-                or bool(member_head and pr.get('head') and member_head != pr['head'])
-                or any(groups.newer_group(other, run) for other in runs_by_pr.get(number, ())))
-
-    # Disappearance from the queue is not proof: an unexpected cancellation
-    # can leave the queue empty with every member still open on the same head.
-    return {key: run for key, run in candidates.items() if all(replaced(n, run) for n in run['prs'])}
+    # PR state and heads are read before workflow runs, so a mismatch or an
+    # empty queue cannot prove replacement. Require a newer group per member.
+    return {key: run for key, run in candidates.items() if all(
+        any(groups.newer_group(other, run) for other in runs_by_pr.get(n, ()))
+        for n in run['prs'])}
 
 
 def _group_alerts(events, superseded):

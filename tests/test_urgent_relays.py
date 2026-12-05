@@ -440,16 +440,17 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual([(e['subject'], r) for e, r in self.urgent_calls()],
                                  [(f'[urgent] Merge group {index} cancelled', 'run:r')])
 
-    def test_cancelled_group_with_every_member_proven_recovered_is_quiet(self):
-        self.s['github']['prs'][0]['state'] = 'merged'
-        self.s['github']['prs'].append({**self.s['github']['prs'][0], 'number': 2,
-                                        'state': 'open', 'head': 'new'})
-        group = {'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1, 2],
-                 'member_heads': {'2': 'prior'}, 'url': 'https://example/group/42',
+    def test_older_pr_snapshot_cannot_silence_a_cancellation_for_its_new_head(self):
+        pr = self.s['github']['prs'][0]
+        group = {'id': 42, 'head_sha': 'queued', 'conclusion': 'cancelled', 'prs': [1],
+                 'member_heads': {'1': 'new'}, 'url': 'https://example/group/42',
                  'membership_complete': True}
         self.s['github'].update(merge_queue=[], merge_group_runs=[group])
         self.cycle(0)
-        self.assertEqual(self.calls, [])
+        pr['head'] = 'new'
+        self.cycle(1)
+        self.assertEqual([(e['subject'], r) for e, r in self.urgent_calls()],
+                         [('[urgent] Merge group 42 cancelled', 'run:r')])
 
     def test_group_collection_outage_keeps_pending_cancellation_actionable(self):
         group = {'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1],
