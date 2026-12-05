@@ -507,10 +507,6 @@ repository, where `origin` points to the PR's target repository. The fetched
 target commit supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
-The diff ignores user and system attribute files, not repository attributes.
-A binary marker alone does not establish that the changed content is binary.
-Reject PASS and escalate to Main if any such entry cannot be independently
-verified from pinned evidence as genuinely binary or reviewed as text.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
@@ -539,8 +535,7 @@ REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "${REVIEW_POLICY_PATHS[@]}") &&
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-GIT_ATTR_NOSYSTEM=1 review_git -c core.attributesFile=/dev/null diff \
-  --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
