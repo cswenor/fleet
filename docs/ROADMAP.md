@@ -123,9 +123,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ### TASK-181 — Host skills for standalone independent review
 
 Standalone review reads only the two trusted host skill files when present:
-`code-review` and `intended-vs-implemented`. Missing files use prompt-only
-guidance. Automatic discovery (including candidate skills) stays off. All model roles
-are pinned to Sol medium, with background widgets and replan title refresh off.
+`code-review` and `intended-vs-implemented`. Missing or symlinked paths use
+prompt guidance. Automatic discovery (including candidate skills) stays off.
+All model roles are pinned to Sol medium, with widgets and replan title refresh off.
 The CLI restricts startup to built-in `read`, `grep` and `glob`, without MCP,
 LSP or custom tools. Publication gates are unchanged. Consumer resync is Main-owned.
 
