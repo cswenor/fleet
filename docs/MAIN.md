@@ -103,9 +103,11 @@ records evidence, never infers exit from missing terminals or stops processes.
 
 ```text
 Pad-Ref: TASK-N
+Goal / Why (optional): outcome, motivation, and where to exercise judgment.
 Target: exact fleet files/surface; non-goals.
 Change: concrete desired behavior, API and policy.
 Constraints: invariants, no secrets, no extra worktrees/stash, no Project Alpha edits.
+Traps (optional): known false leads or assumptions to check.
 Ownership: one configured lane, task branch, no competing writers.
 Observable acceptance: real CLI/service/browser scenario, failure boundaries,
 independent read-only unadvised Sol review then final-head green CI, small PR.
@@ -126,6 +128,13 @@ For a finished idle builder, prefer guarded `fleet restart` below over manual
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
 states refuse, including stale working screens; never inject Esc or /exit into
 a live builder. No third lane or stash. At most two active builders.
+
+Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
+jobs and actual exit codes. Keep the handoff declaration on line one, including
+`TASK-N brief: <next piece>` when using Main's same-ref restart brief. Put the
+reconciled facts and first concrete action below it. Add short **Choices**,
+**Spec corrections**, and **Release follow-through** bullets when applicable.
+The next builder verifies current state before acting on the note.
 
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2
@@ -510,36 +519,37 @@ raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
 ```sh
+review_git() { command git --no-replace-objects "$@"; }
 REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
 REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
-REVIEW_HEAD=$(git rev-parse HEAD) &&
+REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
   { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
-git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
-TARGET_COMMIT=$(git rev-parse --verify "$REVIEW_REF^{commit}") &&
-git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
-REVIEW_BASE=$(git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
+TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
+review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
+REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
-git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
+review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
-    entry=$(git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
+    entry=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
     if [ -n "$entry" ]; then
       printf '\n--- Target policy: %s ---\n' "$path" &&
-        git show "$TARGET_COMMIT:$path" || exit 1
+        review_git show "$TARGET_COMMIT:$path" || exit 1
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
-  git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
+  review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
     while IFS= LC_ALL=C read -r -d '' entry; do
       path=${entry#*$'\t'}
       IFS=' ' read -r mode type oid <<< "${entry%%$'\t'*}"
@@ -547,7 +557,7 @@ git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --su
       case "/$path/" in *'//'*|*'/./'*|*'/../'*) exit 1 ;; esac
       dest="$REVIEW_DIR/tree/$path"
       { [ -d "${dest%/*}" ] || mkdir -p -- "${dest%/*}"; } &&
-        git cat-file blob "$oid" > "$dest" || exit 1
+        review_git cat-file blob "$oid" > "$dest" || exit 1
     done
 ) &&
 (
@@ -576,12 +586,27 @@ checklist and retain fresh project-local discovery evidence.
 Before accepting the verdict, inspect that new directory's session JSONL locally:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Verify no subsequent model/effort
-change or advisor/delegation occurred.
+change or advisor/delegation occurred. Match successful `read`/`grep`/`glob`
+results to their calls. Require successful reads covering the whole pinned
+patch, following any truncation, and inspection of relevant pinned head content
+when needed to resolve the review. A tree listing alone, error, or partial
+patch cannot support a PASS.
+
+Before changing code for a finding, ask **Question Zero**: what concrete harm
+can occur? Require the literal sequence, evidence the system allows it, and a
+plausible actor or trigger. Record evidence for rejecting findings. Run the
+regression assertion on pre-fix code and require it to fail for the claimed
+reason. If it passes, drop the patch and keep the assertion; if other evidence
+confirms the defect, repair the reproducer before reapplying a fix. If two
+consecutive review rounds find faults in the same mechanism, stop patching.
+Cut it, redesign to remove machinery, or pause behind a flag. Main decides
+changes to scope or contracts; neither triage nor a pause waives review.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
-the PR head and the applicable policy paths are unchanged. Compare
-`git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
+the PR head and the applicable policy paths are unchanged. Use `review_git`
+throughout the recheck. Compare
+`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value changed; do not accept a

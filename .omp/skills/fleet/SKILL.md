@@ -283,9 +283,11 @@ Put the full brief in the Pad task/handoff comments **before** launch:
 
 ```text
 Pad-Ref: TASK-N
+Goal / Why (optional): outcome and why it matters; use it to flag a better approach.
 Target: exact files/surface and non-goals.
 Change: concrete behavior and contract.
 Constraints: invariants, approvals, no secrets/extra worktrees/stash.
+Traps (optional): known false leads or assumptions to check.
 Ownership: configured slot and task branch; no competing writer.
 Observable acceptance: real scenario, failure boundaries, review + CI receipts.
 ```
@@ -427,11 +429,20 @@ launch and a later handoff. Supervisor completion/ready memos distinguish attemp
 
 
 Implement the assigned scope; escalate decisions before affected work. Preserve
-unexpected edits. Verify the actual changed CLI/service/browser path, not tests
-alone; include failure boundaries and source-bound evidence. Build/CI commands
-run asynchronously. At natural checkpoints and before final reporting, inspect
-all inbox types and process before acknowledging. Do not inject terminal input
-for reports, interrupt other builders, or use sudo without explicit Main approval.
+unexpected edits. Verify the changed CLI/service/browser on the actual build:
+where applicable, probe both added behavior and removed behavior. Record the
+underlying command's exit code from logs, not the wrapper's, and list each
+unrun suite with its reason. After two green-test fixes leave the reported
+symptom unchanged, stop patching, verify the target is running your build, and
+get one observation that distinguishes the remaining explanations.
+
+For a non-idempotent external write, persist intent before calling and the
+external ID after success. Fault-inject at each crash point and check recovery.
+Timeout, 5xx or a lost reply means unknown, not refused; reconcile before retry.
+
+At natural checkpoints and before final reporting, inspect all inbox types and
+process before acknowledging. Do not inject terminal input for reports,
+interrupt other builders, or use sudo without explicit Main approval.
 
 Prerequisite exception: Main must record explicit approval on Pad and run
 `fleet --config /private/project/fleet.yml carry --slot /path/to/lane --launch EXACT_ID --ref TASK-N --evidence 'Main approval'`
@@ -465,36 +476,37 @@ raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
 ```sh
+review_git() { command git --no-replace-objects "$@"; }
 REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
 REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
-REVIEW_HEAD=$(git rev-parse HEAD) &&
+REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
   { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
-git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
-TARGET_COMMIT=$(git rev-parse --verify "$REVIEW_REF^{commit}") &&
-git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
-REVIEW_BASE=$(git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
+TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
+review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
+REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
-git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
+review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
-    entry=$(git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
+    entry=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
     if [ -n "$entry" ]; then
       printf '\n--- Target policy: %s ---\n' "$path" &&
-        git show "$TARGET_COMMIT:$path" || exit 1
+        review_git show "$TARGET_COMMIT:$path" || exit 1
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
-  git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
+  review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
     while IFS= LC_ALL=C read -r -d '' entry; do
       path=${entry#*$'\t'}
       IFS=' ' read -r mode type oid <<< "${entry%%$'\t'*}"
@@ -502,7 +514,7 @@ git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --su
       case "/$path/" in *'//'*|*'/./'*|*'/../'*) exit 1 ;; esac
       dest="$REVIEW_DIR/tree/$path"
       { [ -d "${dest%/*}" ] || mkdir -p -- "${dest%/*}"; } &&
-        git cat-file blob "$oid" > "$dest" || exit 1
+        review_git cat-file blob "$oid" > "$dest" || exit 1
     done
 ) &&
 (
@@ -520,8 +532,11 @@ Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it 
    self-review, a custom runner/bot or requested argv for evidence. Inspect the
    new session JSONL locally: actual `model_change=openai-codex/gpt-6.2-sol`,
    `thinking_level_change=medium`, no later model/effort change, fallback,
-   advisor or delegation. Restricted tools are a policy boundary, not OS sandbox.
-   If evidence is unreachable, escalate; never widen reviewer tools casually.
+   advisor or delegation. Match successful `read`/`grep`/`glob` results to
+   their calls. Verify that the reviewer read the full pinned patch (follow
+   truncation through the last page) and inspected pinned head content needed
+   to resolve the review. A listing, failed call, or partial patch is not proof.
+   The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER` armed as an async
    background command. Process each event and re-arm after every completion
@@ -545,12 +560,21 @@ Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it 
    return immediately again. Fix the named failing checks rather than ignoring
    the event; do not hand-merge red. Inbox enqueue alone cannot wake a builder.
 
-Resolve findings.
+Triage before editing. **Question Zero:** what concrete harm can occur? Then
+require a literal sequence, evidence the system permits it, and a plausible
+actor or trigger. Record why a finding does not survive. For a code fix, run a
+regression assertion on the pre-fix code; it must fail for the claimed reason.
+If it passes, drop the patch and keep the assertion. If other evidence confirms
+the defect, repair the reproducer before reapplying a fix. If the same mechanism
+draws findings in two consecutive review rounds, stop patching: cut it, redesign
+by removing machinery, or pause it behind a flag. Escalate changes to scope
+or contracts to Main; this is not a review waiver.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
-the PR head and the applicable policy paths are unchanged. Compare
-`git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
+the PR head and the applicable policy paths are unchanged. Use `review_git`
+throughout the recheck. Compare
+`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value changed; do not accept a
@@ -643,6 +667,15 @@ by plan priority, usually the same feature; the same ref is allowed. Never switc
 to an unrelated task just to get a different ref. FRESH-READY requires this
 session's NEXT piece merged after its launch and a concrete next-piece handoff
 written after that merge, never an inherited boundary.
+
+Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
+jobs and actual exit codes. Keep the handoff declaration (for example
+`TASK-N handoff: <next piece>`) on line one; put the reconciled facts and first
+concrete action in the body. Add short **Choices**, **Spec corrections**, and
+**Release follow-through** bullets as applicable: decisions, corrected
+assumptions, and pending gates or rollout with owner. On pickup, check live
+state before acting on the note.
+
 Investigation-only exception: Pad done plus an exact-launch settled result with
 a standalone `No-PR: reason` line qualifies without a PR, with the concrete
 handoff strictly after settlement instead of merge (including same-ref).

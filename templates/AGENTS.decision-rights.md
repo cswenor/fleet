@@ -82,17 +82,40 @@ logs) before re-running; a timeout is evidence, not a retry signal.
 Background jobs are exempt from the `stalled` alert, so the explicit timeout
 is the hang detector.
 
+If two fixes leave the reported symptom unchanged despite green tests, stop
+patching. Verify the target is running your build, then collect one observation
+that distinguishes the remaining explanations.
+
+For non-idempotent external writes, persist intent before the call and record
+the external ID after success. Fault-inject at each crash point and check
+recovery. Timeout, 5xx or lost reply means unknown, not refused; reconcile
+before retrying.
+
 For the filled fleet Sol-medium binding, copy `.omp/unadvised-review.yml` with
-the workflow skill and use the fresh stock omp invocation in
-`docs/MAIN.md` (Independent review). Bind `@review` explicitly in the overlay;
+the workflow skill and use its stock omp review procedure. Bind `@review`
+explicitly in the overlay;
 do not invent a reviewer runner or inherit fallback/advisor/auto-spend policy.
-Retain actual `model_change` / `thinking_level_change` evidence and exact head.
+Retain the exact head, actual model/thinking events, absence of advisor use,
+and matched successful tool results in the fresh JSONL: reads covering the full
+pinned patch and inspection of relevant pinned head content where needed.
+A listing, failed call, or partial patch cannot support a PASS.
 Other reviewer bindings require Main-approved project policy, not a silent
 model substitution.
 
+Before fixing findings, apply **Question Zero** (what concrete harm?) and
+require a literal sequence, evidence the system permits it, and a plausible
+actor or trigger. Record why any finding is rejected. For code fixes, require
+a regression assertion that fails pre-fix for the claimed reason; if it passes,
+drop the patch and keep the assertion. If other evidence confirms the defect,
+repair the reproducer before reapplying a fix. After two consecutive rounds
+finding faults in one mechanism, stop patching: cut it, remove machinery in a
+redesign, or pause behind a flag. Escalate changes to scope or contracts to Main.
+
 Do not assume a review bot exists or count CI as a second model review. A project
-may require its own bot in addition to these gates. Verify the changed real
-surface and retain evidence in the PR and durable task outcome.
+may require its own bot in addition to these gates. Verify the actual changed
+surface and, where applicable, probe both what was added and what was removed.
+Record underlying exit codes from logs, not wrappers, and list unrun suites
+with reasons in the PR and durable result.
 
 In `publication.mode: auto_merge`, both gates remain required for merge, not
 necessarily for arming. Builders NEVER merge directly or with admin bypass, and
