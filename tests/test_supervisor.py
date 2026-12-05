@@ -319,8 +319,9 @@ class DeliveryTests(unittest.TestCase):
                     patch.object(supervisor, 'orca', return_value={}) as native, \
                     patch.object(supervisor, 'push', return_value={}) as push:
                 supervisor.cycle(c)
-                with patch.object(watcher.time, 'monotonic', side_effect=(0, 0, 0, 1)), \
-                        patch.object(watcher.time, 'sleep', side_effect=lambda _: supervisor.cycle(c)):
+                with patch.object(watcher, 'time', wraps=time) as clock:
+                    clock.monotonic.side_effect = (0, 0, 0, 1)
+                    clock.sleep.side_effect = lambda _: supervisor.cycle(c)
                     watched = watcher.watch(c, 1, timeout=1, interval=0, terminal='builder')
                 native.assert_not_called()
                 self.assertEqual(push.call_args.args[1]['github'], changed['github'])
