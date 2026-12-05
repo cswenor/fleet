@@ -108,7 +108,7 @@ of merge actor; a queued or auto-merge-armed PR does not qualify.
 pipx install .
 # Inspect existing target files first; preserve project-local customization.
 mkdir -p /path/to/project/.omp/skills/fleet
-cp .omp/skills/fleet/SKILL.md /path/to/project/.omp/skills/fleet/SKILL.md
+cp -R .omp/skills/fleet/. /path/to/project/.omp/skills/fleet/
 cp .omp/unadvised-review.yml /path/to/project/.omp/unadvised-review.yml
 cp -n fleet.example.yml /path/to/project/fleet.yml
 # Fill project policy, private config/env, Pad workspace, Run and configured slots.

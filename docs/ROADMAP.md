@@ -120,6 +120,17 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-182 — Route Fleet instructions at the point of use
+
+[Fleet's entry rules](../.omp/AGENTS.md) route by task.
+[Main](MAIN.md) opens focused operator runbooks, and the portable
+[Fleet skill](../.omp/skills/fleet/SKILL.md) routes to references bundled in the
+same folder. Existing Main links still lead to their procedures. Copy the
+entire skill folder for consumer adoption; do not copy Fleet-only runbooks.
+[Word budgets](../budgets.json) and reachability from `.omp/AGENTS.md` are
+publication checks in the normal test suite. Independent review policy and
+operator approval requirements are unchanged; consumer resync is Main-owned.
+
 ### TASK-181 — Host skills for standalone independent review
 
 Standalone review reads only the two trusted host skill files when present:

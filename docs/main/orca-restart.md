@@ -1,0 +1,46 @@
+# Restart the shared Orca service
+
+### Shared Orca service restart
+
+TASK-13's 2026-11-10 live restart preserved all 15 terminals and omp processes.
+Run `fleet --config CONFIG orca-restart --plan PRIVATE_PLAN --dry-run` from the
+reviewed checkout first. Version 2 needs only ID, private journal directory,
+stock service name and project config paths, with optional timeout/stop-policy
+approval. The [operator runbook](../orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
+defines the schema and service identity/privilege checks.
+
+After owner approval and notice to each project Main, execute directly from the
+configured Main terminal bound to its Run; it survives the service restart.
+No timer, fresh Main command, idle confirmation, handoff mtime gate, session lease
+or builder idle proof belongs in this shared-service operation. Do not restart
+supervisors, rewrite configs or launch replacement agents.
+Keep Main inbox waits running across the restart; do not go quiet or stop
+`fleet wait`/main-inbox jobs. Run the conductor asynchronously with a bounded
+deadline including its default 120-second consumption window. Fleet wait's
+30-second transport recovery returns `rearm` (exit 4) once available again after
+an ambiguous consuming request, or `runtime_unavailable` (exit 2) if still down.
+Inspect all preserved Delivery/request IDs, never blindly repeat an ack, and
+re-arm explicitly after the recovery event.
+
+Inspect private BEFORE/AFTER receipts: new active service PID/runtime, every prior
+handle still connected, each coordinator still bound and supervisors active.
+Automatic per-Run pending-ID comparison reports lost/new IDs; loss or incomplete
+capture prevents success. Capture never consumes or acknowledges mail. Active
+waits may legitimately remove pending IDs during capture; a reported loss needs
+native Delivery-receipt reconciliation, not stopping Main waits.
+
+Outcome notifications are native questions to all project Runs from the actual
+initiating Main, with durable message IDs. Enqueue is not proof of recipient
+wake/read. Missing/ambiguous receipts or an unresolved restart intent require
+manual reconciliation; never reset the journal or blindly repeat the mutation.
+The report then observes Run pending counts for up to
+`consumption_timeout_seconds` (default 120, plan range 1..600), confirms complete
+zero-pending sets, and names each undrained/unknown project's Main terminal in
+`attention_required`. Nudge the named Main through an attended channel; do not
+assume native enqueue woke an idle pre-existing pane.
+
+An empty post-restart screen needs a redraw, not automatic terminal input.
+TASK-81's Main health fallback does not establish shell readiness. Any manually
+exited/stopped lane keeps its launch receipt until Main records positive exit
+proof with `fleet reconcile --slot PATH --launch EXACT_ID --evidence TEXT`.
+Report unreconciled receipts rather than resetting them or guessing a lane is free.

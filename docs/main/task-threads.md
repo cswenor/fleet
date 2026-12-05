@@ -1,0 +1,93 @@
+# Open, carry and settle task threads
+
+### Builder task threads
+
+Launch prompts require `fleet --config CONFIG thread open REF --slot PATH`.
+This records one canonical Pad task thread, branch, reusable slot and launch
+attempt. Use exactly one decision channel: `fleet thread question REF --body
+'proposal/risk/decision'`. It sends the native question itself; no separate direct
+send/ask/question is needed. Success JSON confirms `sent: true` with native
+`message_id`, `thread_id` subthread and a notice. A pending question refuses with
+its ID/subthread; resume `thread wait`, never resend. For ambiguous sends the
+message ID is unknown: reconcile the saved native subthread first.
+Follow-ups use reply/status in the same pending native subthread, not a new direct
+question. Main replies to the emitted message ID. Native question subthreads are
+unique per attempt/question, so a late reply cannot authorize another decision/task.
+Builders run `thread wait REF` as an **async background command**; one process
+inspects non-consuming terminal history every two seconds, returning the current
+observation intact. The private index keeps at most 64 newest task/subthread-related
+metadata rows per attempt, never bodies; canonical question replies retain the
+decision body for Pad retries. Any ledger write lazily compacts old indexes,
+including archived attempts. Unrelated mail is not retained; inspect other inbox
+types separately. Only questions, Main decisions and outcomes go to Pad.
+Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder
+PID/operation/UTC start; supervisor wake uses nonblocking task snapshots, never
+holding the task lock across native I/O. The wait returns after the decision is copied
+to Pad; restart/Pad-write retry reuses that private copy. Native terminal history
+is capped and expires on close: do not close before an unseen reply is copied.
+`thread result REF --body 'publication receipts/outcome'` records the durable
+outcome and settles only that launch attempt, without fake Dispatch completion.
+If Main authorizes same-session continuation after settlement, the builder runs
+`fleet --config CONFIG thread reopen REF --authorized-by MSG_ID [--reason TEXT]`
+before any new question; never fall back to direct Run questions. Record the
+actual Main ruling on Pad first; the supplied ID is audit evidence, not sender
+authentication. Reopen requires the settled latest attempt and the same launch,
+unbound terminal, live incarnation and worktree. It archives the prior attempt,
+opens a linked native primary subthread and reports the authorization/reason to
+Main and Pad. Repeating the current authorization returns that continuation.
+Unsettled attempts refuse a different authorization; ambiguous sends require
+reconciliation, while known-ID Pad retries never resend. Question/wait/result
+operate on the new attempt; ready's original launch/publication guards remain.
+Supervisor completion and ready-report memos are keyed by launch plus attempt.
+
+After settlement, `fleet --config CONFIG thread ready NEXT [--body TEXT]` verifies
+the current primary launch from its unbound caller terminal and the newer merge
+plus later concrete next-piece handoff. Its idempotent receipt stores the native
+status message ID before recording that ID in a Pad comment. Retry the same
+known-ID receipt to finish a failed Pad comment without resending. An ambiguous
+send lacking an ID refuses duplicates and requires reconciliation with Main/native
+history, never a raw-send workaround. Enqueue proves neither wake nor approval.
+
+Never bind a lane terminal to a Run, even during a scratch proof. Health marks
+known bound slot terminals `owner_delivery_broken` and preserves unknown binding
+as unknown. Launch bypasses bound/unknown ready shells for a fresh terminal in
+the same slot and records the selection reason; live/unconfirmed sessions still
+block. Scratch proofs use separate owned terminals, private config/state and a
+scratch coordinator identity, then close only those terminals. Do not borrow the
+live coordinator sender or inject relay probes into the live Run.
+
+### Typed builder action requests
+
+```sh
+fleet --config CONFIG thread report TASK-N --kind release_ready --pr N --head FULL_SHA "Please release this head"
+fleet --config CONFIG thread wait TASK-N --timeout 600
+```
+
+Kinds: `release_ready`, `review_request`, `ci_failed`, `result`. Use typed
+reports for Main actions, not ordinary FYI status. Each sends one native question
+with `payload.fleet_report` containing `ref`, `kind`, `pr`, `head`; the head is
+a full commit SHA. Summary rows append kind/PR/head. They share question
+ownership, pending/ambiguous-send guards, unique native subthreads and durable
+Pad reply recording. Do not duplicate with a direct question. Typed `result`
+asks do not settle the task; `thread result` remains final settlement.
+
+### Carry a prerequisite
+
+TASK-41 permits an explicit Main-approved prerequisite within a live session,
+not arbitrary task switching or authority inferred from Pad ancestry. Record
+approval on the carried Pad item, then from Main's configured terminal:
+
+```sh
+fleet --config ~/.config/fleet/fleet.yml carry --slot /path/to/lane --launch EXACT_ID --ref TASK-N --evidence 'Main approval and prerequisite reason'
+```
+
+The exact current launch must be live with matching terminal/incarnation and an
+unsettled primary thread. Unknown/settled launch, primary ref, competing ownership,
+non-Main caller or empty evidence refuse. The builder opens the carried ref as a
+separate thread on the same attempt; questions and result are ref-local.
+Previously approved carried threads remain independent after primary settlement:
+the builder may still open, ask on and settle them on that same launch. New carry
+approvals still require an unsettled primary. Claims block ordinary next/launch
+until resolution; restart exempts only the exact launch being retired, including
+its carried NEXT claim. Competing launches still block. Restart retires the primary
+ref, never the carried ref. Replacement sessions require new approval.

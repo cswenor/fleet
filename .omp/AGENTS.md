@@ -14,6 +14,22 @@ and DOC-2181 are in `elsewhere` (use explicit `--workspace elsewhere`).
 status, remaining work and acceptance. Update it when work lands; Pad carries
 durable task evidence, not competing roadmap text.
 
+## Route by the work you are about to do
+
+Before acting on a new task, and again after compaction or restart, read every
+matching row's linked procedure. Fleet's project policy takes precedence over
+the generic skill.
+
+| When you are… | The rule that applies | Open |
+|---|---|---|
+| Taking a lane or starting Main | Main coordinates; a builder opens its assigned task thread before working and stays Run-unbound. | [Main startup and runbook router](../docs/MAIN.md) · [Fleet workflow skill](skills/fleet/SKILL.md) |
+| Briefing, launching or replacing a builder | Confirm the Pad brief before launch. Unknown quota or liveness withholds action. | [Launch and relaunch](../docs/main/launch-builders.md) · [quota and PARK](skills/fleet/references/quota-and-park.md) |
+| Asking for a decision, processing steering, or recovering mail | Use one task-thread question; process before ack. Never retry ambiguous input. | [Builder threads](skills/fleet/references/builder-threads.md) · [Main inbox, threads and steering routes](../docs/MAIN.md#open-the-runbook-before-acting) |
+| Opening, reviewing or publishing a PR | Target policy governs review. Keep `watch-pr` armed; obtain independent review, final-head green CI and exact-head Main GO. | [Independent review](../docs/main/independent-review.md#independent-review) · [PR watch](../docs/main/github-watch.md) |
+| Handing off, parking or retiring a lane | Preserve user work. Prove completion or park before the corresponding report; Main owns retirement. | [Completion and retirement](skills/fleet/references/retirement-and-recovery.md) · [PARK](skills/fleet/references/quota-and-park.md) · [guarded retirement](../docs/main/retire-builders.md#guarded-retirement) |
+| Installing, rolling out, or restarting Fleet/Orca | Merge is not deployment approval; shared runtime restart needs the owner and each affected Main notified. | [Fleet skill rollout routes](skills/fleet/SKILL.md#open-the-procedure-before-acting) · [Main rollout and recovery routes](../docs/MAIN.md#open-the-runbook-before-acting) |
+| Editing operator docs, rules or the vendored skill | Route new guidance at the action it governs. Check [word budgets](../budgets.json) and reachability; prove skill changes in a scratch consumer. | `python3 scripts/check_budgets.py --root .` · `python3 scripts/check_reachable.py . --entry .omp/AGENTS.md --scope docs --scope templates --scope .omp` · [consumer discovery](skills/fleet/references/onboarding.md) |
+
 ## Decision rights
 
 Fleet adopts `templates/AGENTS.decision-rights.md`; its filled fleet bindings
