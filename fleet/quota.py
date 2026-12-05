@@ -83,15 +83,26 @@ def _backed_off(retry, now):
 def _cache_state(record, now, max_age, refresh):
     """Return a reusable observation, retry metadata, and the admission cooldown."""
     if record is _CACHE_MISSING:
-        return None, None, False
+        return None, 0, None, False
     if not isinstance(record, dict) or not _in_range(record.get('checked_at'), 0, sys.float_info.max):
         raise ValueError('invalid quota cache timestamp')
     elapsed = now - record['checked_at']
-    if record.keys() == {'checked_at', 'failures'}:
-        _failure_count(record)
-        retry = record if elapsed >= 0 else None
-        return None, retry, _backed_off(retry, now)
-    if ((record.keys() - {'stale_retry'}) != {'checked_at', 'fetched_at', 'windows'}
+    stale_retry = record.get('stale_retry')
+    if 'stale_retry' in record:
+        if (not isinstance(stale_retry, dict)
+                or stale_retry.keys() != {'checked_at', 'failures', 'max_age'}
+                or not _in_range(stale_retry['checked_at'], 0, record['checked_at'])
+                or not _in_range(stale_retry['max_age'], 0, sys.float_info.max)
+                or stale_retry['max_age'] == 0):
+            raise ValueError('invalid stale quota retry')
+        _failure_count(stale_retry)
+    fields = record.keys() - {'stale_retry'}
+    if fields == {'checked_at', 'failures'}:
+        failures = _failure_count(record)
+        if elapsed < 0:
+            return None, 0, None, False
+        return None, failures, stale_retry, _backed_off(record, now)
+    if (fields != {'checked_at', 'fetched_at', 'windows'}
             or not _in_range(record['fetched_at'], 0, record['checked_at'])
             or not isinstance(record['windows'], list) or not record['windows']):
         raise ValueError('invalid quota cache observation')
@@ -102,19 +113,11 @@ def _cache_state(record, now, max_age, refresh):
                 or type(window['accounts']) is not int or window['accounts'] < 1
                 or not _in_range(window['remaining_percent'], 0, 100)):
             raise ValueError('invalid quota cache window')
-    retry = record.get('stale_retry')
-    if 'stale_retry' in record:
-        if (not isinstance(retry, dict) or retry.keys() != {'checked_at', 'failures', 'max_age'}
-                or not _in_range(retry['checked_at'], 0, record['checked_at'])
-                or not _in_range(retry['max_age'], 0, sys.float_info.max)
-                or retry['max_age'] == 0):
-            raise ValueError('invalid stale quota retry')
-        _failure_count(retry)
     if elapsed < 0:
-        return None, None, False
+        return None, 0, None, False
     if now - record['fetched_at'] <= max_age:
-        return (record if elapsed < refresh else None), retry, False
-    return None, retry, _backed_off(retry, now)
+        return (record if elapsed < refresh else None), 0, stale_retry, False
+    return None, 0, stale_retry, _backed_off(stale_retry, now)
 
 
 def _collect_locked(root, config, shared, name):
@@ -122,15 +125,16 @@ def _collect_locked(root, config, shared, name):
     refresh = min(config.get('refresh_seconds', 180), max_age)
     record = _read_cache(shared, name)
     now = time.time()
-    cached, retry, backed_off = _cache_state(record, now, max_age, refresh)
+    cached, failures, stale_retry, backed_off = _cache_state(record, now, max_age, refresh)
     if cached:
         return _result(config, cached)
     if backed_off:
         return _result(config, unavailable='refresh backed off')
 
     # Replace old passing evidence before invoking omp, even if killed mid-refresh.
-    failures = retry['failures'] if retry else 0
     failure = {'checked_at': now, 'failures': min(failures + 1, len(_BACKOFF))}
+    if stale_retry:
+        failure['stale_retry'] = stale_retry
     state.write(shared, name, failure)
     provider = config['provider']
     command = ['omp', 'usage', '--json', '--provider', provider]
@@ -139,7 +143,7 @@ def _collect_locked(root, config, shared, name):
         data = json_run(command, root)
         now = time.time()
         sample = _sample(data, provider, now)
-        if sample and now - sample['fetched_at'] > max_age and not _backed_off(retry, now):
+        if sample and now - sample['fetched_at'] > max_age and not _backed_off(stale_retry, now):
             sample = None
             # One recovery attempt only for stale omp reports, never for errors/429s.
             run(['omp', 'usage', 'invalidate', '--provider', provider], root)
@@ -148,17 +152,22 @@ def _collect_locked(root, config, shared, name):
             sample = _sample(data, provider, now)
     except (CommandError, UnicodeError, RecursionError):
         now = time.time()
+    if stale_retry and stale_retry['checked_at'] > now:
+        stale_retry = None
+        failure.pop('stale_retry')
     if sample:
         age = now - sample['fetched_at']
         stale = age > max_age
-        old_stale_limit = retry.get('max_age') if retry and retry['checked_at'] <= now else None
-        if stale and not _backed_off(retry, now):
-            sample['stale_retry'] = {'checked_at': now, 'failures': failure['failures'],
-                                     'max_age': min(max_age, old_stale_limit or max_age)}
-        elif old_stale_limit is not None and age > old_stale_limit:
+        old_stale_limit = stale_retry['max_age'] if stale_retry else max_age
+        if stale and not _backed_off(stale_retry, now):
+            stale_failures = stale_retry['failures'] if stale_retry else 0
+            sample['stale_retry'] = {'checked_at': now,
+                                     'failures': min(stale_failures + 1, len(_BACKOFF)),
+                                     'max_age': min(max_age, old_stale_limit)}
+        elif stale_retry and age > old_stale_limit:
             # A looser caller can refresh the observation without lifting the
             # stricter caller's retry deadline.
-            sample['stale_retry'] = retry
+            sample['stale_retry'] = stale_retry
         state.write(shared, name, sample)
         return _result(config, None if stale else sample)
     failure['checked_at'] = now

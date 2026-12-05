@@ -151,6 +151,28 @@ class CollectionTests(unittest.TestCase):
             usage.return_value = self.report(1180)
             self.assertTrue(quota.collect(self.c)['may_start'])
 
+    def test_outage_and_stale_backoff_have_independent_counts_and_deadlines(self):
+        self.c['quota'] = {**self.c['quota'], 'max_age_seconds': 10}
+        self.other['quota'] = {**self.other['quota'], 'refresh_seconds': 30}
+        with patch.object(quota, 'json_run', return_value=self.report(980)) as usage, \
+                patch.object(quota, 'run') as invalidate, \
+                patch.object(quota.time, 'time', return_value=1000) as clock:
+            for retry_at in (1000, 1060, 1180):
+                clock.return_value = retry_at
+                self.assert_unknown(quota.collect(self.c))
+            clock.return_value = 1210
+            self.assertTrue(quota.collect(self.other)['may_start'])
+            clock.return_value = 1240
+            usage.side_effect = CommandError('429')
+            self.assert_unknown(quota.collect(self.other))
+            clock.return_value = 1299
+            self.assert_unknown(quota.collect(self.other))
+            clock.return_value = 1300
+            usage.side_effect = None
+            self.assertTrue(quota.collect(self.other)['may_start'])
+            self.assertIn('backed off', quota.collect(self.c)['reason'])
+            self.assertEqual(invalidate.call_count, 3)
+
     def test_clock_rollback_refreshes_without_reusing_a_future_sample_or_retry(self):
         with patch.object(quota, 'json_run', side_effect=[
                 self.report(1100), CommandError('429'), self.report(980, 0)]) as usage, \
