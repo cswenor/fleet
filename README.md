@@ -183,7 +183,9 @@ source report's age and applies the requesting project's reserve. A stale OMP re
 gets one provider-scoped `omp usage invalidate` and re-read on refresh; errors and
 missing reports do not trigger invalidation. An unsuccessful refresh drops the
 previous observation and backs off for 60, 120, 240, 480, then up to 600 seconds
-across projects. Backoff, lock contention and invalid cache files withhold starts.
+across projects. A valid report that remains too old after a refresh is backed
+off only for projects that consider it stale. Backoff, lock contention and invalid
+cache files withhold starts.
 Invalidation refreshes reports only; it does not spend saved resets.
 
 With **known** usage at/below reserve, `serve` requests cooperative PARK of one

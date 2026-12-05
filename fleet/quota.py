@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 from . import state
@@ -11,10 +12,20 @@ from .commands import CommandError, json_run, run
 
 _BACKOFF = (60, 120, 240, 480, 600)
 _CACHE_MISSING = object()
+# Only fixed, identity-free labels may cross the persistence boundary.
+_PUBLIC_WINDOWS = frozenset({
+    '1h', '5h', '7d', '30d', 'hourly', 'daily', 'weekly', 'monthly',
+    'session', 'five_hour', 'seven_day', 'primary', 'secondary',
+})
 
 
 def _label(value):
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', value)
+
+
+def _public_window(value):
+    return isinstance(value, str) and (
+        value in _PUBLIC_WINDOWS or re.fullmatch(r'window-[1-9][0-9]*', value))
 
 
 def _in_range(value, low, high):
@@ -43,7 +54,7 @@ def collect(c):
         # A concurrent reader must not admit on capacity being refreshed.
         with state.lock(shared, name, track_holder=False):
             return _collect_locked(c['root'], config, shared, name)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return _result(config, unavailable='cache unavailable (busy or invalid)')
 
 
@@ -62,28 +73,32 @@ def _cache_state(record, now, max_age, refresh):
     """Return a reusable observation or the prior failure count and retry state."""
     if record is _CACHE_MISSING:
         return None, 0, False
-    if not isinstance(record, dict) or not _in_range(record.get('checked_at'), 0, now):
+    if not isinstance(record, dict) or not _in_range(record.get('checked_at'), 0, sys.float_info.max):
         raise ValueError('invalid quota cache timestamp')
     elapsed = now - record['checked_at']
-    if record.keys() == {'checked_at', 'failures'}:
-        failures = record['failures']
-        if type(failures) is not int or not 1 <= failures <= len(_BACKOFF):
-            raise ValueError('invalid quota failure count')
-        return None, failures, elapsed < _BACKOFF[failures - 1]
-    if (record.keys() != {'checked_at', 'fetched_at', 'windows'}
+    failures = record.get('failures', 0)
+    if type(failures) is not int or not 0 <= failures <= len(_BACKOFF):
+        raise ValueError('invalid quota failure count')
+    backed_off = failures > 0 and 0 <= elapsed < _BACKOFF[failures - 1]
+    fields = record.keys() - {'failures'}
+    if fields == {'checked_at'} and failures:
+        return None, failures if elapsed >= 0 else 0, backed_off
+    if (fields != {'checked_at', 'fetched_at', 'windows'}
             or not _in_range(record['fetched_at'], 0, record['checked_at'])
             or not isinstance(record['windows'], list) or not record['windows']):
         raise ValueError('invalid quota cache observation')
     for window in record['windows']:
         if (not isinstance(window, dict)
                 or window.keys() != {'window', 'accounts', 'remaining_percent'}
-                or not _label(window['window'])
+                or not _public_window(window['window'])
                 or type(window['accounts']) is not int or window['accounts'] < 1
                 or not _in_range(window['remaining_percent'], 0, 100)):
             raise ValueError('invalid quota cache window')
-    if elapsed < refresh and now - record['fetched_at'] <= max_age:
-        return record, 0, False
-    return None, 0, False
+    if elapsed < 0:
+        return None, 0, False
+    if now - record['fetched_at'] <= max_age:
+        return (record if elapsed < refresh else None), 0, False
+    return None, failures, backed_off
 
 
 def _collect_locked(root, config, shared, name):
@@ -114,11 +129,17 @@ def _collect_locked(root, config, shared, name):
             data = json_run(command, root)
             now = time.time()
             sample = _sample(data, provider, now)
-    except (CommandError, UnicodeError):
+    except (CommandError, UnicodeError, RecursionError):
         now = time.time()
-    if sample and now - sample['fetched_at'] <= max_age:
+    if sample:
+        if now - sample['fetched_at'] <= max_age:
+            state.write(shared, name, sample)
+            return _result(config, sample)
+        # A valid report can be too old for this project but fresh for another.
+        # Apply its backoff only to readers that also consider the report stale.
+        sample['failures'] = failure['failures']
         state.write(shared, name, sample)
-        return _result(config, sample)
+        return _result(config)
     failure['checked_at'] = now
     state.write(shared, name, failure)
     return _result(config)
@@ -169,17 +190,23 @@ def _sample(data, provider, now):
             remaining = amount.get('remainingFraction')
             if remaining is None:
                 available, total = amount.get('remaining', 0), amount.get('limit')
-                if _in_range(total, 0, float('inf')) and 0 < total < float('inf') and _in_range(available, 0, total):
+                if (_in_range(total, 0, float('inf')) and 0 < total < float('inf')
+                        and _in_range(available, 0, total)):
                     remaining = available / total
-            if not _label(key) or not _in_range(remaining, 0, 1):
+            if not isinstance(key, str) or not key or not _in_range(remaining, 0, 1):
                 return None
             pools.setdefault(key, []).append(remaining * 100)
     if not pools:
         return None
-    return {'checked_at': now, 'fetched_at': oldest, 'windows': [
-        {'window': key, 'accounts': len(values),
-         'remaining_percent': round(sum(values) / len(values), 2)}
-        for key, values in sorted(pools.items())]}
+    windows = []
+    anonymous = 0
+    for key, values in sorted(pools.items()):
+        if key not in _PUBLIC_WINDOWS:
+            anonymous += 1
+            key = f'window-{anonymous}'
+        windows.append({'window': key, 'accounts': len(values),
+                        'remaining_percent': round(sum(values) / len(values), 2)})
+    return {'checked_at': now, 'fetched_at': oldest, 'windows': windows}
 
 
 def evaluate(data, config, now):

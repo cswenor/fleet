@@ -36,6 +36,9 @@ class CollectionTests(unittest.TestCase):
                            credential={'token': 'secret-456'})
         data['reports'] += self.report(999, .6)['reports']
         data['reports'][0]['limits'][0]['scope'] = {'accountId': 'account-999'}
+        for report in data['reports']:
+            report['limits'].append({'window': {'id': 'private-account-window'},
+                                     'amount': {'remainingFraction': .9}})
         self.other['quota'] = {**self.c['quota'], 'reserve_percent': 50}
         with patch.object(quota, 'json_run', return_value=data) as usage, \
                 patch.object(quota.time, 'time', return_value=1000) as clock:
@@ -47,7 +50,8 @@ class CollectionTests(unittest.TestCase):
             usage.assert_called_once_with(['omp', 'usage', '--json', '--provider', 'p'], '/first')
             self.assertEqual(json.loads(self.cache.read_text()), {
                 'checked_at': 1000, 'fetched_at': 999,
-                'windows': [{'window': 'weekly', 'accounts': 2, 'remaining_percent': 50.0}]})
+                'windows': [{'window': 'window-1', 'accounts': 2, 'remaining_percent': 90.0},
+                            {'window': 'weekly', 'accounts': 2, 'remaining_percent': 50.0}]})
             self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
             clock.return_value = 1180
             usage.return_value = self.report(1180, 0)
@@ -114,6 +118,30 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(usage.call_count, 3)
             invalidate.assert_called_once_with(['omp', 'usage', 'invalidate', '--provider', 'p'], '/second')
 
+    def test_stricter_source_age_does_not_back_off_a_project_with_fresh_usage(self):
+        self.c['quota'] = {**self.c['quota'], 'max_age_seconds': 30}
+        with patch.object(quota, 'json_run', return_value=self.report(955)) as usage, \
+                patch.object(quota, 'run') as invalidate, \
+                patch.object(quota.time, 'time', return_value=1000):
+            self.assert_unknown(quota.collect(self.c))
+            self.assertIn('backed off', quota.collect(self.c)['reason'])
+            self.assertTrue(quota.collect(self.other)['may_start'])
+            self.assertEqual(usage.call_count, 2)
+            invalidate.assert_called_once()
+
+    def test_clock_rollback_refreshes_without_reusing_a_future_sample_or_retry(self):
+        with patch.object(quota, 'json_run', side_effect=[
+                self.report(1100), CommandError('429'), self.report(980, 0)]) as usage, \
+                patch.object(quota.time, 'time', return_value=1100) as clock:
+            self.assertTrue(quota.collect(self.c)['may_start'])
+            clock.return_value = 1000
+            self.assert_unknown(quota.collect(self.other))
+            clock.return_value = 980
+            reserve = quota.collect(self.c)
+            self.assertTrue(reserve['known'])
+            self.assertFalse(reserve['may_start'])
+            self.assertEqual(usage.call_count, 3)
+
     def test_locked_or_corrupt_cache_cannot_admit_or_start_a_refresh(self):
         with patch.object(quota, 'json_run', return_value=self.report(1000)) as usage, \
                 patch.object(quota.time, 'time', return_value=1000):
@@ -121,7 +149,8 @@ class CollectionTests(unittest.TestCase):
             with state.lock({'_state': self.cache.parent}, 'quota-p'):
                 self.assert_unknown(quota.collect(self.other))
             for corrupt in ('{', 'null', '{"checked_at":1000,"failures":0}',
-                            '{"checked_at":1000,"fetched_at":1000,"windows":[{"window":"weekly"}]}'):
+                            '{"checked_at":1000,"fetched_at":1000,"windows":[{"window":"weekly"}]}',
+                            '[' * 10000 + ']' * 10000):
                 with self.subTest(corrupt=corrupt):
                     self.cache.write_text(corrupt)
                     self.assert_unknown(quota.collect(self.other))
