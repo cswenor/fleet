@@ -120,6 +120,17 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-180 — Fleet review, verification and handoff guidance
+
+The vendored skill and Fleet policy adopt selected
+[product-engineering](https://github.com/phuryn/product-engineering) practices:
+review findings need concrete harm and a feasible trigger, PASS needs positive
+read evidence, and recurring failed fixes call for observation before more
+patching. Pad briefs and handoffs carry judgment, live state and the first action.
+The review recipe ignores replacement refs and user/system attributes; repository
+attributes still require checking any text reported as binary. No reviewer,
+publication, launch or retirement gate is replaced. Consumer resync is separate.
+
 ### TASK-178 — Builder auxiliary model routing
 
 Fresh builder launches disable background job widgets and replan title refresh.
