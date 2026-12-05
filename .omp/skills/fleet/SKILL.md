@@ -475,8 +475,8 @@ target commit supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 The diff ignores user and system attribute files, not repository attributes.
-If expected text shows as binary, inspect pinned blobs on both sides or rerun
-the diff with `--text -- PATH` for that text path. Do not pass an unseen change.
+If expected text shows as binary, give the reviewer both pinned blobs as
+separate inputs. Keep the full PR patch intact; do not pass an unseen change.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
@@ -671,11 +671,13 @@ to an unrelated task just to get a different ref. FRESH-READY requires this
 session's NEXT piece merged after its launch and a concrete next-piece handoff
 written after that merge, never an inherited boundary.
 
-In Pad handoffs and PARK resume notes, start with reconciled facts (`git status`,
-live jobs and actual exit codes), then name the first concrete action. Keep
-**Choices**, **Spec corrections**, and **Release follow-through** to short
-bullets where applicable: explain decisions, corrected assumptions, and pending
-gates or rollout with owner. On pickup, check live state before acting on the note.
+Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
+jobs and actual exit codes. Keep the handoff declaration (for example
+`TASK-N handoff: <next piece>`) on line one; put the reconciled facts and first
+concrete action in the body. Add short **Choices**, **Spec corrections**, and
+**Release follow-through** bullets as applicable: decisions, corrected
+assumptions, and pending gates or rollout with owner. On pickup, check live
+state before acting on the note.
 
 Investigation-only exception: Pad done plus an exact-launch settled result with
 a standalone `No-PR: reason` line qualifies without a PR, with the concrete

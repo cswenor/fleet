@@ -119,10 +119,11 @@ one exit, then verifies the shell before fresh launch. Unknown/working/dialog
 states refuse, including stale working screens; never inject Esc or /exit into
 a live builder. No third lane or stash. At most two active builders.
 
-In the Pad handoff or PARK resume note, reconcile `git status`, live jobs and
-actual exit codes before stating the first concrete action. Add short bullets for
-**Choices** (decision and reason), **Spec corrections** (what changed or was wrong),
-and **Release follow-through** (remaining gate or rollout and owner) as applicable.
+Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
+jobs and actual exit codes. Keep the handoff declaration on line one, including
+`TASK-N brief: <next piece>` when using Main's same-ref restart brief. Put the
+reconciled facts and first concrete action below it. Add short **Choices**,
+**Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
 ```sh
@@ -507,8 +508,8 @@ target commit supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 The diff ignores user/system attribute files. Repository attributes still apply:
-if expected text shows as binary, inspect both pinned blobs or rerun the diff
-with `--text -- PATH` for the text path. An unseen change cannot pass review.
+if expected text shows as binary, give the reviewer both pinned blobs separately.
+Keep the full PR patch intact; an unseen change cannot pass review.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
