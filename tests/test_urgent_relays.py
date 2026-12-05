@@ -494,6 +494,7 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_pending_cancelled_group_downgrades_after_supersession(self):
         self.c['github'] = {'relay_status_events': True}
+        self.c.update(root='/project', hooks={'event': ['/event-hook']})
         self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
         self.s['github']['merge_group_runs'] = [{
             'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1, 2],
@@ -501,9 +502,12 @@ class UrgentRelayTests(unittest.TestCase):
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             self.cycle(0)
         self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'replacement'}}]
-        self.s['github']['merge_group_runs'].append(replacement_group(1, 2))
-        self.cycle(1)
-        self.cycle(2)
+        self.s['github']['merge_group_runs'].append(replacement_group(1, 2, 3))
+        with patch.object(supervisor, 'run') as hook:
+            self.cycle(1)
+            self.s['github']['merge_group_runs'][0]['prs'].append(3)
+            self.cycle(2)
+        hook.assert_called_once_with(['/event-hook'], '/project')
         self.assertEqual([(e['type'], r) for e, r in self.calls], [('status', 'run:r')])
         self.assertIn('superseded, cancelled', self.calls[0][0]['body'])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])

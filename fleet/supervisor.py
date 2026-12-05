@@ -998,6 +998,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)} if current_g else set()
     relay_status = c.get('github', {}).get('relay_status_events', False)
     deliverable = []
+    normalized_groups = set()
     for event in pending:
         updated = _group_alerts([event], superseded)[0] if superseded else event
         if updated.get('superseded_cancelled'):
@@ -1010,22 +1011,27 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                        'body': updated['body'].split('\n', 1)[0] + '\nReplacement unverified.'}
             updated.pop('superseded_cancelled')
             updated = urgent_event(c, updated)
+        proven = updated.get('supersession_proven')
+        if proven and updated is not event:
+            # Retry reclassification may be the first observation of this
+            # superseded stream. Later membership is not a new occurrence.
+            ledger['github_relays'][updated['key']] = {'signature': event_signature(updated)}
         # Consume routine transitions in the baseline and dedup ledger without
         # enqueuing them, including retries from a previous opt-in.
         if (not relay_status and updated.get('type', 'status') == 'status'
-                and (updated['key'].startswith('pr:') or updated.get('supersession_proven'))):
-            if updated is not event and updated.get('supersession_proven'):
-                # Retry reclassification may be the first observation of this
-                # superseded stream. Later membership is not a new occurrence.
-                ledger['github_relays'][updated['key']] = {'signature': event_signature(updated)}
+                and (updated['key'].startswith('pr:') or proven)):
             continue
-        if updated.get('supersession_proven'):
+        if proven:
             # Keep a successful coordinator receipt when collapsing old
             # per-member urgent relays to one run status.
             recipient = 'run:' + c['coordinator']['run']
             old_key = digest([event['key'], recipient])
             if old_key in ledger['sent']:
                 ledger['sent'][digest([updated['key'], recipient])] = ledger['sent'][old_key]
+            # All member receipts must be considered, even for coalesced rows.
+            if updated['key'] in normalized_groups:
+                continue
+            normalized_groups.add(updated['key'])
         deliverable.append(updated)
     ledger['pending'] = deliverable
     state.write(c, 'snapshot', s)
