@@ -30,12 +30,15 @@ from pathlib import Path
 LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")       # [text](path "title")
 TICK = re.compile(r"`([^`\n]+)`")                             # `path § section`
 IMPORT = re.compile(r"(?:^|\s)@([\w./-]+\.md)\b", re.M)       # @AGENTS.md
+COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 INDEX_NAMES = ("README.md", "SKILL.md", "INDEX.md", "index.md")
 SKIP_DIRS = {".git", "node_modules", ".next", "dist", "build", ".venv", "venv"}
 
 
 def candidates(text):
     """Yield candidate paths with whether they came from a Markdown link."""
+    # A commented-out route is not an instruction, whatever syntax it used.
+    text = COMMENT.sub("\n", text)
     for m in LINK.finditer(text):
         yield m.group(1), True
     for m in TICK.finditer(text):

@@ -114,3 +114,39 @@ messages, review overlay and published references. Use the linked procedures.
 
 ### Waiting and inboxes
 [Run the bound Main wait](main/inbox-wait.md#run-the-bound-wait) or [watch a builder PR](main/github-watch.md#keep-the-builder-watch-armed).
+
+### Brief and launch builders
+[Brief, launch and hand off builders](main/launch-builders.md#brief-and-launch-builders).
+
+### Per-launch builder model selection (TASK-121)
+[Select and verify the launch model and thinking](main/launch-builders.md#per-launch-builder-model-selection-task-121).
+
+### Carry a prerequisite
+[Approve and open a carried task thread](main/task-threads.md#carry-a-prerequisite).
+
+### Opt-in native auto-merge publication
+[Follow the project's auto-merge release mode](main/auto-merge.md#opt-in-native-auto-merge-publication).
+
+### Review Bot deployment and observed status
+[Deploy and verify the Review Bot](main/review-bot.md#review-bot-deployment-and-observed-status).
+
+### Busy builder steering (TASK-84, source-only)
+[Send and acknowledge steering](main/steer-builders.md#busy-builder-steering-task-84-source-only).
+
+### Launch-domain lock order
+[Read the launch and thread lock order](main/steer-builders.md#launch-domain-lock-order).
+
+### Typed builder action requests
+[Send a typed report that requires Main action](main/task-threads.md#typed-builder-action-requests).
+
+### Shared Orca service restart
+[Restart the shared Orca service and verify recovery](main/orca-restart.md#shared-orca-service-restart).
+
+### Builder task threads
+[Open, carry and settle task threads](main/task-threads.md#builder-task-threads).
+
+### Install, production and reporting
+[Install, deploy and report Fleet](main/installation.md#install-production-and-reporting).
+
+### Installation evidence
+[Read the original installation receipts](main/installation.md#installation-evidence).

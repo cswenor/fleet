@@ -28,7 +28,7 @@ class InstructionDocsTests(unittest.TestCase):
             "--scope", "docs", "--scope", "templates", "--scope", ".omp",
         )
 
-    def test_markdown_links_resolve_from_the_document(self):
+    def test_only_visible_routes_reach_docs(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             entry = repo / ".omp" / "AGENTS.md"
@@ -36,13 +36,15 @@ class InstructionDocsTests(unittest.TestCase):
             doc = repo / "docs" / "runbook.md"
             doc.parent.mkdir()
             doc.write_text("# Runbook\n", encoding="utf-8")
-            for link, expected_exit in (
-                ("../docs/runbook.md", 0),
-                ("/docs/runbook.md", 0),
-                ("docs/runbook.md", 1),
+            for source, expected_exit in (
+                ("[Runbook](../docs/runbook.md)\n", 0),
+                ("[Runbook](/docs/runbook.md)\n", 0),
+                ("[Runbook](docs/runbook.md)\n", 1),
+                ("<!--\n[Runbook](../docs/runbook.md)\n-->\n", 1),
+                ("<!-- `docs/runbook.md` -->\n[Runbook](../docs/runbook.md)\n", 0),
             ):
-                with self.subTest(link=link):
-                    entry.write_text(f"[Runbook]({link})\n", encoding="utf-8")
+                with self.subTest(source=source):
+                    entry.write_text(source, encoding="utf-8")
                     self.run_checker(
                         "check_reachable.py", tmp, "--entry", ".omp/AGENTS.md",
                         "--scope", "docs", expected_exit=expected_exit,

@@ -41,12 +41,14 @@ operate on the new attempt; ready's original launch/publication guards remain.
 Supervisor completion and ready-report memos are keyed by launch plus attempt.
 
 After settlement, `fleet --config CONFIG thread ready NEXT [--body TEXT]` verifies
-the current primary launch from its unbound caller terminal and the newer merge
-plus later concrete next-piece handoff. Its idempotent receipt stores the native
-status message ID before recording that ID in a Pad comment. Retry the same
-known-ID receipt to finish a failed Pad comment without resending. An ambiguous
-send lacking an ID refuses duplicates and requires reconciliation with Main/native
-history, never a raw-send workaround. Enqueue proves neither wake nor approval.
+the current primary launch from its unbound caller terminal, completion proof
+(a newer merge or [validated no-PR completion](retire-builders.md#guarded-retirement)),
+and a concrete next-piece handoff after that boundary. Its idempotent receipt
+stores the native question message ID before recording it in a Pad comment.
+Retry the same known-ID receipt to finish a failed Pad comment without resending.
+An ambiguous send lacking an ID refuses duplicates and requires reconciliation
+with Main/native history, never a raw-send workaround. Enqueue proves neither
+wake nor approval.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding
