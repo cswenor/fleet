@@ -2,7 +2,16 @@
 # https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#independent-review
 # No host paths: copy unchanged with the project workflow skill.
 modelRoles:
+  default: openai-codex/gpt-6.2-sol:medium
+  smol: openai-codex/gpt-6.2-sol:medium
+  fast_worker: openai-codex/gpt-6.2-sol:medium
+  good_worker: openai-codex/gpt-6.2-sol:medium
+  task: openai-codex/gpt-6.2-sol:medium
   review: openai-codex/gpt-6.2-sol:medium
+  designer: openai-codex/gpt-6.2-sol:medium
+  plan: openai-codex/gpt-6.2-sol:medium
+  advisor: openai-codex/gpt-6.2-sol:medium
+  widget: openai-codex/gpt-6.2-sol:medium
 advisor:
   enabled: false
 retry:
@@ -14,6 +23,22 @@ autoResume: false
 extendedContext: false
 composer:
   predictions: false
+async:
+  widgets: false
+title:
+  refreshOnReplan: false
+skillful: true
+skills:
+  enabled: true
+  enableAgentsProject: false
+  enableClaudeProject: false
+  enablePiProject: false
+  enablePiUser: false
+  enableAgentsUser: true
+  customDirectories: []
+  ignoredSkills: []
+  manualSkills: []
+  includeSkills: [code-review, intended-vs-implemented]
 prewalk:
   enabled: false
   auto: false
