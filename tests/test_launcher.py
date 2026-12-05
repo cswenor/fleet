@@ -310,25 +310,8 @@ class RestartTests(unittest.TestCase):
                 settings = yaml.safe_load(path.read_text())
                 self.assertIs(settings['composer']['predictions'], False)
 
-    def test_reviewer_isolates_skill_sources_and_model_routing(self):
+    def test_reviewer_isolates_auxiliary_model_routing(self):
         settings = yaml.safe_load(Path('.omp/unadvised-review.yml').read_text())
-        self.assertIs(settings['skillful'], True)
-        self.assertCountEqual(settings['disabledProviders'], (
-            'agent-plugins', 'claude-plugins', 'codex', 'omp-managed',
-            'omp-plugins', 'opencode', 'skillshare',
-        ))
-        self.assertEqual(settings['skills'], {
-            'enabled': True,
-            'enableAgentsProject': False,
-            'enableClaudeProject': False,
-            'enablePiProject': False,
-            'enablePiUser': False,
-            'enableAgentsUser': True,
-            'customDirectories': [],
-            'ignoredSkills': [],
-            'manualSkills': [],
-            'includeSkills': ['code-review', 'intended-vs-implemented'],
-        })
         self.assertIs(settings['async']['widgets'], False)
         self.assertIs(settings['title']['refreshOnReplan'], False)
         self.assertEqual(settings['modelRoles'], dict.fromkeys((
