@@ -385,7 +385,7 @@ class UrgentRelayTests(unittest.TestCase):
     def test_superseded_cancelled_group_is_one_status_per_run(self):
         self.c['github'] = {'relay_status_events': True}
         self.s['github']['merge_queue'] = [
-            {'headCommit': {'oid': 'current'}, 'pullRequest': {'number': 1}}]
+            {'headCommit': {'oid': 'replacement'}, 'pullRequest': {'number': 1}}]
         group = {'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled',
                  'prs': [1, 2], 'url': 'https://example/group/42',
                  'membership_complete': True}
@@ -428,14 +428,20 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertTrue(all(e['subject'].startswith('[urgent] Merge group')
                                     for e, _ in self.calls))
 
-    def test_empty_queue_is_not_proof_of_replacement_for_open_group_members(self):
-        for index, replacements in enumerate(([], [replacement_group(2)], [
-                {**replacement_group(1), 'membership_complete': False}])):
-            with self.subTest(replacements=replacements):
+    def test_only_active_replacements_with_verified_member_coverage_can_silence_cancellation(self):
+        cases = [
+            ([], []),
+            ([{'headCommit': {'oid': 'replacement'}}], [replacement_group(2)]),
+            ([{'headCommit': {'oid': 'replacement'}}],
+             [{**replacement_group(1), 'membership_complete': False}]),
+            ([], [replacement_group(1)]),  # Newer Actions run, not an active queue head.
+        ]
+        for index, (queue, replacements) in enumerate(cases):
+            with self.subTest(queue=queue, replacements=replacements):
                 self.calls.clear()
                 group = {'id': index, 'head_sha': 'old', 'conclusion': 'cancelled',
                          'prs': [1], 'url': 'https://example/group', 'membership_complete': True}
-                self.s['github'].update(merge_queue=[], merge_group_runs=[group, *replacements])
+                self.s['github'].update(merge_queue=queue, merge_group_runs=[group, *replacements])
                 self.cycle(index)
                 self.assertEqual([(e['subject'], r) for e, r in self.urgent_calls()],
                                  [(f'[urgent] Merge group {index} cancelled', 'run:r')])
@@ -475,7 +481,8 @@ class UrgentRelayTests(unittest.TestCase):
             with self.subTest(proven=proven):
                 self.calls.clear()
                 runs = [group, replacement_group(1)] if proven else [group]
-                self.s['github'].update(merge_queue=[], merge_group_runs=runs)
+                queue = [{'headCommit': {'oid': 'replacement'}}] if proven else []
+                self.s['github'].update(merge_queue=queue, merge_group_runs=runs)
                 state.write(self.c, 'supervisor', {
                     'github': self.s['github'], 'pending': [legacy_event],
                     'sent': {}, 'active_alerts': {}})
@@ -493,7 +500,7 @@ class UrgentRelayTests(unittest.TestCase):
             'url': 'https://example/group/42', 'membership_complete': True}]
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             self.cycle(0)
-        self.s['github']['merge_queue'] = []
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'replacement'}}]
         self.s['github']['merge_group_runs'].append(replacement_group(1, 2))
         self.cycle(1)
         self.cycle(2)
@@ -515,14 +522,14 @@ class UrgentRelayTests(unittest.TestCase):
 
         with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
             self.cycle(0)
-        self.s['github']['merge_queue'] = []
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'replacement'}}]
         self.s['github']['merge_group_runs'].append(replacement_group(1))
         self.cycle(1)
         self.assertEqual([(e['type'], r) for e, r in self.calls], [('question', 'run:r')])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
     def test_pending_real_failure_is_not_downgraded_by_later_cancellation(self):
-        self.s['github']['merge_queue'] = []
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'replacement'}}]
         group = {'id': 42, 'head_sha': 'old', 'conclusion': 'failure', 'prs': [1],
                  'url': 'https://example/group/42', 'membership_complete': True}
         self.s['github']['merge_group_runs'] = [group]
@@ -547,7 +554,7 @@ class UrgentRelayTests(unittest.TestCase):
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             _, report = self.cycle(0)
             self.assertEqual(report['pending'], 1)
-        self.s['github']['merge_queue'] = []
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'replacement'}}]
         self.s['github']['merge_group_runs'].append(replacement_group(1, 2))
         _, report = self.cycle(1)
         self.assertEqual(report['pending'], 0)

@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, github, github_idle, groups, health, snapshot, state, governor
+from . import critical_path, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 
@@ -583,17 +583,13 @@ def _superseded_cancellations(current):
         and run.get('prs')}
     if not candidates:
         return candidates
-    runs_by_pr = {}
-    for run in runs:
-        if run.get('membership_complete'):
-            for number in run.get('prs', []):
-                runs_by_pr.setdefault(number, []).append(run)
-
-    # PR state and heads are read before workflow runs, so a mismatch or an
-    # empty queue cannot prove replacement. Require a newer group per member.
-    return {key: run for key, run in candidates.items() if all(
-        any(groups.newer_group(other, run) for other in runs_by_pr.get(n, ()))
-        for n in run['prs'])}
+    # Workflow creation order is not queue-group order. A different head
+    # currently in the queue is positive replacement evidence for its members.
+    queued_members = {number for run in runs
+                      if run.get('head_sha') in queued_heads and run.get('head_sha')
+                      and run.get('membership_complete')
+                      for number in run.get('prs', [])}
+    return {key: run for key, run in candidates.items() if queued_members.issuperset(run['prs'])}
 
 
 def _group_alerts(events, superseded):
