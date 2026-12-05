@@ -507,9 +507,10 @@ repository, where `origin` points to the PR's target repository. The fetched
 target commit supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
-The diff ignores user/system attribute files. Repository attributes still apply.
-If an attribute hides changed text as binary, the review evidence is incomplete:
-report it to Main and do not accept a PASS.
+The diff ignores user and system attribute files, not repository attributes.
+A binary marker alone does not establish that the changed content is binary.
+Reject PASS and escalate to Main if any such entry cannot be independently
+verified from pinned evidence as genuinely binary or reviewed as text.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
