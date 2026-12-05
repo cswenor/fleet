@@ -486,6 +486,8 @@ class UrgentRelayTests(unittest.TestCase):
         _, report = self.cycle(1)
         self.assertEqual(report['pending'], 0)
         self.c['github'] = {'relay_status_events': True}
+        # Membership discovered after opt-in must not replay the same run.
+        self.s['github']['merge_group_runs'][0]['prs'].append(2)
         self.cycle(2)
         self.assertEqual(self.calls, [])
 

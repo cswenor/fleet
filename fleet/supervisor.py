@@ -984,6 +984,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         # enqueuing them, including retries from a previous opt-in.
         if (not relay_status and updated.get('type', 'status') == 'status'
                 and (updated['key'].startswith('pr:') or updated.get('superseded_cancelled'))):
+            if updated is not event and updated.get('superseded_cancelled'):
+                # Retry reclassification may be the first observation of this
+                # superseded stream. Later membership is not a new occurrence.
+                ledger['github_relays'][updated['key']] = {'signature': event_signature(updated)}
             continue
         if updated.get('superseded_cancelled'):
             # Keep a successful coordinator receipt when collapsing old

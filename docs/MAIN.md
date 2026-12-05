@@ -1416,6 +1416,9 @@ superseded merge-group cancellations. On Orca versions that notify the
 terminal on enqueue, this can interrupt Main even with a filtered wait.
 Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
 merge-group failures, stuck-PR detection, and health/decision alerts continue.
+The local `hooks.event` command runs after delivery; a suppressed relay does not
+invoke it. Leave `github.relay_status_events` enabled if your hook requires those
+events.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. The local list takes effect on the next supervisor cycle without
