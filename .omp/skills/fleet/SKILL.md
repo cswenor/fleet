@@ -475,8 +475,8 @@ target commit supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 The diff ignores user and system attribute files, not repository attributes.
-If expected text shows as binary, give the reviewer both pinned blobs as
-separate inputs. Keep the full PR patch intact; do not pass an unseen change.
+If an attribute marks changed text as binary and hides its contents, treat
+the review evidence as incomplete. Escalate to Main; do not accept a PASS.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
