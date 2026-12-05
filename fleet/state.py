@@ -76,7 +76,7 @@ def _busy(c, name, display_name=None):
 
 
 @contextmanager
-def lock(c, name, wait_seconds=None, *, operation=None, display_name=None):
+def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True):
     with (directory(c) / (name + '.lock')).open('a') as f:
         if wait_seconds is None:
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
@@ -98,6 +98,9 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None):
                 if remaining <= 0:
                     raise _busy(c, name, display_name) from e
                 time.sleep(min(0.1, remaining))
+        if not track_holder:
+            yield
+            return
         write(c, name + '-holder', {
             'pid': os.getpid(), 'op': operation or name,
             'start': datetime.now(timezone.utc).isoformat()})

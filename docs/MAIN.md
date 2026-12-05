@@ -71,6 +71,16 @@ Inspect `supervisor.json` → `governor.reconciliations[receipt_id]` for
 `consumed`/`ignored`; stale receipts never clear later parks. This is not launch
 admission reconciliation and never authorizes stopping a builder.
 
+Supervisors and admission commands on the same host and state root share aggregate
+provider observations in `${XDG_STATE_HOME:-$HOME/.local/state}/fleet/_shared/`
+(`quota-<provider>.json`, mode `0600`). Projects with distinct OMP account pools
+must use distinct, non-secret `quota.cache_scope` slugs. This changes only the
+quota directory (`fleet/_shared/pool-<lowercase-slug>/`), not project state. Each
+project applies its own reserve and source age limit; a failed refresh replaces
+passing evidence with a bounded retry delay, never a PARK signal. An invalid cache stays fail-closed;
+after verifying the diagnosis, remove only that provider's bad JSON file, not its
+lock file. The next collector will refresh usage. See the [README](../README.md).
+
 ## Brief and launch builders
 
 Run `fleet --config ~/.config/fleet/fleet.yml next --json` for a read-only

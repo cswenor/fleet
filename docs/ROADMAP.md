@@ -134,6 +134,13 @@ and Codex expiry salvage. Builder launch withholds on unsafe or unverified
 effective reset settings. Existing omp sessions on replaced binaries require
 separate operator review and safe restart; merge does not update shared installs.
 
+### TASK-179 — Share provider quota observations on the host
+
+Projects with the same Fleet state root reuse private, aggregate per-provider usage.
+The default 180-second refresh window never overrides source staleness or a project's
+reserve. Failed refreshes replace passing observations and back off across projects;
+unknown quota remains an admission refusal, not a PARK signal. Main owns rollout.
+
 ### TASK-158 — Same-task restart accepts the next brief
 
 After a PR carrying the task ref merges during the retiring launch, Main can

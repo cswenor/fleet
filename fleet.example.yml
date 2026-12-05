@@ -84,6 +84,8 @@ quota:
   # Provider follows the selected per-launch resolved model, never the reviewer.
   reserve_percent: 10
   max_age_seconds: 900
+  refresh_seconds: 180 # Shared across local projects per provider; at most max_age_seconds.
+  # cache_scope: separate-pool # Non-secret slug; omit for the default host pool.
   unknown_alert_cycles: 3 # Consecutive unknown cycles before alerting; starts remain withheld.
   park_timeout_seconds: 1800
 disk:
