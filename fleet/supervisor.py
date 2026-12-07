@@ -265,6 +265,37 @@ def _startup_grace(c, builder, observed_at):
 
 
 
+def _turn_limit_reports(c, s, ledger):
+    """Keep one queued notice per launch, independent of health recovery."""
+    ceiling = c.get('builder', {}).get('max_turns', 300)
+    if not ceiling:
+        return []
+    reported = ledger.setdefault('turn_limit_reports', {})
+    reports = []
+    for builder in s.get('inventory', {}).get('builders', []):
+        progress = builder.get('progress') or {}
+        launch_id, ref = progress.get('launch_id'), progress.get('task')
+        turns = progress.get('assistant_turns')
+        slot = builder['path']
+        if (not builder.get('connected') or builder.get('shell_ready')
+                or builder.get('ui_state') in (None, 'unknown')
+                or not launch_id or not ref or turns is None or turns < ceiling
+                or reported.get(slot) == launch_id):
+            continue
+        reports.append({
+            'key': f'builder_turn_limit:{launch_id}', 'type': 'question', 'branch': None,
+            'subject': f'[urgent] Builder session reached its turn ceiling: {ref}',
+            'body': f'{slot}; task={ref}; launch={launch_id}; assistant turns={turns}; '
+                    f'ceiling={ceiling}. Coordinate a clean Pad handoff and Main-confirmed fresh '
+                    'session at the next safe commit or review boundary. Use cooperative PARK '
+                    'for pushed WIP, or FRESH-READY only after eligible completion. Keep open '
+                    'PRs covered; defer rotation if a successor cannot take over. Do not '
+                    'interrupt the builder or freeze the PR.',
+        })
+        reported[slot] = launch_id
+    return reports
+
+
 def alerts(s, c, lane_free=None):
     result = []
     def add(key, subject, body):
@@ -964,6 +995,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     ledger['health_absent_cycles'] = next_missing
     pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
+    pending.extend(_turn_limit_reports(c, s, ledger))
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
     finished = time.time()

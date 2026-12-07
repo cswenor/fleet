@@ -24,6 +24,7 @@ class HealthRecoveryTests(unittest.TestCase):
         collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s))
         collect.start()
         self.addCleanup(collect.stop)
+        self.native_enqueue = supervisor.enqueue
         enqueue = patch.object(supervisor, 'enqueue',
                                side_effect=lambda c, e, r: self.calls.append(copy.deepcopy(e)))
         enqueue.start()
@@ -102,6 +103,62 @@ class HealthRecoveryTests(unittest.TestCase):
         self.assertEqual([e['body'] for e in self.calls],
                          ['builder /slot; model=new/model; flag=wrong_model'])
 
+    def turn_progress(self):
+        progress = {'launch_id': 'launch', 'task': 'TASK-59', 'assistant_turns': 299}
+        self.builder.update(flags=[], connected=True, ui_state='working', progress=progress)
+        return progress
+
+    def test_soft_ceiling_notifies_only_main_once_per_launch(self):
+        progress = self.turn_progress()
+        self.c['repo'] = 'owner/project'
+        self.c['coordinator'].update(terminal='main', wake=False)
+        self.cycle()
+        self.assertEqual(self.calls, [])
+        progress['assistant_turns'] = 300
+        # Verify the real enqueue routing; any attempt to send input or mutate PR
+        # state would require a command not accepted by this transport.
+        with patch.object(supervisor, 'enqueue', wraps=self.native_enqueue), \
+                patch.object(supervisor, 'orca', return_value={}) as native:
+            self.cycle()
+        args = native.call_args.args
+        self.assertEqual(native.call_count, 1)
+        self.assertEqual(args[1:3], ('orchestration', 'send'))
+        self.assertEqual(args[args.index('--to') + 1], 'run:scratch')
+        self.assertEqual(args[args.index('--type') + 1], 'question')
+        self.assertTrue(args[args.index('--subject') + 1].startswith('[urgent] '))
+        self.assertIn('/slot; task=TASK-59; launch=launch; assistant turns=300; ceiling=300',
+                      args[args.index('--body') + 1])
+        # Reloaded cycles keep the launch memo after missing evidence and receipt expiry.
+        self.builder['progress'] = None
+        self.cycle()
+        ledger = state.read(self.c, 'supervisor', {})
+        ledger['sent'].clear()
+        state.write(self.c, 'supervisor', ledger)
+        progress['assistant_turns'] = 301
+        self.builder['progress'] = progress
+        self.cycle()
+        self.assertEqual(self.calls, [])
+        progress['launch_id'] = 'replacement'
+        self.cycle()
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('launch=replacement; assistant turns=301', self.calls[0]['body'])
+
+    def test_disabled_or_unobserved_session_does_not_notify(self):
+        self.turn_progress()['assistant_turns'] = 500
+        for value in (0, None):
+            self.c['builder'] = {'max_turns': value}
+            self.cycle()
+        self.c['builder'] = {'max_turns': 123}
+        self.builder['connected'] = False
+        self.cycle()
+        self.builder.update(connected=True, ui_state='unknown')
+        self.cycle()
+        self.assertEqual(self.calls, [])
+        self.builder['ui_state'] = 'background'
+        self.cycle()
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('assistant turns=500; ceiling=123', self.calls[0]['body'])
+
 
 class RecoveryConfigTests(unittest.TestCase):
     def test_positive_integer_recovery_threshold(self):
@@ -118,3 +175,23 @@ class RecoveryConfigTests(unittest.TestCase):
                     path.write_text(yaml.safe_dump(c))
                     with self.assertRaisesRegex(ValueError, 'alert_recovery_cycles'):
                         config.load(path)
+
+    def test_turn_ceiling_default_override_and_disabled_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'fleet.yml'
+            c = {'version': 1, 'repo': 'owner/project', 'root': directory,
+                 'orca_repo_id': 'repo', 'pad_workspace': 'workspace', 'orca': '/orca',
+                 'builder': {'model': 'model', 'resolved_model': 'provider/model',
+                             'rules_file': 'rules', 'slots': [directory]},
+                 'coordinator': {'run': 'r', 'terminal': 'main'}}
+            path.write_text(yaml.safe_dump(c))
+            self.assertEqual(config.load(path)['builder']['max_turns'], 300)
+            for value in (250, 1, 0, None, -1, True, False, 1.5, '2', []):
+                with self.subTest(value=value):
+                    c['builder']['max_turns'] = value
+                    path.write_text(yaml.safe_dump(c))
+                    if value is None or (type(value) is int and value >= 0):
+                        self.assertEqual(config.load(path)['builder']['max_turns'], value)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'builder.max_turns'):
+                            config.load(path)

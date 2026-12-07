@@ -109,6 +109,29 @@ class StalledTests(unittest.TestCase):
         path.unlink()
         self.assertIn('progress_unknown', self.collect()['builders'][0]['flags'])
 
+    def test_assistant_turns_count_only_assistant_messages_and_recover_after_partial_append(self):
+        path = self.logs / 'session.jsonl'
+        stamp = '1970-01-01T00:02:30Z'
+        self.assertEqual(self.collect()['builders'][0]['progress']['assistant_turns'], 0)
+        with path.open('a') as log:
+            for role in ('assistant', 'user', 'toolResult', 'assistant'):
+                log.write(json.dumps({'type': 'message', 'timestamp': stamp,
+                                      'message': {'role': role}}) + '\n')
+            log.write(json.dumps({'type': 'custom', 'timestamp': stamp,
+                                  'message': {'role': 'assistant'}}) + '\n')
+        self.assertEqual(self.collect()['builders'][0]['progress']['assistant_turns'], 2)
+        turn = json.dumps({'type': 'message', 'timestamp': stamp, 'message': {'role': 'assistant'}})
+        with path.open('a') as log:
+            log.write(turn[:-1])
+        self.assertIsNone(self.collect()['builders'][0]['progress'])
+        with path.open('a') as log:
+            log.write(turn[-1] + '\n')
+        self.assertEqual(self.collect()['builders'][0]['progress']['assistant_turns'], 3)
+        with patch.object(Path, 'open', side_effect=PermissionError):
+            self.assertIsNone(health._progress(self.c, self.terminal, '/slot', 200, launch=self.record))
+        path.unlink()
+        self.assertIsNone(self.collect()['builders'][0]['progress'])
+
     def test_unknown_progress_is_nonurgent(self):
         state.write(self.c, 'launches', {})
         event = supervisor.alerts({'inventory': self.collect(), 'quota': {'may_start': True}}, self.c)[0]

@@ -97,6 +97,18 @@ result use the continuation; ready still requires a merge after the original
 launch and a later handoff. Supervisor completion/ready memos distinguish attempts.
 
 
+## Rotate at a clean boundary
+
+Plan a fresh session between major review rounds or near the advisory
+`builder.max_turns` ceiling (300 assistant turns by default). Keep
+`watch-pr` armed and keep handling the PR until Main approves a cooperative
+PARK and can cover the gap to a fresh builder. Defer rotation if coverage or
+fresh admission is uncertain, or a decision is still unanswered. Never freeze
+the PR to rotate. Record the branch, full pushed SHA, PR, review/CI and gate state,
+and first action in the Pad resume note. The successor checks the live head and
+re-arms the same PR watch, then resumes the same task and branch; no gates are
+waived. Use FRESH-READY only after its existing completion proof, never for PARK.
+
 ## Verify the assigned work
 
 Implement the assigned scope; escalate decisions before affected work. Preserve

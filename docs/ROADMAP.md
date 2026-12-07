@@ -120,6 +120,15 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-189 — Advisory builder-session rotation
+
+Projects can set `builder.max_turns` (default 300; `0` or `null` disables new
+notices). The supervisor counts assistant messages in each active launch's
+session log and raises one urgent notice to Main per launch. Main coordinates a
+clean Pad handoff at a commit or review boundary without freezing an open PR or
+interrupting its owner. No additional provider or GitHub calls; shared rollout
+is Main-owned.
+
 ### TASK-182 — Route Fleet instructions at the point of use
 
 [Fleet's entry rules](../.omp/AGENTS.md) route by task.
