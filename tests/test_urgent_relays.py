@@ -1,4 +1,6 @@
 import copy
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -60,7 +62,8 @@ class UrgentRelayTests(unittest.TestCase):
         event, recipient = self.urgent_calls()[0]
         self.assertEqual(recipient, 'run:r')
         self.assertEqual(event['subject'], '[urgent] PR #1 churn advisory')
-        for detail in ('PR #1:', 'pr/1', 'branch=feature', 'task=TASK-37', 'commits=10', 'review_rounds=5',
+        self.assertNotIn('task=TASK-37', event['body'])  # Branch name alone is not ownership.
+        for detail in ('PR #1:', 'pr/1', 'branch=feature', 'commits=10', 'review_rounds=5',
                        'max_finding=F14', 'diff_lines=90000', 'commits>=10',
                        'narrowing, redesigning, or closing-and-rewriting'):
             self.assertIn(detail, event['body'])
@@ -115,6 +118,32 @@ class UrgentRelayTests(unittest.TestCase):
                 self.cycle(3)
                 self.assertEqual(self.calls, [])
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+
+    def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):
+        self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
+        pr = self.s['github']['prs'][0]
+        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(0)
+        pr['labels'] = ['hold']
+        self.c['urgent'] = {'events': []}
+        self.cycle(1)
+        self.cycle(2)
+        self.assertEqual([(e['subject'], e.get('type', 'status'), r) for e, r in self.calls],
+                         [('PR #1 churn advisory', 'status', 'run:r')])
+
+    def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
+        pr = self.s['github']['prs'][0]
+        pr['churn'] = {'divergence': {'files': ['file-' + str(n) for n in range(500)]}}
+        self.c['status'] = {'url': 'https://example.test', 'token_env': 'TEST_CHURN_TOKEN',
+                            'push_seconds': 60}
+        with patch.dict(os.environ, {'TEST_CHURN_TOKEN': 'fixture'}), patch.object(
+                supervisor.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.status = 200
+            supervisor.push(self.c, self.s, {})
+        pushed = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(pushed['github']['prs'], [{k: v for k, v in pr.items() if k != 'churn'}])
+        self.assertEqual(len(pr['churn']['divergence']['files']), 500)
 
     def test_review_round_and_finding_thresholds_trigger_independently_at_default(self):
         for field, threshold in (('review_rounds', 6), ('max_finding', 15)):

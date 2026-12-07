@@ -366,7 +366,7 @@ def alerts(s, c, lane_free=None):
     settings = c.get('github', {}).get('pr_churn', {})
     if settings.get('enabled', True):
         for pr in (s.get('github') or {}).get('prs', []):
-            if pr['state'] != 'open' or _stuck_pr_paused(c, pr) or 'churn' not in pr:
+            if pr['state'] != 'open' or _pr_paused(c, pr) or 'churn' not in pr:
                 continue
             churn = pr['churn']
             signals = [f'{field}>={limit}' for field, default in PR_CHURN_DEFAULTS.items()
@@ -377,11 +377,7 @@ def alerts(s, c, lane_free=None):
             if not signals:
                 continue
             number = pr['number']
-            branch = pr.get('branch')
-            task = next((b['task'] for b in s.get('inventory', {}).get('builders', [])
-                         if branch and b.get('branch') == branch and b.get('task')), None)
-            owner = f'; task={task}' if task else ''
-            body = (f'PR #{number}: {pr["url"]}; branch={branch or "unknown"}{owner}; '
+            body = (f'PR #{number}: {pr["url"]}; branch={pr.get("branch") or "unknown"}; '
                     f'commits={churn["commits"]}; review_rounds={churn["review_rounds"]}; '
                     f'max_finding=F{churn["max_finding"]}; diff_lines={churn["diff_lines"]}; '
                     f'signals={", ".join(signals)}.\n'
@@ -471,14 +467,18 @@ def urgent_event(c, event):
     return event
 
 
-def _stuck_pr_paused(c, p):
+def _pr_paused(c, p, *, include_hold=False):
     parked = c.get('github', {}).get('parked_labels', ['parked'])
     publication = c.get('publication', {})
-    if publication.get('mode') == 'auto_merge':
+    if include_hold and publication.get('mode') == 'auto_merge':
         parked = [*parked, publication.get('hold_label', 'hold')]
     return p.get('draft', False) or any(
         label.casefold() == configured.casefold()
         for label in p.get('labels', []) for configured in parked)
+
+
+def _stuck_pr_paused(c, p):
+    return _pr_paused(c, p, include_hold=True)
 
 
 def _stuck_queue_entries(current, number):
@@ -625,6 +625,12 @@ def push(c, s, receipt):
     # Only send credentials over TLS; never follow redirects carrying Authorization.
     if not url.startswith('https://'):
         raise ValueError('status.url must use https')
+    github_view = s.get('github') or {}
+    prs = github_view.get('prs', [])
+    if any('churn' in p for p in prs):
+        # Churn is local operator telemetry, not part of Central's PR projection.
+        s = {**s, 'github': {**github_view,
+             'prs': [{k: v for k, v in p.items() if k != 'churn'} for p in prs]}}
     comparable = {k: v for k, v in s.items() if k != 'generated_at'}
     signature = digest(comparable)
     now = time.time()
@@ -981,13 +987,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         streaks[provider] = 0 if pool.get('known') else streaks.get(provider, 0) + 1
         if not pool.get('known') and streaks[provider] < c.get('quota', {}).get('unknown_alert_cycles', 3):
             active = [a for a in active if a['key'] != 'quota-provider:' + provider]
-    active = [urgent_event(c, a) for a in active]
+    active = [a if a['key'].startswith('pr_churn:') else urgent_event(c, a) for a in active]
     prior = ledger['active_alerts']
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     missing = ledger.get('health_absent_cycles', {})
     next_active = dict(active_stuck)
-    open_prs = ({p['number'] for p in current_g['prs'] if p['state'] == 'open'}
+    open_prs = ({p['number']: p for p in current_g['prs'] if p['state'] == 'open'}
                 if current_g is not None else None)
     # Keep one episode per open PR, even through missing reads or a temporary pause.
     next_active.update({key: value for key, value in prior.items()
@@ -1098,8 +1104,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             continue
         if event['key'].startswith('pr_churn:'):
             enabled = c.get('github', {}).get('pr_churn', {}).get('enabled', True)
-            if not enabled or (open_prs is not None and
-                               (event['pr'] not in open_prs or event['pr'] in paused_prs)):
+            if open_prs is not None:
+                pr = open_prs.get(event['pr'])
+                enabled = enabled and pr is not None and not _pr_paused(c, pr)
+            if not enabled:
                 # A suppressed unsent notice may qualify again after a pause.
                 if digest([event['key'], 'run:' + c['coordinator']['run']]) not in ledger['sent']:
                     ledger['active_alerts'].pop(event['key'].rsplit(':', 1)[0], None)
@@ -1166,7 +1174,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if not deliver:
                 continue
             try:
-                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
+                outgoing = (urgent_event(c, event) if event['key'].startswith(
+                    ('builder_turn_limit:', 'pr_churn:')) else event)
                 receipt = enqueue(c, outgoing, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])

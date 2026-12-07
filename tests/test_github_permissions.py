@@ -74,7 +74,7 @@ class PermissionTests(unittest.TestCase):
         ]
         check_output = {
             'id': 9, 'name': 'codex-review', 'status': 'completed', 'conclusion': 'success',
-            'completed_at': stamp + '02Z',
+            'completed_at': stamp + '17Z', 'pull_requests': [{'number': 8}],
             'output': {'summary': '<!-- codex-review divergence {"rounds":4} -->'}}
         responses = {
             'repos/owner/repo/pulls/7': self.pr,
@@ -96,13 +96,14 @@ class PermissionTests(unittest.TestCase):
             c = {'repo': 'owner/repo', '_state': directory}
             data = github.collect(c, 7)
             self.assertEqual(gh.call_count, 8)
-            check_output['completed_at'] = stamp + '17Z'
+            comments[1].update(updated_at=stamp + '18Z',
+                               body='<!-- codex-review divergence {"rounds":6} -->')
             later = github.collect(c, 7)
-            self.assertEqual(gh.call_count, 16)
+            self.assertEqual(gh.call_count, 15)  # Unchanged check/head reuses merge-group history.
         self.assertEqual(data['prs'][0]['churn'],
                          {'commits': 10, 'diff_lines': 50, 'review_rounds': 2, 'max_finding': 22,
                           'divergence': {'rounds': 5, 'files': ['dir --> file']}})
-        self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 4})
+        self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 6})
 
     def test_inline_finding_and_issue_marker_work_without_bot_reviews(self):
         def response(c, *args):

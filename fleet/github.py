@@ -3,7 +3,6 @@ from base64 import b64decode
 from datetime import datetime, timezone, timedelta
 import json
 import re
-from itertools import chain
 from urllib.parse import urlsplit
 from urllib.parse import quote
 from .commands import CommandError, gh
@@ -364,31 +363,23 @@ def _divergence_markers(body):
             continue
 
 
-def _pr_churn(p, reviews, comments, checks):
+def _pr_churn(p, reviews, comments):
     rounds = max_finding = 0
     latest = None
     divergence = None
-    # These are advisory signals, not evidence that an approval came from an App.
-    for source, rows in enumerate((reviews, comments, checks)):
+    # Use PR-scoped bodies. Commit checks can belong to another PR sharing the head.
+    for source, rows in enumerate((reviews, comments)):
         for row in rows:
             body = row.get('body') or ''
             if source == 0:
                 rounds += '<!-- codex-review review ' in body
                 max_finding = max(max_finding, max(_manifest_numbers(body), default=0))
-            elif source == 1:
-                max_finding = max(max_finding, max(_finding_numbers(body, _INLINE_FINDING), default=0))
-            if source == 2:
-                if row['name'] != 'codex-review':
-                    continue
-                output = row.get('output') or {}
-                bodies = (output.get('summary') or '', output.get('text') or '')
             else:
-                bodies = (body,)
-            stamp = (row.get('updated_at') or row.get('submitted_at')
-                     or row.get('completed_at') or row.get('created_at') or '')
+                max_finding = max(max_finding, max(_finding_numbers(body, _INLINE_FINDING), default=0))
+            stamp = row.get('updated_at') or row.get('submitted_at') or row.get('created_at') or ''
             order = (stamp, source, row['id'])
             if latest is None or order >= latest:
-                for marker in chain.from_iterable(map(_divergence_markers, bodies)):
+                for marker in _divergence_markers(body):
                     latest, divergence = order, marker
     return {'commits': int(p.get('commits') or 0),
             'diff_lines': int(p.get('additions') or 0) + int(p.get('deletions') or 0),
@@ -487,13 +478,12 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
             raw_checks = [r for page in check_pages for r in page['check_runs']]
-            latest_checks = _latest_checks(_workflow_checks(c, sha, raw_checks, unavailable))
             checks = [{'id': r['id'], 'name': r['name'], 'status': r['status'],
                        'conclusion': r['conclusion'], 'completed_at': r.get('completed_at'),
                        'app_id': (r.get('app') or {}).get('id'),
                        'app_slug': (r.get('app') or {}).get('slug'),
                        'check_suite_id': (r.get('check_suite') or {}).get('id')}
-                      for r in latest_checks]
+                      for r in _latest_checks(_workflow_checks(c, sha, raw_checks, unavailable))]
             statuses = pages(c, f'repos/{repo}/commits/{sha}/statuses?per_page=100')
             latest = {}
             for s in statuses:
@@ -505,7 +495,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             comments = pages(c, f'repos/{repo}/pulls/{number}/comments?per_page=100')
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
-            churn = {'churn': _pr_churn(p, reviews, comments, latest_checks)}
+            churn = {'churn': _pr_churn(p, reviews, comments)}
             try:
                 queue_entry = _queued(c, number, details=True)
             except (CommandError, ValueError, KeyError, TypeError) as error:

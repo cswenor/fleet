@@ -393,7 +393,8 @@ on normal events and timeouts; telemetry alone is not a wake or a gate.
 marker or when a configured threshold is reached: `commits: 10`,
 `review_rounds: 6`, `max_finding: 15`, `diff_lines: 0`. Diff size counts additions
 plus deletions; a finding threshold compares numeric finding IDs, not the
-number of unresolved findings. Use `0` or `null` to disable a threshold and
+number of unresolved findings. Fleet reads markers from PR reviews and comments,
+not shared-head check output. Use `0` or `null` to disable a threshold and
 `enabled: false` to disable churn alerts (watch telemetry stays available).
 Draft and parked PRs do not alert. The default urgent advisory is independent of
 routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
