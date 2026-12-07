@@ -169,3 +169,13 @@ timer starts at first observation and resets on state/head/merge-state/check/
 review progress, not comments or `updated_at`. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
+
+### PR churn advisories
+
+`pr_churn` is urgent by default, even with routine PR status mail off. Its
+counts and divergence marker are advisory GitHub observations, not authority
+to freeze, close, or merge. Check the live PR and discuss narrowing,
+redesigning, or closing-and-rewriting instead of repeating review rounds.
+Retries use current thresholds and PR evidence; closed, merged, draft, parked,
+or temporarily unobserved PRs do not get stale notices.
+See the [thresholds and opt-out](../../README.md#supervisor-and-launch).

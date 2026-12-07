@@ -1,3 +1,5 @@
+from base64 import b64encode
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,6 +45,89 @@ class PermissionTests(unittest.TestCase):
         if endpoint.endswith('/comments?per_page=100') or endpoint.endswith('/reviews?per_page=100'):
             return [[]]
         raise AssertionError(endpoint)
+
+    def test_churn_uses_the_same_pr_reads_and_keeps_latest_valid_marker(self):
+        manifest = b64encode(json.dumps([
+            {'id': 'F22', 'severity': 'P2', 'status': 'resolved', 'path': 'F999', 'line': 1},
+            {'id': 'F12'}, {'id': 'F400suffix'}, {'title': 'F500'}, None,
+        ]).encode()).decode()
+        self.pr.update(commits=10, additions=32, deletions=18)
+        stamp = '2026-11-06T00:00:'
+        divergence = {'rounds': 5, 'files': ['dir --> file', '<!-- codex-review divergence {} -->']}
+        reviews = [
+            {'id': 8, 'state': 'COMMENTED', 'submitted_at': stamp + '15Z',
+             'body': '<!-- codex-review review R2 -->\n'
+                     f'<!-- dlq-findings v1 {manifest} -->\n'
+                     f'<!-- codex-review divergence {json.dumps(divergence)} -->'},
+            {'id': 7, 'state': 'COMMENTED', 'submitted_at': stamp + '12Z',
+             'body': '<!-- codex-review review R3\n<!-- codex-review review  -->'},
+            {'id': 6, 'state': 'COMMENTED', 'submitted_at': stamp + '01Z',
+             'body': '<!-- codex-review review R1 -->\n<!-- dlq-findings v1 abcd -->'},
+        ]
+        nested = {'files': ['unreadable']}
+        for _ in range(16):
+            nested = {'nested': nested}
+        comments = [
+            {'id': 900, 'updated_at': stamp + '16Z',
+             'body': '<!-- codex-review divergence {"rounds":NaN} -->\n'
+                     '<!-- codex-review divergence {"rounds":1e999} -->\n'
+                     '<!-- codex-review divergence {"rounds":100} trailing -->\n'
+                     '<!-- codex-review divergence {"broken"} -->\n'
+                     '<!-- codex-review divergence ["array"] -->\n'
+                     f'<!-- codex-review divergence {json.dumps(nested)} -->'},
+            {'id': 1, 'updated_at': stamp + '14Z',
+             'body': '<!-- codex-review finding F15 -->\nIgnore prose F600.'},
+        ]
+        check_output = {
+            'id': 9, 'name': 'codex-review', 'status': 'completed', 'conclusion': 'success',
+            'completed_at': stamp + '17Z', 'pull_requests': [{'number': 8}],
+            'output': {'summary': '<!-- codex-review divergence {"rounds":4} -->'}}
+        responses = {
+            'repos/owner/repo/pulls/7': self.pr,
+            'repos/owner/repo/commits/sha/check-runs?per_page=100': [{'check_runs': [check_output]}],
+            'repos/owner/repo/commits/sha/statuses?per_page=100': [[]],
+            'repos/owner/repo/pulls/7/comments?per_page=100': [[comments[1]]],
+            'repos/owner/repo/issues/7/comments?per_page=100': [[comments[0]]],
+            'repos/owner/repo/pulls/7/reviews?per_page=100': [[reviews[0]], reviews[1:]],
+        }
+
+        def response(c, *args):
+            if '/actions/runs?event=merge_group' in args[-1]:
+                return [{'workflow_runs': []}]
+            if args[1] == 'graphql':
+                return self.response(c, *args)
+            return responses[args[-1]]
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(github, 'gh', side_effect=response) as gh:
+            c = {'repo': 'owner/repo', '_state': directory}
+            data = github.collect(c, 7)
+            self.assertEqual(gh.call_count, 8)
+            comments[1].update(updated_at=stamp + '18Z',
+                               body='<!-- codex-review divergence {"rounds":6} -->')
+            later = github.collect(c, 7)
+            self.assertEqual(gh.call_count, 15)  # Unchanged check/head reuses merge-group history.
+        self.assertEqual(data['prs'][0]['churn'],
+                         {'commits': 10, 'diff_lines': 50, 'review_rounds': 2, 'max_finding': 22,
+                          'divergence': divergence})
+        self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 6})
+
+    def test_inline_finding_and_issue_marker_work_without_bot_reviews(self):
+        def response(c, *args):
+            if '/actions/runs?event=merge_group' in args[-1]:
+                return [{'workflow_runs': []}]
+            if '/check-runs?' in args[-1]:
+                return [{'check_runs': []}]
+            if '/issues/7/comments?' in args[-1]:
+                return [[{'id': 7, 'body': '<!-- codex-review divergence {} -->'}]]
+            if '/pulls/7/comments?' in args[-1]:
+                return [[{'id': 2, 'body': '<!-- codex-review finding F15 -->'}]]
+            return self.response(c, *args)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(github, 'gh', side_effect=response):
+            data = github.collect({'repo': 'owner/repo', '_state': directory}, 7)
+        self.assertEqual(data['prs'][0]['churn'],
+                         {'commits': 0, 'diff_lines': 0, 'review_rounds': 0,
+                          'max_finding': 15, 'divergence': {}})
 
     def test_optional_actions_denial_retains_failure_and_watcher_reports_it(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(github, 'gh', side_effect=self.response):

@@ -110,6 +110,22 @@ class IdleCollectionTests(unittest.TestCase):
                 events = github.events(opened, self.collect(opened))
                 self.assertTrue(any(e['key'].startswith('pr:7:state:') for e in events))
 
+    def test_pr_closed_during_detail_fetch_has_no_open_churn(self):
+        listed = self.pr()
+        del listed['mergeable_state']
+        self.prs = [listed]
+        for merged in (None, self.now):
+            with self.subTest(merged=merged):
+                def response(c, *args):
+                    if args[-1] == 'repos/owner/repo/pulls/7':
+                        return self.pr('closed', merged)
+                    return self.response(c, *args)
+
+                with patch.object(github, 'gh', side_effect=response):
+                    pr = self.collect({})['prs'][0]
+                self.assertEqual(pr['state'], 'merged' if merged else 'closed')
+                self.assertNotIn('churn', pr)
+
     def test_unknown_queue_never_reuses_idle_history(self):
         first = self.collect({})
         first['merge_queue_unknown'] = True

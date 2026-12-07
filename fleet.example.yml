@@ -119,6 +119,13 @@ github:
   relay_status_events: false
   # Case-insensitive names; [] disables label exclusion, never draft exclusion.
   parked_labels: [parked]
+  # Advisory only, no GitHub mutations. 0 or null disables an individual threshold.
+  pr_churn:
+    enabled: true
+    commits: 10
+    review_rounds: 6
+    max_finding: 15
+    diff_lines: 0
   # Optional read-budget isolation; explicit existing Builder App credentials.
   # read_auth:
   #   app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
@@ -179,7 +186,7 @@ publication:
 # Urgency is advisory, never authentication or additional authority.
 # Native Orca delivers these as question with an explicit [urgent] subject.
 urgent:
-  events: [provider_stalled, idle, wrong_model, stray_worktree, merge_group_failure, pr_stuck, stalled, main_down, builder_turn_limit]
+  events: [provider_stalled, idle, wrong_model, stray_worktree, merge_group_failure, pr_stuck, stalled, main_down, builder_turn_limit, pr_churn]
   # [] keeps every relay ordinary status. Comment churn does not reset this timer.
   pr_stuck_minutes: 45
   critical_path_stall_minutes: 60

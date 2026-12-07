@@ -147,6 +147,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
     before = None
     previous_progress = None
     unknown = []
+    churn = {}
     first = True
     superseded = {'pr': number, 'event': 'superseded'}
     delay = interval
@@ -207,12 +208,13 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                             print(json.dumps({'pr': number, 'github_unknown': unknown}),
                                   file=sys.stderr, flush=True)
                     pr = next((p for p in after['prs'] if p['number'] == number), {})
+                    churn = {'churn': pr['churn']} if 'churn' in pr else {}
                     baseline = _check_baseline(c, caller, number, pr)
                     if pr.get('state') in ('merged', 'closed'):
                         events = (_initial_events(after, number) if before is None else
                                   [e for e in github.events(before, after) if e.get('pr') == number])
                         _receipt(c, caller, number, _initial_events(after, number), record_only=True)
-                        return {'pr': number, 'event': pr['state'], 'events': events}
+                        return {'pr': number, 'event': pr['state'], 'events': events, **churn}
                     if before is None:
                         initial = _receipt(c, caller, number, _initial_events(after, number), include_seen)
                         checks = ([e for e in github.events(
@@ -220,14 +222,14 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                             if e.get('pr') == number and ':checks:' in e['key']]
                             if baseline is not None else [])
                         if initial or checks:
-                            return {'pr': number, 'events': initial + checks}
+                            return {'pr': number, 'events': initial + checks, **churn}
                     else:
                         changes = [e for e in github.events(before, after, aggregate_checks=True)
                                    if e.get('pr') == number]
                         changes += _queue_events(before, after, number)
                         if changes:
                             _receipt(c, caller, number, _initial_events(after, number), record_only=True)
-                            return {'pr': number, 'events': changes}
+                            return {'pr': number, 'events': changes, **churn}
                     # Ignore rolling collection windows and unrelated repository
                     # activity; retain all selected-PR progress, even non-waking updates.
                     progress = (pr, [r for r in after['merge_group_runs'] if number in r.get('prs', [])],
@@ -247,7 +249,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
             return superseded
         if waiting_snapshot:
             return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
-        result = {'pr': number, 'event': 'timeout', 'seconds': timeout}
+        result = {'pr': number, 'event': 'timeout', 'seconds': timeout, **churn}
         if unknown:
             result['github_unknown'] = unknown
         return result

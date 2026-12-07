@@ -39,6 +39,27 @@ class SharedSnapshotTests(unittest.TestCase):
         self.assertEqual(debug['snapshot'], 'fresh')
         self.assertTrue(debug['snapshot_budget']['blocked'])
 
+    def test_churn_is_advisory_and_does_not_replace_a_terminal_event(self):
+        churn = {'commits': 150, 'review_rounds': 80, 'max_finding': 201, 'diff_lines': 10000,
+                 'divergence': {'rounds': 80}}
+        self.current['prs'][0]['churn'] = churn
+        state.write(self.c, 'snapshot', self.saved)
+        with patch.object(watcher.time, 'time', return_value=1000), patch.object(
+                watcher.github, 'collect', side_effect=AssertionError('network')):
+            result = self.watch()
+        self.assertEqual(result['event'], 'timeout')
+        self.assertEqual(result['churn'], churn)
+        changed = history(pull(churn=churn, merge_state='DIRTY'))
+        with patch.object(watcher, '_shared_snapshot', return_value=(changed, 'fresh', None)):
+            result = self.watch()
+        self.assertEqual(result['churn'], churn)
+        self.assertIn('DIRTY', result['events'][0]['body'])
+        for state_name in ('merged', 'closed'):
+            with self.subTest(state=state_name):
+                result = self.follow([self.current, history(pull(state=state_name))])
+                self.assertEqual(result['event'], state_name)
+                self.assertNotIn('churn', result)
+
     def test_fallback_reasons_collect_requested_pr(self):
         auth = patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'}))
         auth.start()

@@ -120,6 +120,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-185 — Advisory PR churn and divergence
+
+Fleet reuses GitHub reads to expose churn in `watch-pr` and alert Main when
+an active PR crosses a configured threshold or carries a divergence marker.
+No freeze, cap, or publication gate changes. Bot-side marker emission is
+separate work in `fleet-review-bot` after TASK-187; rollout remains Main-owned.
+
 ### TASK-189 — Advisory builder-session rotation
 
 Projects can set `builder.max_turns` (default 300; `0` or `null` disables new

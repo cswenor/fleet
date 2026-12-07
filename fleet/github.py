@@ -1,6 +1,9 @@
 """GitHub reads, pagination, and semantic event identities."""
+from base64 import b64decode
 from datetime import datetime, timezone, timedelta
 import json
+import math
+import re
 from urllib.parse import urlsplit
 from urllib.parse import quote
 from .commands import CommandError, gh
@@ -320,6 +323,85 @@ def _idle_history(previous, cutoff, since):
             'since': since, 'idle': True, 'full_collection': False}
 
 
+_REVIEW = re.compile(r'<!-- codex-review review [^\s<>]+ -->')
+_FINDING = re.compile(r'F([1-9][0-9]*)')
+_INLINE_FINDING = re.compile(r'<!-- codex-review finding ' + _FINDING.pattern + r' -->')
+_FINDINGS_MANIFEST = re.compile(r'<!-- dlq-findings v1 ([A-Za-z0-9+/=]+) -->')
+_DIVERGENCE = re.compile(r'<!-- codex-review divergence[ \t]+(?=\{)')
+_MARKER_END = re.compile(r'[ \t]+-->')
+_JSON = json.JSONDecoder()
+
+
+def _finding_numbers(body, pattern):
+    for match in pattern.finditer(body):
+        try:
+            yield int(match[1])
+        except ValueError:
+            continue
+
+
+def _manifest_numbers(body):
+    for match in _FINDINGS_MANIFEST.finditer(body):
+        try:
+            manifest = json.loads(b64decode(match[1], validate=True))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(manifest, list):
+            for finding in manifest:
+                if isinstance(finding, dict) and isinstance(finding.get('id'), str):
+                    if _FINDING.fullmatch(finding['id']):
+                        yield from _finding_numbers(finding['id'], _FINDING)
+
+
+def _bounded_marker(value, depth=16):
+    # Validate before passing untrusted data into snapshot copies and serializers.
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return not isinstance(value, float) or math.isfinite(value)
+    return depth > 0 and all(_bounded_marker(child, depth - 1) for child in children)
+
+
+def _divergence_markers(body):
+    pos = 0
+    while match := _DIVERGENCE.search(body, pos):
+        pos = match.end()
+        try:
+            value, end = _JSON.raw_decode(body, pos)
+        except (ValueError, RecursionError):
+            continue
+        if close := _MARKER_END.match(body, end):
+            pos = close.end()
+            if _bounded_marker(value):
+                yield value
+
+
+def _pr_churn(p, reviews, comments):
+    rounds = max_finding = 0
+    latest = None
+    divergence = None
+    # Use PR-scoped bodies. Commit checks can belong to another PR sharing the head.
+    for source, rows in enumerate((reviews, comments)):
+        for row in rows:
+            body = row.get('body') or ''
+            if source == 0:
+                rounds += _REVIEW.search(body) is not None
+                max_finding = max(max_finding, max(_manifest_numbers(body), default=0))
+            else:
+                max_finding = max(max_finding, max(_finding_numbers(body, _INLINE_FINDING), default=0))
+            stamp = row.get('updated_at') or row.get('submitted_at') or row.get('created_at') or ''
+            order = (stamp, source, row['id'])
+            if latest is None or order >= latest:
+                for marker in _divergence_markers(body):
+                    latest, divergence = order, marker
+    return {'commits': int(p.get('commits') or 0),
+            'diff_lines': int(p.get('additions') or 0) + int(p.get('deletions') or 0),
+            'review_rounds': rounds, 'max_finding': max_finding,
+            **({'divergence': divergence} if divergence is not None else {})}
+
+
 def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     repo = c['repo']
     unavailable = []
@@ -404,9 +486,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
         reviews = []
         queue_entry = None
         queue_unknown = False
+        churn = {}
+        if p['state'] == 'open' and 'mergeable_state' not in p:
+            p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
         if p['state'] == 'open':
-            if 'mergeable_state' not in p:
-                p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
             raw_checks = [r for page in check_pages for r in page['check_runs']]
@@ -427,6 +510,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             comments = pages(c, f'repos/{repo}/pulls/{number}/comments?per_page=100')
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
+            churn = {'churn': _pr_churn(p, reviews, comments)}
             try:
                 queue_entry = _queued(c, number, details=True)
             except (CommandError, ValueError, KeyError, TypeError) as error:
@@ -434,6 +518,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                 queue_unknown = True
         merged = p.get('merged_at')
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
+                       **churn,
                        'state': 'merged' if merged else p['state'], 'created_at': p['created_at'],
                        'draft': p.get('draft', False), 'labels': [label['name'] for label in p.get('labels', [])],
                        'hold_label': c.get('publication', {}).get('hold_label', 'hold'),
