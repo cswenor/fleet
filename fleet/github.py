@@ -323,6 +323,7 @@ def _idle_history(previous, cutoff, since):
             'since': since, 'idle': True, 'full_collection': False}
 
 
+_REVIEW = re.compile(r'<!-- codex-review review [^\s<>]+ -->')
 _FINDING = re.compile(r'F([1-9][0-9]*)')
 _INLINE_FINDING = re.compile(r'<!-- codex-review finding ' + _FINDING.pattern + r' -->')
 _FINDINGS_MANIFEST = re.compile(r'<!-- dlq-findings v1 ([A-Za-z0-9+/=]+) -->')
@@ -364,13 +365,17 @@ def _bounded_marker(value, depth=16):
 
 
 def _divergence_markers(body):
-    for match in _DIVERGENCE.finditer(body):
+    pos = 0
+    while match := _DIVERGENCE.search(body, pos):
+        pos = match.end()
         try:
-            value, end = _JSON.raw_decode(body, match.end())
-            if _MARKER_END.match(body, end) and _bounded_marker(value):
-                yield value
+            value, end = _JSON.raw_decode(body, pos)
         except (ValueError, RecursionError):
             continue
+        if close := _MARKER_END.match(body, end):
+            pos = close.end()
+            if _bounded_marker(value):
+                yield value
 
 
 def _pr_churn(p, reviews, comments):
@@ -382,7 +387,7 @@ def _pr_churn(p, reviews, comments):
         for row in rows:
             body = row.get('body') or ''
             if source == 0:
-                rounds += '<!-- codex-review review ' in body
+                rounds += _REVIEW.search(body) is not None
                 max_finding = max(max_finding, max(_manifest_numbers(body), default=0))
             else:
                 max_finding = max(max_finding, max(_finding_numbers(body, _INLINE_FINDING), default=0))
@@ -482,9 +487,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
         queue_entry = None
         queue_unknown = False
         churn = {}
+        if p['state'] == 'open' and 'mergeable_state' not in p:
+            p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
         if p['state'] == 'open':
-            if 'mergeable_state' not in p:
-                p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
             raw_checks = [r for page in check_pages for r in page['check_runs']]

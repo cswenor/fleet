@@ -53,12 +53,14 @@ class PermissionTests(unittest.TestCase):
         ]).encode()).decode()
         self.pr.update(commits=10, additions=32, deletions=18)
         stamp = '2026-11-06T00:00:'
+        divergence = {'rounds': 5, 'files': ['dir --> file', '<!-- codex-review divergence {} -->']}
         reviews = [
             {'id': 8, 'state': 'COMMENTED', 'submitted_at': stamp + '15Z',
              'body': '<!-- codex-review review R2 -->\n'
                      f'<!-- dlq-findings v1 {manifest} -->\n'
-                     '<!-- codex-review divergence {"rounds":5,"files":["dir --> file"]} -->'},
-            {'id': 7, 'state': 'COMMENTED', 'submitted_at': stamp + '12Z', 'body': None},
+                     f'<!-- codex-review divergence {json.dumps(divergence)} -->'},
+            {'id': 7, 'state': 'COMMENTED', 'submitted_at': stamp + '12Z',
+             'body': '<!-- codex-review review R3\n<!-- codex-review review  -->'},
             {'id': 6, 'state': 'COMMENTED', 'submitted_at': stamp + '01Z',
              'body': '<!-- codex-review review R1 -->\n<!-- dlq-findings v1 abcd -->'},
         ]
@@ -106,7 +108,7 @@ class PermissionTests(unittest.TestCase):
             self.assertEqual(gh.call_count, 15)  # Unchanged check/head reuses merge-group history.
         self.assertEqual(data['prs'][0]['churn'],
                          {'commits': 10, 'diff_lines': 50, 'review_rounds': 2, 'max_finding': 22,
-                          'divergence': {'rounds': 5, 'files': ['dir --> file']}})
+                          'divergence': divergence})
         self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 6})
 
     def test_inline_finding_and_issue_marker_work_without_bot_reviews(self):
