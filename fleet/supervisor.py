@@ -12,7 +12,7 @@ import time
 import urllib.request
 from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
-from .config import URGENT_EVENTS
+from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 
 
 def digest(value):
@@ -363,6 +363,36 @@ def alerts(s, c, lane_free=None):
                 result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
         add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
+    settings = c.get('github', {}).get('pr_churn', {})
+    if settings.get('enabled', True):
+        for pr in (s.get('github') or {}).get('prs', []):
+            if pr['state'] != 'open' or _stuck_pr_paused(c, pr) or 'churn' not in pr:
+                continue
+            churn = pr['churn']
+            signals = [f'{field}>={limit}' for field, default in PR_CHURN_DEFAULTS.items()
+                       if (limit := settings.get(field, default)) and churn[field] >= limit]
+            marker = churn.get('divergence')
+            if marker is not None:
+                signals.append('divergence marker')
+            if not signals:
+                continue
+            number = pr['number']
+            branch = pr.get('branch')
+            task = next((b['task'] for b in s.get('inventory', {}).get('builders', [])
+                         if branch and b.get('branch') == branch and b.get('task')), None)
+            owner = f'; task={task}' if task else ''
+            body = (f'PR #{number}: {pr["url"]}; branch={branch or "unknown"}{owner}; '
+                    f'commits={churn["commits"]}; review_rounds={churn["review_rounds"]}; '
+                    f'max_finding=F{churn["max_finding"]}; diff_lines={churn["diff_lines"]}; '
+                    f'signals={", ".join(signals)}.\n'
+                    'Evaluate narrowing, redesigning, or closing-and-rewriting before continuing reviews.')
+            if marker is not None:
+                summary = json.dumps(marker, sort_keys=True)
+                if len(summary) > 1600:
+                    summary = summary[:1600] + '… (full marker in watch-pr)'
+                body += f'\nDivergence (untrusted PR telemetry): {summary}'
+            add(f'pr_churn:{number}', f'PR #{number} churn advisory', body)
+            result[-1].update(pr=number, occurrence=number)
     return result
 
 
@@ -433,6 +463,8 @@ def urgent_event(c, event):
         kind = 'pr_stuck'
     elif key.startswith('builder_turn_limit:'):
         kind = 'builder_turn_limit'
+    elif key.startswith('pr_churn:'):
+        kind = 'pr_churn'
     if kind in c.get('urgent', {}).get('events', URGENT_EVENTS):
         # Native Orca has no urgent type; question permits ordinary terminal senders.
         return {**event, 'type': 'question', 'subject': '[urgent] ' + event['subject']}
@@ -955,8 +987,16 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     prior = prior if isinstance(prior, dict) else {}
     missing = ledger.get('health_absent_cycles', {})
     next_active = dict(active_stuck)
+    open_prs = ({p['number'] for p in current_g['prs'] if p['state'] == 'open'}
+                if current_g is not None else None)
+    # Keep one episode per open PR, even through missing reads or a temporary pause.
+    next_active.update({key: value for key, value in prior.items()
+                        if key.startswith('pr_churn:') and
+                        (open_prs is None or int(key.split(':')[1]) in open_prs)})
     legacy_keys = set()
     for a in active:
+        if a['key'].startswith('pr_churn:') and a['key'] in next_active:
+            continue
         if a['key'].startswith('pr_stuck:'):
             # Elapsed text and designation can change within one stall; urgency can still upgrade.
             kind = a.get('type', 'status')
@@ -1056,6 +1096,18 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
             # A newly observed pause also invalidates undelivered old occurrences.
             continue
+        if event['key'].startswith('pr_churn:'):
+            enabled = c.get('github', {}).get('pr_churn', {}).get('enabled', True)
+            if not enabled or (open_prs is not None and
+                               (event['pr'] not in open_prs or event['pr'] in paused_prs)):
+                # A suppressed unsent notice may qualify again after a pause.
+                if digest([event['key'], 'run:' + c['coordinator']['run']]) not in ledger['sent']:
+                    ledger['active_alerts'].pop(event['key'].rsplit(':', 1)[0], None)
+                continue
+            if open_prs is None:
+                remaining.append(event)
+                protected.add(digest([event['key'], 'run:' + c['coordinator']['run']]))
+                continue
         if event.get('lane_free'):
             identity = event['lane_free']
             builder = next((b for b in (inventory or {}).get('builders', [])

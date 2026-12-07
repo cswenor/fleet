@@ -109,6 +109,11 @@ and first action in the Pad resume note. The successor checks the live head and
 re-arms the same PR watch, then resumes the same task and branch; no gates are
 waived. Use FRESH-READY only after its existing completion proof, never for PARK.
 
+`watch-pr` may include advisory `churn` counts and a divergence marker
+without changing its normal events. If Main escalates churn, report the counts
+and propose a narrower diff, redesign, or close-and-rewrite. Keep the watch
+armed; churn does not freeze a PR or change its publication gates.
+
 ## Verify the assigned work
 
 Implement the assigned scope; escalate decisions before affected work. Preserve

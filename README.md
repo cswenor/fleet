@@ -386,6 +386,18 @@ including first sightings of DIRTY, failing checks, merged, and closed PRs in
 the recent history.
 `fleet watch-pr` still reports initial diagnostics and later transitions.
 Subsequent identical snapshots are quiet.
+`watch-pr` includes the latest open PR `churn` counts and any divergence marker
+on normal events and timeouts; telemetry alone is not a wake or a gate.
+
+`github.pr_churn` alerts Main once per observed open PR on a review divergence
+marker or when a configured threshold is reached: `commits: 10`,
+`review_rounds: 6`, `max_finding: 15`, `diff_lines: 0`. Diff size counts additions
+plus deletions; a finding threshold compares numeric finding IDs, not the
+number of unresolved findings. Use `0` or `null` to disable a threshold and
+`enabled: false` to disable churn alerts (watch telemetry stays available).
+Draft and parked PRs do not alert. The default urgent advisory is independent of
+routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
+its GitHub state or alters any publication gate.
 Alerts dedupe unchanged content until recovery; content changes and recurrence
 alert again. Consecutive identical GitHub relay content dedupes per transition
 stream (A→B→A still notifies); failed recipient deliveries remain pending.
@@ -397,7 +409,7 @@ collector errors never restart or stop lanes.
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
 `provider_stalled`, `idle`, `wrong_model`, `stray_worktree`, `merge_group_failure`,
-`pr_stuck`, `stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
+`pr_stuck`, `stalled`, `main_down`, `builder_turn_limit`, and `pr_churn`. Set it to `[]` to
 disable urgent upgrades.
 Other relays remain `status`. `urgent.pr_stuck_minutes` is a positive finite
 number, default 45. The persisted PR timer starts on first observation and resets

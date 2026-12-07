@@ -48,6 +48,85 @@ class UrgentRelayTests(unittest.TestCase):
     def urgent_calls(self):
         return [(event, recipient) for event, recipient in self.calls if event.get('type') == 'question']
 
+    def test_churn_alerts_main_once_despite_updates_pause_and_unknown_reads(self):
+        pr = self.s['github']['prs'][0]
+        self.s['inventory']['builders'][0]['branch'] = 'feature'
+        self.c['github'] = {'relay_status_events': False}
+        pr['churn'] = {'commits': 9, 'review_rounds': 5, 'max_finding': 14, 'diff_lines': 90000}
+        self.cycle(0)
+        self.assertEqual(self.calls, [])
+        pr['churn']['commits'] = 10
+        self.cycle(1)
+        event, recipient = self.urgent_calls()[0]
+        self.assertEqual(recipient, 'run:r')
+        self.assertEqual(event['subject'], '[urgent] PR #1 churn advisory')
+        for detail in ('PR #1:', 'pr/1', 'branch=feature', 'task=TASK-37', 'commits=10', 'review_rounds=5',
+                       'max_finding=F14', 'diff_lines=90000', 'commits>=10',
+                       'narrowing, redesigning, or closing-and-rewriting'):
+            self.assertIn(detail, event['body'])
+        pr['churn'].update(commits=20, review_rounds=6, divergence={'rounds': 6})
+        self.cycle(2)
+        pr['labels'] = ['PARKED']
+        self.cycle(3)
+        pr['labels'] = []
+        github = self.s.pop('github')
+        self.cycle(4)
+        self.s['github'] = github
+        self.cycle(8 * 86400)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_churn_threshold_overrides_and_marker_only_alert(self):
+        pr = self.s['github']['prs'][0]
+        settings = {'commits': None, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 32}
+        self.c['github'] = {'pr_churn': settings}
+        pr['churn'] = {'commits': 100, 'review_rounds': 60, 'max_finding': 40, 'diff_lines': 31}
+        self.cycle(0)
+        self.assertEqual(self.calls, [])
+        pr['churn']['diff_lines'] = 32
+        self.cycle(1)
+        self.assertIn('signals=diff_lines>=32', self.urgent_calls()[0][0]['body'])
+        marker_pr = {**pr, 'number': 2, 'churn': {**pr['churn'], 'diff_lines': 31,
+                                                'divergence': {'rounds': 4, 'files': ['fleet.py']}}}
+        self.s['github']['prs'].append(marker_pr)
+        settings['enabled'] = False
+        self.cycle(2)
+        self.assertEqual(len(self.calls), 1)
+        settings['enabled'] = True
+        self.cycle(3)
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn('signals=divergence marker', self.urgent_calls()[1][0]['body'])
+        self.assertIn('"files": ["fleet.py"]', self.urgent_calls()[1][0]['body'])
+
+    def test_pending_churn_waits_for_evidence_and_drops_ineligible_prs(self):
+        for updates in ({'state': 'closed'}, {'state': 'merged'}, {'draft': True},
+                        {'labels': ['PARKED']}):
+            with self.subTest(updates=updates):
+                pr = self.s['github']['prs'][0]
+                pr.update(state='open', draft=False, labels=[],
+                          churn={'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1})
+                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+                    self.cycle(1)
+                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
+                github = self.s.pop('github')
+                self.cycle(2)
+                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
+                pr.update(updates)
+                self.s['github'] = github
+                self.cycle(3)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+
+    def test_review_round_and_finding_thresholds_trigger_independently_at_default(self):
+        for field, threshold in (('review_rounds', 6), ('max_finding', 15)):
+            with self.subTest(field=field):
+                pr = self.s['github']['prs'][0]
+                pr['churn'] = {'commits': 0, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 0}
+                pr['churn'][field] = threshold - 1
+                self.assertEqual(supervisor.alerts(self.s, self.c), [])
+                pr['churn'][field] += 1
+                event, = supervisor.alerts(self.s, self.c)
+                self.assertIn(f'signals={field}>={threshold}', event['body'])
+
     def test_expected_scratch_is_status_once_and_unmatched_stray_stays_urgent(self):
         self.s['inventory'].update(stray_worktrees=['/scratch/wt', '/other'],
                                    expected_worktrees=['/scratch/wt'])
@@ -1037,6 +1116,21 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'github.relay_status_events'):
                             config.load(path)
+            for value, expected in (
+                    ({}, {'enabled': True, 'commits': 10, 'review_rounds': 6,
+                          'max_finding': 15, 'diff_lines': 0}),
+                    ({'enabled': False, 'commits': None, 'review_rounds': 0, 'diff_lines': 50},
+                     {'enabled': False, 'commits': None, 'review_rounds': 0,
+                      'max_finding': 15, 'diff_lines': 50})):
+                c['github'] = {'pr_churn': value}
+                path.write_text(yaml.safe_dump(c))
+                self.assertEqual(config.load(path)['github']['pr_churn'], expected)
+            for value in (None, [], {'enabled': 0}, {'commits': True}, {'max_finding': -1},
+                          {'diff_lines': '30'}, {'review_rounds': 2.5}, {'typo': 1}):
+                c['github'] = {'pr_churn': value}
+                path.write_text(yaml.safe_dump(c))
+                with self.subTest(churn=value), self.assertRaisesRegex(ValueError, 'github.pr_churn'):
+                    config.load(path)
             c.pop('github')
             for urgent in [{'events': []}, {'events': ['wrong_model'], 'pr_stuck_minutes': 0.5,
                                             'critical_path_stall_minutes': 1.5}]:
