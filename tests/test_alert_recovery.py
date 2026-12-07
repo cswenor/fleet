@@ -106,7 +106,8 @@ class HealthRecoveryTests(unittest.TestCase):
     def turn_progress(self):
         progress = {'launch_id': 'launch', 'task': 'TASK-59', 'assistant_turns': 299}
         self.builder.update(flags=[], connected=True, ui_state='working', progress=progress)
-        state.write(self.c, 'launches', {'/slot': {'id': 'launch'}})
+        self.launch = {'id': 'launch', 'at': 10, 'terminal': 'builder', 'terminal_incarnation_id': 'one'}
+        state.write(self.c, 'launches', {'/slot': self.launch})
         return progress
 
     def test_soft_ceiling_notifies_only_main_once_per_launch(self):
@@ -140,7 +141,7 @@ class HealthRecoveryTests(unittest.TestCase):
         self.cycle()
         self.assertEqual(self.calls, [])
         progress['launch_id'] = 'replacement'
-        state.write(self.c, 'launches', {'/slot': {'id': 'replacement'}})
+        state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
         self.cycle()
         self.assertEqual(len(self.calls), 1)
         self.assertIn('launch=replacement; assistant turns=301', self.calls[0]['body'])
@@ -183,10 +184,10 @@ class HealthRecoveryTests(unittest.TestCase):
 
     def test_queued_turn_notice_is_dropped_when_launch_is_no_longer_active(self):
         self.turn_progress()['assistant_turns'] = 300
-        for transition in ('replacement', 'shell', 'starting'):
+        for transition in ('replacement', 'shell', 'starting', 'retired'):
             with self.subTest(transition=transition):
                 (state.directory(self.c) / 'supervisor.json').unlink(missing_ok=True)
-                state.write(self.c, 'launches', {'/slot': {'id': 'launch'}})
+                state.write(self.c, 'launches', {'/slot': self.launch})
                 state.write(self.c, 'launch-preparations', {})
                 self.builder['shell_ready'] = False
                 _, report = supervisor.cycle(self.c, deliver=False)
@@ -195,11 +196,27 @@ class HealthRecoveryTests(unittest.TestCase):
                     state.write(self.c, 'launches', {'/slot': {'id': 'replacement'}})
                 elif transition == 'shell':
                     self.builder['shell_ready'] = True
+                elif transition == 'starting':
+                    state.write(self.c, 'launch-preparations',
+                                {'/slot': {'stage': 'launch-attempted', 'started_at': 20}})
                 else:
-                    state.write(self.c, 'launch-preparations', {'/slot': {'stage': 'launch-attempted'}})
+                    state.write(self.c, 'retirements', {'/slot': {'launch_id': 'launch', 'retired': True}})
                 _, report = supervisor.cycle(self.c)
                 self.assertEqual(report['pending'], 0)
                 self.assertEqual(self.calls, [])
+
+    def test_unrelated_shell_does_not_suppress_live_launch(self):
+        self.turn_progress()['assistant_turns'] = 300
+        self.s['inventory']['builders'].append(
+            {'path': '/slot', 'terminal': 'old', 'incarnation_id': 'other', 'shell_ready': True, 'flags': []})
+        self.cycle()
+        self.assertEqual(len([e for e in self.calls if e['key'] == 'builder_turn_limit:launch']), 1)
+
+    def test_published_launch_outranks_its_leftover_preparation(self):
+        self.turn_progress()['assistant_turns'] = 300
+        state.write(self.c, 'launch-preparations', {'/slot': {'stage': 'launch-attempted', 'started_at': 5}})
+        self.cycle()
+        self.assertEqual([e['key'] for e in self.calls], ['builder_turn_limit:launch'])
 
 
 class RecoveryConfigTests(unittest.TestCase):

@@ -1042,12 +1042,16 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
-            launches = state.read(c, 'launches', {})
+            launch = state.read(c, 'launches', {}).get(slot, {})
             preparation = state.read(c, 'launch-preparations', {}).get(slot, {})
-            if (launches.get(slot, {}).get('id') != event['launch_id']
-                    or preparation.get('stage') == 'launch-attempted'
-                    or any(b.get('path') == slot and b.get('shell_ready')
-                           for b in (inventory or {}).get('builders', []))):
+            retirement = state.read(c, 'retirements', {}).get(slot, {})
+            if (launch.get('id') != event['launch_id']
+                    or (retirement.get('launch_id') == event['launch_id'] and retirement.get('retired'))
+                    or (preparation.get('stage') == 'launch-attempted'
+                        and preparation['started_at'] > launch['at'])
+                    or any(b.get('path') == slot and b.get('terminal') == launch['terminal']
+                           and b.get('incarnation_id') == launch['terminal_incarnation_id']
+                           and b.get('shell_ready') for b in (inventory or {}).get('builders', []))):
                 continue
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
