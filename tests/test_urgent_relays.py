@@ -81,6 +81,9 @@ class UrgentRelayTests(unittest.TestCase):
         github['prs'] = [pr]
         self.cycle(8 * 86400)
         self.assertEqual(len(self.calls), 1)
+        self.c['coordinator']['run'] = 'replacement'
+        self.cycle(8 * 86400 + 1)
+        self.assertEqual(len(self.calls), 1)
 
     def test_churn_threshold_overrides_and_marker_only_alert(self):
         pr = self.s['github']['prs'][0]

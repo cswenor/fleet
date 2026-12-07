@@ -1001,9 +1001,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     missing = ledger.get('health_absent_cycles', {})
     next_active = dict(active_stuck)
     legacy_keys = set()
+    churn_notified = {r['churn_pr'] for r in ledger['sent'].values() if 'churn_pr' in r}
     for a in active:
         if a['key'].startswith('pr_churn:'):
-            if digest([a['key'], 'run:' + c['coordinator']['run']]) not in ledger['sent']:
+            if a['pr'] not in churn_notified:
                 pending.append(a)
             continue
         if a['key'].startswith('pr_stuck:'):
