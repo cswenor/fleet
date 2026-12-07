@@ -386,8 +386,10 @@ including first sightings of DIRTY, failing checks, merged, and closed PRs in
 the recent history.
 `fleet watch-pr` still reports initial diagnostics and later transitions.
 Subsequent identical snapshots are quiet.
-`watch-pr` includes the latest open PR `churn` counts and any divergence marker
-on normal events and timeouts; telemetry alone is not a wake or a gate.
+`watch-pr` includes the sampled open PR `churn` counts and any divergence
+marker on normal events and timeouts. Counts describe the observation used for
+that result; supervisor snapshots and direct reads can arrive out of order.
+Telemetry alone is not a wake or a gate.
 
 `github.pr_churn` alerts Main once per observed open PR on a review divergence
 marker or when a configured threshold is reached: `commits: 10`,
