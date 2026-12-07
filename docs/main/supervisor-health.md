@@ -176,5 +176,6 @@ stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 counts and divergence marker are advisory GitHub observations, not authority
 to freeze, close, or merge. Check the live PR and discuss narrowing,
 redesigning, or closing-and-rewriting instead of repeating review rounds.
-Undelivered notices are skipped if the PR is closed, merged, draft or parked.
+Retries use current thresholds and PR evidence; closed, merged, draft, parked,
+or temporarily unobserved PRs do not get stale notices.
 See the [thresholds and opt-out](../../README.md#supervisor-and-launch).

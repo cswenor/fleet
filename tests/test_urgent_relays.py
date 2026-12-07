@@ -74,7 +74,11 @@ class UrgentRelayTests(unittest.TestCase):
         pr['labels'] = []
         github = self.s.pop('github')
         self.cycle(4)
+        # A successful but incomplete paginated observation is not closure.
+        github['prs'] = []
         self.s['github'] = github
+        self.cycle(5)
+        github['prs'] = [pr]
         self.cycle(8 * 86400)
         self.assertEqual(len(self.calls), 1)
 
@@ -112,12 +116,31 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
                 github = self.s.pop('github')
                 self.cycle(2)
-                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
+                self.assertEqual(self.calls, [])
                 pr.update(updates)
                 self.s['github'] = github
                 self.cycle(3)
                 self.assertEqual(self.calls, [])
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+
+    def test_churn_retry_requires_a_current_signal_and_reopen_starts_new_episode(self):
+        pr = self.s['github']['prs'][0]
+        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
+        self.c['github'] = {'pr_churn': {'commits': 10}}
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(0)
+        self.c['github']['pr_churn']['commits'] = 0
+        self.cycle(1)
+        self.assertEqual(self.calls, [])
+        pr['churn']['divergence'] = {'rounds': 4}
+        self.cycle(2)
+        self.assertIn('signals=divergence marker', self.urgent_calls()[0][0]['body'])
+        pr['state'] = 'closed'
+        self.cycle(3)
+        self.assertEqual(len(self.calls), 1)
+        pr['state'] = 'open'
+        self.cycle(4)
+        self.assertEqual(len(self.urgent_calls()), 2)
 
     def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}

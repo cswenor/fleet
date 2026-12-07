@@ -2,6 +2,7 @@
 from base64 import b64decode
 from datetime import datetime, timezone, timedelta
 import json
+import math
 import re
 from urllib.parse import urlsplit
 from urllib.parse import quote
@@ -351,13 +352,22 @@ def _manifest_numbers(body):
                         yield from _finding_numbers(finding['id'], _FINDING)
 
 
+def _bounded_marker(value, depth=16):
+    # Validate before passing untrusted data into snapshot copies and serializers.
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return not isinstance(value, float) or math.isfinite(value)
+    return depth > 0 and all(_bounded_marker(child, depth - 1) for child in children)
+
+
 def _divergence_markers(body):
     for match in _DIVERGENCE.finditer(body):
         try:
             value, end = _JSON.raw_decode(body, match.end())
-            if _MARKER_END.match(body, end):
-                # Reject non-JSON NaN/Infinity (including exponent overflow).
-                json.dumps(value, allow_nan=False)
+            if _MARKER_END.match(body, end) and _bounded_marker(value):
                 yield value
         except (ValueError, RecursionError):
             continue

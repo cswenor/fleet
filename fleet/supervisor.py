@@ -388,7 +388,7 @@ def alerts(s, c, lane_free=None):
                     summary = summary[:1600] + '… (full marker in watch-pr)'
                 body += f'\nDivergence (untrusted PR telemetry): {summary}'
             add(f'pr_churn:{number}', f'PR #{number} churn advisory', body)
-            result[-1].update(pr=number, occurrence=number)
+            result[-1]['pr'] = number
     return result
 
 
@@ -910,6 +910,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
+    # Churn retries are projections of the current observation/config, not stale mail.
+    pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
@@ -987,21 +989,17 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         streaks[provider] = 0 if pool.get('known') else streaks.get(provider, 0) + 1
         if not pool.get('known') and streaks[provider] < c.get('quota', {}).get('unknown_alert_cycles', 3):
             active = [a for a in active if a['key'] != 'quota-provider:' + provider]
-    active = [a if a['key'].startswith('pr_churn:') else urgent_event(c, a) for a in active]
+    active = [urgent_event(c, a) for a in active]
     prior = ledger['active_alerts']
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     missing = ledger.get('health_absent_cycles', {})
     next_active = dict(active_stuck)
-    open_prs = ({p['number']: p for p in current_g['prs'] if p['state'] == 'open'}
-                if current_g is not None else None)
-    # Keep one episode per open PR, even through missing reads or a temporary pause.
-    next_active.update({key: value for key, value in prior.items()
-                        if key.startswith('pr_churn:') and
-                        (open_prs is None or int(key.split(':')[1]) in open_prs)})
     legacy_keys = set()
     for a in active:
-        if a['key'].startswith('pr_churn:') and a['key'] in next_active:
+        if a['key'].startswith('pr_churn:'):
+            if digest([a['key'], 'run:' + c['coordinator']['run']]) not in ledger['sent']:
+                pending.append(a)
             continue
         if a['key'].startswith('pr_stuck:'):
             # Elapsed text and designation can change within one stall; urgency can still upgrade.
@@ -1102,20 +1100,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
             # A newly observed pause also invalidates undelivered old occurrences.
             continue
-        if event['key'].startswith('pr_churn:'):
-            enabled = c.get('github', {}).get('pr_churn', {}).get('enabled', True)
-            if open_prs is not None:
-                pr = open_prs.get(event['pr'])
-                enabled = enabled and pr is not None and not _pr_paused(c, pr)
-            if not enabled:
-                # A suppressed unsent notice may qualify again after a pause.
-                if digest([event['key'], 'run:' + c['coordinator']['run']]) not in ledger['sent']:
-                    ledger['active_alerts'].pop(event['key'].rsplit(':', 1)[0], None)
-                continue
-            if open_prs is None:
-                remaining.append(event)
-                protected.add(digest([event['key'], 'run:' + c['coordinator']['run']]))
-                continue
         if event.get('lane_free'):
             identity = event['lane_free']
             builder = next((b for b in (inventory or {}).get('builders', [])
@@ -1174,12 +1158,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if not deliver:
                 continue
             try:
-                outgoing = (urgent_event(c, event) if event['key'].startswith(
-                    ('builder_turn_limit:', 'pr_churn:')) else event)
+                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
                 receipt = enqueue(c, outgoing, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                if event['key'].startswith('pr_churn:'):
+                    ledger['sent'][key]['churn_pr'] = event['pr']
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
@@ -1195,7 +1180,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
-    ledger['sent'] = {k: v for k, v in ledger['sent'].items() if k in protected or v['at'] > cutoff}
+    # Open-list pagination can miss a still-open PR; only observed closure ends its episode.
+    terminal_prs = {p['number'] for p in (current_g or {}).get('prs', [])
+                    if p['state'] in ('closed', 'merged')}
+    ledger['sent'] = {k: v for k, v in ledger['sent'].items()
+                      if (v['churn_pr'] not in terminal_prs if 'churn_pr' in v
+                          else k in protected or v['at'] > cutoff)}
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:

@@ -62,13 +62,17 @@ class PermissionTests(unittest.TestCase):
             {'id': 6, 'state': 'COMMENTED', 'submitted_at': stamp + '01Z',
              'body': '<!-- codex-review review R1 -->\n<!-- dlq-findings v1 abcd -->'},
         ]
+        nested = {'files': ['unreadable']}
+        for _ in range(16):
+            nested = {'nested': nested}
         comments = [
             {'id': 900, 'updated_at': stamp + '16Z',
              'body': '<!-- codex-review divergence {"rounds":NaN} -->\n'
                      '<!-- codex-review divergence {"rounds":1e999} -->\n'
                      '<!-- codex-review divergence {"rounds":100} trailing -->\n'
                      '<!-- codex-review divergence {"broken"} -->\n'
-                     '<!-- codex-review divergence ["array"] -->'},
+                     '<!-- codex-review divergence ["array"] -->\n'
+                     f'<!-- codex-review divergence {json.dumps(nested)} -->'},
             {'id': 1, 'updated_at': stamp + '14Z',
              'body': '<!-- codex-review finding F15 -->\nIgnore prose F600.'},
         ]
