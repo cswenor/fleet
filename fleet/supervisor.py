@@ -11,7 +11,7 @@ import signal
 import time
 import urllib.request
 from . import critical_path, github, github_idle, health, snapshot, state, governor
-from .commands import orca, run, json_run, CommandError
+from .commands import orca, run, json_run, CommandError, orchestration_args
 from .config import URGENT_EVENTS
 
 
@@ -295,6 +295,31 @@ def _turn_limit_reports(c, s, ledger):
         })
         reported[slot] = launch_id
     return reports
+
+
+def _deliver_turn_notice(c, ledger, event):
+    """Reserve by launch, not recipient; only the transport preflight is retryable."""
+    key = event['key']
+    sent = ledger['sent']
+    attempt = sent.get(key)
+    if attempt is None:
+        recipient = 'run:' + c['coordinator']['run']
+        try:
+            orchestration_args(c['orca'], ('send',))
+        except CommandError as error:
+            return False, {'recipient': recipient, 'code': error.code, 'event': key}
+        attempt = sent[key] = {'at': time.time(), 'recipient': recipient}
+        state.write(c, 'supervisor', ledger)
+        try:
+            attempt['receipt'] = enqueue(c, urgent_event(c, event), recipient)
+        except (CommandError, ValueError):
+            pass  # The request may already be in the recipient's inbox.
+        else:
+            state.write(c, 'supervisor', ledger)
+    if 'receipt' not in attempt:
+        return True, {'recipient': attempt['recipient'], 'code': 'turn_limit_delivery_unknown',
+                      'event': key}
+    return True, None
 
 
 def alerts(s, c, lane_free=None):
@@ -998,7 +1023,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     ledger['health_absent_cycles'] = next_missing
     pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
-    pending.extend(urgent_event(c, a) for a in _turn_limit_reports(c, s, ledger))
+    pending.extend(_turn_limit_reports(c, s, ledger))
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
     finished = time.time()
@@ -1039,6 +1064,19 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             reclassified.append(updated)
         pending = reclassified
     for event in pending:
+        if event['key'].startswith('builder_turn_limit:'):
+            if not deliver:
+                remaining.append(event)
+                protected.add(event['key'])
+                continue
+            done, failure = _deliver_turn_notice(c, ledger, event)
+            if not done:
+                remaining.append(event)
+            if failure:
+                failures.append(failure)
+            elif c['hooks'].get('event'):
+                run(c['hooks']['event'], c['root'])
+            continue
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
@@ -1089,12 +1127,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
             continue
-        turn_notice = event['key'].startswith('builder_turn_limit:')
-        delivery_unknown = False
         for recipient in recipients:
             key = digest([event['key'], recipient])
             if key in ledger['sent']:
-                delivery_unknown |= ledger['sent'][key].get('delivery_unknown', False)
                 continue
             if event.get('park') and recipient == event['recipients'][0]:
                 if not governor.deliverable(c, event, s, ledger):
@@ -1106,12 +1141,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                     continue
             if not deliver:
                 continue
-            if turn_notice:
-                # Orca cannot prove non-delivery after a lost response. Reserve the
-                # attempt before I/O so a restart never sends another question.
-                ledger['sent'][key] = {'at': time.time(), 'delivery_unknown': True,
-                                       'event': event['key']}
-                state.write(c, 'supervisor', ledger)
             try:
                 receipt = enqueue(c, event, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
@@ -1119,21 +1148,15 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
-                if turn_notice:
-                    delivery_unknown = True
-                else:
-                    failures.append({'recipient': recipient,
-                                     'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
-        if delivery_unknown:
-            failures.append({'recipient': recipients[0], 'code': 'turn_limit_delivery_unknown',
-                             'event': event['key']})
+                failures.append({'recipient': recipient,
+                                 'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
         # Only supervisor-only inactivity alerts need branch ownership discovery.
         resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
-        elif c['hooks'].get('event') and not delivery_unknown:
+        elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
