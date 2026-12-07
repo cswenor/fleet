@@ -334,6 +334,7 @@ def _progress(c, terminal, slot, now, *, launch=None):
             raise ValueError('session log absent or ambiguous')
         newest = None
         headers = 0
+        assistant_turns = 0
         model, thinking, fallback = None, None, False
         with logs[0].open() as stream:
             for line in stream:
@@ -350,6 +351,10 @@ def _progress(c, terminal, slot, now, *, launch=None):
                     fallback = event.get('resolvedModelIsFallback', False)
                 elif event.get('type') == 'thinking_level_change':
                     thinking = event.get('thinkingLevel')
+                elif event.get('type') == 'message':
+                    message = event.get('message')
+                    if isinstance(message, dict) and message.get('role') == 'assistant':
+                        assistant_turns += 1
                 stamp = _event_time(event['timestamp'])
                 newest = stamp if newest is None else max(newest, stamp)
         if headers != 1 or newest is None:
@@ -368,6 +373,7 @@ def _progress(c, terminal, slot, now, *, launch=None):
             except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
                 pass
         return {'last_event_at': newest, 'event_age_seconds': max(0, int(now - newest)),
+                'assistant_turns': assistant_turns,
                 'launch_id': record['id'], 'task': record.get('ref'),
                 'model': model, 'thinking': thinking, 'fallback': fallback,
                 'expected_model': expected_model, 'expected_thinking': record.get('thinking')}

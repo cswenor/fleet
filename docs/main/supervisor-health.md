@@ -60,6 +60,24 @@ either rule. Spinner output alone is not progress. Unknown launch/log evidence
 reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
 UI before deciding. No lane input, Esc or automatic restart is authorized.
 
+`builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
+new notices). The current launch's JSONL supplies `progress.assistant_turns`;
+missing, unreadable, ambiguous or incomplete evidence waits for a later read.
+At the ceiling, the supervisor queues one notice to Main per launch, even
+across restarts or gaps in observations. `urgent.events` includes
+`builder_turn_limit` by default (native question); omitting it keeps the notice
+ordinary status when sent. Fleet skips notices it knows are obsolete and uses
+standard alert retries. A lost send response can cause a retry, and ownership
+can change between the pre-send check and delivery. The notice adds no provider
+or GitHub reads and does not PARK, interrupt, hold a PR, or restart a builder.
+
+On receipt, confirm the same launch still owns the task. Coordinate a clean
+commit or review boundary using the [builder handoff procedure](../../.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).
+For unfinished work, confirm watch and decision coverage through the transition
+and check fresh admission before asking for a cooperative PARK. Keep the current
+owner working if a handoff would strand the PR. For finished work, use the normal
+FRESH-READY path; neither route waives idle, admission, or publication gates.
+
 Main liveness is monitored read-only each cycle (TASK-68).
 `coordinator.liveness_minutes` defaults to 5 for observed bare shell/crash UI;
 missing/disconnected/orphaned terminals alert immediately as urgent `main_down`.

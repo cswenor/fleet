@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, github, github_idle, health, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 
@@ -265,6 +265,39 @@ def _startup_grace(c, builder, observed_at):
 
 
 
+def _turn_limit_reports(c, s, ledger):
+    """Keep one queued notice per launch, independent of health recovery."""
+    ceiling = c.get('builder', {}).get('max_turns', 300)
+    if not ceiling:
+        return []
+    reported = ledger.setdefault('turn_limit_reports', {})
+    reports = []
+    for builder in s.get('inventory', {}).get('builders', []):
+        progress = builder.get('progress') or {}
+        launch_id, ref = progress.get('launch_id'), progress.get('task')
+        turns = progress.get('assistant_turns')
+        if (not builder.get('connected') or builder.get('shell_ready')
+                or builder.get('ui_state') in (None, 'unknown')
+                or not launch_id or not ref or turns is None or turns < ceiling):
+            continue
+        slot = builder['path']
+        if reported.get(slot) == launch_id:
+            continue
+        reports.append({
+            'key': f'builder_turn_limit:{launch_id}', 'branch': None,
+            'slot': slot, 'launch_id': launch_id,
+            'subject': f'Builder session reached its turn ceiling: {ref}',
+            'body': f'{slot}; task={ref}; launch={launch_id}; assistant turns={turns}; '
+                    f'ceiling={ceiling}. Coordinate a clean Pad handoff and Main-confirmed fresh '
+                    'session at the next safe commit or review boundary. Use cooperative PARK '
+                    'for pushed WIP, or FRESH-READY only after eligible completion. Keep open '
+                    'PRs covered; defer rotation if a successor cannot take over. Do not '
+                    'interrupt the builder or freeze the PR.',
+        })
+        reported[slot] = launch_id
+    return reports
+
+
 def alerts(s, c, lane_free=None):
     result = []
     def add(key, subject, body):
@@ -398,6 +431,8 @@ def urgent_event(c, event):
         kind = 'merge_group_failure'
     elif key.startswith('pr_stuck:'):
         kind = 'pr_stuck'
+    elif key.startswith('builder_turn_limit:'):
+        kind = 'builder_turn_limit'
     if kind in c.get('urgent', {}).get('events', URGENT_EVENTS):
         # Native Orca has no urgent type; question permits ordinary terminal senders.
         return {**event, 'type': 'question', 'subject': '[urgent] ' + event['subject']}
@@ -964,6 +999,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     ledger['health_absent_cycles'] = next_missing
     pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
+    pending.extend(_turn_limit_reports(c, s, ledger))
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
     finished = time.time()
@@ -1004,6 +1040,15 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             reclassified.append(updated)
         pending = reclassified
     for event in pending:
+        if event['key'].startswith('builder_turn_limit:'):
+            slot = event['slot']
+            launch = state.read(c, 'launches', {}).get(slot, {})
+            preparation = state.read(c, 'launch-preparations', {}).get(slot, {})
+            if (launch.get('id') != event['launch_id']
+                    or (preparation.get('stage') == 'launch-attempted'
+                        and preparation['started_at'] > launch['at'])
+                    or launch not in dispatcher.unresolved(c, inventory or {})):
+                continue
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
@@ -1069,7 +1114,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if not deliver:
                 continue
             try:
-                receipt = enqueue(c, event, recipient)
+                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
+                receipt = enqueue(c, outgoing, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}

@@ -395,9 +395,10 @@ inventory retains owner delivery for a later successful lookup. Health and
 collector errors never restart or stop lanes.
 
 Urgent supervisor relays use native type `question` and subject prefix
-`[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to eight
-kinds: `provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
-`merge_group_failure`, `pr_stuck`, `stalled`, `main_down`; set it to `[]` to disable urgent upgrades.
+`[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
+`provider_stalled`, `idle`, `wrong_model`, `stray_worktree`, `merge_group_failure`,
+`pr_stuck`, `stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
+disable urgent upgrades.
 Other relays remain `status`. `urgent.pr_stuck_minutes` is a positive finite
 number, default 45. The persisted PR timer starts on first observation and resets
 on state, head, merge-state, checks or review progress, not comments or

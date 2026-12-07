@@ -11,7 +11,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'merge_group_failure', 'pr_stuck', 'stalled', 'main_down')
+                 'merge_group_failure', 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
@@ -95,6 +95,9 @@ def load(path):
         'Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. Fresh supervisor snapshots avoid extra GitHub calls; --debug shows source/fallback reason and counters. '
         'After reporting PARKED or successfully sending thread ready, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path (fleet restart for eligible finished work, or manual idle-proof /exit + fleet reconcile).')
     b.setdefault('idle_seconds', 2700)
+    max_turns = b.setdefault('max_turns', 300)
+    if max_turns is not None and (type(max_turns) is not int or max_turns < 0):
+        raise ValueError('builder.max_turns must be a positive integer, 0, or null')
     b.setdefault('alert_recovery_cycles', 2)
     if type(b['alert_recovery_cycles']) is not int or b['alert_recovery_cycles'] < 1:
         raise ValueError('builder.alert_recovery_cycles must be a positive integer')
