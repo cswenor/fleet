@@ -11,7 +11,7 @@ import signal
 import time
 import urllib.request
 from . import critical_path, github, github_idle, health, snapshot, state, governor
-from .commands import orca, run, json_run, CommandError, orchestration_args
+from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 
 
@@ -285,6 +285,7 @@ def _turn_limit_reports(c, s, ledger):
             continue
         reports.append({
             'key': f'builder_turn_limit:{launch_id}', 'branch': None,
+            'slot': slot, 'launch_id': launch_id,
             'subject': f'Builder session reached its turn ceiling: {ref}',
             'body': f'{slot}; task={ref}; launch={launch_id}; assistant turns={turns}; '
                     f'ceiling={ceiling}. Coordinate a clean Pad handoff and Main-confirmed fresh '
@@ -295,31 +296,6 @@ def _turn_limit_reports(c, s, ledger):
         })
         reported[slot] = launch_id
     return reports
-
-
-def _deliver_turn_notice(c, ledger, event):
-    """Reserve by launch, not recipient; only the transport preflight is retryable."""
-    key = event['key']
-    sent = ledger['sent']
-    attempt = sent.get(key)
-    if attempt is None:
-        recipient = 'run:' + c['coordinator']['run']
-        try:
-            orchestration_args(c['orca'], ('send',))
-        except CommandError as error:
-            return False, {'recipient': recipient, 'code': error.code, 'event': key}
-        attempt = sent[key] = {'at': time.time(), 'recipient': recipient}
-        state.write(c, 'supervisor', ledger)
-        try:
-            attempt['receipt'] = enqueue(c, urgent_event(c, event), recipient)
-        except (CommandError, ValueError):
-            pass  # The request may already be in the recipient's inbox.
-        else:
-            state.write(c, 'supervisor', ledger)
-    if 'receipt' not in attempt:
-        return True, {'recipient': attempt['recipient'], 'code': 'turn_limit_delivery_unknown',
-                      'event': key}
-    return True, None
 
 
 def alerts(s, c, lane_free=None):
@@ -1065,18 +1041,14 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         pending = reclassified
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
-            if not deliver:
-                remaining.append(event)
-                protected.add(event['key'])
+            slot = event['slot']
+            launches = state.read(c, 'launches', {})
+            preparation = state.read(c, 'launch-preparations', {}).get(slot, {})
+            if (launches.get(slot, {}).get('id') != event['launch_id']
+                    or preparation.get('stage') == 'launch-attempted'
+                    or any(b.get('path') == slot and b.get('shell_ready')
+                           for b in (inventory or {}).get('builders', []))):
                 continue
-            done, failure = _deliver_turn_notice(c, ledger, event)
-            if not done:
-                remaining.append(event)
-            if failure:
-                failures.append(failure)
-            elif c['hooks'].get('event'):
-                run(c['hooks']['event'], c['root'])
-            continue
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
@@ -1142,7 +1114,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if not deliver:
                 continue
             try:
-                receipt = enqueue(c, event, recipient)
+                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
+                receipt = enqueue(c, outgoing, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}

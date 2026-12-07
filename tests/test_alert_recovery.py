@@ -106,10 +106,7 @@ class HealthRecoveryTests(unittest.TestCase):
     def turn_progress(self):
         progress = {'launch_id': 'launch', 'task': 'TASK-59', 'assistant_turns': 299}
         self.builder.update(flags=[], connected=True, ui_state='working', progress=progress)
-        self.c.update(orca='/fixture/orca', root=self.c['_state'])
-        capabilities = patch('fleet.commands._orchestration_full', return_value=True)
-        self.capabilities = capabilities.start()
-        self.addCleanup(capabilities.stop)
+        state.write(self.c, 'launches', {'/slot': {'id': 'launch'}})
         return progress
 
     def test_soft_ceiling_notifies_only_main_once_per_launch(self):
@@ -143,6 +140,7 @@ class HealthRecoveryTests(unittest.TestCase):
         self.cycle()
         self.assertEqual(self.calls, [])
         progress['launch_id'] = 'replacement'
+        state.write(self.c, 'launches', {'/slot': {'id': 'replacement'}})
         self.cycle()
         self.assertEqual(len(self.calls), 1)
         self.assertIn('launch=replacement; assistant turns=301', self.calls[0]['body'])
@@ -173,35 +171,35 @@ class HealthRecoveryTests(unittest.TestCase):
         self.assertEqual(self.calls[0].get('type', 'status'), 'status')
         self.assertFalse(self.calls[0]['subject'].startswith('[urgent] '))
 
-    def test_turn_notice_never_resends_after_crash_before_receipt(self):
+    def test_turn_notice_retries_stock_delivery_failure(self):
         self.turn_progress()['assistant_turns'] = 300
-        with patch.object(supervisor, 'enqueue', side_effect=RuntimeError('lost after Orca accepted')) as send:
-            with self.assertRaisesRegex(RuntimeError, 'lost after Orca accepted'):
-                self.cycle()
-        send.assert_called_once()
-        self.c['coordinator']['run'] = 'replacement-run'
-        self.c['hooks']['event'] = ['must-not-run']
-        with patch.object(supervisor, 'run') as hook:
+        with patch.object(supervisor, 'enqueue', side_effect=supervisor.CommandError('Orca unavailable')):
             _, report = supervisor.cycle(self.c)
-        self.assertEqual(self.calls, [])
-        hook.assert_not_called()
-        self.assertEqual(report['pending'], 0)
-        self.assertEqual(report['delivery_failures'],
-                         [{'recipient': 'run:scratch', 'event': 'builder_turn_limit:launch',
-                           'code': 'turn_limit_delivery_unknown'}])
-
-    def test_turn_notice_retries_preflight_that_never_sent(self):
-        self.turn_progress()['assistant_turns'] = 300
-        self.capabilities.side_effect = supervisor.CommandError('help timed out', code='orca_capability_timeout')
-        _, report = supervisor.cycle(self.c)
         self.assertEqual(report['pending'], 1)
-        self.assertEqual(report['delivery_failures'][0]['code'], 'orca_capability_timeout')
-        self.assertEqual(self.calls, [])
-        self.capabilities.side_effect = None
-        _, report = supervisor.cycle(self.c)
-        self.assertEqual(report['pending'], 0)
+        self.cycle()
+        self.cycle()
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0]['type'], 'question')
+
+    def test_queued_turn_notice_is_dropped_when_launch_is_no_longer_active(self):
+        self.turn_progress()['assistant_turns'] = 300
+        for transition in ('replacement', 'shell', 'starting'):
+            with self.subTest(transition=transition):
+                (state.directory(self.c) / 'supervisor.json').unlink(missing_ok=True)
+                state.write(self.c, 'launches', {'/slot': {'id': 'launch'}})
+                state.write(self.c, 'launch-preparations', {})
+                self.builder['shell_ready'] = False
+                _, report = supervisor.cycle(self.c, deliver=False)
+                self.assertEqual(report['pending'], 1)
+                if transition == 'replacement':
+                    state.write(self.c, 'launches', {'/slot': {'id': 'replacement'}})
+                elif transition == 'shell':
+                    self.builder['shell_ready'] = True
+                else:
+                    state.write(self.c, 'launch-preparations', {'/slot': {'stage': 'launch-attempted'}})
+                _, report = supervisor.cycle(self.c)
+                self.assertEqual(report['pending'], 0)
+                self.assertEqual(self.calls, [])
 
 
 class RecoveryConfigTests(unittest.TestCase):
