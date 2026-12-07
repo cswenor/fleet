@@ -276,11 +276,12 @@ def _turn_limit_reports(c, s, ledger):
         progress = builder.get('progress') or {}
         launch_id, ref = progress.get('launch_id'), progress.get('task')
         turns = progress.get('assistant_turns')
-        slot = builder['path']
         if (not builder.get('connected') or builder.get('shell_ready')
                 or builder.get('ui_state') in (None, 'unknown')
-                or not launch_id or not ref or turns is None or turns < ceiling
-                or reported.get(slot) == launch_id):
+                or not launch_id or not ref or turns is None or turns < ceiling):
+            continue
+        slot = builder['path']
+        if reported.get(slot) == launch_id:
             continue
         reports.append({
             'key': f'builder_turn_limit:{launch_id}', 'type': 'question', 'branch': None,
