@@ -106,7 +106,8 @@ class HealthRecoveryTests(unittest.TestCase):
     def turn_progress(self):
         progress = {'launch_id': 'launch', 'task': 'TASK-59', 'assistant_turns': 299}
         self.builder.update(flags=[], connected=True, ui_state='working', progress=progress)
-        self.launch = {'id': 'launch', 'at': 10, 'terminal': 'builder', 'terminal_incarnation_id': 'one'}
+        self.launch = {'id': 'launch', 'at': 10, 'terminal': 'builder',
+                       'terminal_incarnation_id': 'one', 'worktree': {'path': '/slot'}}
         state.write(self.c, 'launches', {'/slot': self.launch})
         return progress
 
@@ -184,11 +185,12 @@ class HealthRecoveryTests(unittest.TestCase):
 
     def test_queued_turn_notice_is_dropped_when_launch_is_no_longer_active(self):
         self.turn_progress()['assistant_turns'] = 300
-        for transition in ('replacement', 'shell', 'starting', 'retired'):
+        for transition in ('replacement', 'shell', 'starting', 'retired', 'reconciled'):
             with self.subTest(transition=transition):
                 (state.directory(self.c) / 'supervisor.json').unlink(missing_ok=True)
                 state.write(self.c, 'launches', {'/slot': self.launch})
                 state.write(self.c, 'launch-preparations', {})
+                state.write(self.c, 'retirements', {})
                 self.builder['shell_ready'] = False
                 _, report = supervisor.cycle(self.c, deliver=False)
                 self.assertEqual(report['pending'], 1)
@@ -199,8 +201,12 @@ class HealthRecoveryTests(unittest.TestCase):
                 elif transition == 'starting':
                     state.write(self.c, 'launch-preparations',
                                 {'/slot': {'stage': 'launch-attempted', 'started_at': 20}})
+                elif transition == 'retired':
+                    state.write(self.c, 'retirements', {'/slot': {
+                        'launch_id': 'launch', 'retired': True, 'stage': 'shell-verified',
+                        'terminal': 'builder', 'terminal_incarnation_id': 'one'}})
                 else:
-                    state.write(self.c, 'retirements', {'/slot': {'launch_id': 'launch', 'retired': True}})
+                    state.write(self.c, 'reconciliations', {'launch': {'slot': '/slot', 'launch_id': 'launch'}})
                 _, report = supervisor.cycle(self.c)
                 self.assertEqual(report['pending'], 0)
                 self.assertEqual(self.calls, [])

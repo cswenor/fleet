@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, github, github_idle, health, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 
@@ -1044,14 +1044,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             slot = event['slot']
             launch = state.read(c, 'launches', {}).get(slot, {})
             preparation = state.read(c, 'launch-preparations', {}).get(slot, {})
-            retirement = state.read(c, 'retirements', {}).get(slot, {})
             if (launch.get('id') != event['launch_id']
-                    or (retirement.get('launch_id') == event['launch_id'] and retirement.get('retired'))
                     or (preparation.get('stage') == 'launch-attempted'
                         and preparation['started_at'] > launch['at'])
-                    or any(b.get('path') == slot and b.get('terminal') == launch['terminal']
-                           and b.get('incarnation_id') == launch['terminal_incarnation_id']
-                           and b.get('shell_ready') for b in (inventory or {}).get('builders', []))):
+                    or launch not in dispatcher.unresolved(c, inventory or {})):
                 continue
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
