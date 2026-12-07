@@ -123,7 +123,7 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual(self.calls, [])
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def test_churn_retry_requires_a_current_signal_and_reopen_starts_new_episode(self):
+    def test_churn_retry_requires_a_current_signal(self):
         pr = self.s['github']['prs'][0]
         pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
         self.c['github'] = {'pr_churn': {'commits': 10}}
@@ -135,11 +135,21 @@ class UrgentRelayTests(unittest.TestCase):
         pr['churn']['divergence'] = {'rounds': 4}
         self.cycle(2)
         self.assertIn('signals=divergence marker', self.urgent_calls()[0][0]['body'])
+
+    def test_observed_close_resets_churn_even_if_event_hook_fails(self):
+        pr = self.s['github']['prs'][0]
+        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
+        self.c.update(root='.', github={'relay_status_events': True})
+        self.cycle(0)
+        self.assertEqual(len(self.urgent_calls()), 1)
+        self.c['hooks']['event'] = ['optional-hook']
         pr['state'] = 'closed'
-        self.cycle(3)
-        self.assertEqual(len(self.calls), 1)
+        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
+            with self.assertRaisesRegex(CommandError, 'hook failed'):
+                self.cycle(1)
+        self.c['hooks'].clear()
         pr['state'] = 'open'
-        self.cycle(4)
+        self.cycle(2)
         self.assertEqual(len(self.urgent_calls()), 2)
 
     def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):

@@ -944,6 +944,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
         ledger['seen_prs'] = sorted(seen | {p['number'] for p in current_g['prs']})
         ledger['github'] = current_g
+        # Commit closure and its dedup reset together, before relaying or running hooks.
+        terminal_prs = {pr['number'] for pr in current_g['prs'] if pr['state'] in ('closed', 'merged')}
+        if terminal_prs:
+            ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
+                              if receipt.get('churn_pr') not in terminal_prs}
     pending.extend(governor.advance(c, s, ledger))
     s['governor'] = ledger['governor']
     lane_free = {}
@@ -1180,12 +1185,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
-    # Open-list pagination can miss a still-open PR; only observed closure ends its episode.
-    terminal_prs = {p['number'] for p in (current_g or {}).get('prs', [])
-                    if p['state'] in ('closed', 'merged')}
+    # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if (v['churn_pr'] not in terminal_prs if 'churn_pr' in v
-                          else k in protected or v['at'] > cutoff)}
+                      if 'churn_pr' in v or k in protected or v['at'] > cutoff}
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:
