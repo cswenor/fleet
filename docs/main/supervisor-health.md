@@ -66,10 +66,10 @@ missing, unreadable, ambiguous or incomplete evidence waits for a later read.
 At the ceiling, the supervisor queues one notice to Main per launch, even
 across restarts or gaps in observations. `urgent.events` includes
 `builder_turn_limit` by default (native question); omitting it keeps the notice
-ordinary status when sent. Fleet uses its standard alert delivery and retries,
-discarding undelivered notices for retired or replaced launches. As with other
-alerts, a lost send response can cause a retry. The notice adds no provider or
-GitHub reads and does not PARK, interrupt, hold a PR, or restart a builder.
+ordinary status when sent. Fleet skips notices it knows are obsolete and uses
+standard alert retries. A lost send response can cause a retry, and ownership
+can change between the pre-send check and delivery. The notice adds no provider
+or GitHub reads and does not PARK, interrupt, hold a PR, or restart a builder.
 
 On receipt, confirm the same launch still owns the task. Coordinate a clean
 commit or review boundary using the [builder handoff procedure](../../.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).
