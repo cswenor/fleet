@@ -159,6 +159,30 @@ class HealthRecoveryTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertIn('assistant turns=500; ceiling=123', self.calls[0]['body'])
 
+    def test_turn_notice_honors_urgent_opt_out(self):
+        self.turn_progress()['assistant_turns'] = 300
+        self.c['urgent'] = {'events': []}
+        self.cycle()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0].get('type', 'status'), 'status')
+        self.assertFalse(self.calls[0]['subject'].startswith('[urgent] '))
+
+    def test_turn_notice_never_resends_after_crash_before_receipt(self):
+        self.turn_progress()['assistant_turns'] = 300
+        with patch.object(supervisor, 'enqueue', side_effect=RuntimeError('lost after Orca accepted')) as send:
+            with self.assertRaisesRegex(RuntimeError, 'lost after Orca accepted'):
+                self.cycle()
+        send.assert_called_once()
+        self.c['hooks']['event'] = ['must-not-run']
+        with patch.object(supervisor, 'run') as hook:
+            _, report = supervisor.cycle(self.c)
+        self.assertEqual(self.calls, [])
+        hook.assert_not_called()
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual(report['delivery_failures'],
+                         [{'recipient': 'run:scratch', 'event': 'builder_turn_limit:launch',
+                           'code': 'turn_limit_delivery_unknown'}])
+
 
 class RecoveryConfigTests(unittest.TestCase):
     def test_positive_integer_recovery_threshold(self):

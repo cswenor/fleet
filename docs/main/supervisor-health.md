@@ -63,9 +63,13 @@ UI before deciding. No lane input, Esc or automatic restart is authorized.
 `builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
 new notices). The current launch's JSONL supplies `progress.assistant_turns`;
 missing, unreadable, ambiguous or incomplete evidence waits for a later read.
-At the ceiling, the supervisor queues one urgent question to Main per launch,
-even across restarts or gaps in observations. No additional provider or GitHub
-reads and no automatic PARK, interruption, PR hold, or restart.
+At the ceiling, the supervisor queues one notice to Main per launch, even
+across restarts or gaps in observations. `urgent.events` includes
+`builder_turn_limit` by default (native question); omitting it keeps the notice
+ordinary status. No additional provider or GitHub reads and no automatic PARK,
+interruption, PR hold, or restart. If native delivery is uncertain, Fleet logs
+`turn_limit_delivery_unknown` and does not resend; reconcile against Main's
+inbox by launch ID.
 
 On receipt, confirm the same launch still owns the task. Coordinate a clean
 commit or review boundary using the [builder handoff procedure](../../.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).

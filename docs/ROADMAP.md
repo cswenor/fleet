@@ -124,7 +124,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 Projects can set `builder.max_turns` (default 300; `0` or `null` disables new
 notices). The supervisor counts assistant messages in each active launch's
-session log and raises one urgent notice to Main per launch. Main coordinates a
+session log and raises one notice to Main per launch (urgent by default). Main coordinates a
 clean Pad handoff at a commit or review boundary without freezing an open PR or
 interrupting its owner. No additional provider or GitHub calls; shared rollout
 is Main-owned.

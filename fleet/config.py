@@ -11,7 +11,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'merge_group_failure', 'pr_stuck', 'stalled', 'main_down')
+                 'merge_group_failure', 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
