@@ -13,7 +13,7 @@ from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_apps import prerequisites, verify_app, verify_installation
 from .review_bot_files import read_config, save_config
 from .review_bot_config import queue_parameters
-from .review_bot_inputs import trusted_input_blockers
+from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
 
 def _json(value):
@@ -157,7 +157,7 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('default_branch') != 'main'):
         raise ValueError('auto-merge blocked: verify repository identity and main default branch')
-    blockers = trusted_input_blockers(c, github)
+    revision, blockers = inspect_trusted_inputs(c, github)
     if blockers:
         raise ValueError('; '.join(blockers))
     if repository.get('allow_auto_merge') is not True:
@@ -211,6 +211,8 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: codex-review is not published on native merge-group heads; reapply the queue-mode ruleset')
     elif 'merge_queue' in rules:
         raise ValueError('auto-merge blocked: live merge queue differs from configured non-queue mode')
+    if trusted_main_revision(root, github) != revision:
+        raise ValueError('trusted main changed during live verification; rerun verification')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
             'review_app_id': apps['review']['id'], 'required_checks': expected}
 
@@ -360,7 +362,7 @@ def ruleset(c, *, apply=False, github=None):
             raise ValueError('ruleset creation is unconfirmed; reconcile live rules and record the explicit ID, never retry blindly')
         # Remote verification can take time; never overwrite a newer protection
         # document observed after the reviewed plan was admitted under our lock.
-        blockers = trusted_input_blockers(c, github)
+        revision, blockers = inspect_trusted_inputs(c, github)
         if blockers:
             raise ValueError('; '.join(blockers))
         refreshed_inventory = _pages(github, root + '/rulesets?includes_parents=true')
@@ -378,6 +380,8 @@ def ruleset(c, *, apply=False, github=None):
                 or document.get('publication', {}).get('merge_method', 'squash')
                 != c.get('publication', {}).get('merge_method', 'squash')):
             raise ValueError('Review Bot configuration changed during verification; reload and review a fresh dry-run before apply')
+        if trusted_main_revision(root, github) != revision:
+            raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
         if selected is None:
             state.write(c, 'review-bot-ruleset-create', {'digest': digest})
         response = github.request('PUT' if selected else 'POST',
@@ -388,6 +392,12 @@ def ruleset(c, *, apply=False, github=None):
         confirmed = github.request('GET', root + f'/rulesets/{response["id"]}')
         if not isinstance(confirmed, dict) or not _matches_requested(_body(confirmed), desired):
             raise ValueError('ruleset post-apply verification differs; inspect live protection, never assume enforcement')
+        observed = trusted_main_revision(root, github)
+        if observed != revision:
+            current, blockers = inspect_trusted_inputs(c, github, revision=observed)
+            if blockers or current is None or trusted_main_revision(root, github) != current:
+                details = ': ' + '; '.join(blockers) if blockers else ''
+                raise ValueError(f'GitHub applied ruleset {response["id"]} but trusted main changed; reconcile live protection before retrying{details}')
         document['review_bot'].setdefault('ruleset', {})['id'] = response['id']
         save_config(c, document, encoded)
         (state.directory(c) / 'review-bot-ruleset-create.json').unlink(missing_ok=True)

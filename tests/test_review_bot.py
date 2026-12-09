@@ -874,6 +874,76 @@ class ReviewBotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'review-policy.md is missing'):
                 ruleset(c, apply=True, github=github)
 
+    def test_ruleset_apply_checks_trusted_main_at_the_write_boundary(self):
+        for drift_before_write in (True, False):
+            with self.subTest(drift_before_write=drift_before_write):
+                c = self.installed()
+                live = self.existing(c)
+                base = self.client(c, None)
+                writes = []
+                moved = False
+
+                class Client:
+                    def request(self, method, path, body=None):
+                        nonlocal moved
+                        if method == 'POST':
+                            writes.append(path)
+                            moved = True
+                            return {'id': live['id']}
+                        if path.endswith('/git/ref/heads/main') and moved:
+                            ref = trusted_main_request(path)
+                            ref['object']['sha'] = 'b' * 40
+                            return ref
+                        if path.endswith('?ref=' + 'b' * 40):
+                            raise APIError(404)
+                        if path.endswith('/rulesets/1009'):
+                            return live
+                        response = base.request(method, path, body)
+                        if drift_before_write and after_app_verification and '/rulesets?' in path:
+                            moved = True
+                        return response
+
+                after_app_verification = False
+                github = Client()
+                self.assertEqual(ruleset(c, github=github)['blockers'], [])
+
+                def verify_pin(*_):
+                    nonlocal after_app_verification
+                    after_app_verification = True
+
+                with (patch('fleet.review_bot_ruleset.verify_pin', side_effect=verify_pin),
+                      patch('fleet.review_bot_ruleset.app_client'), patch('fleet.review_bot_ruleset.verify_app'),
+                      patch('fleet.review_bot_ruleset.verify_installation')):
+                    message = 'main changed.*before' if drift_before_write else 'ruleset 1009.*reconcile'
+                    with self.assertRaisesRegex(ValueError, message):
+                        ruleset(c, apply=True, github=github)
+                self.assertEqual(writes, [] if drift_before_write else ['/repos/owner/project/rulesets'])
+                self.assertNotIn('id', yaml.safe_load(self.path.read_text())['review_bot']['ruleset'])
+
+    def test_trusted_config_and_overlay_reject_proven_non_mapping_yaml(self):
+        c = self.installed()
+        for path, text in (('.omp/unadvised-review.yml', '[]'),
+                           ('.omp/config.yml', '|\n  first line\n  more\n')):
+            with self.subTest(path=path):
+                files = {**TRUSTED_FILES, path: text}
+                result = ruleset(c, github=self.client(c, None, files=files))
+                self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
+                                result['blockers'])
+
+    def test_pre_v025_threshold_pin_ignores_unused_baseline_field(self):
+        path = 'bot/verdict-thresholds.json'
+        files = {**TRUSTED_FILES, path: json.dumps({
+            **json.loads(TRUSTED_FILES[path]), 'baselineUnchangedMin': 0})}
+        for version in ('v0.2.3', 'v0.2.4', 'v0.2.5', 'unknown'):
+            with self.subTest(version=version):
+                c = self.installed()
+                c['review_bot']['source']['version'] = version
+                result = ruleset(c, github=self.client(c, None, files=files))
+                if version in ('v0.2.5', 'unknown'):
+                    self.assertIn(f'{path} is invalid', result['blockers'][0])
+                else:
+                    self.assertEqual(result['blockers'], [])
+
     def test_init_creates_only_missing_configured_label_and_does_not_replace_it(self):
         for name, existing in (('hold', None), ('hold', 'hold'), ('hold', 'HOLD'), ('Review Hold', None)):
             with self.subTest(name=name, existing=existing):

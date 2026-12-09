@@ -87,6 +87,8 @@ Files on an onboarding PR do not count until merged. Fleet reports missing or
 invalid inputs in the ruleset plan and refuses to apply protection or activate
 publication until they pass. It never writes these files. Status reports the
 same blockers for projects with a configured ruleset.
+The overlay check catches incompatible YAML root shapes; it does not validate
+OMP settings or replace the scratch review before rollout.
 
 Run from the operator host, using the private project config:
 
@@ -138,6 +140,10 @@ last-push approval are not required with count 0. Other project rulesets can
 still block on human approval counts; the project must change those itself,
 not Fleet. Dry-run records only a private plan receipt when apply-ready;
 live/config drift invalidates it before mutation.
+If main changes at the ruleset write boundary, Fleet stops before writing or
+revalidates the new main after the write. If the write happened and current
+inputs cannot be verified, inspect the reported live ruleset ID and reconcile
+before retrying; Fleet does not automatically roll back.
 
 Auto-merge launches and `review-bot arm` fail closed without live protection.
 The operator token never enters Review services or the arming child process:

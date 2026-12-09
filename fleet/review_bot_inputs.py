@@ -3,6 +3,8 @@ import base64
 import json
 import re
 
+import yaml
+
 from .review_bot_api import APIError
 
 
@@ -26,11 +28,22 @@ def _has_review_role(text):
     return bool(role and role[1].strip(_JS_SPACE))
 
 
+def _runner_yaml_shape_supported(text):
+    # OMP treats a YAML mapping (or a null/empty document) as settings. Only
+    # refuse a proven incompatible shape, not scanner differences between YAML
+    # engines or unknown OMP settings.
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return True
+    return node is None or node.tag == 'tag:yaml.org,2002:null' or isinstance(node, yaml.MappingNode)
+
+
 def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
 
-def _valid_thresholds(text):
+def _valid_thresholds(text, version):
     # fleet-review-bot v0.2.5 bot/mirror.mjs loadThresholds; JSON numbers are JS doubles.
     value = json.loads(text, parse_int=float, parse_constant=_reject_constant)
     if not isinstance(value, dict):
@@ -44,8 +57,12 @@ def _valid_thresholds(text):
         number = value.get(key)
         return type(number) is float and 0 <= number <= 1 and (not positive or number > 0)
 
-    return (all(probability(key) for key in ('block', 'approveBlockingMax', 'approveSevereMax', 'priorResolvedMin'))
-            and ('baselineUnchangedMin' not in value or probability('baselineUnchangedMin', positive=True)))
+    if not all(probability(key) for key in ('block', 'approveBlockingMax', 'approveSevereMax', 'priorResolvedMin')):
+        return False
+    # The field was introduced in v0.2.5. Unknown versions use current rules.
+    if isinstance(version, str) and re.fullmatch(r'v0\.(?:[01]\.(?:0|[1-9][0-9]*)|2\.[0-4])', version):
+        return True
+    return 'baselineUnchangedMin' not in value or probability('baselineUnchangedMin', positive=True)
 
 
 def _read_file(github, root, entries, name):
@@ -63,16 +80,22 @@ def _read_file(github, root, entries, name):
     return base64.b64decode(''.join(blob['content'].splitlines()), validate=True).decode('utf-8', errors='replace')
 
 
-def trusted_input_blockers(c, github):
-    root = f'/repos/{c["repo"]}'
+def trusted_main_revision(root, github):
     try:
         ref = github.request('GET', f'{root}/git/ref/heads/main')
     except APIError:
         ref = None
     target = ref.get('object') if isinstance(ref, dict) and ref.get('ref') == 'refs/heads/main' else None
     revision = target.get('sha') if isinstance(target, dict) and target.get('type') == 'commit' else None
-    if not isinstance(revision, str) or not _SHA.fullmatch(revision):
-        return [f'Cannot verify trusted main for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
+    return revision if isinstance(revision, str) and _SHA.fullmatch(revision) else None
+
+
+def inspect_trusted_inputs(c, github, *, revision=None):
+    root = f'/repos/{c["repo"]}'
+    revision = revision or trusted_main_revision(root, github)
+    if revision is None:
+        return None, [f'Cannot verify trusted main for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
+    version = c.get('review_bot', {}).get('source', {}).get('version')
 
     blockers = []
     directories = {}
@@ -91,8 +114,9 @@ def trusted_input_blockers(c, github):
                 raise ValueError('not a directory')
             text = _read_file(github, root, entries, name)
             if (not text.strip(_JS_SPACE)
+                    or (path in (CONFIG, OVERLAY) and not _runner_yaml_shape_supported(text))
                     or (path == CONFIG and not _has_review_role(text))
-                    or (path == THRESHOLDS and not _valid_thresholds(text))):
+                    or (path == THRESHOLDS and not _valid_thresholds(text, version))):
                 raise ValueError('invalid trusted input')
         except APIError as exc:
             problem = 'missing' if exc.status == 404 else 'unverifiable'
@@ -101,4 +125,8 @@ def trusted_input_blockers(c, github):
         else:
             continue
         blockers.append(f'{path} is {problem} on trusted main; {_BOOTSTRAP}')
-    return blockers
+    return revision, blockers
+
+
+def trusted_input_blockers(c, github):
+    return inspect_trusted_inputs(c, github)[1]
