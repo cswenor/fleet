@@ -1,10 +1,12 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
-from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Copy this
-recipe from that commit, set `PR_NUMBER`, and run it asynchronously in the
-repository. It rechecks its source blob against the pinned target, which also
-supplies the overlay and review policy. The pinned head tree uses
+from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
+this recipe from that exact revision with `git --no-replace-objects show`, set
+`PR_NUMBER`, and run it asynchronously in the repository. The recipe compares
+the runbook at the declared source commit with the pinned target's runbook; it
+cannot verify pasted shell text. The target supplies policy and overlay.
+The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 Skill discovery is off. The recipe lists only readable, operator-installed

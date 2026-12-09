@@ -4,9 +4,11 @@
 
 Use stock omp, not an improvised reviewer agent/runner. Fetch the PR's target
 branch from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
-Copy this recipe from that commit, set `PR_NUMBER`, and run it asynchronously
-in the repository. It rechecks its source blob against the pinned target, which
-also supplies the overlay and review policy. The pinned head tree uses
+Extract this recipe from that exact revision with `git --no-replace-objects show`,
+set `PR_NUMBER`, and run it asynchronously in the repository. The recipe checks
+that the runbook at the declared source commit matches the pinned target's
+runbook. It cannot verify pasted shell text. The pinned target also supplies the
+overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
