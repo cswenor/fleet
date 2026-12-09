@@ -109,16 +109,14 @@ def omp_ui(text):
     if ask_footer and end and lines[end - 1].startswith('  ⎋ '):
         end -= 1
     if end and re.fullmatch(r'╰─+╯\s*', lines[end - 1]):
+        # A numbered deck needs the current Ask footer, unlike the legacy Ask box.
+        widget_title = r'Ask(?: · \d+ of \d+)?' if ask_footer else r'Ask|Allow tool: .+?'
         for i in range(end - 2, -1, -1):
-            title = re.fullmatch(r'╭─ (Ask(?: · \d+ of \d+)?|Allow tool: .+?) ─+╮\s*',
-                                 lines[i])
+            title = re.fullmatch(rf'╭─ ({widget_title}) ─+╮\s*', lines[i])
             if title:
                 if i < end - 2 and all(re.fullmatch(r'(?:│.*│|├─+┤)\s*', lines[j])
                                       for j in range(i + 1, end - 1)):
-                    if title[1].startswith('Ask'):
-                        return 'ask'
-                    if not ask_footer:
-                        return 'dialog'
+                    return 'ask' if title[1].startswith('Ask') else 'dialog'
                 break
     if ask_footer:
         return 'unknown'

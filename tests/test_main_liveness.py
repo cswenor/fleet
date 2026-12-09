@@ -45,9 +45,11 @@ class MainObservationTests(unittest.TestCase):
                                  ('up', 'awaiting owner input (ask prompt)'))
 
     def test_current_ask_requires_both_widget_and_footer_boundary(self):
-        form = json.loads((Path(__file__).parent / 'fixtures' /
-                            'omp-19.4-ask.json').read_text())['form']
-        for screen in (form[-3:], form[1:], form[:-1], [*form, 'new transcript']):
+        screens = json.loads((Path(__file__).parent / 'fixtures' /
+                              'omp-19.4-ask.json').read_text())
+        form = screens['form']
+        for screen in (form[-3:], form[1:], form[:-1], [*form, 'new transcript'],
+                       screens['booldeck'][:-3]):
             with self.subTest(screen=screen):
                 self.assertEqual(self.observe('\n'.join(screen))['state'], 'unknown')
 
