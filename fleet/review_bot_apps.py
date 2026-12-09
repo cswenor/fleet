@@ -16,7 +16,7 @@ from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
 from .review_bot_files import create_environment, private_parent, read_config, save_config
-from .review_bot_inputs import trusted_input_blockers
+from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
 
 EVENTS = {'review': ['pull_request', 'pull_request_review', 'pull_request_review_comment',
@@ -370,12 +370,14 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             (state.directory(c) / ('review-bot-create-' + role + '.json')).unlink(missing_ok=True)
         unchanged()
         prepare_hold_label(create=True)
-        if not bot.get('ruleset', {}).get('id') or plan['blockers']:
-            plan['blockers'].extend(trusted_input_blockers(c, github))
+        revision, blockers = inspect_trusted_inputs(c, github)
+        plan['blockers'].extend(blockers)
         if plan['blockers']:
             return plan
         try:
             plan['protection'] = verify_live_ruleset(c, github)
+            if trusted_main_revision(root, github) != revision:
+                raise ValueError('trusted main changed during init; rerun before activating publication')
         except ValueError as exc:
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
             return plan

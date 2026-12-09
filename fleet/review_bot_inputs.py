@@ -13,6 +13,7 @@ CONFIG = '.omp/config.yml'
 OVERLAY = '.omp/unadvised-review.yml'
 THRESHOLDS = 'bot/verdict-thresholds.json'
 _INPUTS = (POLICY, CONFIG, OVERLAY, THRESHOLDS)
+_MAX_YAML_BYTES = 64 * 1024
 _SHA = re.compile(r'[0-9a-f]{40}')
 _BOOTSTRAP = 'land the trusted inputs on main before applying protection or activating publication'
 # Upstream bot commits before v0.2.5 had no baselineUnchangedMin validator.
@@ -48,6 +49,13 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     def __init__(self, stream):
         super().__init__(stream)
         self._checked_mappings = set()
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if (isinstance(event, yaml.AliasEvent) or getattr(event, 'anchor', None) is not None
+                or getattr(event, 'tag', None) is not None):
+            raise yaml.YAMLError('anchors, aliases and explicit tags are not supported')
+        return super().compose_node(parent, index)
 
     def flatten_mapping(self, node):
         # Check explicit keys before PyYAML expands merges; inherited values may be overridden.
@@ -130,13 +138,16 @@ def _read_tree(github, root, oid):
     return tree['tree']
 
 
-def _read_file(github, root, entries, name):
+def _read_file(github, root, entries, name, *, is_yaml):
     oid = _entry_oid(entries, name, 'blob')
     blob = github.request('GET', f'{root}/git/blobs/{oid}')
     if (not isinstance(blob, dict) or blob.get('encoding') != 'base64'
             or blob.get('sha') != oid or not isinstance(blob.get('content'), str)):
         raise ValueError('invalid blob')
-    return base64.b64decode(''.join(blob['content'].splitlines()), validate=True).decode('utf-8', errors='replace')
+    data = base64.b64decode(''.join(blob['content'].splitlines()), validate=True)
+    if is_yaml and len(data) > _MAX_YAML_BYTES:
+        raise ValueError('YAML exceeds the byte limit')
+    return data.decode('utf-8')
 
 
 def trusted_main_revision(root, github):
@@ -169,6 +180,7 @@ def inspect_trusted_inputs(c, github, *, revision=None):
     directories = {}
     for path in _INPUTS:
         directory, name = path.split('/')
+        is_yaml = path in (CONFIG, OVERLAY)
         if directory not in directories:
             try:
                 oid = _entry_oid(root_entries, directory, 'tree')
@@ -179,9 +191,9 @@ def inspect_trusted_inputs(c, github, *, revision=None):
             entries = directories[directory]
             if isinstance(entries, ValueError):
                 raise entries
-            text = _read_file(github, root, entries, name)
+            text = _read_file(github, root, entries, name, is_yaml=is_yaml)
             if (not text.strip(_JS_SPACE)
-                    or (path in (CONFIG, OVERLAY) and not _is_yaml_mapping(text, require_review=path == CONFIG))
+                    or (is_yaml and not _is_yaml_mapping(text, require_review=path == CONFIG))
                     or (path == THRESHOLDS and not _valid_thresholds(text, source))):
                 raise ValueError('invalid trusted input')
         except APIError as exc:
@@ -190,7 +202,7 @@ def inspect_trusted_inputs(c, github, *, revision=None):
             problem = 'invalid'
         else:
             continue
-        repair = 'rewrite it as a plain YAML mapping, then ' if problem == 'invalid' and path in (CONFIG, OVERLAY) else ''
+        repair = 'rewrite it as a plain YAML mapping, then ' if problem == 'invalid' and is_yaml else ''
         blockers.append(f'{path} is {problem} on trusted main; {repair}{_BOOTSTRAP}')
     return revision, blockers
 

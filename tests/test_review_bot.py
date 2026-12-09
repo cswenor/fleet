@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 from fleet import config
+from fleet import publication
 from fleet.review_bot_api import APIError, GitHub
 from fleet.review_bot_apps import ManifestCallback, initialize, manifest, verify_app, verify_installation
 from fleet.review_bot_files import create_environment, private_parent, read_config, save_config
@@ -58,7 +59,10 @@ def trusted_main_request(path, files=TRUSTED_FILES, modes=None):
             kind = {'040000': 'tree', '160000': 'commit'}.get(mode, 'blob')
             entries.append({'path': filename, 'mode': mode, 'type': kind, 'sha': sha})
         if path == f'{root}/git/blobs/{sha}':
-            return {'sha': sha, 'encoding': 'base64', 'content': base64.b64encode(files[name].encode()).decode()}
+            data = files[name]
+            if isinstance(data, str):
+                data = data.encode()
+            return {'sha': sha, 'encoding': 'base64', 'content': base64.b64encode(data).decode()}
     if tree_id in tree_ids.values():
         return {'sha': tree_id, 'truncated': False, 'tree': entries}
     raise AssertionError(f'unexpected GitHub read: {path}')
@@ -821,6 +825,18 @@ class ReviewBotTests(unittest.TestCase):
         self.assertEqual(result['warnings'], [])
         self.assertEqual(result['blockers'], [])
 
+    def test_auto_merge_publication_guard_makes_only_live_protection_requests(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        self.raw['publication'] = {'mode': 'auto_merge', 'review_app': 'project-review'}
+        c = self.installed()
+        github = self.client(c, self.existing(c), files={})
+        with (patch('fleet.review_bot_ruleset.GitHub.owner', return_value=github),
+              patch.object(github, 'request', wraps=github.request) as request):
+            receipt = publication.guard(c)
+        self.assertTrue(receipt['verified'], receipt)
+        self.assertEqual(request.call_count, 3)
+        self.assertFalse(any('/git/' in call.args[1] for call in request.call_args_list))
+
     def test_onboarding_rejects_each_missing_or_invalid_trusted_input(self):
         c = self.installed()
         live = self.existing(c)
@@ -844,11 +860,8 @@ class ReviewBotTests(unittest.TestCase):
                         self.assertEqual(len(plan['blockers']), 1)
                         self.assertIn(blocker, plan['blockers'][0])
                         self.assertIn('land the trusted inputs on main', plan['blockers'][0])
-                    for operation in (lambda: ruleset(c, apply=True, github=github),
-                                      lambda: verify_live_ruleset(c, github)):
-                        with self.assertRaises(ValueError) as raised:
-                            operation()
-                        self.assertIn(blocker, str(raised.exception))
+                    with self.assertRaisesRegex(ValueError, blocker):
+                        ruleset(c, apply=True, github=github)
                     with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
                           patch('fleet.review_bot_apps.verify_app'),
                           patch('fleet.review_bot_apps.verify_installation',
@@ -954,6 +967,25 @@ class ReviewBotTests(unittest.TestCase):
                 result = ruleset(c, github=self.client(c, None, files=files))
                 self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
                                 result['blockers'])
+
+    def test_onboarding_accepts_only_the_bounded_utf8_yaml_subset(self):
+        c = self.installed()
+        path = '.omp/unadvised-review.yml'
+        prefix = b'advisors: off\n#'
+        at_limit = prefix + b'a' * (65536 - len(prefix))
+        for data, valid in ((at_limit, True), (at_limit + b'a', False),
+                            (prefix + b'\xff', False),
+                            (b'advisors: &value off', False),
+                            (b'advisors: *value', False),
+                            (b'advisors: !!str off', False)):
+            with self.subTest(valid=valid, sample=data[:25], length=len(data)):
+                files = {**TRUSTED_FILES, path: data}
+                blockers = ruleset(c, github=self.client(c, None, files=files))['blockers']
+                if valid:
+                    self.assertEqual(blockers, [])
+                else:
+                    self.assertTrue(any(f'{path} is invalid on trusted main' in blocker
+                                        for blocker in blockers), blockers)
 
     def test_pre_v025_threshold_pin_ignores_unused_baseline_field(self):
         path = 'bot/verdict-thresholds.json'
@@ -1275,7 +1307,7 @@ class ReviewBotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'review its current diff'):
                 ruleset(c, apply=True, github=github)
 
-    def test_live_verification_rejects_default_branch_change(self):
+    def test_init_rejects_default_branch_change_during_input_verification(self):
         self.raw['review_bot']['ruleset']['id'] = 1009
         c = self.installed()
         github = self.client(c, self.existing(c))
@@ -1292,8 +1324,12 @@ class ReviewBotTests(unittest.TestCase):
             return result
 
         github.request = change_during_verification
-        with self.assertRaisesRegex(ValueError, 'default branch changed'):
-            verify_live_ruleset(c, github)
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'), patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            plan = initialize(c, apply=True, github=github)
+        self.assertFalse(plan['publication']['applied'])
+        self.assertIn('main default branch', plan['blockers'][0])
 
 if __name__ == '__main__':
     unittest.main()

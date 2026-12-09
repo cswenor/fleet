@@ -161,14 +161,12 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: publication must select the installed Review App and its hold label')
     github = github or GitHub.owner()
     root = f'/repos/{c["repo"]}'
-    repository = _read_repository(github, c['repo'])
-    if repository.get('default_branch') != 'main':
-        raise ValueError('auto-merge blocked: verify repository identity and main default branch')
-    revision, blockers = inspect_trusted_inputs(c, github)
-    if blockers:
-        raise ValueError('; '.join(blockers))
-    if repository.get('allow_auto_merge') is not True:
-        raise ValueError('auto-merge blocked: verify repository auto-merge enablement')
+    repository = github.request('GET', root)
+    if (not isinstance(repository, dict)
+            or repository.get('full_name', '').lower() != c['repo'].lower()
+            or repository.get('default_branch') != 'main'
+            or repository.get('allow_auto_merge') is not True):
+        raise ValueError('auto-merge blocked: verify repository identity, main default branch and repository auto-merge enablement')
     if not any(row['id'] == config['id'] for row in verify_capability(c, github)):
         raise ValueError('auto-merge blocked: explicit ruleset is not attached to this repository')
     live = github.request('GET', root + f'/rulesets/{config["id"]}')
@@ -218,13 +216,6 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: codex-review is not published on native merge-group heads; reapply the queue-mode ruleset')
     elif 'merge_queue' in rules:
         raise ValueError('auto-merge blocked: live merge queue differs from configured non-queue mode')
-    current = _read_repository(github, c['repo'])
-    if current['id'] != repository['id'] or current.get('default_branch') != 'main':
-        raise ValueError('repository identity or main default branch changed during live verification; rerun verification')
-    if current.get('allow_auto_merge') is not True:
-        raise ValueError('auto-merge blocked: repository auto-merge was disabled during verification')
-    if trusted_main_revision(root, github) != revision:
-        raise ValueError('trusted main changed during live verification; rerun verification')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
             'review_app_id': apps['review']['id'], 'required_checks': expected}
 

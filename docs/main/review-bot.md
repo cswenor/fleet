@@ -83,17 +83,15 @@ Before applying the ruleset, land these files on the trusted default branch
 - `.omp/unadvised-review.yml`
 - `bot/verdict-thresholds.json` with calibrated model and valid probabilities
 
-Only regular files on `main` count (Git modes `100644` and `100755`).
-Missing, invalid or unverifiable inputs block activation. Fleet never seeds them.
-Status checks inputs only with a configured ruleset. For advisory-only deployments
-without a ruleset, inputs are not evaluated.
-The two `.omp` files must be plain YAML 1.1 mappings without duplicate keys,
-anchors or tags beyond PyYAML `safe_load`. Rewrite rejected files on `main`
-and rerun. This checks syntax and root shape, not OMP's settings schema.
-Only known upstream legacy pins may ignore `baselineUnchangedMin`; forks
-follow the current threshold contract.
-Fleet rejects datasets marked `UNCALIBRATED`. Operators must assess actual
-calibration evidence separately; the CLI does not attest it.
+Only regular UTF-8 files on `main` count (Git modes `100644` and `100755`).
+Ruleset and init validate these inputs before activation; Fleet never seeds them.
+Only explicit `review-bot status` with a configured ruleset also checks inputs;
+without one, advisory-only inputs are not evaluated.
+Each `.omp` file must be a YAML mapping, at most 64 KiB, without duplicate keys,
+anchors, aliases or explicit tags. Rewrite rejected files on `main`. Fleet does
+not validate OMP settings or guarantee runner compatibility.
+Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
+`UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
 Use the private config on the operator host:
 

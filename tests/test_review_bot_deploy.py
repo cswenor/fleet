@@ -181,8 +181,6 @@ class DeploymentTests(unittest.TestCase):
             live = {**desired_ruleset(c), 'id': 99, 'source_type': 'Repository', 'source': c['repo']}
             class Owner:
                 def request(self, method, path):
-                    if path.endswith('/git/ref/heads/main'):
-                        return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'c' * 40}}
                     if path.endswith('/rulesets/99'):
                         return live
                     if '/rulesets?' in path:
@@ -203,7 +201,6 @@ class DeploymentTests(unittest.TestCase):
                     patch('fleet.review_bot_deploy.app_client'), \
                     patch('fleet.review_bot_deploy.verify_app'), \
                     patch('fleet.review_bot_deploy.verify_installation'), \
-                    patch('fleet.review_bot_ruleset.inspect_trusted_inputs', return_value=('c' * 40, [])), \
                     patch('fleet.review_bot_deploy._probe_target'):
                 result = deploy(c, apply=True, github=owner)
                 self.assertTrue(result['deployed'])
