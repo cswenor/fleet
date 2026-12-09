@@ -1086,7 +1086,8 @@ class ReviewBotTests(unittest.TestCase):
     def test_malformed_reviewer_yaml_blocks_ruleset_plan(self):
         c = self.installed()
         path = '.omp/unadvised-review.yml'
-        for text in ('advisor: [', 'setting: !!int ""', 'date: !!timestamp ""', 'flag: !!bool invalid'):
+        for text in ('advisor: [', 'setting: !!int ""', 'date: !!timestamp ""', 'flag: !!bool invalid',
+                     'advisor: null\nadvisor: null\n', 'modelRoles: {review: model-a, review: model-b}'):
             with self.subTest(text=text):
                 github = self.client(c, None, files={**TRUSTED_FILES, path: text})
                 result = ruleset(c, github=github)

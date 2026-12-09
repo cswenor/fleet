@@ -44,9 +44,31 @@ def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._checked_mappings = set()
+
+    def flatten_mapping(self, node):
+        # Check explicit keys before PyYAML expands merges; inherited values may be overridden.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            keys = set()
+            for key_node, _ in node.value:
+                key = (key_node.tag, key_node.value) if key_node.tag == 'tag:yaml.org,2002:merge' else (
+                    key_node.value if key_node.tag == 'tag:yaml.org,2002:value' else self.construct_object(key_node))
+                try:
+                    if key in keys:
+                        raise yaml.YAMLError('duplicate mapping key')
+                    keys.add(key)
+                except TypeError as exc:
+                    raise yaml.YAMLError('unhashable mapping key') from exc
+        super().flatten_mapping(node)
+
+
 def _is_yaml_mapping(text, *, require_review=False):
     try:
-        settings = yaml.safe_load(text)
+        settings = yaml.load(text, Loader=_UniqueKeyLoader)
     except (AttributeError, IndexError, KeyError, OverflowError):
         # PyYAML's scalar constructors can raise built-in exceptions for malformed scalars.
         return False

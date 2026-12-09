@@ -87,8 +87,8 @@ Only merged inputs count. Ruleset plans and status with a configured ruleset
 report blockers. Missing, invalid or unverifiable inputs block protection and
 publication activation, including when a Git tree exceeds the response limit.
 Fleet never writes these files.
-The two `.omp` files must parse as plain YAML mappings (block or flow syntax,
-no dialect extensions). Rewrite a rejected file as a plain mapping on `main`
+The two `.omp` files must be plain YAML 1.1 mappings without duplicate keys,
+anchors or tags beyond PyYAML `safe_load`. Rewrite rejected files on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
 Only known upstream legacy pins may ignore `baselineUnchangedMin`; forks
 follow the current threshold contract.

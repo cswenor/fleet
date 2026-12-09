@@ -47,6 +47,7 @@ def _containers(c):
     if len(identifiers) > 16 or any(not re.fullmatch(r'[0-9a-f]{12,64}', item) for item in identifiers):
         raise ValueError('unexpected deployment container inventory')
     result = {role: [] for role in SERVICES}
+    pin = c['review_bot'].get('source') or {}
     for identifier in identifiers:
         # A Go-template projection avoids ever retrieving Config.Env or full inspect.
         raw = docker(context, ['container', 'inspect', '--format',
@@ -70,8 +71,7 @@ def _containers(c):
             raise ValueError('invalid image identity response')
         digests = observed.get('digests')
         revision = observed.get('revision')
-        pin = c['review_bot'].get('source', {})
-        matches = (isinstance(digests, list) and pin.get('image') in digests
+        matches = (bool(pin) and isinstance(digests, list) and pin.get('image') in digests
                    and reference == pin.get('image') and revision == pin.get('commit'))
         result[role].append({'container': identifier, 'state': state if state in ('created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead') else 'unknown',
                              'image_id': image_id,

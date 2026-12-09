@@ -78,6 +78,19 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('secret', json.dumps(result))
         self.assertFalse(result['installations']['review']['verified'])
 
+    def test_explicit_null_pin_reports_observed_unverified_containers(self):
+        c = self.config()
+        c['review_bot']['source'] = None
+        with (patch('fleet.review_bot_status.docker', self.daemon()),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c)
+        self.assertIn('immutable release pin is missing, unverifiable or mismatched', result['blockers'])
+        self.assertFalse(result['healthy'])
+        runner = result['containers']['runner']['instances'][0]
+        self.assertTrue(runner['running'])
+        self.assertFalse(runner['digest_matches_pin'])
+
     def test_healthy_requires_live_all_service_and_advisory_health_evidence(self):
         c = self.config()
         class Client:
