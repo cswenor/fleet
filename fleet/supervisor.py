@@ -747,7 +747,7 @@ def wake_main(c, ledger, now, deliver):
             'Main pane inventory incomplete', 'Main exact pane is not idle',
             'Main screen unavailable', 'Main terminal identity changed',
             *(f'Main composer state: {ui}' for ui in
-              ('draft', 'working', 'dialog', 'background', 'unknown'))
+              ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
         ) else 'Main observation unavailable'
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'

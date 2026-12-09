@@ -89,29 +89,39 @@ def omp_ui(text):
     """
     lines = ANSI.sub('', text).splitlines()
     footers = [i for i, line in enumerate(lines)
-               if re.match(r' (?:π|[⠁-⣿].*) >\s*[⦸○◐-◕◉⟳]', line)]
+               if re.match(r' (?:π|[⠁-⣿].*|❓(?: [^>]*)?) >\s*[⦸○◐-◕◉⟳]', line)]
     footer = footers[-1] if footers else None
     current_footer = (footer is not None and footer + 1 < len(lines) and
                       lines[footer + 1].startswith('╰─') and
                       all(row.startswith('   ') for row in lines[footer + 2:]))
     background = False
+    ask_footer = False
     if current_footer:
         status = lines[footer]
+        ask_footer = status.startswith(' ❓')
         background = bool(re.search(r'(?:^|\s)⚙(?:\s|$)', status))
         if status.startswith(' π >') and not background:
             return ('idle' if footer == len(lines) - 2 and
                     re.fullmatch(r'╰─\s*', lines[-1]) else 'draft')
-    # A widget is either the whole bottom UI (Ask), or immediately above the
-    # working footer/border (permission). A job never hides a pending approval.
+    # Current Ask forms can have a tool status row between the box and footer.
+    # Older Ask widgets replace the whole bottom UI. Permission uses its own box.
     end = footer if current_footer else len(lines)
-    widget = lines[:end]
-    if widget and re.fullmatch(r'╰─+╯\s*', widget[-1]):
-        for i in range(len(widget) - 2, -1, -1):
-            if re.fullmatch(r'╭─ (?:Ask|Allow tool: .+?) ─+╮\s*', widget[i]):
-                body = widget[i + 1:-1]
-                if body and all(re.fullmatch(r'(?:│.*│|├─+┤)\s*', row) for row in body):
-                    return 'dialog'
+    if ask_footer and end and lines[end - 1].startswith('  ⎋ '):
+        end -= 1
+    if end and re.fullmatch(r'╰─+╯\s*', lines[end - 1]):
+        for i in range(end - 2, -1, -1):
+            title = re.fullmatch(r'╭─ (Ask(?: · \d+ of \d+)?|Allow tool: .+?) ─+╮\s*',
+                                 lines[i])
+            if title:
+                if i < end - 2 and all(re.fullmatch(r'(?:│.*│|├─+┤)\s*', lines[j])
+                                      for j in range(i + 1, end - 1)):
+                    if title[1].startswith('Ask'):
+                        return 'ask'
+                    if not ask_footer:
+                        return 'dialog'
                 break
+    if ask_footer:
+        return 'unknown'
     if background:
         return 'background'
     return 'working' if current_footer else 'unknown'
@@ -221,7 +231,10 @@ def coordinator(c):
                 all(current.get(key) == terminal.get(key)
                     for key in ('tabId', 'leafId', 'worktreeId'))):
             return {**result, 'state': 'up', 'reason': 'screen unavailable; omp agent present'}
-        if omp_ui(text) != 'unknown':
+        ui = omp_ui(text)
+        if ui == 'ask':
+            return {**result, 'state': 'up', 'reason': 'awaiting owner input (ask prompt)'}
+        if ui != 'unknown':
             return {**result, 'state': 'up', 'reason': 'live omp UI'}
         lines = [line for line in ANSI.sub('', text).splitlines() if line.strip()]
         shell = shell_ready(screen)
@@ -274,7 +287,7 @@ def classify(terminal, text, session, idle_seconds, now):
     if re.search(r'No API key|Retry failed after|rate.limit|quota exceeded|Spend a saved Claude|provider error', live, re.I):
         flags.append('provider_stalled')
     ui = omp_ui(text)
-    if ui == 'dialog':
+    if ui in ('dialog', 'ask'):
         flags.append('waiting_dialog')
     if not terminal.get('connected', False) or terminal.get('orphaned'):
         flags.append('disconnected')

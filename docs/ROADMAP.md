@@ -120,6 +120,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-199 — Recognize omp Ask prompts in Main liveness
+
+Ask forms and booldecks show Main as up and awaiting owner input instead of
+triggering `main_unknown`. A pending Ask is not idle or safe for an inbox wake
+or guarded retirement. Shared rollout is Main-owned.
+
 ### TASK-185 — Advisory PR churn and divergence
 
 Fleet reuses GitHub reads to expose churn in `watch-pr` and alert Main when

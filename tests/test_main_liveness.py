@@ -33,6 +33,35 @@ class MainObservationTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.observe('\n'.join(screen['tail']))['state'], 'up')
 
+    def test_captured_ask_form_and_booldeck_are_up_but_not_idle(self):
+        screens = json.loads((Path(__file__).parent / 'fixtures' /
+                              'omp-19.4-ask.json').read_text())
+        for name, screen in screens.items():
+            with self.subTest(name=name):
+                text = '\n'.join(screen)
+                self.assertEqual(health.omp_ui(text), 'ask')
+                observed = self.observe(text)
+                self.assertEqual((observed['state'], observed['reason']),
+                                 ('up', 'awaiting owner input (ask prompt)'))
+
+    def test_current_ask_requires_both_widget_and_footer_boundary(self):
+        form = json.loads((Path(__file__).parent / 'fixtures' /
+                            'omp-19.4-ask.json').read_text())['form']
+        for screen in (form[-3:], form[1:], form[:-1], [*form, 'new transcript']):
+            with self.subTest(screen=screen):
+                self.assertEqual(self.observe('\n'.join(screen))['state'], 'unknown')
+
+    def test_draft_and_permission_dialog_remain_distinct_from_ask(self):
+        screens = json.loads((Path(__file__).parent / 'fixtures' /
+                              'omp-18.17-retirement.json').read_text())
+        draft = [*screens['idle'][:-1], '╰─ unsent text']
+        for expected, screen in (('idle', screens['idle']), ('draft', draft),
+                                 ('dialog', screens['permission'])):
+            with self.subTest(ui=expected):
+                text = '\n'.join(screen)
+                self.assertEqual(health.omp_ui(text), expected)
+                self.assertEqual(self.observe(text)['reason'], 'live omp UI')
+
     def test_screenless_main_requires_unique_exact_pane_agent(self):
         captured = json.loads((Path(__file__).parent / 'fixtures' /
                                'orca-screen-unavailable.json').read_text())

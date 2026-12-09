@@ -93,7 +93,7 @@ class HealthTests(unittest.TestCase):
     def test_ask_replaces_old_composer_and_partial_widget_stays_unknown(self):
         screens = json.loads((Path(__file__).parent / 'fixtures' /
                               'omp-18.17-retirement.json').read_text())
-        self.assertEqual(health.omp_ui('\n'.join(screens['idle'] + screens['ask'])), 'dialog')
+        self.assertEqual(health.omp_ui('\n'.join(screens['idle'] + screens['ask'])), 'ask')
         self.assertEqual(health.omp_ui('\n'.join(screens['ask'][:-1])), 'unknown')
 
     def test_transcript_prose_and_widget_quotes_do_not_become_dialogs(self):
