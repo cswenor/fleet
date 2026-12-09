@@ -42,6 +42,7 @@ class ReviewRecipeTests(unittest.TestCase):
 while [ "$#" -gt 2 ]; do
     case "$1 $2" in
         '-o SendEnv=GIT_PROTOCOL') ;;
+        '-p 22') ;;
         '-p 443') port=443 ;;
         *) exit 90 ;;
     esac
@@ -49,6 +50,7 @@ while [ "$#" -gt 2 ]; do
 done
 case "$port:$1:$2" in
     "22:git@github.com:git-upload-pack 'example/project.git'") ;;
+    "22:git@github.com:git-upload-pack '/example/project.git'") ;;
     "443:git@ssh.github.com:git-upload-pack '/example/project.git'") ;;
     *) exit 90 ;;
 esac
@@ -181,6 +183,22 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.assert_review_started(self.run_recipe())
         result = self.recheck()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_explicit_ssh_default_port(self):
+        self.git('remote', 'set-url', 'origin', 'ssh://git@github.com:22/example/project.git')
+        self.assert_review_started(self.run_recipe())
+        result = self.recheck()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_git_url_rewrite_refuses(self):
+        self.git('config', 'url.git@github.com:other/project.git.insteadOf', 'git@github.com:example/project.git')
+        self.assert_refuses(self.run_recipe(), 'origin changed or uses a URL rewrite')
+
+    def test_missing_target_does_not_fall_back_to_suffix_match(self):
+        remote = str(self.scratch / 'origin.git')
+        self.git('push', '--quiet', remote, 'HEAD:refs/heads/refs/heads/main')
+        self.git('--git-dir', remote, 'update-ref', '-d', 'refs/heads/main')
+        self.assert_refuses(self.run_recipe(), 'cannot verify exact target ref')
 
     def test_replacement_pr_with_same_number_base_and_head_refuses(self):
         self.assert_review_started(self.run_recipe())

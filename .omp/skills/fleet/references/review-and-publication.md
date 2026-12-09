@@ -6,7 +6,8 @@ this recipe from that exact revision with `git --no-replace-objects show`, set
 `PR_NUMBER`, and run it asynchronously in the repository. The recipe compares
 the runbook and binding helper with the pinned target's copies; it cannot
 verify pasted shell text. The target supplies policy and overlay. GitHub.com
-HTTPS and Git SSH origins are supported; a conflicting `GH_REPO` is refused.
+HTTPS and Git SSH origins are supported; conflicting `GH_REPO` and Git URL
+rewrites are refused.
 Review reads raw committed blobs; symlinks are link text and submodule trees
 are not traversed. Skill discovery is off. Only readable, non-symlinked host
 skills at the fixed paths below are listed; otherwise use the prompt.
@@ -18,7 +19,7 @@ REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
 REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
 review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
-bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" "$REVIEW_DIR" > "$REVIEW_DIR/binding.json" &&
+bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" > "$REVIEW_DIR/binding.json" &&
 TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
 REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree --full-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
 REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
