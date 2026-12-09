@@ -83,10 +83,10 @@ Before applying the ruleset, land these files on the trusted default branch
 - `.omp/unadvised-review.yml`
 - `bot/verdict-thresholds.json` with calibrated model and valid probabilities
 
-Only merged inputs count. Ruleset plans and status with a configured ruleset
-report blockers. Missing, invalid or unverifiable inputs block protection and
-publication activation, including when a Git tree exceeds the response limit.
-Fleet never writes these files.
+Only regular files on `main` count (Git modes `100644` and `100755`).
+Ruleset plans and configured status report missing, invalid or unverifiable
+inputs, including oversized Git trees. These block activation. Fleet never
+seeds these files.
 The two `.omp` files must be plain YAML 1.1 mappings without duplicate keys,
 anchors or tags beyond PyYAML `safe_load`. Rewrite rejected files on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
@@ -139,10 +139,10 @@ The Review App keeps contents read: GitHub does not count its APPROVE toward the
 approval requirement, which cannot name an App anyway. The App-owned
 `app-approval` check supplies authority by requiring a non-dismissed exact-head
 Review App APPROVE, including every merge-group member. Stale dismissal and
-last-push approval are not required with count 0. Other project rulesets can
-still block on human approval counts; the project must change those itself,
-not Fleet. Dry-run binds its private receipt to the GitHub repository ID.
-Observed live/config drift or a changed bot pin requires a fresh plan.
+last-push approval are unnecessary with count 0. Human approval requirements
+in other rulesets remain. The dry-run receipt binds the ruleset diff, repository
+ID and bot pin, not trusted input contents. Apply revalidates current `main`
+inputs after App verification. Live/config drift or a new pin requires a fresh plan.
 During owner-run `init --apply` or `ruleset --apply`, do not edit `main`,
 the default branch, rulesets or hold label, or rename/recreate the repository.
 Ruleset apply checks repository/default, inventory, main ref, selected ruleset

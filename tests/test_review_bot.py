@@ -32,7 +32,7 @@ TRUSTED_FILES = {
 }
 
 
-def trusted_main_request(path, files=TRUSTED_FILES):
+def trusted_main_request(path, files=TRUSTED_FILES, modes=None):
     root = '/repos/owner/project'
     revision = 'a' * 40
     if path == f'{root}/git/ref/heads/main':
@@ -54,7 +54,9 @@ def trusted_main_request(path, files=TRUSTED_FILES):
         sha = f'{index:040x}'
         directory, filename = name.split('/')
         if tree_id == tree_ids[directory]:
-            entries.append({'path': filename, 'type': 'blob', 'sha': sha})
+            mode = (modes or {}).get(name, '100644')
+            kind = {'040000': 'tree', '160000': 'commit'}.get(mode, 'blob')
+            entries.append({'path': filename, 'mode': mode, 'type': kind, 'sha': sha})
         if path == f'{root}/git/blobs/{sha}':
             return {'sha': sha, 'encoding': 'base64', 'content': base64.b64encode(files[name].encode()).decode()}
     if tree_id in tree_ids.values():
@@ -501,7 +503,7 @@ class ReviewBotTests(unittest.TestCase):
                 id=1007 + index, slug='project-' + role, installation_id=1010 + index)
         return self.load()
 
-    def client(self, c, live, *, capability=None, files=TRUSTED_FILES, labels=None):
+    def client(self, c, live, *, capability=None, files=TRUSTED_FILES, labels=None, modes=None):
         label_store = {'hold': {'name': 'hold'}} if labels is None else labels
         class Client:
             def request(self, method, path, body=None):
@@ -529,7 +531,7 @@ class ReviewBotTests(unittest.TestCase):
                     if key not in label_store:
                         raise APIError(404)
                     return deepcopy(label_store[key])
-                return trusted_main_request(path, files)
+                return trusted_main_request(path, files, modes)
         return Client()
 
     def test_init_capability_failure_preserves_config_and_never_creates_apps(self):
@@ -871,6 +873,19 @@ class ReviewBotTests(unittest.TestCase):
                     self.assertEqual(blockers, [])
                 else:
                     self.assertIn(f'{path} is invalid', blockers[0])
+
+    def test_ruleset_plan_requires_regular_trusted_inputs(self):
+        c = self.installed()
+        for path in TRUSTED_FILES:
+            for mode in ('100644', '100755', '120000', '160000', '040000'):
+                with self.subTest(path=path, mode=mode):
+                    github = self.client(c, None, modes={path: mode})
+                    blockers = ruleset(c, github=github)['blockers']
+                    if mode in ('100644', '100755'):
+                        self.assertEqual(blockers, [])
+                    else:
+                        self.assertEqual(len(blockers), 1)
+                        self.assertIn(f'{path} is invalid on trusted main', blockers[0])
 
     def test_removed_trusted_input_during_app_verification_blocks_ruleset_write(self):
         c = self.installed()

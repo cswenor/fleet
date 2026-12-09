@@ -113,6 +113,8 @@ def _entry_oid(entries, name, kind):
     oid = entry.get('sha')
     if entry.get('type') != kind or not isinstance(oid, str) or not _SHA.fullmatch(oid):
         raise ValueError(f'not a Git {kind}')
+    if kind == 'blob' and entry.get('mode') not in ('100644', '100755'):
+        raise ValueError('not a regular Git file')
     return oid
 
 
@@ -129,7 +131,6 @@ def _read_tree(github, root, oid):
 
 
 def _read_file(github, root, entries, name):
-    # Symlinks are Git blobs too; use their actual bytes, like git show.
     oid = _entry_oid(entries, name, 'blob')
     blob = github.request('GET', f'{root}/git/blobs/{oid}')
     if (not isinstance(blob, dict) or blob.get('encoding') != 'base64'
