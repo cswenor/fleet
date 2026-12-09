@@ -909,7 +909,7 @@ class ReviewBotTests(unittest.TestCase):
                         if path.endswith('/rulesets/1009'):
                             return live
                         response = base.request(method, path, body)
-                        if drift_before_write and after_app_verification and '/git/blobs/' in path:
+                        if drift_before_write and after_app_verification and '/rulesets?' in path:
                             moved = True
                         return response
 
@@ -944,12 +944,19 @@ class ReviewBotTests(unittest.TestCase):
         path = 'bot/verdict-thresholds.json'
         files = {**TRUSTED_FILES, path: json.dumps({
             **json.loads(TRUSTED_FILES[path]), 'baselineUnchangedMin': 0})}
-        for version in ('v0.2.3', 'v0.2.4', 'v0.2.5', 'unknown'):
-            with self.subTest(version=version):
+        canonical = 'cswenor/fleet-review-bot'
+        old_commit = 'c939afad6640db8fc2f1ed0da35418c859bf37fb'
+        for repository, version, commit, blocked in (
+                (canonical, 'v0.2.4', old_commit, False),
+                (canonical, 'v0.2.3', '87790d2d3573e3b685937e4bdf77966266d69e4a', False),
+                (canonical, 'v0.2.4', 'f' * 40, True),
+                ('owner/fork', 'v0.2.4', old_commit, True),
+                (canonical, 'v0.2.5', '4b9fb164275a5d86c72a19af867530477ef8c727', True)):
+            with self.subTest(repository=repository, version=version, commit=commit):
                 c = self.installed()
-                c['review_bot']['source']['version'] = version
+                c['review_bot']['source'].update(repository=repository, version=version, commit=commit)
                 result = ruleset(c, github=self.client(c, None, files=files))
-                if version in ('v0.2.5', 'unknown'):
+                if blocked:
                     self.assertIn(f'{path} is invalid', result['blockers'][0])
                 else:
                     self.assertEqual(result['blockers'], [])
@@ -1026,6 +1033,28 @@ class ReviewBotTests(unittest.TestCase):
               patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
             result = status(c, github=github)
         self.assertIn('The current bot requires the main default branch', result['blockers'])
+
+    def test_status_reports_main_moving_while_reading_trusted_files(self):
+        c = self.installed()
+        github = self.client(c, self.existing(c))
+        request = github.request
+        moved = False
+
+        def move_main(method, path, body=None):
+            nonlocal moved
+            result = request(method, path, body)
+            if '/git/blobs/' in path:
+                moved = True
+            if moved and path.endswith('/git/ref/heads/main'):
+                result['object']['sha'] = 'b' * 40
+            return result
+
+        github.request = move_main
+        with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', return_value={}),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c, github=github)
+        self.assertIn('Trusted main changed during status; rerun to verify the current inputs', result['blockers'])
 
     def test_malformed_reviewer_yaml_blocks_ruleset_plan(self):
         c = self.installed()

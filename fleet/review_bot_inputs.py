@@ -15,6 +15,18 @@ THRESHOLDS = 'bot/verdict-thresholds.json'
 _INPUTS = (POLICY, CONFIG, OVERLAY, THRESHOLDS)
 _SHA = re.compile(r'[0-9a-f]{40}')
 _BOOTSTRAP = 'land the trusted inputs on main before applying protection or activating publication'
+# Upstream bot commits before v0.2.5 had no baselineUnchangedMin validator.
+_LEGACY_THRESHOLD_COMMITS = frozenset({
+    '33920d4b414509014ec77ed65d3b1e5b71a2cbc8',  # v0.1.0
+    '31d8014b9a22ebba14b870a64a62b6bff862fc1c',  # v0.1.1
+    '6d1fb52c621eff654425f3c6c393f288bbeebd6a',  # v0.1.2
+    'baca9722115b4d963bd86cbc767ccc242c5cc48c',  # v0.1.3
+    '02a16cacbb51cf514223d4624a645eecfb7c20c6',  # v0.2.0
+    '4fbb28af03653c1ca128d5110335bdb442feeb38',  # v0.2.1
+    'a87ba2f0be4decee296d0ec23dfb1b4c887f9627',  # v0.2.2
+    '87790d2d3573e3b685937e4bdf77966266d69e4a',  # v0.2.3
+    'c939afad6640db8fc2f1ed0da35418c859bf37fb',  # v0.2.4
+})
 # ECMAScript \s/trim and multiline anchors used by policyReceipt.
 _JS_SPACE = '\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 _JS_BOL = r'(?<![^\n\r\u2028\u2029])'
@@ -32,7 +44,7 @@ def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
 
-def _valid_thresholds(text, version):
+def _valid_thresholds(text, source):
     # fleet-review-bot v0.2.5 bot/mirror.mjs loadThresholds; JSON numbers are JS doubles.
     value = json.loads(text, parse_int=float, parse_constant=_reject_constant)
     if not isinstance(value, dict):
@@ -48,8 +60,8 @@ def _valid_thresholds(text, version):
 
     if not all(probability(key) for key in ('block', 'approveBlockingMax', 'approveSevereMax', 'priorResolvedMin')):
         return False
-    # The field was introduced in v0.2.5. Unknown versions use current rules.
-    if isinstance(version, str) and re.fullmatch(r'v0\.(?:[01]\.(?:0|[1-9][0-9]*)|2\.[0-4])', version):
+    if (str(source.get('repository', '')).lower() == 'cswenor/fleet-review-bot'
+            and source.get('commit') in _LEGACY_THRESHOLD_COMMITS):
         return True
     return 'baselineUnchangedMin' not in value or probability('baselineUnchangedMin', positive=True)
 
@@ -102,7 +114,6 @@ def inspect_trusted_inputs(c, github, *, revision=None):
     if revision is None:
         return None, [f'Cannot verify trusted main for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
     source = c.get('review_bot', {}).get('source') or {}
-    version = source.get('version')
     try:
         commit = github.request('GET', f'{root}/git/commits/{revision}')
         tree = commit.get('tree') if isinstance(commit, dict) and commit.get('sha') == revision else None
@@ -131,7 +142,7 @@ def inspect_trusted_inputs(c, github, *, revision=None):
             if (not text.strip(_JS_SPACE)
                     or (path in (CONFIG, OVERLAY) and not isinstance(yaml.safe_load(text), dict))
                     or (path == CONFIG and not _has_review_role(text))
-                    or (path == THRESHOLDS and not _valid_thresholds(text, version))):
+                    or (path == THRESHOLDS and not _valid_thresholds(text, source))):
                 raise ValueError('invalid trusted input')
         except APIError as exc:
             problem = 'missing' if exc.status == 404 else 'unverifiable'

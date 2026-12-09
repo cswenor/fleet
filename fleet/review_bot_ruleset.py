@@ -378,11 +378,11 @@ def ruleset(c, *, apply=False, github=None):
         revision, blockers = inspect_trusted_inputs(c, github)
         if blockers:
             raise ValueError('; '.join(blockers))
-        if trusted_main_revision(root, github) != revision:
-            raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
         if not default_is_main():
             raise ValueError('repository identity or main default branch changed; review a fresh dry-run before applying')
         refreshed_inventory = _pages(github, root + '/rulesets?includes_parents=true')
+        if trusted_main_revision(root, github) != revision:
+            raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
         if selected is not None:
             if not any(row['id'] == selected for row in refreshed_inventory):
                 raise ValueError('ruleset attachment changed; review a fresh dry-run before apply')

@@ -9,7 +9,7 @@ from .review_bot_api import GitHub, _NoRedirect, app_client, verify_pin
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_config import validate
 from .review_bot_deploy import SERVICES, docker, project_name
-from .review_bot_inputs import trusted_input_blockers
+from .review_bot_inputs import inspect_trusted_inputs, trusted_main_revision
 
 
 _SHA = re.compile(r'[0-9a-f]{40}')
@@ -132,6 +132,7 @@ def status(c, *, github=None):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
     ruleset_configured = bool(bot.get('ruleset'))
     repository = None
+    trusted_revision = None
     if ruleset_configured:
         try:
             github = github or GitHub.owner()
@@ -142,7 +143,11 @@ def status(c, *, github=None):
             if repository.get('default_branch') != 'main':
                 result['blockers'].append('The current bot requires the main default branch')
             else:
-                result['blockers'].extend(trusted_input_blockers(c, github))
+                root = '/repos/' + c['repo']
+                revision, blockers = inspect_trusted_inputs(c, github)
+                result['blockers'].extend(blockers)
+                if not blockers:
+                    trusted_revision = revision
         except ValueError:
             result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
     try:
@@ -202,5 +207,7 @@ def status(c, *, github=None):
         except (ValueError, KeyError, TypeError):
             result['installations'][role] = {'verified': False}
             result['blockers'].append(role + ' App selected-only-this-repository installation is unverifiable')
+    if trusted_revision is not None and trusted_main_revision(root, github) != trusted_revision:
+        result['blockers'].append('Trusted main changed during status; rerun to verify the current inputs')
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result
