@@ -12,9 +12,12 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
+Both `auto_merge` release modes require an independent final-head PASS with no
+findings. Fleet's manual-publication exception does not apply.
+
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and resolved findings.
+1. Independent unadvised reviewer/session evidence and final-head PASS.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,

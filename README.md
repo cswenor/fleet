@@ -39,7 +39,10 @@ and restart recovery; it uses project bindings rather than fleet's host names.
 ### Publication policy
 
 `publication.mode` defaults to `manual`, preserving existing launch prompts and
-self-publication after independent review + required final-head CI. Opt-in:
+self-publication after independent review + required final-head CI. For Fleet's
+own manual publication, Main can accept a [BASELINE-ONLY review](docs/main/independent-review.md#independent-review)
+with tracked pre-existing findings. It is not PASS. Green CI and exact-head
+Main GO are still required. Opt-in:
 
 ```yaml
 publication:
@@ -72,7 +75,8 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. `publication.release` selects the arming policy:
+add/remove the hold label. Both release modes require a clean independent PASS
+(no findings). `publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
