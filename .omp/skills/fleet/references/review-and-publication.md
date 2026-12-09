@@ -1,14 +1,17 @@
 # Publication: two independent gates
 
-Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
-from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
-this recipe from that exact revision with `git --no-replace-objects show`, set
-`PR_NUMBER`, and run it asynchronously in the repository. The embedded digest
-binds the helper to the extracted runbook before execution; the recipe then
-compares both files with the pinned target's copies. Update both runbooks'
-digests whenever the helper changes. This cannot verify pasted shell text.
-The target supplies policy and overlay. GitHub.com HTTPS and Git SSH origins
-are supported; conflicting `GH_REPO` and Git URL rewrites are refused.
+Open a small PR with Pad ref and real runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
+from the Fleet config or intended PR URL, and set `PR_NUMBER`. GitHub.com only;
+GHES is unsupported. Inspect the base using `GH_HOST=github.com gh pr view
+"$PR_NUMBER" --repo "$REVIEW_REPO" --json baseRefName --jq .baseRefName`.
+Fetch it directly from `https://github.com/$REVIEW_REPO.git`, not `origin`.
+Require `git ls-remote --get-url` to return that literal URL; use
+`git -c http.followRedirects=false fetch`. Set `REVIEW_RECIPE_COMMIT` to the
+fetched SHA, extract this recipe with `git --no-replace-objects show`, and run
+it asynchronously. The digest authenticates the helper before execution;
+the recipe compares both files against the target, which supplies policy and
+overlay. Update both runbooks' digests when the helper changes. This cannot
+verify pasted shell text.
 Review reads raw committed blobs; symlinks are link text and submodule trees
 are not traversed. Skill discovery is off. Only readable, non-symlinked host
 skills at the fixed paths below are listed; otherwise use the prompt.
@@ -21,9 +24,9 @@ REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
 REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
 review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
 REVIEW_HELPER_SUM=$(openssl dgst -sha256 -r < "$REVIEW_DIR/binding.sh") &&
-{ test "${REVIEW_HELPER_SUM%% *}" = f3fd2c21a8b5d497a2ac35655ec8ea048b00250cb36fa5f3ee4f9dd4f1f6f114 ||
+{ test "${REVIEW_HELPER_SUM%% *}" = 57cf2110b872367ed4d9b0fd9d8701c3316548ed265cc2172e898995f06ff315 ||
   { printf '%s\n' "Review helper does not match the extracted recipe" >&2; false; }; } &&
-bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" > "$REVIEW_DIR/binding.json" &&
+bash "$REVIEW_DIR/binding.sh" pin "${REVIEW_REPO:?set to publication OWNER/REPO}" "$PR_NUMBER" "$REVIEW_DIR" > "$REVIEW_DIR/binding.json" &&
 TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
 REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree --full-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
 REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
@@ -145,11 +148,12 @@ or contracts to Main; this is not a review waiver.
 
 Resolve blocking findings and re-review the new head.
 
-Before accepting PASS, run `bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"`
-in the checkout, using the printed evidence directory. It verifies the exact
-target commit at `origin` before and after the live PR lookup, and checks the
-repository, PR node ID, base branch, head and merge base. A failed recheck
-requires fresh review; a new PR head needs new CI.
+Before accepting PASS, run
+`bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_REPO" "$PR_NUMBER" "$REVIEW_DIR"`.
+Use the printed evidence directory and take the repository and number from the
+intended publication, not from the receipt. The recheck requires the same
+repository/PR, node ID, branch, head, exact target commit and merge base.
+A failed recheck requires fresh review; a new PR head needs new CI.
 
 Record reviewer session ID, repository/PR, target branch and commit, review
 base and head, findings/resolutions and CI run URL on Pad/PR; never upload
@@ -179,6 +183,8 @@ including its current PR, still requires exact-head Main GO.
   required checks and the App-owned `app-approval` gate; no bypass is authorized.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
+The repo selected by `CONFIG` must match the receipt's `REVIEW_REPO` for the
+PR and head being armed. Verify that match before arming in either release mode.
 Fleet revalidates live protection using operator gh authentication with ruleset
 bypass visibility, then arms as the separate Builder App using the configured
 merge method. Missing protection/visibility blocks launch and arming; never

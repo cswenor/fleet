@@ -5,15 +5,18 @@
 This procedure and its findings exception apply only to Fleet's own manual
 publication. The portable auto-merge review still requires no findings.
 
-Use stock omp, not an improvised reviewer agent/runner. Fetch the PR's target
-branch from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
-Extract this recipe from that exact revision with `git --no-replace-objects show`,
-set `PR_NUMBER`, and run it asynchronously in the repository. The recipe checks
-the helper digest embedded in the extracted runbook before executing it, then
-checks that both files match the pinned target's copies. Update the digest in
-both runbooks whenever the helper changes. The recipe cannot verify pasted
-shell text. GitHub.com HTTPS and Git SSH origins are supported; conflicting
-`GH_REPO` and Git URL rewrites are refused.
+Use stock omp, not an improvised reviewer. Set `REVIEW_REPO=OWNER/REPO`
+from the Fleet config or intended PR URL, and set `PR_NUMBER`. GitHub.com only;
+GHES is unsupported. Identify the base with `GH_HOST=github.com gh pr view
+"$PR_NUMBER" --repo "$REVIEW_REPO" --json baseRefName --jq .baseRefName`.
+Fetch that branch from `https://github.com/$REVIEW_REPO.git`, not `origin`.
+Require `git ls-remote --get-url` on that URL to return the same literal URL,
+then use `git -c http.followRedirects=false fetch`. Set
+`REVIEW_RECIPE_COMMIT` to the fetched SHA and extract the recipe with
+`git --no-replace-objects show`. Run it asynchronously in the checkout.
+The embedded helper digest is checked before execution, then both files are
+compared with the pinned target's copies. Update both runbooks' digests when
+the helper changes. The recipe cannot verify pasted shell text.
 The pinned target supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
@@ -26,9 +29,9 @@ REVIEW_RUNBOOK=docs/main/independent-review.md &&
 REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
 review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
 REVIEW_HELPER_SUM=$(openssl dgst -sha256 -r < "$REVIEW_DIR/binding.sh") &&
-{ test "${REVIEW_HELPER_SUM%% *}" = f3fd2c21a8b5d497a2ac35655ec8ea048b00250cb36fa5f3ee4f9dd4f1f6f114 ||
+{ test "${REVIEW_HELPER_SUM%% *}" = 57cf2110b872367ed4d9b0fd9d8701c3316548ed265cc2172e898995f06ff315 ||
   { printf '%s\n' "Review helper does not match the extracted recipe" >&2; false; }; } &&
-bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" > "$REVIEW_DIR/binding.json" &&
+bash "$REVIEW_DIR/binding.sh" pin "${REVIEW_REPO:?set to publication OWNER/REPO}" "$PR_NUMBER" "$REVIEW_DIR" > "$REVIEW_DIR/binding.json" &&
 TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
 REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree --full-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
 REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
@@ -148,11 +151,12 @@ CI is green. Never post or record `BASELINE-ONLY` as `PASS`; it cannot authorize
 arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
 
 Before accepting either eligible verdict, run
-`bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"` in the checkout, using the
-printed evidence directory. It verifies the exact target commit at `origin`
-(and thus the same policy and overlay) before and after the live PR lookup.
-It requires the pinned repository, PR node ID, base branch, head and merge
-base. A failed recheck requires fresh review; a new PR head needs new CI.
+`bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_REPO" "$PR_NUMBER" "$REVIEW_DIR"`.
+Use the printed evidence directory and take the repository and number from
+the PR you are about to publish, not from the receipt. The recheck requires
+the same repository/PR, node ID, branch, head, exact target commit and merge base.
+Main GO and merge must name that repository/PR and head. A failed recheck
+requires fresh review; a new PR head needs new CI.
 Record session ID, repository/PR, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.

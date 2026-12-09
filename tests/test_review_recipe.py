@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = Path('.omp/skills/fleet')
 RUNBOOK = SKILL / 'references/review-and-publication.md'
-REPO = 'github.com/example/project'
+REPO = 'example/project'
 
 
 class ReviewRecipeTests(unittest.TestCase):
@@ -34,29 +34,24 @@ class ReviewRecipeTests(unittest.TestCase):
             'GIT_AUTHOR_EMAIL': 'fixture@example.com',
             'GIT_COMMITTER_NAME': 'Review fixture',
             'GIT_COMMITTER_EMAIL': 'fixture@example.com',
-            'GIT_SSH_VARIANT': 'ssh',
-            'GIT_SSH_COMMAND': 'fixture-ssh',
+            'REAL_GIT': shutil.which('git'),
         }
         scripts = {
-            'fixture-ssh': '''port=22
-while [ "$#" -gt 2 ]; do
-    case "$1 $2" in
-        '-o SendEnv=GIT_PROTOCOL') ;;
-        '-p 22') ;;
-        '-p 443') port=443 ;;
-        *) exit 90 ;;
-    esac
-    shift 2
-done
-case "$port:$1:$2" in
-    "22:git@github.com:git-upload-pack 'example/project.git'") ;;
-    "22:git@github.com:git-upload-pack '/example/project.git'") ;;
-    "443:git@ssh.github.com:git-upload-pack '/example/project.git'") ;;
-    *) exit 90 ;;
+            'git': f'''case " $* " in
+    *" -c http.followRedirects=false "*)
+        python3 -c 'import os, sys
+args = sys.argv[1:]
+url = "https://github.com/{REPO}.git"
+if url not in args:
+    sys.exit("Git did not use the explicit publication URL")
+args[args.index(url)] = os.path.join(os.environ["FIXTURE"], "origin.git")
+os.execv(os.environ["REAL_GIT"], ["git", *args])' "$@"
+        exit $?
+        ;;
 esac
-exec git upload-pack "$FIXTURE/origin.git"''',
+exec "$REAL_GIT" "$@"''',
             'gh': f'''[ "$*" = 'pr view 42 --repo {REPO} --json url,id,baseRefName,headRefOid' ] || exit 91
-[ "${{GH_REPO:-}}" != other/project ] || exit 92
+[ "$GH_HOST" = github.com ] || exit 92
 if [ -n "${{FIXTURE_TARGET_ADVANCE:-}}" ]; then
     git --git-dir="$FIXTURE/origin.git" update-ref refs/heads/main "$FIXTURE_TARGET_ADVANCE" || exit
 fi
@@ -79,7 +74,7 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.target = self.git('rev-parse', 'HEAD')
         self.git('branch', 'other-base')
         self.git('clone', '--quiet', '--bare', '.', str(self.scratch / 'origin.git'))
-        self.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
+        self.git('remote', 'add', 'origin', 'https://github.com/other/project.git')
         (self.consumer / 'change.txt').write_text('consumer change\n')
         self.git('add', 'change.txt')
         self.git('commit', '-qm', 'PR head')
@@ -97,22 +92,22 @@ printf 'reviewer reached with consumer inputs\\n' ''',
 
     def pr(self, *, repo=REPO, target='main', head=None, pr_id='reviewed-pr-id'):
         (self.scratch / 'pr.json').write_text(json.dumps({
-            'url': f'https://{repo}/pull/42', 'baseRefName': target,
+            'url': f'https://github.com/{repo}/pull/42', 'baseRefName': target,
             'headRefOid': head or self.head, 'id': pr_id,
         }))
 
-    def run_recipe(self, *, nested=False, runbook=RUNBOOK, **env):
+    def run_recipe(self, *, nested=False, runbook=RUNBOOK, repo=REPO, **env):
         runbook = self.git('--no-replace-objects', 'show', f'{self.target}:{runbook}')
         recipe = runbook.split('```sh\n', 1)[1].split('\n```', 1)[0]
         if nested:
             recipe = 'cd .omp || exit 1\n' + recipe
         return self.run_in_consumer('bash', '-c', recipe, PR_NUMBER='42',
-                                    REVIEW_RECIPE_COMMIT=self.target, **env)
+                                    REVIEW_RECIPE_COMMIT=self.target, REVIEW_REPO=repo, **env)
 
-    def recheck(self, **env):
+    def recheck(self, *, repo=REPO, number='42', **env):
         review_dir, = self.output.iterdir()
         return self.run_in_consumer('bash', str(review_dir / 'binding.sh'),
-                                    'recheck', str(review_dir), **env)
+                                    'recheck', repo, number, str(review_dir), **env)
 
     def assert_refuses(self, result, detail):
         self.assertNotEqual(result.returncode, 0)
@@ -124,15 +119,17 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.assertIn('reviewer reached with consumer inputs', result.stdout)
 
     def test_explicit_repository_pins_and_rechecks_in_consumer(self):
-        self.assert_review_started(self.run_recipe(GH_REPO='example/project', GH_HOST='other.example'))
+        self.assert_review_started(self.run_recipe(GH_REPO='other/project', GH_HOST='other.example'))
         result = self.recheck()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_conflicting_environment_repository_refuses(self):
-        self.assert_refuses(self.run_recipe(GH_REPO='other/project'), 'GH_REPO disagrees with origin')
+    def test_publication_repository_is_required(self):
+        result = self.run_recipe(repo='')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('set to publication OWNER/REPO', result.stderr)
 
     def test_resolved_repository_mismatch_refuses_even_at_same_head(self):
-        self.pr(repo='github.com/other/project')
+        self.pr(repo='other/project')
         self.assert_refuses(self.run_recipe(), 'cannot verify PR and repository identity')
 
     def test_retarget_refuses_even_at_same_target_commit(self):
@@ -146,10 +143,12 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.git('push', '--quiet', str(self.scratch / 'origin.git'), f'{advance}:refs/heads/main')
         self.assert_refuses(self.recheck(), 'reviewed target commit moved')
 
-    def test_origin_change_refuses_on_recheck(self):
+    def test_different_publication_repository_or_pr_refuses_on_recheck(self):
         self.assert_review_started(self.run_recipe())
-        self.git('remote', 'set-url', 'origin', 'https://github.com/other/project.git')
-        self.assert_refuses(self.recheck(), 'origin repository changed')
+        self.assert_refuses(self.recheck(repo='other/project'),
+                            'publication repository or PR number differs from review')
+        self.assert_refuses(self.recheck(number='43'),
+                            'publication repository or PR number differs from review')
 
     def test_api_error_cannot_revalidate_even_with_matching_json(self):
         self.assert_review_started(self.run_recipe())
@@ -178,21 +177,9 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         result = self.recheck()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_documented_ssh_over_443_origin(self):
-        self.git('remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/example/project.git')
-        self.assert_review_started(self.run_recipe())
-        result = self.recheck()
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_explicit_ssh_default_port(self):
-        self.git('remote', 'set-url', 'origin', 'ssh://git@github.com:22/example/project.git')
-        self.assert_review_started(self.run_recipe())
-        result = self.recheck()
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_git_url_rewrite_refuses(self):
-        self.git('config', 'url.git@github.com:other/project.git.insteadOf', 'git@github.com:example/project.git')
-        self.assert_refuses(self.run_recipe(), 'origin changed or uses a URL rewrite')
+        self.git('config', 'url.https://github.com/other/project.git.insteadOf', f'https://github.com/{REPO}.git')
+        self.assert_refuses(self.run_recipe(), 'Git rewrites the explicit review URL')
 
     def test_missing_target_does_not_fall_back_to_suffix_match(self):
         remote = str(self.scratch / 'origin.git')
