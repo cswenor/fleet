@@ -95,7 +95,7 @@ class MainWakeTests(unittest.TestCase):
             {'source': 'screen-unavailable'},
             {'incarnationId': 'replacement'},
         ):
-            with self.subTest(change=change), patch.dict(self.terminal):
+            with self.subTest(change=change):
                 self.ledger = {}
                 self.screen = idle
                 self.sends.clear()
@@ -109,7 +109,7 @@ class MainWakeTests(unittest.TestCase):
                         else:
                             self.screen = {**idle, **change}
 
-                with patch.object(state, 'write', side_effect=change_after_write):
+                with patch.dict(self.terminal), patch.object(state, 'write', side_effect=change_after_write):
                     events = self.wake(720)
 
                 self.assertEqual(self.sends, [])
@@ -122,6 +122,12 @@ class MainWakeTests(unittest.TestCase):
                 event, = events
                 self.assertEqual(event['recipients'], ['run:run_help'])
                 self.assertIn(reason, event['body'])
+
+                self.screen = idle
+                self.assertEqual(self.wake(721), [])
+                self.assertEqual(len(self.sends), 1)
+                journal = state.read(self.c, 'supervisor')['main_wakes']
+                self.assertEqual([a['status'] for a in journal['attempts']], ['withheld', 'sent'])
 
     def test_unsafe_surfaces_relay_once_per_set_never_input(self):
         variants = [

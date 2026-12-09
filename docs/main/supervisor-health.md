@@ -103,8 +103,9 @@ still race the PTY write. `main_unread_unwakeable` relays nonurgently to
 Native question/escalation messages are
 actionable (the decision/urgent classes in `fleet wait`); status-only backlogs
 never wake or relay. `wake_cooldown_seconds` (positive finite, default 600) limits
-each actionable set, including ambiguous input attempts. New statuses do not
-change age or dedupe. `--no-deliver` never inputs.
+each actionable set, including ambiguous input attempts. An explicit `withheld`
+outcome does not start a cooldown. New statuses do not change age or dedupe.
+`--no-deliver` never inputs.
 At the native 100-row cap, observed actionable prefix IDs drive cooldown/dedupe;
 capture completeness remains unknown.
 Restored panes with null `programStatus` need idle/done agent state, no interrupt

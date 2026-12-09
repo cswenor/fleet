@@ -752,7 +752,8 @@ def wake_main(c, ledger, now, deliver):
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'
     else:
-        previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
+        previous = [w['at'] for w in journal['attempts']
+                    if w['messages'] == signature and w.get('status') != 'withheld']
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
