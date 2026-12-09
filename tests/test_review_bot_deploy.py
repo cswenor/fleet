@@ -187,7 +187,7 @@ class DeploymentTests(unittest.TestCase):
                         return live
                     if '/rulesets?' in path:
                         return [{'id': 99}] if 'page=1' in path else []
-                    return {'full_name': c['repo'], 'default_branch': 'main', 'allow_auto_merge': True}
+                    return {'id': 45, 'full_name': c['repo'], 'default_branch': 'main', 'allow_auto_merge': True}
             owner = Owner()
             documents = []
             def daemon(context, args, *, input=None):

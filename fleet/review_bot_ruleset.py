@@ -134,6 +134,15 @@ def verify_capability(c, github):
         raise
 
 
+def _read_repository(github, repo):
+    value = github.request('GET', f'/repos/{repo}')
+    if (not isinstance(value, dict) or not isinstance(value.get('full_name'), str)
+            or value['full_name'].lower() != repo.lower()
+            or type(value.get('id')) is not int or value['id'] < 1):
+        raise ValueError('repository identity unavailable')
+    return value
+
+
 def verify_live_ruleset(c, github=None, *, require_publication=False):
     """Read authoritative protection, including visible empty bypass actors."""
     bot = c.get('review_bot', {})
@@ -152,10 +161,8 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: publication must select the installed Review App and its hold label')
     github = github or GitHub.owner()
     root = f'/repos/{c["repo"]}'
-    repository = github.request('GET', root)
-    if (not isinstance(repository, dict)
-            or repository.get('full_name', '').lower() != c['repo'].lower()
-            or repository.get('default_branch') != 'main'):
+    repository = _read_repository(github, c['repo'])
+    if repository.get('default_branch') != 'main':
         raise ValueError('auto-merge blocked: verify repository identity and main default branch')
     revision, blockers = inspect_trusted_inputs(c, github)
     if blockers:
@@ -211,6 +218,11 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: codex-review is not published on native merge-group heads; reapply the queue-mode ruleset')
     elif 'merge_queue' in rules:
         raise ValueError('auto-merge blocked: live merge queue differs from configured non-queue mode')
+    current = _read_repository(github, c['repo'])
+    if current['id'] != repository['id'] or current.get('default_branch') != 'main':
+        raise ValueError('repository identity or main default branch changed during live verification; rerun verification')
+    if current.get('allow_auto_merge') is not True:
+        raise ValueError('auto-merge blocked: repository auto-merge was disabled during verification')
     if trusted_main_revision(root, github) != revision:
         raise ValueError('trusted main changed during live verification; rerun verification')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
@@ -282,20 +294,14 @@ def ruleset(c, *, apply=False, github=None):
     config = bot.get('ruleset', {})
     root = f'/repos/{c["repo"]}'
 
-    def read_repository():
-        value = github.request('GET', root)
-        if (not isinstance(value, dict) or not isinstance(value.get('full_name'), str)
-                or value['full_name'].lower() != c['repo'].lower()):
-            raise ValueError('repository identity unavailable')
-        return value
-
     def default_is_main():
         try:
-            return read_repository().get('default_branch') == 'main'
+            current = _read_repository(github, c['repo'])
+            return current['id'] == repository['id'] and current.get('default_branch') == 'main'
         except ValueError:
             return False
 
-    repository = read_repository()
+    repository = _read_repository(github, c['repo'])
     result = {'operation': 'ruleset', 'apply': apply, 'repository': c['repo'],
               'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
               'existing': None, 'desired': None, 'diff': '', 'blockers': []}
@@ -343,7 +349,7 @@ def ruleset(c, *, apply=False, github=None):
     if desired:
         result['diff'] = ''.join(difflib.unified_diff(_json(result['existing']).splitlines(True),
                               _json(desired).splitlines(True), fromfile='live', tofile='proposed'))
-    digest = hashlib.sha256(_json({'repo': c['repo'], 'id': config.get('id'),
+    digest = hashlib.sha256(_json({'repo': c['repo'], 'repository_id': repository['id'], 'id': config.get('id'),
                                   'before': result['existing'], 'after': desired,
                                   'source': bot.get('source')}).encode()).hexdigest()
     result['plan_digest'] = digest

@@ -384,7 +384,7 @@ class ReviewBotTests(unittest.TestCase):
         class Client:
             def request(self, method, path, body=None):
                 if path == '/repos/owner/project':
-                    return {'full_name': 'owner/project', 'default_branch': 'main'}
+                    return {'id': 45, 'full_name': 'owner/project', 'default_branch': 'main'}
                 raise APIError(403)
         result = ruleset(c, github=Client())
         self.assertTrue(any('GitHub403' in blocker for blocker in result['blockers']))
@@ -403,7 +403,7 @@ class ReviewBotTests(unittest.TestCase):
                 if method != 'GET':
                     raise AssertionError('stale plan must never mutate GitHub')
                 if path == '/repos/owner/project':
-                    return {'full_name': 'owner/project', 'default_branch': 'main', 'permissions': {'admin': True}}
+                    return {'id': 45, 'full_name': 'owner/project', 'default_branch': 'main', 'permissions': {'admin': True}}
                 if '/rulesets?' in path:
                     return [{'id': live['id'], 'name': live['name']}]
                 if '/git/' in path or '/contents/' in path:
@@ -430,7 +430,7 @@ class ReviewBotTests(unittest.TestCase):
                         if method != 'GET':
                             raise AssertionError('concurrent owner protection must not be overwritten')
                         if path == '/repos/owner/project':
-                            return {'full_name': c['repo'], 'default_branch': 'main',
+                            return {'id': 45, 'full_name': c['repo'], 'default_branch': 'main',
                                     'permissions': {'admin': True}}
                         if '/rulesets?' in path:
                             return [{'id': live['id'], 'name': live['name']}] if live else []
@@ -515,7 +515,7 @@ class ReviewBotTests(unittest.TestCase):
                 if method != 'GET':
                     raise AssertionError('read-only protection verification must not mutate GitHub')
                 if path == '/repos/owner/project':
-                    return {'full_name': c['repo'], 'owner': {'type': 'Organization'},
+                    return {'id': 45, 'full_name': c['repo'], 'owner': {'type': 'Organization'},
                             'default_branch': 'main', 'allow_auto_merge': True,
                             'permissions': {'admin': True}}
                 if '/rulesets?' in path:
@@ -638,7 +638,7 @@ class ReviewBotTests(unittest.TestCase):
                         if method == 'GET' and ('/git/' in path or '/contents/' in path):
                             return trusted_main_request(path)
                         if method == 'GET' and path == '/repos/owner/project':
-                            return {'full_name': c['repo'], 'default_branch': 'main',
+                            return {'id': 45, 'full_name': c['repo'], 'default_branch': 'main',
                                     'allow_auto_merge': True, 'permissions': {'admin': True}}
                         if method == 'GET' and '/rulesets?' in path:
                             return [] if self.live is None else [{'id': 1009, 'name': self.live['name']}]
@@ -1059,7 +1059,7 @@ class ReviewBotTests(unittest.TestCase):
     def test_malformed_reviewer_yaml_blocks_ruleset_plan(self):
         c = self.installed()
         path = '.omp/unadvised-review.yml'
-        for text in ('advisor: [', 'setting: !!int ""'):
+        for text in ('advisor: [', 'setting: !!int ""', 'date: !!timestamp ""', 'flag: !!bool invalid'):
             with self.subTest(text=text):
                 github = self.client(c, None, files={**TRUSTED_FILES, path: text})
                 result = ruleset(c, github=github)
@@ -1160,6 +1160,43 @@ class ReviewBotTests(unittest.TestCase):
         with patch('fleet.review_bot_ruleset.verify_pin', side_effect=AssertionError('stale plan was admitted')):
             with self.assertRaisesRegex(ValueError, 'review its current diff'):
                 ruleset(c, apply=True, github=self.client(c, None))
+
+    def test_apply_requires_fresh_plan_for_replacement_repository(self):
+        c = self.installed()
+        github = self.client(c, None)
+        request = github.request
+        self.assertEqual(ruleset(c, github=github)['blockers'], [])
+
+        def replacement(method, path, body=None):
+            result = request(method, path, body)
+            if path == '/repos/owner/project':
+                result['id'] = 46
+            return result
+
+        github.request = replacement
+        with patch('fleet.review_bot_ruleset.verify_pin', side_effect=AssertionError('stale plan was admitted')):
+            with self.assertRaisesRegex(ValueError, 'review its current diff'):
+                ruleset(c, apply=True, github=github)
+
+    def test_live_verification_rejects_default_branch_change(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        github = self.client(c, self.existing(c))
+        request = github.request
+        default = 'main'
+
+        def change_during_verification(method, path, body=None):
+            nonlocal default
+            result = request(method, path, body)
+            if path == '/repos/owner/project':
+                result['default_branch'] = default
+            elif '/git/blobs/' in path:
+                default = 'trunk'
+            return result
+
+        github.request = change_during_verification
+        with self.assertRaisesRegex(ValueError, 'default branch changed'):
+            verify_live_ruleset(c, github)
 
 if __name__ == '__main__':
     unittest.main()

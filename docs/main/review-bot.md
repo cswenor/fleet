@@ -141,8 +141,9 @@ approval requirement, which cannot name an App anyway. The App-owned
 Review App APPROVE, including every merge-group member. Stale dismissal and
 last-push approval are not required with count 0. Other project rulesets can
 still block on human approval counts; the project must change those itself,
-not Fleet. Dry-run records a private receipt; observed live/config drift or
-a changed bot pin requires a fresh plan. During owner-run apply, do not edit
+not Fleet. Dry-run binds its private receipt to the GitHub repository ID.
+Observed live/config drift or a changed bot pin requires a fresh plan.
+During owner-run apply, do not edit
 main, its default-branch setting, or rulesets concurrently. Fleet checks
 repository/default, ruleset inventory, main ref, selected ruleset (updates),
 then local config. GitHub provides no joint atomic precondition. Fleet

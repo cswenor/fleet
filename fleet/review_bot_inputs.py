@@ -47,8 +47,8 @@ def _reject_constant(_):
 def _is_yaml_mapping(text):
     try:
         return isinstance(yaml.safe_load(text), dict)
-    except IndexError:
-        # PyYAML's tagged numeric constructors index the scalar without checking for empty text.
+    except (AttributeError, IndexError, KeyError, OverflowError):
+        # PyYAML's scalar constructors can raise built-in exceptions for malformed scalars.
         return False
 
 
