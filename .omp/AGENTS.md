@@ -124,8 +124,9 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 
 Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
-   head with zero INTRODUCED findings. Uncertain classification blocks;
-   confirmed PRE-EXISTING findings go to Main with Pad follow-up refs before GO.
+   head: clean `PASS`, or `BASELINE-ONLY` for Fleet manual publication only.
+   Never record the latter as PASS; confirmed findings need Pad follow-up refs
+   before Main GO. Introduced or uncertain findings block.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 

@@ -91,7 +91,7 @@ Apply the review rules in $REVIEW_DIR/target-policy.md within this scope. Read $
 Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
 Read and apply code-review if listed; consult only its listed references as needed. Check agreements across boundaries; explicitly probe authority reconciliation (requested versus effective values) and identity correlation (results versus the originating entity under overlap or reuse). Each finding needs a supported obligation, feasible trigger, concrete contradiction, observable consequence, and strongest checked counterargument. Label supported findings INTRODUCED or PRE-EXISTING. Cite baseline evidence that a PRE-EXISTING defect was already present and that the PR neither introduced nor worsened it. If classification is uncertain, count the finding as INTRODUCED and explain why.
 When docs, policy, or contracts change, read and apply intended-vs-implemented if listed: compare documented claims with actual enforcement and cite both sides of consequential mismatches. For an unlisted skill, apply its method from this prompt alone. Do not look for other skills.
-Report concrete correctness/security findings with severity and file:line. List PRE-EXISTING findings separately. End with a standalone PASS only if required evidence is available and there are zero INTRODUCED findings; otherwise end with WITHHOLD and give the blocking findings or evidence gaps above it. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
+Report concrete correctness/security findings with severity and file:line; list PRE-EXISTING findings separately. End with exactly one standalone verdict: PASS for complete evidence and no findings; BASELINE-ONLY for complete evidence and only confirmed PRE-EXISTING findings; WITHHOLD if evidence is missing or any finding is INTRODUCED, including uncertain classification. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
 )
 ```
 
@@ -137,25 +137,22 @@ consecutive review rounds find faults in the same mechanism, stop patching.
 Cut it, redesign to remove machinery, or pause behind a flag. Main decides
 changes to scope or contracts; neither triage nor a pause waives review.
 
-Resolve INTRODUCED findings in the PR and require a fresh exact-head review
-after changes. Report confirmed PRE-EXISTING findings to Main; file them as
-separate Pad follow-ups rather than patching them to clear this PR. Include
-the follow-up refs in the exact-head PASS receipt on Pad/PR before Main gives GO.
+Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
+For Fleet's manual publication, a clean `PASS` satisfies gate one. Only Main
+may accept `BASELINE-ONLY` for manual exact-head GO, after every PRE-EXISTING
+finding has a Pad follow-up ref recorded with the review evidence and final-head
+CI is green. Never post or record `BASELINE-ONLY` as `PASS`; it cannot authorize
+arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
 
-Gate one requires an explicit `PASS` from the standard independent review with
-zero INTRODUCED findings (uncertain classification counts as INTRODUCED).
-Confirmed PRE-EXISTING findings do not invalidate PASS. Missing review evidence
-or `WITHHOLD` is not a pass. Green final-head CI and exact-head Main GO still apply.
-
-Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
+Before accepting either eligible verdict, verify the live PR targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
 the PR head and the applicable policy paths are unchanged. Use `review_git`
 throughout the recheck. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept a
-PASS if the recheck fails. A changed PR head also requires fresh CI.
+or removal counts as a change. Rerun review if any value changed; do not accept
+the verdict if the recheck fails. A changed PR head also requires fresh CI.
 Record session ID, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.
