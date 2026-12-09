@@ -1128,6 +1128,41 @@ class ReviewBotTests(unittest.TestCase):
         self.assertEqual(labels, {'hold': archived})
         self.assertNotEqual(yaml.safe_load(self.path.read_text()).get('publication', {}).get('mode'), 'auto_merge')
 
+    def test_init_rechecks_hold_label_before_publication_activation(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        for removed in (True, False):
+            with self.subTest(removed=removed):
+                labels = {'hold': {'name': 'hold'}}
+                github = self.client(c, self.existing(c), labels=labels)
+
+                def verify(*_):
+                    if removed:
+                        labels.clear()
+                    else:
+                        labels['hold']['archived_at'] = '2026-01-01T00:00:00Z'
+                    return {'verified': True}
+
+                with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+                      patch('fleet.review_bot_apps.verify_app'), patch('fleet.review_bot_apps.verify_installation',
+                            side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id']),
+                      patch('fleet.review_bot_ruleset.verify_live_ruleset', side_effect=verify)):
+                    plan = initialize(c, apply=True, github=github)
+                self.assertEqual(plan['hold_label_action'], 'missing' if removed else 'archived')
+                self.assertFalse(plan['publication']['applied'])
+                self.assertTrue(any('hold label' in b for b in plan['blockers']))
+                self.assertEqual('hold' in labels, not removed)
+                self.assertNotEqual(yaml.safe_load(self.path.read_text()).get('publication', {}).get('mode'),
+                                    'auto_merge')
+
+    def test_empty_yaml_review_role_cannot_borrow_its_siblings_value(self):
+        c = self.installed()
+        path = '.omp/config.yml'
+        github = self.client(c, None, files={
+            **TRUSTED_FILES, path: 'modelRoles:\n  review:\n  task: provider/model\n'})
+        self.assertTrue(any(f'{path} is invalid on trusted main' in b
+                            for b in ruleset(c, github=github)['blockers']))
+
     def test_apply_refuses_default_branch_change_during_app_verification(self):
         c = self.installed()
         github = self.client(c, None)

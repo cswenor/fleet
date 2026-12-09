@@ -44,12 +44,19 @@ def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
 
-def _is_yaml_mapping(text):
+def _is_yaml_mapping(text, *, require_review=False):
     try:
-        return isinstance(yaml.safe_load(text), dict)
+        settings = yaml.safe_load(text)
     except (AttributeError, IndexError, KeyError, OverflowError):
         # PyYAML's scalar constructors can raise built-in exceptions for malformed scalars.
         return False
+    if not isinstance(settings, dict):
+        return False
+    if not require_review:
+        return True
+    roles = settings.get('modelRoles')
+    review = roles.get('review') if isinstance(roles, dict) else None
+    return isinstance(review, str) and bool(review.strip(_JS_SPACE)) and _has_review_role(text)
 
 
 def _valid_thresholds(text, source):
@@ -148,8 +155,7 @@ def inspect_trusted_inputs(c, github, *, revision=None):
                 raise entries
             text = _read_file(github, root, entries, name)
             if (not text.strip(_JS_SPACE)
-                    or (path in (CONFIG, OVERLAY) and not _is_yaml_mapping(text))
-                    or (path == CONFIG and not _has_review_role(text))
+                    or (path in (CONFIG, OVERLAY) and not _is_yaml_mapping(text, require_review=path == CONFIG))
                     or (path == THRESHOLDS and not _valid_thresholds(text, source))):
                 raise ValueError('invalid trusted input')
         except APIError as exc:

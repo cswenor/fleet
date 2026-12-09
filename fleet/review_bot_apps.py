@@ -259,11 +259,17 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                             'Review and apply the App-bound ruleset, enable repository auto-merge, then rerun init --apply to activate publication'],
             'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
 
-    def prepare_hold_label(*, create=False):
+    def prepare_hold_label(*, create=False, recheck=False):
         action = _hold_label(github, root, hold_label, create=create)
+        if recheck and action == 'keep':
+            return
+        if recheck and action == 'create':
+            action = 'missing'
         plan['hold_label_action'] = action
         if action == 'archived':
             plan['blockers'].append(f'Configured hold label {hold_label!r} is archived; unarchive it before activating publication')
+        elif action == 'missing':
+            plan['blockers'].append(f'Configured hold label {hold_label!r} disappeared; rerun init before activating publication')
         if hold_label != 'hold':
             plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
 
@@ -367,6 +373,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             plan['protection'] = verify_live_ruleset(c, github)
         except ValueError as exc:
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
+            return plan
+        prepare_hold_label(recheck=True)
+        if plan['blockers']:
             return plan
         publication = document.setdefault('publication', {})
         unchanged()
