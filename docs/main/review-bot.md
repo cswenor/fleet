@@ -84,9 +84,9 @@ Before applying the ruleset, land these files on the trusted default branch
 - `bot/verdict-thresholds.json` with calibrated model and valid probabilities
 
 Only regular files on `main` count (Git modes `100644` and `100755`).
-Ruleset plans and configured status report missing, invalid or unverifiable
-inputs, including oversized Git trees. These block activation. Fleet never
-seeds these files.
+Missing, invalid or unverifiable inputs block activation. Fleet never seeds them.
+Status checks inputs only with a configured ruleset. For advisory-only deployments
+without a ruleset, inputs are not evaluated.
 The two `.omp` files must be plain YAML 1.1 mappings without duplicate keys,
 anchors or tags beyond PyYAML `safe_load`. Rewrite rejected files on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
@@ -95,7 +95,7 @@ follow the current threshold contract.
 Fleet rejects datasets marked `UNCALIBRATED`. Operators must assess actual
 calibration evidence separately; the CLI does not attest it.
 
-Run from the operator host, using the private project config:
+Use the private config on the operator host:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
@@ -105,26 +105,21 @@ fleet review-bot ruleset --config CONFIG --apply
 fleet review-bot init --config CONFIG --apply
 ```
 
-`init --apply` checks ruleset capability **before creating either App**.
-The owner opens the loopback URL (forward its port if remote) and manually
-creates both private Apps. The nonce-bound callback keeps the code out of
-output and argv. Select **only the target repository**. Fleet verifies the
-unrestricted installation grant and saves separate credentials atomically.
-Ambiguous creation is retained as pending: reconcile the live App/installation
-and private files before retrying; never create a duplicate to clear an error.
-Init dry-run shows whether the configured `publication.hold_label` will be
-created or kept. Apply creates it if missing, including during App bootstrap,
-and leaves a case-insensitive match untouched. Publication activation still
-requires the literal config value `hold`, which the pinned bot enforces.
+`init --apply` checks ruleset capability before creating either App. The owner
+opens the loopback URL (forward the port if remote) and creates both private
+Apps. The nonce-bound callback keeps the code out of output and argv. Select
+**only the target repository**. Fleet verifies the unrestricted installation
+grant and saves separate credentials atomically. Reconcile ambiguous creation
+against live Apps/installations and local files; never create a duplicate.
+Dry-run shows the `publication.hold_label` action, or blocks on an unknown lookup
+while still checking inputs. Apply creates an absent label even during bootstrap,
+keeps case-insensitive matches, and requires literal `hold` to activate publication.
 
-After Apps exist, init preserves publication policy and reports a blocker until
-the trusted inputs are valid and the explicit ruleset is verified active,
-repository-owned, literal-main-only and visibly without bypass. Review the
-dry-run diff, apply it, then rerun init: existing Apps are reused; only then
-is publication set to auto_merge with the verified Review App slug and release
-`main` (or explicit `--release none`). The merge method is preserved.
-Enable repository auto-merge explicitly too;
-Fleet does not silently change that repository setting.
+Existing Apps are reused. Publication stays unchanged until trusted inputs are
+valid and the explicit ruleset is active, repository-owned, literal-main-only and
+visibly bypass-free. Review and apply the diff, then rerun init to set auto_merge
+with the verified Review App and release `main` (or `--release none`), preserving
+merge method. Enable repository auto-merge separately.
 
 Ruleset planning preserves unrelated protections and refuses ambiguous
 replacement, producer changes and multi-branch replacement. Approval-count
@@ -143,12 +138,21 @@ last-push approval are unnecessary with count 0. Human approval requirements
 in other rulesets remain. The dry-run receipt binds the ruleset diff, repository
 ID and bot pin, not trusted input contents. Apply revalidates current `main`
 inputs after App verification. Live/config drift or a new pin requires a fresh plan.
-During owner-run `init --apply` or `ruleset --apply`, do not edit `main`,
-the default branch, rulesets or hold label, or rename/recreate the repository.
+
+#### Known residual risks (accepted)
+
+For owner-run init/ruleset apply, coordinate exclusive access: no edits to
+`main`, default branch, rulesets or hold label, and no repo rename/recreation.
+
+- GitHub has no joint atomic precondition. Concurrent edits can invalidate
+  the last read; renaming and reusing a repo name can redirect init's label write.
+- Different valid inputs merged after a dry-run can pass apply's live validation
+  without a new plan. Review such changes before applying.
+- Oversized Git tree responses make inputs unverifiable and block activation.
+
 Ruleset apply checks repository/default, inventory, main ref, selected ruleset
-(updates), then local config. GitHub has no joint atomic precondition.
-Fleet revalidates observed post-write drift; reconcile the reported ruleset
-before retrying a failed verification. No automatic rollback.
+(updates), then local config. Reconcile reported post-write drift before retrying;
+there is no automatic rollback.
 
 Auto-merge launches and `review-bot arm` fail closed without live protection.
 The operator token never enters Review services or the arming child process:

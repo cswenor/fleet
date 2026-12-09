@@ -280,7 +280,12 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     if repository.get('default_branch') != 'main':
         plan['blockers'].append('The current bot requires the main default branch')
     if not apply:
-        prepare_hold_label()
+        try:
+            prepare_hold_label()
+        except APIError as exc:
+            status = f'HTTP {exc.status}' if exc.status is not None else 'no HTTP status'
+            plan['hold_label_action'] = 'unknown'
+            plan['blockers'].append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
             plan['blockers'].extend(trusted_input_blockers(c, github))
         return plan

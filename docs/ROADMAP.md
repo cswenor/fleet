@@ -125,9 +125,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 Land the review policy, reviewer configuration and overlay, and calibrated
 thresholds on trusted `main` before requiring Review App checks. Ruleset and
 init plans diagnose missing or invalid inputs; apply will not activate protection
-or publication without them. Status diagnoses configured projects without
-changing protection. Init creates the configured hold label if missing; the
-pinned bot's literal `hold` publication requirement is unchanged.
+or publication without them. Status checks inputs only with a configured ruleset;
+for advisory-only deployments without one, inputs are not evaluated. Init creates
+the configured hold label if missing; the bot's literal `hold` requirement is unchanged.
 
 ### TASK-185 — Advisory PR churn and divergence
 

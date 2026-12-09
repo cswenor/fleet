@@ -1030,6 +1030,25 @@ class ReviewBotTests(unittest.TestCase):
                 self.assertEqual(persisted['hold_label'], name)
                 self.assertEqual(persisted.get('mode'), 'auto_merge' if name == 'hold' else None)
 
+    def test_init_dry_run_reports_unknown_label_and_missing_input(self):
+        c = self.installed()
+        files = TRUSTED_FILES.copy()
+        del files['.github/review-policy.md']
+        github = self.client(c, None, files=files)
+        request = github.request
+
+        def lookup_unavailable(method, path, body=None):
+            if method == 'GET' and path.endswith('/labels/hold'):
+                raise APIError(503)
+            return request(method, path, body)
+
+        with patch.object(github, 'request', side_effect=lookup_unavailable):
+            plan = initialize(c, github=github)
+        self.assertEqual(plan['hold_label_action'], 'unknown')
+        self.assertIn('hold label: unknown (HTTP 503)', plan['blockers'])
+        self.assertTrue(any('.github/review-policy.md is missing' in blocker
+                            for blocker in plan['blockers']))
+
     def test_configured_ruleset_status_reports_all_missing_trusted_inputs(self):
         c = self.installed()
         with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', return_value={}),
