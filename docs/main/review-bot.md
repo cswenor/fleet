@@ -141,11 +141,11 @@ inputs after App verification. Live/config drift or a new pin requires a fresh p
 
 #### Known residual risks (accepted)
 
-For owner-run init/ruleset apply, coordinate exclusive access: no edits to
-`main`, default branch, rulesets or hold label, and no repo rename/recreation.
+During owner-run init/ruleset apply, don't edit `main`, default branch, rulesets,
+labels or private Fleet config (including `publication.hold_label`), or rename/recreate the repo.
 
-- GitHub has no joint atomic precondition. Concurrent edits can invalidate
-  the last read; renaming and reusing a repo name can redirect init's label write.
+- GitHub can't atomically check all inputs. Repo name reuse can redirect init's
+  label write; a concurrent config edit can leave init creating the old label.
 - Different valid inputs merged after a dry-run can pass apply's live validation
   without a new plan. Review such changes before applying.
 - Oversized Git tree responses make inputs unverifiable and block activation.
