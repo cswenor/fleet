@@ -117,7 +117,8 @@ Existing Apps are reused. Publication stays unchanged until trusted inputs are
 valid and the explicit ruleset is active, repository-owned, literal-main-only and
 visibly bypass-free. Review and apply the diff, then rerun init to set auto_merge
 with the verified Review App and release `main` (or `--release none`), preserving
-merge method. Enable repository auto-merge separately.
+merge method. Enable repository auto-merge and, outside the
+[native queue](auto-merge.md#native-merge-queue), the configured merge method.
 
 Ruleset planning preserves unrelated protections and refuses ambiguous
 replacement, producer changes and multi-branch replacement. Approval-count

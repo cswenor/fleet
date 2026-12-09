@@ -481,13 +481,16 @@ class ReviewBotTests(unittest.TestCase):
         self.assertNotIn('id', persisted)
 
     def test_init_rejects_config_drift_before_creation_or_activation(self):
-        for during in ('pin', 'app'):
-            with self.subTest(during=during):
+        for during, field in (('pin', 'app'), ('app', 'app'), ('pin', 'merge_method')):
+            with self.subTest(during=during, field=field):
                 c = self.installed()
                 before_publication = yaml.safe_load(self.path.read_text()).get('publication')
                 def owner_change(*args):
                     document = yaml.safe_load(self.path.read_text())
-                    document['review_bot']['apps']['review']['installation_id'] = 9876
+                    if field == 'merge_method':
+                        document.setdefault('publication', {})['merge_method'] = 'rebase'
+                    else:
+                        document['review_bot']['apps']['review']['installation_id'] = 9876
                     self.path.write_text(yaml.safe_dump(document))
                 with (patch('fleet.review_bot_apps.verify_pin', side_effect=owner_change if during == 'pin' else None),
                       patch('fleet.review_bot_apps.app_client'),
@@ -497,8 +500,11 @@ class ReviewBotTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         initialize(c, apply=True, github=self.client(c, None))
                 persisted = yaml.safe_load(self.path.read_text())
-                self.assertEqual(persisted['review_bot']['apps']['review']['installation_id'], 9876)
-                self.assertEqual(persisted.get('publication'), before_publication)
+                if field == 'merge_method':
+                    self.assertEqual(persisted['publication'], {**(before_publication or {}), 'merge_method': 'rebase'})
+                else:
+                    self.assertEqual(persisted['review_bot']['apps']['review']['installation_id'], 9876)
+                    self.assertEqual(persisted.get('publication'), before_publication)
 
     def installed(self):
         self.raw['review_bot']['source'] = self.source()
@@ -507,8 +513,10 @@ class ReviewBotTests(unittest.TestCase):
                 id=1007 + index, slug='project-' + role, installation_id=1010 + index)
         return self.load()
 
-    def client(self, c, live, *, capability=None, files=TRUSTED_FILES, labels=None, modes=None):
+    def client(self, c, live, *, capability=None, files=TRUSTED_FILES, labels=None, modes=None, merge_flags=None):
         label_store = {'hold': {'name': 'hold'}} if labels is None else labels
+        if merge_flags is None:
+            merge_flags = dict.fromkeys(('allow_squash_merge', 'allow_merge_commit', 'allow_rebase_merge'), True)
         class Client:
             def request(self, method, path, body=None):
                 root = '/repos/owner/project'
@@ -523,7 +531,7 @@ class ReviewBotTests(unittest.TestCase):
                 if path == '/repos/owner/project':
                     return {'id': 45, 'full_name': c['repo'], 'owner': {'type': 'Organization'},
                             'default_branch': 'main', 'allow_auto_merge': True,
-                            'permissions': {'admin': True}}
+                            'permissions': {'admin': True}, **merge_flags}
                 if '/rulesets?' in path:
                     if capability:
                         raise capability
@@ -573,6 +581,11 @@ class ReviewBotTests(unittest.TestCase):
             document = yaml.safe_load(self.path.read_text())
             document['review_bot']['ruleset']['id'] = live['id']
             self.path.write_text(yaml.safe_dump(document))
+            blocked = initialize(c, apply=True, release='none',
+                                 github=self.client(c, live, merge_flags={'allow_rebase_merge': False}))
+            self.assertRegex(blocked['blockers'][0], r'merge_method=rebase.*allow_rebase_merge')
+            self.assertFalse(blocked['publication']['applied'])
+            self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
             complete = initialize(c, apply=True, release='none', github=self.client(c, live))
         self.assertEqual(complete['blockers'], [])
         self.assertTrue(complete['publication']['applied'])
@@ -580,6 +593,28 @@ class ReviewBotTests(unittest.TestCase):
         self.assertEqual(publication, {'mode': 'auto_merge', 'release': 'none',
                                       'review_app': 'project-review', 'hold_label': 'hold',
                                       'merge_method': 'rebase'})
+
+    def test_non_queue_verifies_only_the_configured_repository_merge_method(self):
+        c = self.installed()
+        live = self.existing(c)
+        c['review_bot']['ruleset']['id'] = live['id']
+        methods = {'squash': 'allow_squash_merge', 'merge': 'allow_merge_commit',
+                   'rebase': 'allow_rebase_merge'}
+        for method, setting in methods.items():
+            c['publication'] = ({'merge_method': method} if method != 'squash' else {})
+            for value in (True, False, None, 'true'):
+                with self.subTest(method=method, value=value):
+                    flags = dict.fromkeys(methods.values(), value is not True)
+                    if value is None:
+                        flags.pop(setting)
+                    else:
+                        flags[setting] = value
+                    github = self.client(c, live, merge_flags=flags)
+                    if value is True:
+                        self.assertTrue(verify_live_ruleset(c, github)['verified'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, rf'merge_method={method}.*{setting}'):
+                            verify_live_ruleset(c, github)
 
     def test_live_authority_rejects_invisible_bypass_wrong_app_and_missing_checks(self):
         c = self.installed()
@@ -645,7 +680,8 @@ class ReviewBotTests(unittest.TestCase):
                             return trusted_main_request(path)
                         if method == 'GET' and path == '/repos/owner/project':
                             return {'id': 45, 'full_name': c['repo'], 'default_branch': 'main',
-                                    'allow_auto_merge': True, 'permissions': {'admin': True}}
+                                    'allow_auto_merge': True, 'allow_squash_merge': True,
+                                    'permissions': {'admin': True}}
                         if method == 'GET' and '/rulesets?' in path:
                             return [] if self.live is None else [{'id': 1009, 'name': self.live['name']}]
                         if method == 'GET' and path == '/repos/owner/project/rulesets/1009':
@@ -768,7 +804,7 @@ class ReviewBotTests(unittest.TestCase):
         c['review_bot']['ruleset']['merge_queue'] = True
         live = self.existing(c)
         c['review_bot']['ruleset']['id'] = live['id']
-        self.assertTrue(verify_live_ruleset(c, self.client(c, live))['verified'])
+        self.assertTrue(verify_live_ruleset(c, self.client(c, live, merge_flags={}))['verified'])
         mutations = [
             lambda value: value.pop('bypass_actors'),
             lambda value: value.update(bypass_actors=[{'actor_id': 1}]),
