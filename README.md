@@ -75,17 +75,18 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. `publication.release` selects the arming policy:
+add/remove the hold label. Both release modes require a clean independent PASS
+(no findings). `publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: the baseline-findings exception does not change this mode. The builder
-  arms immediately after posting an independent exact-head **PASS**, before CI/App
-  completion and without Main RELEASE. GitHub enforces exact-head Review App
-  APPROVE, required checks and `app-approval`.
+- `none`: immediately after an independent final-head **PASS is posted on the
+  PR**, the builder arms native auto-merge, before CI/App completion, without a
+  Main ruling. GitHub still enforces the configured Review App's exact-head
+  APPROVE, required checks and `app-approval`; arming is not permission to bypass.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. It rechecks live

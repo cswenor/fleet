@@ -72,13 +72,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
-- **TASK-205 (owner, 2026-12-09; PLAN-9):** gate one passes a fresh standard
+- **TASK-205 (owner, 2026-12-09; PLAN-9):** Fleet's manual gate one passes a fresh standard
   independent review with zero INTRODUCED findings. Uncertain classifications
   block; confirmed PRE-EXISTING findings go to Main as tracked follow-ups before
   GO. Final-head green CI and exact-head Main GO are unchanged. First applied to
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
-  `01a25c80`). Main's scope ruling keeps `auto_merge` with `release: none` on its
-  existing PASS/arming policy. Consumer resync is Main-owned.
+  `01a25c80`). Both `auto_merge` release modes retain no-findings PASS until
+  TASK-207. Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,

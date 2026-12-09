@@ -12,10 +12,12 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
+Both `auto_merge` release modes require an independent final-head PASS with no
+findings. Fleet's manual-publication exception does not apply.
+
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent final-head PASS and any follow-up refs required by the
-   [review procedure](../../.omp/skills/fleet/references/review-and-publication.md).
+1. Independent unadvised reviewer/session evidence and final-head PASS.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
@@ -33,9 +35,9 @@ the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, the pre-existing-findings exception does not apply. The
-builder arms immediately after posting the independent exact-head **PASS**,
-before CI/App completion and without Main RELEASE. Record the
+With `release: none`, immediately after the independent final-head **PASS is
+posted on the PR**, the builder arms that same native auto-merge command, before
+CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
 changes arming timing, never merge eligibility or bypass authority.

@@ -2,6 +2,9 @@
 
 ### Independent review
 
+This procedure and its findings exception apply only to Fleet's own manual
+publication. The portable auto-merge review still requires no findings.
+
 Use stock omp, not an improvised reviewer agent/runner. Fetch the PR's target
 branch from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
 Extract this recipe from that exact revision with `git --no-replace-objects show`,
