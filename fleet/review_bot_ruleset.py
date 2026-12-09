@@ -365,6 +365,8 @@ def ruleset(c, *, apply=False, github=None):
         revision, blockers = inspect_trusted_inputs(c, github)
         if blockers:
             raise ValueError('; '.join(blockers))
+        if trusted_main_revision(root, github) != revision:
+            raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
         refreshed_inventory = _pages(github, root + '/rulesets?includes_parents=true')
         if selected is not None:
             if not any(row['id'] == selected for row in refreshed_inventory):
@@ -380,8 +382,6 @@ def ruleset(c, *, apply=False, github=None):
                 or document.get('publication', {}).get('merge_method', 'squash')
                 != c.get('publication', {}).get('merge_method', 'squash')):
             raise ValueError('Review Bot configuration changed during verification; reload and review a fresh dry-run before apply')
-        if trusted_main_revision(root, github) != revision:
-            raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
         if selected is None:
             state.write(c, 'review-bot-ruleset-create', {'digest': digest})
         response = github.request('PUT' if selected else 'POST',

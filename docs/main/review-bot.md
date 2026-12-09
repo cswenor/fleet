@@ -141,10 +141,11 @@ last-push approval are not required with count 0. Other project rulesets can
 still block on human approval counts; the project must change those itself,
 not Fleet. Dry-run records only a private plan receipt when apply-ready;
 live/config drift invalidates it before mutation.
-If main changes at the ruleset write boundary, Fleet stops before writing or
-revalidates the new main after the write. If the write happened and current
-inputs cannot be verified, inspect the reported live ruleset ID and reconcile
-before retrying; Fleet does not automatically roll back.
+Fleet checks main before the final live-rules/config comparison and revalidates
+any change it observes after the write; GitHub does not expose a joint atomic
+precondition. If the write happened and current inputs cannot be verified,
+inspect the reported live ruleset ID and reconcile before retrying. Fleet does
+not automatically roll back.
 
 Auto-merge launches and `review-bot arm` fail closed without live protection.
 The operator token never enters Review services or the arming child process:

@@ -54,14 +54,31 @@ def _valid_thresholds(text, version):
     return 'baselineUnchangedMin' not in value or probability('baselineUnchangedMin', positive=True)
 
 
-def _read_file(github, root, entries, name):
-    entry = next((row for row in entries if isinstance(row, dict) and row.get('name') == name), None)
+def _entry_oid(entries, name, kind):
+    entry = next((row for row in entries if isinstance(row, dict) and row.get('path') == name), None)
     if entry is None:
         raise APIError(404)
     oid = entry.get('sha')
-    if entry.get('type') not in ('file', 'symlink') or not isinstance(oid, str) or not _SHA.fullmatch(oid):
-        raise ValueError('not a blob')
-    # Read the actual blob, not a dereferenced symlink's Contents response.
+    if entry.get('type') != kind or not isinstance(oid, str) or not _SHA.fullmatch(oid):
+        raise ValueError(f'not a Git {kind}')
+    return oid
+
+
+def _read_tree(github, root, oid):
+    # Nonrecursive Git trees avoid the directory Contents API's 1,000-entry cap.
+    try:
+        tree = github.request('GET', f'{root}/git/trees/{oid}')
+    except APIError:
+        raise APIError() from None
+    if (not isinstance(tree, dict) or tree.get('sha') != oid
+            or tree.get('truncated') is not False or not isinstance(tree.get('tree'), list)):
+        raise APIError()
+    return tree['tree']
+
+
+def _read_file(github, root, entries, name):
+    # Symlinks are Git blobs too; use their actual bytes, like git show.
+    oid = _entry_oid(entries, name, 'blob')
     blob = github.request('GET', f'{root}/git/blobs/{oid}')
     if (not isinstance(blob, dict) or blob.get('encoding') != 'base64'
             or blob.get('sha') != oid or not isinstance(blob.get('content'), str)):
@@ -86,6 +103,10 @@ def inspect_trusted_inputs(c, github, *, revision=None):
         return None, [f'Cannot verify trusted main for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
     source = c.get('review_bot', {}).get('source') or {}
     version = source.get('version')
+    try:
+        root_entries = _read_tree(github, root, revision)
+    except APIError:
+        return revision, [f'Cannot verify trusted main tree for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
 
     blockers = []
     directories = {}
@@ -93,15 +114,14 @@ def inspect_trusted_inputs(c, github, *, revision=None):
         directory, name = path.split('/')
         if directory not in directories:
             try:
-                directories[directory] = github.request('GET', f'{root}/contents/{directory}?ref={revision}')
-            except APIError as exc:
+                oid = _entry_oid(root_entries, directory, 'tree')
+                directories[directory] = _read_tree(github, root, oid)
+            except ValueError as exc:
                 directories[directory] = exc
         try:
             entries = directories[directory]
-            if isinstance(entries, APIError):
+            if isinstance(entries, ValueError):
                 raise entries
-            if not isinstance(entries, list):
-                raise ValueError('not a directory')
             text = _read_file(github, root, entries, name)
             if (not text.strip(_JS_SPACE)
                     or (path in (CONFIG, OVERLAY) and not isinstance(yaml.safe_load(text), dict))

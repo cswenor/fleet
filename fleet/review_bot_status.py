@@ -121,11 +121,12 @@ def status(c, *, github=None):
     if not bot:
         result['blockers'].append('review_bot is not configured')
         return result
+    source = bot.get('source') or {}
     try:
-        if not bot.get('source'):
+        if not source:
             raise ValueError()
         github = github or GitHub.owner()
-        verify_pin(bot['source'], github)
+        verify_pin(source, github)
         result['pin_verified'] = True
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
@@ -166,7 +167,7 @@ def status(c, *, github=None):
             'merge_lane_disabled': observed.get('mergeLaneEnabled') is False,
             'runner': observed.get('runner') if observed.get('runner') in ('up', 'down') else 'unknown',
             'gateway': observed.get('gateway') if observed.get('gateway') in ('up', 'down') else 'unknown'}
-        if (code != 200 or observed.get('ok') is not True or revision != bot.get('source', {}).get('commit')
+        if (code != 200 or observed.get('ok') is not True or revision != source.get('commit')
                 or mode != requested_mode or degraded is not None
                 or observed.get('mergeLaneEnabled') is not False
                 or observed.get('runner') != 'up' or observed.get('gateway') != 'up'):

@@ -37,18 +37,23 @@ def trusted_main_request(path, files=TRUSTED_FILES):
     revision = 'a' * 40
     if path == f'{root}/git/ref/heads/main':
         return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': revision}}
+    tree_ids = {name: f'{index:040x}' for index, name in enumerate(('.github', '.omp', 'bot'), 10)}
+    if path == f'{root}/git/trees/{revision}':
+        return {'sha': revision, 'truncated': False, 'tree': [
+            {'path': directory, 'type': 'tree', 'sha': oid} for directory, oid in tree_ids.items()]}
+    tree_id = path.rsplit('/', 1)[-1] if '/git/trees/' in path else None
     entries = []
     for index, name in enumerate(TRUSTED_FILES, 1):
         if name not in files:
             continue
         sha = f'{index:040x}'
         directory, filename = name.split('/')
-        if path == f'{root}/contents/{directory}?ref={revision}':
-            entries.append({'name': filename, 'type': 'file', 'sha': sha})
+        if tree_id == tree_ids[directory]:
+            entries.append({'path': filename, 'type': 'blob', 'sha': sha})
         if path == f'{root}/git/blobs/{sha}':
             return {'sha': sha, 'encoding': 'base64', 'content': base64.b64encode(files[name].encode()).decode()}
-    if path.startswith(f'{root}/contents/') and path.endswith(f'?ref={revision}'):
-        return entries
+    if tree_id in tree_ids.values():
+        return {'sha': tree_id, 'truncated': False, 'tree': entries}
     raise AssertionError(f'unexpected GitHub read: {path}')
 
 
@@ -894,12 +899,12 @@ class ReviewBotTests(unittest.TestCase):
                             ref = trusted_main_request(path)
                             ref['object']['sha'] = 'b' * 40
                             return ref
-                        if path.endswith('?ref=' + 'b' * 40):
+                        if path.endswith('/git/trees/' + 'b' * 40):
                             raise APIError(404)
                         if path.endswith('/rulesets/1009'):
                             return live
                         response = base.request(method, path, body)
-                        if drift_before_write and after_app_verification and '/rulesets?' in path:
+                        if drift_before_write and after_app_verification and '/git/blobs/' in path:
                             moved = True
                         return response
 
@@ -987,9 +992,11 @@ class ReviewBotTests(unittest.TestCase):
         self.raw['review_bot']['source'] = None
         self.raw['review_bot']['ruleset']['id'] = 1009
         c = self.load()
+        c['review_bot']['deployment'] = {'backend': 'compose', 'docker_context': 'fixture',
+                                         'health_url': 'https://review.example/health'}
         github = self.client(c, live, files={})
         with (patch('fleet.review_bot_status._containers', return_value={}),
-              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.health', return_value=(200, {'ok': True, 'revision': 'a' * 40})),
               patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
             for operation in (ruleset, initialize, status):
                 with self.subTest(operation=operation.__name__):
@@ -1023,6 +1030,49 @@ class ReviewBotTests(unittest.TestCase):
         result = ruleset(c, github=github)
         self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
                         result['blockers'])
+
+    def test_trusted_thresholds_do_not_depend_on_capped_contents_directory(self):
+        c = self.installed()
+        github = self.client(c, None)
+        request = github.request
+
+        def capped_contents(method, path, body=None):
+            if '/contents/bot?' in path:
+                return [{'name': f'file-{index}', 'type': 'file'} for index in range(1000)]
+            return request(method, path, body)
+
+        github.request = capped_contents
+        self.assertEqual(ruleset(c, github=github)['blockers'], [])
+
+    def test_owner_protection_edit_during_final_main_check_blocks_overwrite(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        github = self.client(c, live)
+        request = github.request
+        self.assertEqual(ruleset(c, github=github)['blockers'], [])
+        ref_reads_after_verification = 0
+        verified = False
+
+        def verify_pin(*_):
+            nonlocal verified
+            verified = True
+
+        def concurrent_edit(method, path, body=None):
+            nonlocal ref_reads_after_verification
+            value = request(method, path, body)
+            if verified and path.endswith('/git/ref/heads/main'):
+                ref_reads_after_verification += 1
+                if ref_reads_after_verification == 2:
+                    live['rules'].append({'type': 'required_signatures'})
+            return value
+
+        github.request = concurrent_edit
+        with (patch('fleet.review_bot_ruleset.verify_pin', side_effect=verify_pin),
+              patch('fleet.review_bot_ruleset.app_client'), patch('fleet.review_bot_ruleset.verify_app'),
+              patch('fleet.review_bot_ruleset.verify_installation')):
+            with self.assertRaisesRegex(ValueError, 'live protection changed'):
+                ruleset(c, apply=True, github=github)
 
 
 if __name__ == '__main__':
