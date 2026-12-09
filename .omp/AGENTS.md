@@ -123,8 +123,9 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 ## Publication: two independent gates
 
 Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
-1. A fresh independent read-only **unadvised Sol medium reviewer**, not the
-   builder's own review, with findings resolved and final-head evidence recorded.
+1. A fresh independent read-only **unadvised Sol medium review** of the final
+   head with zero INTRODUCED findings. Uncertain classification blocks;
+   confirmed PRE-EXISTING findings go to Main with Pad follow-up refs before GO.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 
@@ -132,10 +133,10 @@ Use the committed stock `.omp/unadvised-review.yml` overlay and fresh reviewer
 invocation in `docs/MAIN.md` (Independent review). Retain actual model/thinking
 events and the reviewed final head; argv or `@review` alone is not evidence.
 
-Builders self-merge only after both gates; never hand-merge a failing head. CI
-failures caused by the task are the builder's responsibility. Project-specific
-policy lives in `fleet.yml`, AGENTS or templates, never hardcoded project rules
-in Python.
+Builders self-merge only after both gates and exact-head Main GO; never merge
+a failing head. CI failures caused by the task are the builder's responsibility.
+Project-specific policy lives in `fleet.yml`, AGENTS or templates, never
+hardcoded in Python.
 Verify changes on the real CLI/service/browser surface; tests alone do not prove
 installation or wake delivery. Retain evidence as source-bound where appropriate.
 

@@ -39,7 +39,10 @@ and restart recovery; it uses project bindings rather than fleet's host names.
 ### Publication policy
 
 `publication.mode` defaults to `manual`, preserving existing launch prompts and
-self-publication after independent review + required final-head CI. Opt-in:
+self-publication after independent review + required final-head CI. Fleet's own
+[review gate](docs/main/independent-review.md#independent-review) blocks
+introduced or uncertain findings, not confirmed pre-existing findings tracked
+as follow-ups. Fleet still requires Main GO on the exact head. Opt-in:
 
 ```yaml
 publication:

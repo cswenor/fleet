@@ -14,7 +14,8 @@ dispatch.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and resolved findings.
+1. Independent final-head PASS and any follow-up refs required by the
+   [review procedure](../../.omp/skills/fleet/references/review-and-publication.md).
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
