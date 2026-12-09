@@ -752,41 +752,34 @@ def wake_main(c, ledger, now, deliver):
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'
     else:
-        attempts = journal['attempts']
-        previous = [w['at'] for w in attempts if w['messages'] == signature]
+        previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
-        attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],
-                   'messages': signature, 'proof': proof, 'status': 'attempted'}
-        journal['attempts'] = attempts[-199:]
-        journal['attempts'].append(attempt)
-        state.write(c, 'supervisor', ledger)
-        # A journal write can outlive the idle observation. Prove the same
-        # pane again before input; a new screen hash alone is not a new pane.
+        # Recheck just before journaling; Orca cannot make the final screen
+        # observation and terminal input atomic.
         try:
             current = health.main_wake_proof(c)
-            if any(current[key] != proof[key]
-                   for key in ('terminal', 'incarnation_id', 'worktree', 'pane')):
-                raise ValueError('Main terminal identity changed')
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-            reason = 'Main wake proof changed or unavailable before input'
-            attempt.update(status='withheld', reason=reason)
-            journal['attempts'] = attempts
-            journal['last_withheld'] = attempt
-        else:
-            attempt['at'] = time.time()
-            try:
-                attempt['receipt'] = orca(
-                    c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
-                    f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
-                    'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
-                attempt['status'] = 'sent'
-            except (RuntimeError, ValueError):
-                attempt['status'] = 'unknown'
-        state.write(c, 'supervisor', ledger)
-        if attempt['status'] != 'withheld':
             return []
+        if any(current[key] != proof[key]
+               for key in ('terminal', 'incarnation_id', 'worktree', 'pane')):
+            return []
+        attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],
+                   'messages': signature, 'proof': current, 'status': 'attempted'}
+        journal['attempts'].append(attempt)
+        journal['attempts'] = journal['attempts'][-200:]
+        state.write(c, 'supervisor', ledger)
+        try:
+            attempt['receipt'] = orca(
+                c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
+                f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
+                'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
+            attempt['status'] = 'sent'
+        except (RuntimeError, ValueError):
+            attempt['status'] = 'unknown'
+        state.write(c, 'supervisor', ledger)
+        return []
     extra = coordinator.get('escalation_run')
     if (not extra or signature in journal['unwakeable'] or
             now - oldest_at < coordinator.get('unwakeable_after_seconds', 900)):

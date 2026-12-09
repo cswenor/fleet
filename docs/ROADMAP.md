@@ -122,11 +122,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ### TASK-202 — Recheck Main wake proof before input
 
-Main wake repeats its exact-pane idle and empty-composer proof after journaling
-the attempt. Changed identity or unavailable proof records `withheld` and sends
-no input. Orca does not provide an atomic empty-composer check and send; a
-change after the final observation can still race the PTY write. Builder wake
-and guarded retirement are unchanged; shared rollout remains Main-owned.
+Main wake repeats its exact-pane idle and empty-composer proof immediately
+before journaling. A failed recheck sends no input and starts no cooldown.
+The journal write and PTY send remain a race window after the final observation.
+Builder wake and guarded retirement are unchanged; shared rollout remains Main-owned.
 
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 

@@ -71,9 +71,7 @@ class MainWakeTests(unittest.TestCase):
         self.fail(args)
 
     def wake(self, seconds=0, deliver=True):
-        self.clock = self.now + seconds
-        with patch.object(supervisor.time, 'time', side_effect=lambda: self.clock):
-            return supervisor.wake_main(self.c, self.ledger, self.clock, deliver)
+        return supervisor.wake_main(self.c, self.ledger, self.now + seconds, deliver)
 
     def test_idle_wakes_once_then_cooldown_and_consumption(self):
         self.assertEqual(self.wake(), [])
@@ -89,7 +87,7 @@ class MainWakeTests(unittest.TestCase):
         self.assertEqual(journal[0]['oldest_unread_id'], 'msg_one')
         self.assertEqual(journal[0]['proof']['composer'], 'empty')
 
-    def test_change_after_journal_withholds_input(self):
+    def test_change_between_proofs_skips_journal_and_input(self):
         idle = self.screen
         for change in (
             {'tail': [' π > ◒ Sol>', '╰─ owner draft']},
@@ -97,75 +95,29 @@ class MainWakeTests(unittest.TestCase):
             {'source': 'screen-unavailable'},
             {'incarnationId': 'replacement'},
         ):
-            with self.subTest(change=change):
+            with self.subTest(change=change), tempfile.TemporaryDirectory(dir=self.tmp.name) as directory:
                 self.ledger = {}
                 self.screen = idle
                 self.sends.clear()
-                write = state.write
+                with patch.dict(self.c, _state=directory):
+                    prove = health.main_wake_proof
 
-                def change_after_write(c, name, ledger):
-                    write(c, name, ledger)
-                    attempts = ledger['main_wakes']['attempts']
-                    if attempts and attempts[-1]['status'] == 'attempted':
+                    def change_after_proof(c):
+                        proof = prove(c)
                         if 'incarnationId' in change:
                             self.terminal.update(change)
                         else:
                             self.screen = {**idle, **change}
+                        return proof
 
-                with patch.dict(self.terminal), patch.object(state, 'write', side_effect=change_after_write):
-                    events = self.wake(720)
+                    with patch.dict(self.terminal), patch.object(health, 'main_wake_proof', side_effect=change_after_proof):
+                        self.assertEqual(self.wake(720), [])
 
-                self.assertEqual(self.sends, [])
-                journal = state.read(self.c, 'supervisor')['main_wakes']
-                self.assertEqual(journal['attempts'], [])
-                attempt = journal['last_withheld']
-                self.assertEqual(attempt['status'], 'withheld')
-                reason = 'Main wake proof changed or unavailable before input'
-                self.assertEqual(attempt['reason'], reason)
-                self.assertNotIn('receipt', attempt)
-                event, = events
-                self.assertEqual(event['recipients'], ['run:run_help'])
-                self.assertIn(reason, event['body'])
-
-                self.screen = idle
-                self.assertEqual(self.wake(721), [])
-                self.assertEqual(len(self.sends), 1)
-                journal = state.read(self.c, 'supervisor')['main_wakes']
-                self.assertEqual([a['status'] for a in journal['attempts']], ['sent'])
-
-    def test_withheld_wakes_do_not_evict_send_cooldown(self):
-        self.c['coordinator']['wake_cooldown_seconds'] = 300
-        self.wake()
-        original, = self.messages
-        self.messages.append({**original, 'id': 'second_question'})
-        proof = health.main_wake_proof(self.c)
-        observations = (result for _ in range(200)
-                        for result in (proof, ValueError('Main screen unavailable')))
-        with patch.object(health, 'main_wake_proof', side_effect=observations):
-            for seconds in range(1, 201):
-                self.wake(seconds)
-        self.messages = [original]
-        self.wake(201)
-        self.assertEqual(len(self.sends), 1)
-
-    def test_cooldown_starts_at_send_after_slow_recheck(self):
-        self.c['coordinator']['wake_cooldown_seconds'] = 30
-        proof = health.main_wake_proof(self.c)
-        for fail_send in (False, True):
-            with self.subTest(fail_send=fail_send):
-                self.fail_send = fail_send
-                self.ledger = {}
-                self.sends.clear()
-
-                def slow_recheck():
-                    self.clock += 31
-                    return proof
-
-                reads = iter((lambda: proof, slow_recheck))
-                with patch.object(health, 'main_wake_proof', side_effect=lambda _: next(reads)()):
-                    self.wake()
-                self.wake(32)
-                self.assertEqual(len(self.sends), 1)
+                    self.assertEqual(self.sends, [])
+                    self.assertIsNone(state.read(self.c, 'supervisor', None))
+                    self.screen = idle
+                    self.assertEqual(self.wake(721), [])
+                    self.assertEqual(len(self.sends), 1)
 
     def test_unsafe_surfaces_relay_once_per_set_never_input(self):
         variants = [
