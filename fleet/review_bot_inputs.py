@@ -64,6 +64,9 @@ def _valid_thresholds(text, source):
     value = json.loads(text, parse_int=float, parse_constant=_reject_constant)
     if not isinstance(value, dict):
         return False
+    dataset = value.get('dataset')
+    if isinstance(dataset, str) and re.search(r'\bUNCALIBRATED\b', dataset):
+        return False
     model = value.get('model')
     if (not isinstance(model, str) or not re.fullmatch(r'jev-[0-9]+\.[0-9]+\.[0-9]+', model)
             or value.get('calibratedModel') != model):

@@ -92,6 +92,8 @@ no dialect extensions). Rewrite a rejected file as a plain mapping on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
 Only known upstream legacy pins may ignore `baselineUnchangedMin`; forks
 follow the current threshold contract.
+Fleet rejects datasets marked `UNCALIBRATED`. Operators must assess actual
+calibration evidence separately; the CLI does not attest it.
 
 Run from the operator host, using the private project config:
 

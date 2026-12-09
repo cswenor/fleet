@@ -961,6 +961,33 @@ class ReviewBotTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['blockers'], [])
 
+    def test_onboarding_rejects_explicitly_uncalibrated_dataset(self):
+        c = self.installed()
+        path = 'bot/verdict-thresholds.json'
+        starter = {'model': 'jev-1.14.0', 'calibratedModel': 'jev-1.14.0', 'block': 0.5,
+                   'approveBlockingMax': 0, 'approveSevereMax': 0, 'priorResolvedMin': 1}
+        cases = (
+            ('UNCALIBRATED starting example; calibrate per instance before approve mode', True),
+            ('Owner-authorized initial jev-1.14.0 stopgap adopted from Fleet calibration '
+             '(block=0.5, approveBlockingMax=0.3, approveSevereMax=0.01, priorResolvedMin=0.8, '
+             'baselineUnchangedMin=0.7) pending Matters-own PR review history calibration.', False),
+            ('TASK-16 real-history sha256:840de5c7337eb231183bad0d61d29278f4ca39cffc6391aa2f233e02126e052b; '
+             'jev-1.14.0 533 full requests: clean365approve/1block/14ambiguous; no score-only defects, recall not '
+             'validated; prior numeric thresholds retained from TASK-15 Tolkien stopgap. TASK-495 baseline unchanged '
+             'calibration, jev-1.14.0 on PR #832 review 684 with the single-clause prompt: F22=0.80, F23=0.77, '
+             'handwave negative=0.14; fleet-review-bot v0.2.5 live on 60853bfb: F22=0.71, F23=0.70.', False),
+            ('lowercase uncalibrated is prose; NOT_UNCALIBRATED is not the marker', False),
+        )
+        for dataset, blocked in cases:
+            with self.subTest(dataset=dataset):
+                files = {**TRUSTED_FILES, path: json.dumps({**starter, 'dataset': dataset})}
+                github = self.client(c, None, files=files)
+                for plan in (ruleset(c, github=github), initialize(c, github=github)):
+                    if blocked:
+                        self.assertTrue(any(f'{path} is invalid on trusted main' in b for b in plan['blockers']))
+                    else:
+                        self.assertEqual(plan['blockers'], [])
+
     def test_init_creates_only_missing_configured_label_and_does_not_replace_it(self):
         for name, existing in (('hold', None), ('hold', 'hold'), ('hold', 'HOLD'), ('Review Hold', None)):
             with self.subTest(name=name, existing=existing):
