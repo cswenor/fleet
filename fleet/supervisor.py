@@ -752,15 +752,15 @@ def wake_main(c, ledger, now, deliver):
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'
     else:
-        previous = [w['at'] for w in journal['attempts']
-                    if w['messages'] == signature and w.get('status') != 'withheld']
+        attempts = journal['attempts']
+        previous = [w['at'] for w in attempts if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
         attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],
                    'messages': signature, 'proof': proof, 'status': 'attempted'}
+        journal['attempts'] = attempts[-199:]
         journal['attempts'].append(attempt)
-        journal['attempts'] = journal['attempts'][-200:]
         state.write(c, 'supervisor', ledger)
         # A journal write can outlive the idle observation. Prove the same
         # pane again before input; a new screen hash alone is not a new pane.
@@ -772,7 +772,10 @@ def wake_main(c, ledger, now, deliver):
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             reason = 'Main wake proof changed or unavailable before input'
             attempt.update(status='withheld', reason=reason)
+            journal['attempts'] = attempts
+            journal['last_withheld'] = attempt
         else:
+            attempt['at'] = time.time()
             try:
                 attempt['receipt'] = orca(
                     c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',

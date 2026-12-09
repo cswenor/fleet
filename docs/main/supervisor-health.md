@@ -103,8 +103,9 @@ still race the PTY write. `main_unread_unwakeable` relays nonurgently to
 Native question/escalation messages are
 actionable (the decision/urgent classes in `fleet wait`); status-only backlogs
 never wake or relay. `wake_cooldown_seconds` (positive finite, default 600) limits
-each actionable set, including ambiguous input attempts. An explicit `withheld`
-outcome does not start a cooldown. New statuses do not change age or dedupe.
+each actionable set, including ambiguous input attempts, from the time of send
+when its outcome is journaled. Withholding never starts a cooldown. New
+statuses do not change age or dedupe.
 `--no-deliver` never inputs.
 At the native 100-row cap, observed actionable prefix IDs drive cooldown/dedupe;
 capture completeness remains unknown.
@@ -112,9 +113,10 @@ Restored panes with null `programStatus` need idle/done agent state, no interrup
 and every other identity/real-screen proof; null never establishes idle alone.
 The private `supervisor.json` → `main_wakes.attempts` journal records time, Run,
 oldest unread ID, set digest and metadata/screen-hash proof before input, then
-records the send or withholding outcome. Peeking never delivers or acknowledges
-mail. No builder input, screenless idle inference, automatic restart or
-deployment permission is added.
+records the send outcome. When recheck withholds input, Fleet restores the attempt
+history and records only the latest withholding at `main_wakes.last_withheld`.
+Peeking never delivers or acknowledges mail. No builder input, screenless idle
+inference, automatic restart or deployment permission is added.
 Both attempt history and unwakeable-set signatures retain their latest 200 entries.
 
 TASK-101 adds `coordinator.builder_wake` (boolean, default true), independent of

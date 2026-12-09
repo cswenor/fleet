@@ -480,7 +480,8 @@ must be positive finite numbers. New status messages change neither age nor
 cooldown/relay dedupe. A valid capped 100-row oldest-first prefix can still wake
 Main for observed actionable mail; restart capture remains incomplete at that cap. Attempts are
 journaled before input in `supervisor.json` → `main_wakes`, with metadata and
-screen hash, not raw screen contents. Attempt/signature lists retain 200 entries.
+screen hash, not raw screen contents. Attempt/signature lists retain 200 entries;
+the last withheld wake is recorded separately and does not affect cooldown.
 `--no-deliver` never inputs; peeks never consume or acknowledge Main mail.
 
 `coordinator.builder_wake` (boolean, default true) separately permits a fixed
