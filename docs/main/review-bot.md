@@ -83,10 +83,10 @@ Before applying the ruleset, land these files on the trusted default branch
 - `.omp/unadvised-review.yml`
 - `bot/verdict-thresholds.json` with calibrated model and valid probabilities
 
-Files on an onboarding PR do not count until merged. Fleet reports missing or
-invalid inputs in the ruleset plan and refuses to apply protection or activate
-publication until they pass. It never writes these files. Status reports the
-same blockers for projects with a configured ruleset.
+Only merged inputs count. Ruleset plans and status with a configured ruleset
+report blockers. Missing, invalid or unverifiable inputs block protection and
+publication activation, including when a Git tree exceeds the response limit.
+Fleet never writes these files.
 The two `.omp` files must parse as plain YAML mappings (block or flow syntax,
 no dialect extensions). Rewrite a rejected file as a plain mapping on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
@@ -103,13 +103,11 @@ fleet review-bot ruleset --config CONFIG --apply
 fleet review-bot init --config CONFIG --apply
 ```
 
-`init --apply` checks ruleset capability **before creating either App**. The
-owner opens the printed loopback URL (forward its port if remote), reviews the
-manifest and manually creates/installs both private Apps in GitHub. No owner
-browser automation. The nonce-bound callback exchanges the one-use code without
-printing it or putting credentials in argv. Select **only the target repository**.
-Fleet verifies the unrestricted installation grant, not a misleading
-repository-restricted token, and saves separate credentials/receipts atomically.
+`init --apply` checks ruleset capability **before creating either App**.
+The owner opens the loopback URL (forward its port if remote) and manually
+creates both private Apps. The nonce-bound callback keeps the code out of
+output and argv. Select **only the target repository**. Fleet verifies the
+unrestricted installation grant and saves separate credentials atomically.
 Ambiguous creation is retained as pending: reconcile the live App/installation
 and private files before retrying; never create a duplicate to clear an error.
 Init dry-run shows whether the configured `publication.hold_label` will be
@@ -143,12 +141,12 @@ last-push approval are not required with count 0. Other project rulesets can
 still block on human approval counts; the project must change those itself,
 not Fleet. Dry-run binds its private receipt to the GitHub repository ID.
 Observed live/config drift or a changed bot pin requires a fresh plan.
-During owner-run apply, do not edit
-main, its default-branch setting, or rulesets concurrently. Fleet checks
-repository/default, ruleset inventory, main ref, selected ruleset (updates),
-then local config. GitHub provides no joint atomic precondition. Fleet
-revalidates post-write drift; if verification fails, reconcile the reported
-ruleset before retrying. No automatic rollback.
+During owner-run `init --apply` or `ruleset --apply`, do not edit `main`,
+the default branch, rulesets or hold label, or rename/recreate the repository.
+Ruleset apply checks repository/default, inventory, main ref, selected ruleset
+(updates), then local config. GitHub has no joint atomic precondition.
+Fleet revalidates observed post-write drift; reconcile the reported ruleset
+before retrying a failed verification. No automatic rollback.
 
 Auto-merge launches and `review-bot arm` fail closed without live protection.
 The operator token never enters Review services or the arming child process:
