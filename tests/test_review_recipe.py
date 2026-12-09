@@ -1,0 +1,138 @@
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = Path('.omp/skills/fleet')
+RUNBOOK = SKILL / 'references/review-and-publication.md'
+REPO = 'github.com/example/project'
+
+
+class ReviewRecipeTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.consumer = self.scratch / 'consumer'
+        self.consumer.mkdir()
+        self.output = self.scratch / 'reviews'
+        self.output.mkdir()
+        bin_dir = self.scratch / 'bin'
+        bin_dir.mkdir()
+        self.env = {
+            'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
+            'HOME': scratch.name,
+            'TMPDIR': str(self.output),
+            'FIXTURE': scratch.name,
+            'GIT_CONFIG_NOSYSTEM': '1',
+            'GIT_AUTHOR_NAME': 'Review fixture',
+            'GIT_AUTHOR_EMAIL': 'fixture@example.com',
+            'GIT_COMMITTER_NAME': 'Review fixture',
+            'GIT_COMMITTER_EMAIL': 'fixture@example.com',
+            'GIT_SSH_VARIANT': 'ssh',
+            'GIT_SSH_COMMAND': 'fixture-ssh',
+        }
+        scripts = {
+            'fixture-ssh': '''if [ "$1" = -o ] && [ "$2" = SendEnv=GIT_PROTOCOL ]; then shift 2; fi
+[ "$1" = git@github.com ] &&
+[ "$2" = "git-upload-pack 'example/project.git'" ] || exit 90
+exec git upload-pack "$FIXTURE/origin.git"''',
+            'gh': f'''[ "$*" = 'pr view 42 --repo {REPO} --json url,baseRefName,headRefOid' ] || exit 91
+[ "${{GH_REPO:-}}" != other/project ] || exit 92
+cat "$FIXTURE/pr.json" || exit
+exit "${{FIXTURE_GH_EXIT:-0}}"''',
+            'omp': '''[ -f target-policy.md ] && [ -f review.yml ] && [ -f diff.patch ] &&
+[ -f tree/change.txt ] && [ ! -e tree/docs/MAIN.md ] &&
+printf 'reviewer reached with consumer inputs\\n' ''',
+        }
+        for name, body in scripts.items():
+            script = bin_dir / name
+            script.write_text(f'#!/bin/sh\n{body}\n')
+            script.chmod(0o755)
+
+        shutil.copytree(ROOT / SKILL, self.consumer / SKILL)
+        shutil.copyfile(ROOT / '.omp/unadvised-review.yml', self.consumer / '.omp/unadvised-review.yml')
+        self.git('init', '-q', '-b', 'main')
+        self.git('add', '.omp')
+        self.git('commit', '-qm', 'Vendored skill and overlay')
+        self.target = self.git('rev-parse', 'HEAD')
+        self.git('branch', 'other-base')
+        self.git('clone', '--quiet', '--bare', '.', str(self.scratch / 'origin.git'))
+        self.git('remote', 'add', 'origin', 'git@github.com:example/project.git')
+        (self.consumer / 'change.txt').write_text('consumer change\n')
+        self.git('add', 'change.txt')
+        self.git('commit', '-qm', 'PR head')
+        self.head = self.git('rev-parse', 'HEAD')
+        self.pr()
+
+    def run_in_consumer(self, *args, **env):
+        return subprocess.run(args, cwd=self.consumer, env={**self.env, **env},
+                              capture_output=True, text=True, timeout=10)
+
+    def git(self, *args):
+        result = self.run_in_consumer('git', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def pr(self, *, repo=REPO, target='main', head=None):
+        (self.scratch / 'pr.json').write_text(json.dumps({
+            'url': f'https://{repo}/pull/42', 'baseRefName': target,
+            'headRefOid': head or self.head,
+        }))
+
+    def run_recipe(self, **env):
+        runbook = self.git('--no-replace-objects', 'show', f'{self.target}:{RUNBOOK}')
+        recipe = runbook.split('```sh\n', 1)[1].split('\n```', 1)[0]
+        return self.run_in_consumer('bash', '-c', recipe, PR_NUMBER='42',
+                                    REVIEW_RECIPE_COMMIT=self.target, **env)
+
+    def recheck(self, **env):
+        review_dir, = self.output.iterdir()
+        return self.run_in_consumer('bash', str(review_dir / 'binding.sh'),
+                                    'recheck', str(review_dir), **env)
+
+    def assert_refuses(self, result, detail):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'Review withheld: {detail}', result.stderr)
+        self.assertNotIn('reviewer reached', result.stdout)
+
+    def assert_review_started(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('reviewer reached with consumer inputs', result.stdout)
+
+    def test_explicit_repository_pins_and_rechecks_in_consumer(self):
+        self.assert_review_started(self.run_recipe(GH_REPO='example/project', GH_HOST='other.example'))
+        result = self.recheck()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_conflicting_environment_repository_refuses(self):
+        self.assert_refuses(self.run_recipe(GH_REPO='other/project'), 'GH_REPO disagrees with origin')
+
+    def test_resolved_repository_mismatch_refuses_even_at_same_head(self):
+        self.pr(repo='github.com/other/project')
+        self.assert_refuses(self.run_recipe(), 'cannot verify PR and repository identity')
+
+    def test_retarget_refuses_even_at_same_target_commit(self):
+        self.assert_review_started(self.run_recipe())
+        self.pr(target='other-base')
+        self.assert_refuses(self.recheck(), 'PR base branch or head changed')
+
+    def test_target_advance_refuses_even_at_same_pr_head(self):
+        self.assert_review_started(self.run_recipe())
+        advance = self.git('commit-tree', f'{self.target}^{{tree}}', '-p', self.target, '-m', 'Base advance')
+        self.git('push', '--quiet', str(self.scratch / 'origin.git'), f'{advance}:refs/heads/main')
+        self.assert_refuses(self.recheck(), 'reviewed target commit moved')
+
+    def test_origin_change_refuses_on_recheck(self):
+        self.assert_review_started(self.run_recipe())
+        self.git('remote', 'set-url', 'origin', 'https://github.com/other/project.git')
+        self.assert_refuses(self.recheck(), 'origin repository changed')
+
+    def test_api_error_cannot_revalidate_even_with_matching_json(self):
+        self.assert_review_started(self.run_recipe())
+        self.assert_refuses(self.recheck(FIXTURE_GH_EXIT='93'), 'cannot verify PR and repository identity')

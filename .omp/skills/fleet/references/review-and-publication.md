@@ -4,32 +4,30 @@ Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
 from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
 this recipe from that exact revision with `git --no-replace-objects show`, set
 `PR_NUMBER`, and run it asynchronously in the repository. The recipe compares
-the runbook at the declared source commit with the pinned target's runbook; it
-cannot verify pasted shell text. The target supplies policy and overlay.
+the runbook and binding helper with the pinned target's copies; it cannot
+verify pasted shell text. The target supplies policy and overlay. GitHub.com
+HTTPS and Git SSH origins are supported; a conflicting `GH_REPO` is refused.
 Review reads raw committed blobs; symlinks are link text and submodule trees
 are not traversed. Skill discovery is off. Only readable, non-symlinked host
 skills at the fixed paths below are listed; otherwise use the prompt.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
-REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
-REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
-REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
-REVIEW_HEAD=$(review_git rev-parse HEAD) &&
-{ test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
-  { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
-REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
-review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
-TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
-review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
 REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
-REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_RUNBOOK") &&
-REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
-{ test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
+REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
+review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
+bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" "$REVIEW_DIR" > "$REVIEW_DIR/binding.json" &&
+TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
+REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
+REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
+{ test "$REVIEW_SOURCE" = "$REVIEW_PINNED" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
-REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+REVIEW_BASE=$(jq -er .base "$REVIEW_DIR/binding.json") &&
+REVIEW_HEAD=$(jq -er .head "$REVIEW_DIR/binding.json") &&
+REVIEW_TARGET=$(jq -er .target "$REVIEW_DIR/binding.json") &&
+printf 'Review evidence directory: %s\n' "$REVIEW_DIR" &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
@@ -142,18 +140,15 @@ or contracts to Main; this is not a review waiver.
 
 Resolve blocking findings and re-review the new head.
 
-Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
-same head. Freshly fetch the target;
-verify the merge base and applicable policy paths are unchanged. Use `review_git`
-throughout the recheck. Compare
-`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
-freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
-path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept a
-PASS if the recheck fails. A changed PR head also requires fresh CI.
+Before accepting PASS, run `bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"`
+in the checkout, using the printed evidence directory. It fetches the reviewed
+branch from the same origin, requires the exact target commit (so policy and
+overlay cannot have changed), then checks the live PR's repository, base branch
+and head, and the merge base. Any change or failed recheck requires fresh
+review. A new PR head also needs fresh CI.
 
-Record reviewer session ID, target branch and commit,
-review base and head, findings/resolutions and CI run URL on Pad/PR; never upload
+Record reviewer session ID, repository/PR, target branch and commit, review
+base and head, findings/resolutions and CI run URL on Pad/PR; never upload
 raw credential-bearing logs. In default
 `publication.mode: manual`, self-merge only after both gates; no review bot or
 second model reviewer is implied.

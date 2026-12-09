@@ -83,6 +83,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
   merge base and overlay. Consumer adoption remains separate from merge.
+- **TASK-209:** Independent review binds the numeric PR lookup to GitHub.com
+  `origin`, rejects conflicting `GH_REPO` or PR URLs, and rechecks the reviewed
+  base branch, exact target commit, merge base and PR head before acceptance.
+  The helper ships in the vendored skill; consumer resync is Main-owned.
 - **TASK-10 native routing (Main-approved):** live discovery showed a bound
   terminal address redirects into its Run; unbound terminal consuming checks have
   no replayable delivery ID. Use one native Run wait, fail closed unless caller
