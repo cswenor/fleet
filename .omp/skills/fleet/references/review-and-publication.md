@@ -3,11 +3,12 @@
 Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
 from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
 this recipe from that exact revision with `git --no-replace-objects show`, set
-`PR_NUMBER`, and run it asynchronously in the repository. The recipe compares
-the runbook and binding helper with the pinned target's copies; it cannot
-verify pasted shell text. The target supplies policy and overlay. GitHub.com
-HTTPS and Git SSH origins are supported; conflicting `GH_REPO` and Git URL
-rewrites are refused.
+`PR_NUMBER`, and run it asynchronously in the repository. The embedded digest
+binds the helper to the extracted runbook before execution; the recipe then
+compares both files with the pinned target's copies. Update both runbooks'
+digests whenever the helper changes. This cannot verify pasted shell text.
+The target supplies policy and overlay. GitHub.com HTTPS and Git SSH origins
+are supported; conflicting `GH_REPO` and Git URL rewrites are refused.
 Review reads raw committed blobs; symlinks are link text and submodule trees
 are not traversed. Skill discovery is off. Only readable, non-symlinked host
 skills at the fixed paths below are listed; otherwise use the prompt.
@@ -19,6 +20,9 @@ REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
 REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
 review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
+REVIEW_HELPER_SUM=$(openssl dgst -sha256 -r < "$REVIEW_DIR/binding.sh") &&
+{ test "${REVIEW_HELPER_SUM%% *}" = f3fd2c21a8b5d497a2ac35655ec8ea048b00250cb36fa5f3ee4f9dd4f1f6f114 ||
+  { printf '%s\n' "Review helper does not match the extracted recipe" >&2; false; }; } &&
 bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" > "$REVIEW_DIR/binding.json" &&
 TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
 REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree --full-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&

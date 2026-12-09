@@ -101,8 +101,8 @@ printf 'reviewer reached with consumer inputs\\n' ''',
             'headRefOid': head or self.head, 'id': pr_id,
         }))
 
-    def run_recipe(self, *, nested=False, **env):
-        runbook = self.git('--no-replace-objects', 'show', f'{self.target}:{RUNBOOK}')
+    def run_recipe(self, *, nested=False, runbook=RUNBOOK, **env):
+        runbook = self.git('--no-replace-objects', 'show', f'{self.target}:{runbook}')
         recipe = runbook.split('```sh\n', 1)[1].split('\n```', 1)[0]
         if nested:
             recipe = 'cd .omp || exit 1\n' + recipe
@@ -204,3 +204,25 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.assert_review_started(self.run_recipe())
         self.pr(pr_id='replacement-pr-id')
         self.assert_refuses(self.recheck(), 'PR identity, base branch or head changed')
+
+    def test_unbound_helper_never_executes(self):
+        helper = self.consumer / SKILL / 'references/review-binding.sh'
+        marker = self.scratch / 'helper-ran'
+        helper.write_text('touch "$FIXTURE/helper-ran"\nexit 1\n')
+        self.git('commit', '-qam', 'Replace helper without changing the recipe')
+        self.target = self.git('rev-parse', 'HEAD')
+        result = self.run_recipe()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Review helper does not match the extracted recipe', result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_fleet_recipe_with_matching_helper(self):
+        fleet_runbook = Path('docs/main/independent-review.md')
+        (self.consumer / fleet_runbook.parent).mkdir(parents=True)
+        shutil.copyfile(ROOT / fleet_runbook, self.consumer / fleet_runbook)
+        self.git('add', str(fleet_runbook))
+        self.git('commit', '-qm', 'Add Fleet recipe')
+        self.head = self.target = self.git('rev-parse', 'HEAD')
+        self.git('push', '--quiet', str(self.scratch / 'origin.git'), 'HEAD:refs/heads/main')
+        self.pr()
+        self.assert_review_started(self.run_recipe(runbook=fleet_runbook))

@@ -5,9 +5,9 @@ review_git() { command git --no-replace-objects "$@"; }
 refuse() { printf 'Review withheld: %s\n' "$*" >&2; exit 1; }
 
 origin=$(review_git config --get-all remote.origin.url)
-origin_pattern='^(https://github\.com/|ssh://git@github\.com/|ssh://git@github\.com:22/|git@github\.com:|ssh://git@ssh\.github\.com:443/)([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)$'
+origin_pattern='^(https://github\.com(:443)?/|ssh://git@github\.com/|ssh://git@github\.com:22/|git@github\.com:|ssh://git@ssh\.github\.com:443/)([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)$'
 [[ $origin =~ $origin_pattern ]] || refuse 'expected a GitHub.com HTTPS or Git SSH origin'
-slug=${BASH_REMATCH[2]%.git}
+slug=${BASH_REMATCH[3]%.git}
 repo="github.com/$slug"
 (
   shopt -s nocasematch
