@@ -13,6 +13,7 @@ from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_apps import prerequisites, verify_app, verify_installation
 from .review_bot_files import read_config, save_config
 from .review_bot_config import queue_parameters
+from .review_bot_inputs import trusted_input_blockers
 
 
 def _json(value):
@@ -154,9 +155,13 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
     repository = github.request('GET', root)
     if (not isinstance(repository, dict)
             or repository.get('full_name', '').lower() != c['repo'].lower()
-            or repository.get('default_branch') != 'main'
-            or repository.get('allow_auto_merge') is not True):
-        raise ValueError('auto-merge blocked: verify repository identity, main default branch and repository auto-merge enablement')
+            or repository.get('default_branch') != 'main'):
+        raise ValueError('auto-merge blocked: verify repository identity and main default branch')
+    blockers = trusted_input_blockers(c, github)
+    if blockers:
+        raise ValueError('; '.join(blockers))
+    if repository.get('allow_auto_merge') is not True:
+        raise ValueError('auto-merge blocked: verify repository auto-merge enablement')
     if not any(row['id'] == config['id'] for row in verify_capability(c, github)):
         raise ValueError('auto-merge blocked: explicit ruleset is not attached to this repository')
     live = github.request('GET', root + f'/rulesets/{config["id"]}')
@@ -282,6 +287,8 @@ def ruleset(c, *, apply=False, github=None):
               'existing': None, 'desired': None, 'diff': '', 'blockers': []}
     if config.get('branch', 'main') != 'main' or repository.get('default_branch') != 'main':
         result['blockers'].append('The current bot requires the main default branch')
+    else:
+        result['blockers'].extend(trusted_input_blockers(c, github))
     existing = None
     try:
         live = _pages(github, root + '/rulesets?includes_parents=true')
@@ -353,6 +360,9 @@ def ruleset(c, *, apply=False, github=None):
             raise ValueError('ruleset creation is unconfirmed; reconcile live rules and record the explicit ID, never retry blindly')
         # Remote verification can take time; never overwrite a newer protection
         # document observed after the reviewed plan was admitted under our lock.
+        blockers = trusted_input_blockers(c, github)
+        if blockers:
+            raise ValueError('; '.join(blockers))
         refreshed_inventory = _pages(github, root + '/rulesets?includes_parents=true')
         if selected is not None:
             if not any(row['id'] == selected for row in refreshed_inventory):

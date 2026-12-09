@@ -9,6 +9,7 @@ from .review_bot_api import GitHub, _NoRedirect, app_client, verify_pin
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_config import validate
 from .review_bot_deploy import SERVICES, docker, project_name
+from .review_bot_inputs import trusted_input_blockers
 
 
 _SHA = re.compile(r'[0-9a-f]{40}')
@@ -127,6 +128,11 @@ def status(c, *, github=None):
         result['pin_verified'] = True
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
+    if bot.get('ruleset', {}).get('id'):
+        try:
+            result['blockers'].extend(trusted_input_blockers(c, github or GitHub.owner()))
+        except ValueError:
+            result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
     try:
         result['containers'] = _containers(c)
         if not all(item['healthy'] for item in result['containers'].values()):

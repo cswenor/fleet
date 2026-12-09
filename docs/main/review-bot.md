@@ -75,6 +75,19 @@ base writes. Base writes and implicit metadata read cannot be reduced or widened
 respectively. Event subscriptions remain unchanged. An approval record does not
 authorize shared-runtime rollout; coordinate that separately with Main.
 
+Before applying the ruleset, land these files on the trusted default branch
+`main`, using the project's existing publication process:
+
+- `.github/review-policy.md`
+- `.omp/config.yml` with a `modelRoles.review` entry the pinned bot can read
+- `.omp/unadvised-review.yml`
+- `bot/verdict-thresholds.json` with calibrated model and valid probabilities
+
+Files on an onboarding PR do not count until merged. Fleet reports missing or
+invalid inputs in the ruleset plan and refuses to apply protection or activate
+publication until they pass. It never writes these files. Status reports the
+same blockers for projects with a configured ruleset.
+
 Run from the operator host, using the private project config:
 
 ```sh
@@ -94,13 +107,18 @@ Fleet verifies the unrestricted installation grant, not a misleading
 repository-restricted token, and saves separate credentials/receipts atomically.
 Ambiguous creation is retained as pending: reconcile the live App/installation
 and private files before retrying; never create a duplicate to clear an error.
+Init dry-run shows whether the configured `publication.hold_label` will be
+created or kept. Apply creates it if missing, including during App bootstrap,
+and leaves a case-insensitive match untouched. Publication activation still
+requires the literal config value `hold`, which the pinned bot enforces.
 
 After Apps exist, init preserves publication policy and reports a blocker until
-the explicit ruleset is verified active, repository-owned, literal-main-only and
-visibly without bypass. Review the dry-run diff, apply it, then rerun init:
-existing Apps are reused; only then is publication set to auto_merge, hold label
-`hold`, verified Review App slug and release `main` (or explicit `--release none`).
-The merge method is preserved. Enable repository auto-merge explicitly too;
+the trusted inputs are valid and the explicit ruleset is verified active,
+repository-owned, literal-main-only and visibly without bypass. Review the
+dry-run diff, apply it, then rerun init: existing Apps are reused; only then
+is publication set to auto_merge with the verified Review App slug and release
+`main` (or explicit `--release none`). The merge method is preserved.
+Enable repository auto-merge explicitly too;
 Fleet does not silently change that repository setting.
 
 Ruleset planning preserves unrelated protections and refuses ambiguous

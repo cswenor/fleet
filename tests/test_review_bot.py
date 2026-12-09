@@ -3,13 +3,14 @@ import base64
 from contextlib import redirect_stderr
 from http.client import HTTPConnection
 from io import StringIO
+import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -18,6 +19,37 @@ from fleet.review_bot_api import APIError, GitHub
 from fleet.review_bot_apps import ManifestCallback, initialize, manifest, verify_app, verify_installation
 from fleet.review_bot_files import create_environment, private_parent, read_config, save_config
 from fleet.review_bot_ruleset import desired_ruleset, ruleset, verify_live_ruleset
+from fleet.review_bot_status import status
+
+
+TRUSTED_FILES = {
+    '.github/review-policy.md': '# Review policy',
+    '.omp/config.yml': 'modelRoles:\n  review: openai-codex/gpt-6.2-sol\n',
+    '.omp/unadvised-review.yml': 'advisors: off',
+    'bot/verdict-thresholds.json': json.dumps({
+        'model': 'jev-1.2.3', 'calibratedModel': 'jev-1.2.3', 'block': 1,
+        'approveBlockingMax': 0, 'approveSevereMax': 0.1, 'priorResolvedMin': 0.2}),
+}
+
+
+def trusted_main_request(path, files=TRUSTED_FILES):
+    root = '/repos/owner/project'
+    revision = 'a' * 40
+    if path == f'{root}/git/ref/heads/main':
+        return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': revision}}
+    entries = []
+    for index, name in enumerate(TRUSTED_FILES, 1):
+        if name not in files:
+            continue
+        sha = f'{index:040x}'
+        directory, filename = name.split('/')
+        if path == f'{root}/contents/{directory}?ref={revision}':
+            entries.append({'name': filename, 'type': 'file', 'sha': sha})
+        if path == f'{root}/git/blobs/{sha}':
+            return {'sha': sha, 'encoding': 'base64', 'content': base64.b64encode(files[name].encode()).decode()}
+    if path.startswith(f'{root}/contents/') and path.endswith(f'?ref={revision}'):
+        return entries
+    raise AssertionError(f'unexpected GitHub read: {path}')
 
 
 class ReviewBotTests(unittest.TestCase):
@@ -364,6 +396,8 @@ class ReviewBotTests(unittest.TestCase):
                     return {'full_name': 'owner/project', 'default_branch': 'main', 'permissions': {'admin': True}}
                 if '/rulesets?' in path:
                     return [{'id': live['id'], 'name': live['name']}]
+                if '/git/' in path or '/contents/' in path:
+                    return trusted_main_request(path)
                 return deepcopy(live)
         self.assertEqual(ruleset(c, github=Client())['blockers'], [])
         live['rules'].append({'type': 'required_signatures'})
@@ -390,6 +424,8 @@ class ReviewBotTests(unittest.TestCase):
                                     'permissions': {'admin': True}}
                         if '/rulesets?' in path:
                             return [{'id': live['id'], 'name': live['name']}] if live else []
+                        if '/git/' in path or '/contents/' in path:
+                            return trusted_main_request(path)
                         return deepcopy(live)
                 github = Client()
                 ruleset(c, github=github)
@@ -455,9 +491,17 @@ class ReviewBotTests(unittest.TestCase):
                 id=1007 + index, slug='project-' + role, installation_id=1010 + index)
         return self.load()
 
-    def client(self, c, live, *, capability=None):
+    def client(self, c, live, *, capability=None, files=TRUSTED_FILES, labels=None):
+        label_store = {'hold': {'name': 'hold'}} if labels is None else labels
         class Client:
             def request(self, method, path, body=None):
+                root = '/repos/owner/project'
+                if method == 'POST' and path == root + '/labels' and labels is not None:
+                    key = body['name'].casefold()
+                    if key in label_store:
+                        raise AssertionError('must not create an existing label')
+                    label_store[key] = deepcopy(body)
+                    return deepcopy(body)
                 if method != 'GET':
                     raise AssertionError('read-only protection verification must not mutate GitHub')
                 if path == '/repos/owner/project':
@@ -470,7 +514,12 @@ class ReviewBotTests(unittest.TestCase):
                     return [{'id': live['id'], 'name': live['name']}] if live else []
                 if live and path == f'/repos/owner/project/rulesets/{live["id"]}':
                     return deepcopy(live)
-                raise AssertionError('unexpected GitHub read')
+                if path.startswith(root + '/labels/'):
+                    key = unquote(path.removeprefix(root + '/labels/')).casefold()
+                    if key not in label_store:
+                        raise APIError(404)
+                    return deepcopy(label_store[key])
+                return trusted_main_request(path, files)
         return Client()
 
     def test_init_capability_failure_preserves_config_and_never_creates_apps(self):
@@ -576,6 +625,8 @@ class ReviewBotTests(unittest.TestCase):
                             if unsafe:
                                 self.live['bypass_actors'] = [{'actor_type': 'RepositoryRole', 'actor_id': 5, 'bypass_mode': 'always'}]
                             return {'id': 1009}
+                        if method == 'GET' and ('/git/' in path or '/contents/' in path):
+                            return trusted_main_request(path)
                         if method == 'GET' and path == '/repos/owner/project':
                             return {'full_name': c['repo'], 'default_branch': 'main',
                                     'allow_auto_merge': True, 'permissions': {'admin': True}}
@@ -750,13 +801,116 @@ class ReviewBotTests(unittest.TestCase):
         workflow = 'on: pull_request\njobs:\n  unrelated: {}\n'
         self.assertEqual(ruleset(c, github=client)['warnings'], [])
         def unreadable(method, path, body=None):
-            if '/contents/' in path:
+            if '/contents/.github/workflows' in path:
                 raise APIError(403)
             return original(method, path, body)
         client.request = unreadable
         result = ruleset(c, github=client)
         self.assertEqual(result['warnings'], [])
         self.assertEqual(result['blockers'], [])
+
+    def test_onboarding_rejects_each_missing_or_invalid_trusted_input(self):
+        c = self.installed()
+        live = self.existing(c)
+        document = yaml.safe_load(self.path.read_text())
+        document['review_bot']['ruleset']['id'] = live['id']
+        self.path.write_text(yaml.safe_dump(document))
+        c['review_bot']['ruleset']['id'] = live['id']
+        before_publication = document.get('publication')
+        invalid = dict(zip(TRUSTED_FILES, ('\ufeff ', 'modelRoles:\n  task: model\n', ' \n', '{}')))
+        for path, invalid_text in invalid.items():
+            for value, reason in ((None, 'missing'), (invalid_text, 'invalid')):
+                with self.subTest(path=path, reason=reason):
+                    files = TRUSTED_FILES.copy()
+                    if value is None:
+                        del files[path]
+                    else:
+                        files[path] = value
+                    github = self.client(c, live, files=files)
+                    blocker = f'{path} is {reason} on trusted main'
+                    for plan in (ruleset(c, github=github), initialize(c, github=github)):
+                        self.assertEqual(len(plan['blockers']), 1)
+                        self.assertIn(blocker, plan['blockers'][0])
+                        self.assertIn('land the trusted inputs on main', plan['blockers'][0])
+                    for operation in (lambda: ruleset(c, apply=True, github=github),
+                                      lambda: verify_live_ruleset(c, github)):
+                        with self.assertRaises(ValueError) as raised:
+                            operation()
+                        self.assertIn(blocker, str(raised.exception))
+                    with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+                          patch('fleet.review_bot_apps.verify_app'),
+                          patch('fleet.review_bot_apps.verify_installation',
+                                side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+                        result = initialize(c, apply=True, github=github)
+                    self.assertIn(blocker, result['blockers'][0])
+                    self.assertEqual(yaml.safe_load(self.path.read_text()).get('publication'), before_publication)
+
+    def test_thresholds_use_bot_calibration_fields_and_numeric_ranges(self):
+        c = self.installed()
+        path = 'bot/verdict-thresholds.json'
+        valid = json.loads(TRUSTED_FILES[path])
+        for changes in ({'calibratedModel': 'jev-9.9.9'}, {'model': 'jev-١.2.3'},
+                        {'priorResolvedMin': -0.1}, {'block': True},
+                        {'approveBlockingMax': '0.2'}, {'approveSevereMax': float('nan')},
+                        {'block': 1.1}, {'baselineUnchangedMin': 0},
+                        {'baselineUnchangedMin': 1}):
+            with self.subTest(changes=changes):
+                files = {**TRUSTED_FILES, path: json.dumps({**valid, **changes})}
+                blockers = ruleset(c, github=self.client(c, None, files=files))['blockers']
+                if changes == {'baselineUnchangedMin': 1}:
+                    self.assertEqual(blockers, [])
+                else:
+                    self.assertIn(f'{path} is invalid', blockers[0])
+
+    def test_removed_trusted_input_during_app_verification_blocks_ruleset_write(self):
+        c = self.installed()
+        files = TRUSTED_FILES.copy()
+        github = self.client(c, None, files=files)
+        self.assertEqual(ruleset(c, github=github)['blockers'], [])
+        with (patch('fleet.review_bot_ruleset.verify_pin',
+                    side_effect=lambda *_: files.pop('.github/review-policy.md')),
+              patch('fleet.review_bot_ruleset.app_client'), patch('fleet.review_bot_ruleset.verify_app'),
+              patch('fleet.review_bot_ruleset.verify_installation')):
+            with self.assertRaisesRegex(ValueError, 'review-policy.md is missing'):
+                ruleset(c, apply=True, github=github)
+
+    def test_init_creates_only_missing_configured_label_and_does_not_replace_it(self):
+        for name, existing in (('hold', None), ('hold', 'hold'), ('hold', 'HOLD'), ('Review Hold', None)):
+            with self.subTest(name=name, existing=existing):
+                self.raw['publication'] = {'hold_label': name}
+                self.raw['review_bot']['ruleset']['id'] = 1009
+                c = self.installed()
+                labels = {} if existing is None else {'hold': {'name': existing, 'color': '123456'}}
+                github = self.client(c, self.existing(c), labels=labels)
+                dry = initialize(c, github=github)
+                self.assertEqual(dry['publication']['hold_label'], name)
+                self.assertEqual(dry['hold_label_action'], 'keep' if existing else 'create')
+                self.assertEqual(bool(labels), existing is not None)
+                with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+                      patch('fleet.review_bot_apps.verify_app'),
+                      patch('fleet.review_bot_apps.verify_installation',
+                            side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+                    applied = initialize(c, apply=True, github=github)
+                    repeated = initialize(c, apply=True, github=github)
+                self.assertEqual(applied['hold_label_action'], 'keep' if existing else 'created')
+                self.assertEqual(repeated['hold_label_action'], 'keep')
+                self.assertEqual(labels[name.casefold()]['name'], existing or name)
+                if existing:
+                    self.assertEqual(labels['hold']['color'], '123456')
+                persisted = yaml.safe_load(self.path.read_text())['publication']
+                self.assertEqual(persisted['hold_label'], name)
+                self.assertEqual(persisted.get('mode'), 'auto_merge' if name == 'hold' else None)
+
+    def test_configured_ruleset_status_reports_all_missing_trusted_inputs(self):
+        c = self.installed()
+        c['review_bot']['ruleset']['id'] = 1009
+        with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', return_value={}),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c, github=self.client(c, self.existing(c), files={}))
+        self.assertFalse(result['healthy'])
+        self.assertEqual([item.split(' is missing')[0] for item in result['blockers'] if 'trusted main' in item],
+                         list(TRUSTED_FILES))
 
 
 if __name__ == '__main__':

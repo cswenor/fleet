@@ -120,6 +120,15 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-197 — Bootstrap Review Bot inputs before branch protection
+
+Land the review policy, reviewer configuration and overlay, and calibrated
+thresholds on trusted `main` before requiring Review App checks. Ruleset and
+init plans diagnose missing or invalid inputs; apply will not activate protection
+or publication without them. Status diagnoses configured projects without
+changing protection. Init creates the configured hold label if missing; the
+pinned bot's literal `hold` publication requirement is unchanged.
+
 ### TASK-185 — Advisory PR churn and divergence
 
 Fleet reuses GitHub reads to expose churn in `watch-pr` and alert Main when

@@ -201,6 +201,7 @@ class DeploymentTests(unittest.TestCase):
                     patch('fleet.review_bot_deploy.app_client'), \
                     patch('fleet.review_bot_deploy.verify_app'), \
                     patch('fleet.review_bot_deploy.verify_installation'), \
+                    patch('fleet.review_bot_ruleset.trusted_input_blockers', return_value=[]), \
                     patch('fleet.review_bot_deploy._probe_target'):
                 result = deploy(c, apply=True, github=owner)
                 self.assertTrue(result['deployed'])
