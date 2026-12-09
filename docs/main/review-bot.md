@@ -141,6 +141,7 @@ last-push approval are not required with count 0. Other project rulesets can
 still block on human approval counts; the project must change those itself,
 not Fleet. Dry-run records only a private plan receipt when apply-ready;
 live/config drift invalidates it before mutation.
+Changing the bot pin also requires a fresh dry-run.
 Fleet checks main before the final live-rules/config comparison and revalidates
 any change it observes after the write; GitHub does not expose a joint atomic
 precondition. If the write happened and current inputs cannot be verified,

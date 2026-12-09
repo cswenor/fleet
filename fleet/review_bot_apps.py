@@ -194,35 +194,36 @@ def verify_repository_scope(client, repo):
 
 
 def _hold_label(github, root, name, *, create=False):
-    def exists():
+    def existing_action():
         try:
             label = github.request('GET', f'{root}/labels/{quote(name, safe="")}')
         except APIError as exc:
             if exc.status == 404:
-                return False
+                return None
             raise
         if not matches(label):
             raise ValueError('configured hold label could not be verified')
-        return True
+        return 'archived' if label.get('archived_at') else 'keep'
 
     def matches(label):
         return (isinstance(label, dict) and isinstance(label.get('name'), str)
                 and label['name'].casefold() == name.casefold())
 
-    if exists():
-        return 'keep'
+    action = existing_action()
+    if action:
+        return action
     if not create:
         return 'create'
     try:
         label = github.request('POST', f'{root}/labels', {'name': name, 'color': 'b60205'})
     except APIError as exc:
         # A concurrent creator may have won GitHub's unique-name race.
-        if exc.status == 422 and exists():
-            return 'keep'
+        if exc.status == 422 and (action := existing_action()):
+            return action
         raise
     if not matches(label):
         raise ValueError('hold label creation is unconfirmed; verify the repository label before retrying')
-    return 'created'
+    return 'archived' if label.get('archived_at') else 'created'
 
 
 def initialize(c, *, apply=False, release='main', timeout=600, github=None,
@@ -257,6 +258,15 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                             'Install each App selecting ONLY this repository',
                             'Review and apply the App-bound ruleset, enable repository auto-merge, then rerun init --apply to activate publication'],
             'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
+
+    def prepare_hold_label(*, create=False):
+        action = _hold_label(github, root, hold_label, create=create)
+        plan['hold_label_action'] = action
+        if action == 'archived':
+            plan['blockers'].append(f'Configured hold label {hold_label!r} is archived; unarchive it before activating publication')
+        if hold_label != 'hold':
+            plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
+
     try:
         verify_capability(c, github)
     except ValueError as exc:
@@ -264,11 +274,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     if repository.get('default_branch') != 'main':
         plan['blockers'].append('The current bot requires the main default branch')
     if not apply:
-        plan['hold_label_action'] = _hold_label(github, root, hold_label)
+        prepare_hold_label()
         if repository.get('default_branch') == 'main':
             plan['blockers'].extend(trusted_input_blockers(c, github))
-        if hold_label != 'hold':
-            plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError('invalid release policy or owner-step timeout (1–600 seconds)')
@@ -350,9 +358,7 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             encoded = save_config(c, document, encoded)
             (state.directory(c) / ('review-bot-create-' + role + '.json')).unlink(missing_ok=True)
         unchanged()
-        plan['hold_label_action'] = _hold_label(github, root, hold_label, create=True)
-        if hold_label != 'hold':
-            plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
+        prepare_hold_label(create=True)
         if not bot.get('ruleset', {}).get('id') or plan['blockers']:
             plan['blockers'].extend(trusted_input_blockers(c, github))
         if plan['blockers']:

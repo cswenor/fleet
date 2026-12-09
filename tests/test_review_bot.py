@@ -1075,5 +1075,56 @@ class ReviewBotTests(unittest.TestCase):
                 ruleset(c, apply=True, github=github)
 
 
+    def test_archived_hold_label_blocks_activation_without_changing_label(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        archived = {'name': 'HOLD', 'archived_at': '2026-01-01T00:00:00Z'}
+        labels = {'hold': archived.copy()}
+        github = self.client(c, self.existing(c), labels=labels)
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'), patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            for apply in (False, True):
+                with self.subTest(apply=apply):
+                    plan = initialize(c, apply=apply, github=github)
+                    self.assertEqual(plan['hold_label_action'], 'archived')
+                    self.assertFalse(plan['publication']['applied'])
+                    self.assertTrue(any('unarchive' in b for b in plan['blockers']))
+        self.assertEqual(labels, {'hold': archived})
+        self.assertNotEqual(yaml.safe_load(self.path.read_text()).get('publication', {}).get('mode'), 'auto_merge')
+
+    def test_apply_refuses_default_branch_change_during_app_verification(self):
+        c = self.installed()
+        github = self.client(c, None)
+        request = github.request
+        self.assertEqual(ruleset(c, github=github)['blockers'], [])
+        default = 'main'
+
+        def verify_pin(*_):
+            nonlocal default
+            default = 'trunk'
+
+        def current_repository(method, path, body=None):
+            value = request(method, path, body)
+            if path == '/repos/owner/project':
+                value['default_branch'] = default
+            return value
+
+        github.request = current_repository
+        with (patch('fleet.review_bot_ruleset.verify_pin', side_effect=verify_pin),
+              patch('fleet.review_bot_ruleset.app_client'), patch('fleet.review_bot_ruleset.verify_app'),
+              patch('fleet.review_bot_ruleset.verify_installation')):
+            with self.assertRaisesRegex(ValueError, 'default branch changed'):
+                ruleset(c, apply=True, github=github)
+
+    def test_apply_requires_fresh_plan_after_pin_change(self):
+        c = self.installed()
+        self.assertEqual(ruleset(c, github=self.client(c, None))['blockers'], [])
+        self.raw['review_bot']['source']['commit'] = 'f' * 40
+        c = self.load()
+        with patch('fleet.review_bot_ruleset.verify_pin', side_effect=AssertionError('stale plan was admitted')):
+            with self.assertRaisesRegex(ValueError, 'review its current diff'):
+                ruleset(c, apply=True, github=self.client(c, None))
+
 if __name__ == '__main__':
     unittest.main()

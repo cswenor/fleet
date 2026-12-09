@@ -281,9 +281,21 @@ def ruleset(c, *, apply=False, github=None):
     bot = c.get('review_bot', {})
     config = bot.get('ruleset', {})
     root = f'/repos/{c["repo"]}'
-    repository = github.request('GET', root)
-    if not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower():
-        raise ValueError('repository identity unavailable')
+
+    def read_repository():
+        value = github.request('GET', root)
+        if (not isinstance(value, dict) or not isinstance(value.get('full_name'), str)
+                or value['full_name'].lower() != c['repo'].lower()):
+            raise ValueError('repository identity unavailable')
+        return value
+
+    def default_is_main():
+        try:
+            return read_repository().get('default_branch') == 'main'
+        except ValueError:
+            return False
+
+    repository = read_repository()
     result = {'operation': 'ruleset', 'apply': apply, 'repository': c['repo'],
               'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
               'existing': None, 'desired': None, 'diff': '', 'blockers': []}
@@ -332,7 +344,8 @@ def ruleset(c, *, apply=False, github=None):
         result['diff'] = ''.join(difflib.unified_diff(_json(result['existing']).splitlines(True),
                               _json(desired).splitlines(True), fromfile='live', tofile='proposed'))
     digest = hashlib.sha256(_json({'repo': c['repo'], 'id': config.get('id'),
-                                  'before': result['existing'], 'after': desired}).encode()).hexdigest()
+                                  'before': result['existing'], 'after': desired,
+                                  'source': bot.get('source')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
         if not result['blockers']:
@@ -367,6 +380,8 @@ def ruleset(c, *, apply=False, github=None):
             raise ValueError('; '.join(blockers))
         if trusted_main_revision(root, github) != revision:
             raise ValueError('trusted main changed before ruleset mutation; review a fresh dry-run before applying')
+        if not default_is_main():
+            raise ValueError('repository identity or main default branch changed; review a fresh dry-run before applying')
         refreshed_inventory = _pages(github, root + '/rulesets?includes_parents=true')
         if selected is not None:
             if not any(row['id'] == selected for row in refreshed_inventory):
@@ -398,6 +413,8 @@ def ruleset(c, *, apply=False, github=None):
             if blockers or current is None or trusted_main_revision(root, github) != current:
                 details = ': ' + '; '.join(blockers) if blockers else ''
                 raise ValueError(f'GitHub applied ruleset {response["id"]} but trusted main changed; reconcile live protection before retrying{details}')
+        if not default_is_main():
+            raise ValueError(f'GitHub applied ruleset {response["id"]} but repository identity or default branch changed; reconcile live protection before retrying')
         document['review_bot'].setdefault('ruleset', {})['id'] = response['id']
         save_config(c, document, encoded)
         (state.directory(c) / 'review-bot-ruleset-create.json').unlink(missing_ok=True)
