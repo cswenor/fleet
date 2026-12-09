@@ -104,7 +104,12 @@ def inspect_trusted_inputs(c, github, *, revision=None):
     source = c.get('review_bot', {}).get('source') or {}
     version = source.get('version')
     try:
-        root_entries = _read_tree(github, root, revision)
+        commit = github.request('GET', f'{root}/git/commits/{revision}')
+        tree = commit.get('tree') if isinstance(commit, dict) and commit.get('sha') == revision else None
+        oid = tree.get('sha') if isinstance(tree, dict) else None
+        if not isinstance(oid, str) or not _SHA.fullmatch(oid):
+            raise APIError()
+        root_entries = _read_tree(github, root, oid)
     except APIError:
         return revision, [f'Cannot verify trusted main tree for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
 

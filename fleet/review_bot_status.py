@@ -130,7 +130,7 @@ def status(c, *, github=None):
         result['pin_verified'] = True
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
-    ruleset_configured = bool(bot.get('ruleset', {}).get('id'))
+    ruleset_configured = bool(bot.get('ruleset'))
     repository = None
     if ruleset_configured:
         try:

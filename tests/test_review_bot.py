@@ -37,10 +37,15 @@ def trusted_main_request(path, files=TRUSTED_FILES):
     revision = 'a' * 40
     if path == f'{root}/git/ref/heads/main':
         return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': revision}}
+    tree = 'c' * 40
+    if path == f'{root}/git/commits/{revision}':
+        return {'sha': revision, 'tree': {'sha': tree}}
     tree_ids = {name: f'{index:040x}' for index, name in enumerate(('.github', '.omp', 'bot'), 10)}
-    if path == f'{root}/git/trees/{revision}':
-        return {'sha': revision, 'truncated': False, 'tree': [
+    if path == f'{root}/git/trees/{tree}':
+        return {'sha': tree, 'truncated': False, 'tree': [
             {'path': directory, 'type': 'tree', 'sha': oid} for directory, oid in tree_ids.items()]}
+    if path == f'{root}/git/trees/{revision}':
+        raise APIError(404)
     tree_id = path.rsplit('/', 1)[-1] if '/git/trees/' in path else None
     entries = []
     for index, name in enumerate(TRUSTED_FILES, 1):
@@ -899,7 +904,7 @@ class ReviewBotTests(unittest.TestCase):
                             ref = trusted_main_request(path)
                             ref['object']['sha'] = 'b' * 40
                             return ref
-                        if path.endswith('/git/trees/' + 'b' * 40):
+                        if path.endswith('/git/commits/' + 'b' * 40):
                             raise APIError(404)
                         if path.endswith('/rulesets/1009'):
                             return live
@@ -978,7 +983,6 @@ class ReviewBotTests(unittest.TestCase):
 
     def test_configured_ruleset_status_reports_all_missing_trusted_inputs(self):
         c = self.installed()
-        c['review_bot']['ruleset']['id'] = 1009
         with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', return_value={}),
               patch('fleet.review_bot_status.health', side_effect=ValueError),
               patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
