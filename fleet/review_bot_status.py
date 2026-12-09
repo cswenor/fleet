@@ -124,13 +124,24 @@ def status(c, *, github=None):
     try:
         if not bot.get('source'):
             raise ValueError()
-        verify_pin(bot['source'], github or GitHub.owner())
+        github = github or GitHub.owner()
+        verify_pin(bot['source'], github)
         result['pin_verified'] = True
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
-    if bot.get('ruleset', {}).get('id'):
+    ruleset_configured = bool(bot.get('ruleset', {}).get('id'))
+    repository = None
+    if ruleset_configured:
         try:
-            result['blockers'].extend(trusted_input_blockers(c, github or GitHub.owner()))
+            github = github or GitHub.owner()
+            repository = github.request('GET', '/repos/' + c['repo'])
+            if (not isinstance(repository, dict)
+                    or str(repository.get('full_name', '')).lower() != c['repo'].lower()):
+                raise ValueError('repository identity unavailable')
+            if repository.get('default_branch') != 'main':
+                result['blockers'].append('The current bot requires the main default branch')
+            else:
+                result['blockers'].extend(trusted_input_blockers(c, github))
         except ValueError:
             result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
     try:
@@ -171,7 +182,8 @@ def status(c, *, github=None):
             if role == 'review':
                 try:
                     result['deliveries'] = _deliveries(client)
-                    repository = (github or GitHub.owner()).request('GET', '/repos/' + c['repo'])
+                    if not ruleset_configured:
+                        repository = (github or GitHub.owner()).request('GET', '/repos/' + c['repo'])
                     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
                             or type(repository.get('id')) is not int or repository['id'] < 1):
                         raise ValueError('target delivery identity unavailable')

@@ -982,6 +982,48 @@ class ReviewBotTests(unittest.TestCase):
         self.assertEqual([item.split(' is missing')[0] for item in result['blockers'] if 'trusted main' in item],
                          list(TRUSTED_FILES))
 
+    def test_explicit_null_source_does_not_prevent_bootstrap_diagnostics(self):
+        live = self.existing(self.installed())
+        self.raw['review_bot']['source'] = None
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.load()
+        github = self.client(c, live, files={})
+        with (patch('fleet.review_bot_status._containers', return_value={}),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            for operation in (ruleset, initialize, status):
+                with self.subTest(operation=operation.__name__):
+                    result = operation(c, github=github)
+                    self.assertTrue(any('pin ' in blocker for blocker in result['blockers']))
+                    self.assertTrue(any('.github/review-policy.md is missing' in blocker for blocker in result['blockers']))
+
+    def test_status_refuses_a_nondefault_main_even_when_its_inputs_are_valid(self):
+        c = self.installed()
+        c['review_bot']['ruleset']['id'] = 1009
+        github = self.client(c, self.existing(c))
+        request = github.request
+
+        def nondefault_branch(method, path, body=None):
+            response = request(method, path, body)
+            if path == '/repos/owner/project':
+                response['default_branch'] = 'trunk'
+            return response
+
+        github.request = nondefault_branch
+        with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', return_value={}),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c, github=github)
+        self.assertIn('The current bot requires the main default branch', result['blockers'])
+
+    def test_malformed_reviewer_yaml_blocks_ruleset_plan(self):
+        c = self.installed()
+        path = '.omp/unadvised-review.yml'
+        github = self.client(c, None, files={**TRUSTED_FILES, path: 'advisor: ['})
+        result = ruleset(c, github=github)
+        self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
+                        result['blockers'])
+
 
 if __name__ == '__main__':
     unittest.main()

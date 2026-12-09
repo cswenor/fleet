@@ -87,8 +87,9 @@ Files on an onboarding PR do not count until merged. Fleet reports missing or
 invalid inputs in the ruleset plan and refuses to apply protection or activate
 publication until they pass. It never writes these files. Status reports the
 same blockers for projects with a configured ruleset.
-The overlay check catches incompatible YAML root shapes; it does not validate
-OMP settings or replace the scratch review before rollout.
+The two `.omp` files must parse as plain YAML mappings (block or flow syntax,
+no dialect extensions). Rewrite a rejected file as a plain mapping on `main`
+and rerun. This checks syntax and root shape, not OMP's settings schema.
 
 Run from the operator host, using the private project config:
 

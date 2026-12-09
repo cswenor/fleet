@@ -28,17 +28,6 @@ def _has_review_role(text):
     return bool(role and role[1].strip(_JS_SPACE))
 
 
-def _runner_yaml_shape_supported(text):
-    # OMP treats a YAML mapping (or a null/empty document) as settings. Only
-    # refuse a proven incompatible shape, not scanner differences between YAML
-    # engines or unknown OMP settings.
-    try:
-        node = yaml.compose(text, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):
-        return True
-    return node is None or node.tag == 'tag:yaml.org,2002:null' or isinstance(node, yaml.MappingNode)
-
-
 def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
@@ -95,7 +84,8 @@ def inspect_trusted_inputs(c, github, *, revision=None):
     revision = revision or trusted_main_revision(root, github)
     if revision is None:
         return None, [f'Cannot verify trusted main for {", ".join(_INPUTS)}; {_BOOTSTRAP}']
-    version = c.get('review_bot', {}).get('source', {}).get('version')
+    source = c.get('review_bot', {}).get('source') or {}
+    version = source.get('version')
 
     blockers = []
     directories = {}
@@ -114,17 +104,18 @@ def inspect_trusted_inputs(c, github, *, revision=None):
                 raise ValueError('not a directory')
             text = _read_file(github, root, entries, name)
             if (not text.strip(_JS_SPACE)
-                    or (path in (CONFIG, OVERLAY) and not _runner_yaml_shape_supported(text))
+                    or (path in (CONFIG, OVERLAY) and not isinstance(yaml.safe_load(text), dict))
                     or (path == CONFIG and not _has_review_role(text))
                     or (path == THRESHOLDS and not _valid_thresholds(text, version))):
                 raise ValueError('invalid trusted input')
         except APIError as exc:
             problem = 'missing' if exc.status == 404 else 'unverifiable'
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError, yaml.YAMLError):
             problem = 'invalid'
         else:
             continue
-        blockers.append(f'{path} is {problem} on trusted main; {_BOOTSTRAP}')
+        repair = 'rewrite it as a plain YAML mapping, then ' if problem == 'invalid' and path in (CONFIG, OVERLAY) else ''
+        blockers.append(f'{path} is {problem} on trusted main; {repair}{_BOOTSTRAP}')
     return revision, blockers
 
 
