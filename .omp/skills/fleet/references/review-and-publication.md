@@ -143,8 +143,8 @@ Resolve blocking findings and re-review the new head.
 Before accepting PASS, run `bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"`
 in the checkout, using the printed evidence directory. It verifies the exact
 target commit at `origin` before and after the live PR lookup, and checks the
-repository, base branch, head and merge base. Any change or failed recheck
-requires fresh review. A new PR head also needs fresh CI.
+repository, PR node ID, base branch, head and merge base. A failed recheck
+requires fresh review; a new PR head needs new CI.
 
 Record reviewer session ID, repository/PR, target branch and commit, review
 base and head, findings/resolutions and CI run URL on Pad/PR; never upload

@@ -38,11 +38,22 @@ class ReviewRecipeTests(unittest.TestCase):
             'GIT_SSH_COMMAND': 'fixture-ssh',
         }
         scripts = {
-            'fixture-ssh': '''if [ "$1" = -o ] && [ "$2" = SendEnv=GIT_PROTOCOL ]; then shift 2; fi
-[ "$1" = git@github.com ] &&
-[ "$2" = "git-upload-pack 'example/project.git'" ] || exit 90
+            'fixture-ssh': '''port=22
+while [ "$#" -gt 2 ]; do
+    case "$1 $2" in
+        '-o SendEnv=GIT_PROTOCOL') ;;
+        '-p 443') port=443 ;;
+        *) exit 90 ;;
+    esac
+    shift 2
+done
+case "$port:$1:$2" in
+    "22:git@github.com:git-upload-pack 'example/project.git'") ;;
+    "443:git@ssh.github.com:git-upload-pack '/example/project.git'") ;;
+    *) exit 90 ;;
+esac
 exec git upload-pack "$FIXTURE/origin.git"''',
-            'gh': f'''[ "$*" = 'pr view 42 --repo {REPO} --json url,baseRefName,headRefOid' ] || exit 91
+            'gh': f'''[ "$*" = 'pr view 42 --repo {REPO} --json url,id,baseRefName,headRefOid' ] || exit 91
 [ "${{GH_REPO:-}}" != other/project ] || exit 92
 if [ -n "${{FIXTURE_TARGET_ADVANCE:-}}" ]; then
     git --git-dir="$FIXTURE/origin.git" update-ref refs/heads/main "$FIXTURE_TARGET_ADVANCE" || exit
@@ -82,10 +93,10 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
-    def pr(self, *, repo=REPO, target='main', head=None):
+    def pr(self, *, repo=REPO, target='main', head=None, pr_id='reviewed-pr-id'):
         (self.scratch / 'pr.json').write_text(json.dumps({
             'url': f'https://{repo}/pull/42', 'baseRefName': target,
-            'headRefOid': head or self.head,
+            'headRefOid': head or self.head, 'id': pr_id,
         }))
 
     def run_recipe(self, *, nested=False, **env):
@@ -125,7 +136,7 @@ printf 'reviewer reached with consumer inputs\\n' ''',
     def test_retarget_refuses_even_at_same_target_commit(self):
         self.assert_review_started(self.run_recipe())
         self.pr(target='other-base')
-        self.assert_refuses(self.recheck(), 'PR base branch or head changed')
+        self.assert_refuses(self.recheck(), 'PR identity, base branch or head changed')
 
     def test_target_advance_refuses_even_at_same_pr_head(self):
         self.assert_review_started(self.run_recipe())
@@ -157,3 +168,21 @@ printf 'reviewer reached with consumer inputs\\n' ''',
         result = self.run_recipe(nested=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Target review recipe changed', result.stderr)
+
+    def test_unrelated_branch_with_same_ref_suffix_does_not_block_recheck(self):
+        self.assert_review_started(self.run_recipe())
+        self.git('push', '--quiet', str(self.scratch / 'origin.git'),
+                 'HEAD:refs/heads/archive/refs/heads/main')
+        result = self.recheck()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_documented_ssh_over_443_origin(self):
+        self.git('remote', 'set-url', 'origin', 'ssh://git@ssh.github.com:443/example/project.git')
+        self.assert_review_started(self.run_recipe())
+        result = self.recheck()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_replacement_pr_with_same_number_base_and_head_refuses(self):
+        self.assert_review_started(self.run_recipe())
+        self.pr(pr_id='replacement-pr-id')
+        self.assert_refuses(self.recheck(), 'PR identity, base branch or head changed')

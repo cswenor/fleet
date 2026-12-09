@@ -5,7 +5,7 @@ review_git() { command git --no-replace-objects "$@"; }
 refuse() { printf 'Review withheld: %s\n' "$*" >&2; exit 1; }
 
 origin=$(review_git remote get-url origin)
-origin_pattern='^(https://github\.com/|ssh://git@github\.com/|git@github\.com:)([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)$'
+origin_pattern='^(https://github\.com/|ssh://git@github\.com/|git@github\.com:|ssh://git@ssh\.github\.com:443/)([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+)$'
 [[ $origin =~ $origin_pattern ]] || refuse 'expected a GitHub.com HTTPS or Git SSH origin'
 slug=${BASH_REMATCH[2]%.git}
 repo="github.com/$slug"
@@ -15,10 +15,10 @@ repo="github.com/$slug"
 ) || refuse 'GH_REPO disagrees with origin'
 
 pr_snapshot() {
-  gh pr view "$number" --repo "$repo" --json url,baseRefName,headRefOid |
+  gh pr view "$number" --repo "$repo" --json url,id,baseRefName,headRefOid |
     jq -ce --arg url "https://$repo/pull/$number" '
       select((.url | ascii_downcase) == ($url | ascii_downcase))
-      | [.baseRefName, .headRefOid] | select(all(type == "string" and length > 0))
+      | [.baseRefName, .headRefOid, .id] | select(all(type == "string" and length > 0))
     ' || refuse 'cannot verify PR and repository identity against origin'
 }
 
@@ -35,10 +35,9 @@ fetch_target() {
 }
 
 check_target() {
-  local advertised ref="refs/heads/$target"
-  check_origin
-  advertised=$(review_git ls-remote --exit-code origin "$ref") || refuse 'cannot verify reviewed target'
-  [[ $advertised == "$commit"$'\t'"$ref" ]] || refuse 'reviewed target commit moved'
+  local observed
+  observed=$(fetch_target "$target" "$ref") || refuse 'cannot verify reviewed target'
+  [[ $observed == "$commit" ]] || refuse 'reviewed target commit moved'
 }
 
 case $1 in
@@ -48,12 +47,13 @@ case $1 in
     snapshot=$(pr_snapshot)
     target=$(jq -er '.[0]' <<< "$snapshot")
     head=$(jq -er '.[1]' <<< "$snapshot")
+    id=$(jq -er '.[2]' <<< "$snapshot")
     [[ $(review_git rev-parse HEAD) == "$head" ]] || refuse 'local HEAD differs from PR head'
     commit=$(fetch_target "$target" "refs/fleet-review/${3##*/}")
     base=$(review_git merge-base "$commit" "$head")
-    jq -n --arg repo "$repo" --arg number "$number" --arg target "$target" \
+    jq -n --arg repo "$repo" --arg number "$number" --arg id "$id" --arg target "$target" \
       --arg head "$head" --arg commit "$commit" --arg base "$base" \
-      '{$repo, $number, $target, $head, $commit, $base}'
+      '{$repo, $number, $id, $target, $head, $commit, $base}'
     ;;
   recheck)
     dir=$2
@@ -64,9 +64,13 @@ case $1 in
     target=$(jq -er .target "$pin")
     head=$(jq -er .head "$pin")
     commit=$(jq -er .commit "$pin")
+    # Each invocation owns its ref, even when rechecks share a receipt and Git directory.
+    scratch=$(mktemp -d "$dir/recheck.XXXXXXXXXX")
+    trap 'rmdir -- "$scratch"' EXIT
+    ref="refs/fleet-review/${scratch##*/}"
     check_target
     snapshot=$(pr_snapshot)
-    [[ $snapshot == "$(jq -ce '[.target, .head]' "$pin")" ]] || refuse 'PR base branch or head changed'
+    [[ $snapshot == "$(jq -ce '[.target, .head, .id]' "$pin")" ]] || refuse 'PR identity, base branch or head changed'
     check_target
     base=$(review_git merge-base "$commit" "$head")
     [[ $base == "$(jq -er .base "$pin")" ]] || refuse 'review merge base changed'

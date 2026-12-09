@@ -146,8 +146,8 @@ Before accepting either eligible verdict, run
 `bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"` in the checkout, using the
 printed evidence directory. It verifies the exact target commit at `origin`
 (and thus the same policy and overlay) before and after the live PR lookup.
-It requires the pinned repository, base branch, head and merge base. Any change
-or failed recheck withholds acceptance; rerun review. A new PR head needs new CI.
+It requires the pinned repository, PR node ID, base branch, head and merge
+base. A failed recheck requires fresh review; a new PR head needs new CI.
 Record session ID, repository/PR, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.
