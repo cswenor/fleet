@@ -466,8 +466,10 @@ own Run cannot ensure anyone notices. Delivery means durable enqueue, not wake/r
 `coordinator.wake` (boolean, default true) is a narrow Main-only input exception:
 read-only peek of its own Run, actionable unread age ≥ `wake_after_seconds` (default 120)
 and positive bound-Run/exact-pane idle OMP + empty composer proof permit a fixed
-inbox reminder. No working/background UI, draft, dialog, unknown
-identity or unavailable screen is permitted. Null restored `programStatus` needs
+inbox reminder. Fleet rechecks the same pane after journaling and withholds
+input if it cannot prove the identity, idle state and empty composer again.
+The [final proof and PTY write are not atomic](docs/main/supervisor-health.md#health-signals-and-wake-delivery).
+Null restored `programStatus` needs
 idle/done agent state, no interrupt and every remaining proof. Actionable means
 native question/escalation: the decision/urgent classes in `fleet wait`. Status-only
 backlogs never wake or relay. Unsafe states relay nonurgent

@@ -761,16 +761,28 @@ def wake_main(c, ledger, now, deliver):
         journal['attempts'].append(attempt)
         journal['attempts'] = journal['attempts'][-200:]
         state.write(c, 'supervisor', ledger)
+        # A journal write can outlive the idle observation. Prove the same
+        # pane again before input; a new screen hash alone is not a new pane.
         try:
-            attempt['receipt'] = orca(
-                c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
-                f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
-                'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
-            attempt['status'] = 'sent'
-        except (RuntimeError, ValueError):
-            attempt['status'] = 'unknown'
+            current = health.main_wake_proof(c)
+            if any(current[key] != proof[key]
+                   for key in ('terminal', 'incarnation_id', 'worktree', 'pane')):
+                raise ValueError('Main terminal identity changed')
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            reason = 'Main wake proof changed or unavailable before input'
+            attempt.update(status='withheld', reason=reason)
+        else:
+            try:
+                attempt['receipt'] = orca(
+                    c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
+                    f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
+                    'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
+                attempt['status'] = 'sent'
+            except (RuntimeError, ValueError):
+                attempt['status'] = 'unknown'
         state.write(c, 'supervisor', ledger)
-        return []
+        if attempt['status'] != 'withheld':
+            return []
     extra = coordinator.get('escalation_run')
     if (not extra or signature in journal['unwakeable'] or
             now - oldest_at < coordinator.get('unwakeable_after_seconds', 900)):

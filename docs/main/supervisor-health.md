@@ -92,11 +92,15 @@ TASK-82 adds a narrow Main-only input exception. `coordinator.wake` (boolean,
 default true) peeks only this project's Run. Actionable unread mail older than
 `wake_after_seconds` (positive finite seconds, default 120) permits one fixed
 inbox reminder only after proving the bound Run, connected writable OMP identity,
-exact idle pane and current empty composer via the shared recognizer. Draft,
-working/background, dialog, unavailable screen or unknown identity never permits
-input; `main_unread_unwakeable` relays nonurgently to `escalation_run` only after
-the oldest actionable message reaches `unwakeable_after_seconds` (positive finite,
-default 900), once per actionable set. Native question/escalation messages are
+exact idle pane and empty composer via the shared recognizer. Fleet repeats the
+proof after journaling and just before sending. A changed identity, draft,
+working/background state, dialog or unavailable proof observed on recheck
+records `withheld` and sends no input. Orca 1.4.266 has no conditional send
+for an empty composer: input or a pane change after the final observation can
+still race the PTY write. `main_unread_unwakeable` relays nonurgently to
+`escalation_run` only after the oldest actionable message reaches
+`unwakeable_after_seconds` (positive finite, default 900), once per actionable set.
+Native question/escalation messages are
 actionable (the decision/urgent classes in `fleet wait`); status-only backlogs
 never wake or relay. `wake_cooldown_seconds` (positive finite, default 600) limits
 each actionable set, including ambiguous input attempts. New statuses do not
@@ -106,9 +110,10 @@ capture completeness remains unknown.
 Restored panes with null `programStatus` need idle/done agent state, no interrupt
 and every other identity/real-screen proof; null never establishes idle alone.
 The private `supervisor.json` → `main_wakes.attempts` journal records time, Run,
-oldest unread ID, set digest, metadata/screen-hash proof and send outcome before
-any input. Peeking never delivers or acknowledges mail. No builder input,
-screenless idle inference, automatic restart or deployment permission is added.
+oldest unread ID, set digest and metadata/screen-hash proof before input, then
+records the send or withholding outcome. Peeking never delivers or acknowledges
+mail. No builder input, screenless idle inference, automatic restart or
+deployment permission is added.
 Both attempt history and unwakeable-set signatures retain their latest 200 entries.
 
 TASK-101 adds `coordinator.builder_wake` (boolean, default true), independent of

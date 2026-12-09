@@ -87,6 +87,42 @@ class MainWakeTests(unittest.TestCase):
         self.assertEqual(journal[0]['oldest_unread_id'], 'msg_one')
         self.assertEqual(journal[0]['proof']['composer'], 'empty')
 
+    def test_change_after_journal_withholds_input(self):
+        idle = self.screen
+        for change in (
+            {'tail': [' π > ◒ Sol>', '╰─ owner draft']},
+            {'tail': ['╭─ Ask ─╮', '│ Question │', '╰──────╯']},
+            {'source': 'screen-unavailable'},
+            {'incarnationId': 'replacement'},
+        ):
+            with self.subTest(change=change), patch.dict(self.terminal):
+                self.ledger = {}
+                self.screen = idle
+                self.sends.clear()
+                write = state.write
+
+                def change_after_write(c, name, ledger):
+                    write(c, name, ledger)
+                    if ledger['main_wakes']['attempts'][-1]['status'] == 'attempted':
+                        if 'incarnationId' in change:
+                            self.terminal.update(change)
+                        else:
+                            self.screen = {**idle, **change}
+
+                with patch.object(state, 'write', side_effect=change_after_write):
+                    events = self.wake(720)
+
+                self.assertEqual(self.sends, [])
+                journal = state.read(self.c, 'supervisor')['main_wakes']
+                attempt, = journal['attempts']
+                self.assertEqual(attempt['status'], 'withheld')
+                reason = 'Main wake proof changed or unavailable before input'
+                self.assertEqual(attempt['reason'], reason)
+                self.assertNotIn('receipt', attempt)
+                event, = events
+                self.assertEqual(event['recipients'], ['run:run_help'])
+                self.assertIn(reason, event['body'])
+
     def test_unsafe_surfaces_relay_once_per_set_never_input(self):
         variants = [
             {**self.screen, 'tail': [' π > ◒ Sol>', '╰─ draft']},
