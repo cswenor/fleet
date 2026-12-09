@@ -9,6 +9,7 @@ from .review_bot_api import GitHub, _NoRedirect, app_client, verify_pin
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_config import validate
 from .review_bot_deploy import SERVICES, docker, project_name
+from .review_bot_inputs import inspect_trusted_inputs, trusted_main_revision
 
 
 _SHA = re.compile(r'[0-9a-f]{40}')
@@ -46,6 +47,7 @@ def _containers(c):
     if len(identifiers) > 16 or any(not re.fullmatch(r'[0-9a-f]{12,64}', item) for item in identifiers):
         raise ValueError('unexpected deployment container inventory')
     result = {role: [] for role in SERVICES}
+    pin = c['review_bot'].get('source') or {}
     for identifier in identifiers:
         # A Go-template projection avoids ever retrieving Config.Env or full inspect.
         raw = docker(context, ['container', 'inspect', '--format',
@@ -69,8 +71,7 @@ def _containers(c):
             raise ValueError('invalid image identity response')
         digests = observed.get('digests')
         revision = observed.get('revision')
-        pin = c['review_bot'].get('source', {})
-        matches = (isinstance(digests, list) and pin.get('image') in digests
+        matches = (bool(pin) and isinstance(digests, list) and pin.get('image') in digests
                    and reference == pin.get('image') and revision == pin.get('commit'))
         result[role].append({'container': identifier, 'state': state if state in ('created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead') else 'unknown',
                              'image_id': image_id,
@@ -120,13 +121,35 @@ def status(c, *, github=None):
     if not bot:
         result['blockers'].append('review_bot is not configured')
         return result
+    source = bot.get('source') or {}
     try:
-        if not bot.get('source'):
+        if not source:
             raise ValueError()
-        verify_pin(bot['source'], github or GitHub.owner())
+        github = github or GitHub.owner()
+        verify_pin(source, github)
         result['pin_verified'] = True
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
+    ruleset_configured = bool(bot.get('ruleset'))
+    repository = None
+    trusted_revision = None
+    if ruleset_configured:
+        try:
+            github = github or GitHub.owner()
+            repository = github.request('GET', '/repos/' + c['repo'])
+            if (not isinstance(repository, dict)
+                    or str(repository.get('full_name', '')).lower() != c['repo'].lower()):
+                raise ValueError('repository identity unavailable')
+            if repository.get('default_branch') != 'main':
+                result['blockers'].append('The current bot requires the main default branch')
+            else:
+                root = '/repos/' + c['repo']
+                revision, blockers = inspect_trusted_inputs(c, github)
+                result['blockers'].extend(blockers)
+                if not blockers:
+                    trusted_revision = revision
+        except ValueError:
+            result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
     try:
         result['containers'] = _containers(c)
         if not all(item['healthy'] for item in result['containers'].values()):
@@ -149,7 +172,7 @@ def status(c, *, github=None):
             'merge_lane_disabled': observed.get('mergeLaneEnabled') is False,
             'runner': observed.get('runner') if observed.get('runner') in ('up', 'down') else 'unknown',
             'gateway': observed.get('gateway') if observed.get('gateway') in ('up', 'down') else 'unknown'}
-        if (code != 200 or observed.get('ok') is not True or revision != bot.get('source', {}).get('commit')
+        if (code != 200 or observed.get('ok') is not True or revision != source.get('commit')
                 or mode != requested_mode or degraded is not None
                 or observed.get('mergeLaneEnabled') is not False
                 or observed.get('runner') != 'up' or observed.get('gateway') != 'up'):
@@ -165,7 +188,8 @@ def status(c, *, github=None):
             if role == 'review':
                 try:
                     result['deliveries'] = _deliveries(client)
-                    repository = (github or GitHub.owner()).request('GET', '/repos/' + c['repo'])
+                    if not ruleset_configured:
+                        repository = (github or GitHub.owner()).request('GET', '/repos/' + c['repo'])
                     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
                             or type(repository.get('id')) is not int or repository['id'] < 1):
                         raise ValueError('target delivery identity unavailable')
@@ -183,5 +207,17 @@ def status(c, *, github=None):
         except (ValueError, KeyError, TypeError):
             result['installations'][role] = {'verified': False}
             result['blockers'].append(role + ' App selected-only-this-repository installation is unverifiable')
+    if trusted_revision is not None and trusted_main_revision(root, github) != trusted_revision:
+        result['blockers'].append('Trusted main changed during status; rerun to verify the current inputs')
+    if trusted_revision is not None and not result['blockers']:
+        try:
+            current = github.request('GET', root)
+            if (not isinstance(current, dict) or type(current.get('id')) is not int
+                    or current['id'] != repository['id']
+                    or str(current.get('full_name', '')).lower() != c['repo'].lower()
+                    or current.get('default_branch') != 'main'):
+                raise ValueError('repository evidence changed')
+        except ValueError:
+            result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result

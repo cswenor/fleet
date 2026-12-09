@@ -16,6 +16,7 @@ from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
 from .review_bot_files import create_environment, private_parent, read_config, save_config
+from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
 
 EVENTS = {'review': ['pull_request', 'pull_request_review', 'pull_request_review_comment',
@@ -192,11 +193,46 @@ def verify_repository_scope(client, repo):
         raise ValueError('App installation must select ONLY this repository')
 
 
+def _hold_label(github, root, name, *, create=False):
+    def existing_action():
+        try:
+            label = github.request('GET', f'{root}/labels/{quote(name, safe="")}')
+        except APIError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        if not matches(label):
+            raise ValueError('configured hold label could not be verified')
+        return 'archived' if label.get('archived_at') else 'keep'
+
+    def matches(label):
+        return (isinstance(label, dict) and isinstance(label.get('name'), str)
+                and label['name'].casefold() == name.casefold())
+
+    action = existing_action()
+    if action:
+        return action
+    if not create:
+        return 'create'
+    try:
+        label = github.request('POST', f'{root}/labels', {'name': name, 'color': 'b60205'})
+    except APIError as exc:
+        # A concurrent creator may have won GitHub's unique-name race.
+        if exc.status == 422 and (action := existing_action()):
+            return action
+        raise
+    if not matches(label):
+        raise ValueError('hold label creation is unconfirmed; verify the repository label before retrying')
+    return 'archived' if label.get('archived_at') else 'created'
+
+
 def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                notify=print, confirm=_confirm_install):
     bot = prerequisites(c)
     github = github or GitHub.owner()
-    repository = github.request('GET', f'/repos/{c["repo"]}')
+    root = f'/repos/{c["repo"]}'
+    repository = github.request('GET', root)
+    hold_label = c.get('publication', {}).get('hold_label', 'hold')
     owner_type = {'user': 'User', 'organization': 'Organization'}[bot['apps']['owner_type']]
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
@@ -213,7 +249,7 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                             if bot['apps'][role].get('slug') else None,
                             'repository_selection': [c['repo']]}
                      for role in ('review', 'builder')},
-            'publication': {'mode': 'auto_merge', 'release': release, 'hold_label': 'hold',
+            'publication': {'mode': 'auto_merge', 'release': release, 'hold_label': hold_label,
                             'applied': False,
                             'activation_prerequisite': 'Explicit live-verified App-bound ruleset; run ruleset --dry-run, ruleset --apply, then rerun init --apply'},
             'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
@@ -222,11 +258,36 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                             'Install each App selecting ONLY this repository',
                             'Review and apply the App-bound ruleset, enable repository auto-merge, then rerun init --apply to activate publication'],
             'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
+
+    def prepare_hold_label(*, create=False, recheck=False):
+        action = _hold_label(github, root, hold_label, create=create)
+        if recheck and action == 'keep':
+            return
+        if recheck and action == 'create':
+            action = 'missing'
+        plan['hold_label_action'] = action
+        if action == 'archived':
+            plan['blockers'].append(f'Configured hold label {hold_label!r} is archived; unarchive it before activating publication')
+        elif action == 'missing':
+            plan['blockers'].append(f'Configured hold label {hold_label!r} disappeared; rerun init before activating publication')
+        if hold_label != 'hold':
+            plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
+
     try:
         verify_capability(c, github)
     except ValueError as exc:
         plan['blockers'].append(str(exc))
+    if repository.get('default_branch') != 'main':
+        plan['blockers'].append('The current bot requires the main default branch')
     if not apply:
+        try:
+            prepare_hold_label()
+        except APIError as exc:
+            status = f'HTTP {exc.status}' if exc.status is not None else 'no HTTP status'
+            plan['hold_label_action'] = 'unknown'
+            plan['blockers'].append(f'hold label: unknown ({status})')
+        if repository.get('default_branch') == 'main':
+            plan['blockers'].extend(trusted_input_blockers(c, github))
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError('invalid release policy or owner-step timeout (1–600 seconds)')
@@ -237,7 +298,8 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     verify_pin(bot['source'], github)
     with state.lock(c, 'review-bot-install', operation='Review Bot installation'):
         document, encoded = read_config(c)
-        if document.get('review_bot') != bot:
+        if (document.get('review_bot') != bot
+                or document.get('publication', {}).get('hold_label', 'hold') != hold_label):
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:
@@ -306,14 +368,25 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             document['review_bot']['apps'][role]['installation_id'] = installation_id
             encoded = save_config(c, document, encoded)
             (state.directory(c) / ('review-bot-create-' + role + '.json')).unlink(missing_ok=True)
+        unchanged()
+        prepare_hold_label(create=True)
+        revision, blockers = inspect_trusted_inputs(c, github)
+        plan['blockers'].extend(blockers)
+        if plan['blockers']:
+            return plan
         try:
             plan['protection'] = verify_live_ruleset(c, github)
+            if trusted_main_revision(root, github) != revision:
+                raise ValueError('trusted main changed during init; rerun before activating publication')
         except ValueError as exc:
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
             return plan
+        prepare_hold_label(recheck=True)
+        if plan['blockers']:
+            return plan
         publication = document.setdefault('publication', {})
         unchanged()
-        publication.update(mode='auto_merge', release=release, hold_label='hold', review_app=bot['apps']['review']['slug'])
+        publication.update(mode='auto_merge', release=release, hold_label=hold_label, review_app=bot['apps']['review']['slug'])
         save_config(c, document, encoded)
         plan['publication']['applied'] = True
     plan['publication']['review_app'] = bot['apps']['review']['slug']

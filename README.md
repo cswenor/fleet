@@ -67,6 +67,8 @@ ruleset: active, main-only, no bypass and strict App-bound checks. The App-owned
 `app-approval` gate is approval authority; planned human approval count is 0.
 Unknown protection withholds launch and arming. The supported bot uses
 `hold`; a watcher-only custom label cannot substitute for its enforced gate.
+Before activating required Review App checks, land the trusted policy, reviewer
+configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never

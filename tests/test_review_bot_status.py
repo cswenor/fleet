@@ -78,6 +78,19 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn('secret', json.dumps(result))
         self.assertFalse(result['installations']['review']['verified'])
 
+    def test_explicit_null_pin_reports_observed_unverified_containers(self):
+        c = self.config()
+        c['review_bot']['source'] = None
+        with (patch('fleet.review_bot_status.docker', self.daemon()),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c)
+        self.assertIn('immutable release pin is missing, unverifiable or mismatched', result['blockers'])
+        self.assertFalse(result['healthy'])
+        runner = result['containers']['runner']['instances'][0]
+        self.assertTrue(runner['running'])
+        self.assertFalse(runner['digest_matches_pin'])
+
     def test_healthy_requires_live_all_service_and_advisory_health_evidence(self):
         c = self.config()
         class Client:
@@ -141,6 +154,34 @@ class StatusTests(unittest.TestCase):
                     patch('fleet.review_bot_status._deliveries', return_value=rows):
                 result = status(c)
             self.assertEqual(result['healthy'], expected)
+
+    def test_healthy_status_requires_repository_identity_and_default_to_hold(self):
+        c = self.config()
+        c['review_bot']['ruleset'] = {'id': 1009}
+        valid = {'ok': True, 'revision': 'a' * 40, 'mode': 'advisory', 'mode_degraded': None,
+                 'mergeLaneEnabled': False, 'runner': 'up', 'gateway': 'up'}
+        delivered = [{'id': 1, 'repository_id': 45, 'installation_id': 11,
+                      'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
+        original = {'id': 45, 'full_name': 'example/project', 'default_branch': 'main'}
+
+        for change in ({}, {'default_branch': 'trunk'}, {'id': 46}):
+            with self.subTest(change=change):
+                reads = iter((original, {**original, **change}))
+
+                class Owner:
+                    def request(self, method, path):
+                        if path.endswith('/git/ref/heads/main'):
+                            return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'a' * 40}}
+                        return next(reads)
+
+                with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
+                      patch('fleet.review_bot_status.inspect_trusted_inputs', return_value=('a' * 40, [])),
+                      patch('fleet.review_bot_status.health', return_value=(200, valid)),
+                      patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
+                      patch('fleet.review_bot_status.verify_installation', return_value=11),
+                      patch('fleet.review_bot_status._deliveries', return_value=delivered)):
+                    result = status(c, github=Owner())
+                self.assertEqual(result['healthy'], not change)
 
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):

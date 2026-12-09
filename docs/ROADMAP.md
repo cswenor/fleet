@@ -133,6 +133,15 @@ an active PR crosses a configured threshold or carries a divergence marker.
 No freeze, cap, or publication gate changes. Bot-side marker emission is
 separate work in `fleet-review-bot` after TASK-187; rollout remains Main-owned.
 
+### TASK-197 — Bootstrap Review Bot inputs before branch protection
+
+Land the review policy, reviewer configuration and overlay, and calibrated
+thresholds on trusted `main` before requiring Review App checks. Ruleset and
+init plans diagnose missing or invalid inputs; apply will not activate protection
+or publication without them. Status checks inputs only with a configured ruleset;
+for advisory-only deployments without one, inputs are not evaluated. Init creates
+the configured hold label if missing; the bot's literal `hold` requirement is unchanged.
+
 ### TASK-189 — Advisory builder-session rotation
 
 Projects can set `builder.max_turns` (default 300; `0` or `null` disables new
