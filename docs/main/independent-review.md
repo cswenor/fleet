@@ -18,15 +18,15 @@ plain files containing their link text; submodule trees are not traversed.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
-REVIEW_DIR=$(mktemp -d) &&
+REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fleet-review.XXXXXXXXXX") &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_RUNBOOK=docs/main/independent-review.md &&
 REVIEW_HELPER=.omp/skills/fleet/references/review-binding.sh &&
 review_git show "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_HELPER" > "$REVIEW_DIR/binding.sh" &&
 bash "$REVIEW_DIR/binding.sh" pin "$PR_NUMBER" "$REVIEW_DIR" > "$REVIEW_DIR/binding.json" &&
 TARGET_COMMIT=$(jq -er .commit "$REVIEW_DIR/binding.json") &&
-REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
-REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
+REVIEW_SOURCE=$(review_git --literal-pathspecs ls-tree --full-tree "$REVIEW_RECIPE_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
+REVIEW_PINNED=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$REVIEW_RUNBOOK" "$REVIEW_HELPER") &&
 { test "$REVIEW_SOURCE" = "$REVIEW_PINNED" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
 REVIEW_BASE=$(jq -er .base "$REVIEW_DIR/binding.json") &&
@@ -144,11 +144,10 @@ arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
 
 Before accepting either eligible verdict, run
 `bash "$REVIEW_DIR/binding.sh" recheck "$REVIEW_DIR"` in the checkout, using the
-printed evidence directory. It fetches the reviewed branch from the same
-origin, requires the exact target commit (and thus the same policy and
-overlay), then re-reads the numeric PR in the explicit repository and
-requires the pinned base branch, head and merge base. Any change or failed
-recheck withholds acceptance; rerun review. A new PR head needs new CI.
+printed evidence directory. It verifies the exact target commit at `origin`
+(and thus the same policy and overlay) before and after the live PR lookup.
+It requires the pinned repository, base branch, head and merge base. Any change
+or failed recheck withholds acceptance; rerun review. A new PR head needs new CI.
 Record session ID, repository/PR, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.

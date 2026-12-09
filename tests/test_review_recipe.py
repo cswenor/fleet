@@ -44,6 +44,9 @@ class ReviewRecipeTests(unittest.TestCase):
 exec git upload-pack "$FIXTURE/origin.git"''',
             'gh': f'''[ "$*" = 'pr view 42 --repo {REPO} --json url,baseRefName,headRefOid' ] || exit 91
 [ "${{GH_REPO:-}}" != other/project ] || exit 92
+if [ -n "${{FIXTURE_TARGET_ADVANCE:-}}" ]; then
+    git --git-dir="$FIXTURE/origin.git" update-ref refs/heads/main "$FIXTURE_TARGET_ADVANCE" || exit
+fi
 cat "$FIXTURE/pr.json" || exit
 exit "${{FIXTURE_GH_EXIT:-0}}"''',
             'omp': '''[ -f target-policy.md ] && [ -f review.yml ] && [ -f diff.patch ] &&
@@ -85,9 +88,11 @@ printf 'reviewer reached with consumer inputs\\n' ''',
             'headRefOid': head or self.head,
         }))
 
-    def run_recipe(self, **env):
+    def run_recipe(self, *, nested=False, **env):
         runbook = self.git('--no-replace-objects', 'show', f'{self.target}:{RUNBOOK}')
         recipe = runbook.split('```sh\n', 1)[1].split('\n```', 1)[0]
+        if nested:
+            recipe = 'cd .omp || exit 1\n' + recipe
         return self.run_in_consumer('bash', '-c', recipe, PR_NUMBER='42',
                                     REVIEW_RECIPE_COMMIT=self.target, **env)
 
@@ -136,3 +141,19 @@ printf 'reviewer reached with consumer inputs\\n' ''',
     def test_api_error_cannot_revalidate_even_with_matching_json(self):
         self.assert_review_started(self.run_recipe())
         self.assert_refuses(self.recheck(FIXTURE_GH_EXIT='93'), 'cannot verify PR and repository identity')
+
+    def test_target_advance_during_pr_lookup_refuses(self):
+        self.assert_review_started(self.run_recipe())
+        advance = self.git('commit-tree', f'{self.target}^{{tree}}', '-p', self.target, '-m', 'Base advance')
+        self.git('push', '--quiet', str(self.scratch / 'origin.git'), f'{advance}:refs/heads/advance')
+        self.assert_refuses(self.recheck(FIXTURE_TARGET_ADVANCE=advance), 'reviewed target commit moved')
+
+    def test_stale_recipe_refuses_from_subdirectory(self):
+        runbook = self.consumer / RUNBOOK
+        runbook.write_text(runbook.read_text() + '\nChanged on target.\n')
+        self.git('commit', '-qam', 'Update target recipe')
+        self.git('push', '--quiet', str(self.scratch / 'origin.git'), 'HEAD:refs/heads/main')
+        self.git('switch', '-q', '--detach', self.head)
+        result = self.run_recipe(nested=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Target review recipe changed', result.stderr)

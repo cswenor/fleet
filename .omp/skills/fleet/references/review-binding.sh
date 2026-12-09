@@ -22,12 +22,23 @@ pr_snapshot() {
     ' || refuse 'cannot verify PR and repository identity against origin'
 }
 
+check_origin() {
+  [[ $(review_git remote get-url origin) == "$origin" ]] || refuse 'origin changed'
+}
+
 fetch_target() {
   local target=$1 ref=$2 sha
-  [[ $(review_git remote get-url origin) == "$origin" ]] || refuse 'origin changed'
+  check_origin
   review_git fetch --no-tags --no-write-fetch-head --refmap= origin "refs/heads/$target:$ref" >&2 &&
     sha=$(review_git rev-parse --verify "$ref^{commit}") &&
     review_git update-ref -d "$ref" "$sha" && printf '%s\n' "$sha"
+}
+
+check_target() {
+  local advertised ref="refs/heads/$target"
+  check_origin
+  advertised=$(review_git ls-remote --exit-code origin "$ref") || refuse 'cannot verify reviewed target'
+  [[ $advertised == "$commit"$'\t'"$ref" ]] || refuse 'reviewed target commit moved'
 }
 
 case $1 in
@@ -52,10 +63,11 @@ case $1 in
     [[ $number =~ ^[1-9][0-9]*$ ]] || refuse 'expected a numeric PR number'
     target=$(jq -er .target "$pin")
     head=$(jq -er .head "$pin")
-    commit=$(fetch_target "$target" "refs/fleet-review/${dir##*/}")
-    [[ $commit == "$(jq -er .commit "$pin")" ]] || refuse 'reviewed target commit moved'
+    commit=$(jq -er .commit "$pin")
+    check_target
     snapshot=$(pr_snapshot)
     [[ $snapshot == "$(jq -ce '[.target, .head]' "$pin")" ]] || refuse 'PR base branch or head changed'
+    check_target
     base=$(review_git merge-base "$commit" "$head")
     [[ $base == "$(jq -er .base "$pin")" ]] || refuse 'review merge base changed'
     ;;
