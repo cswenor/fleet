@@ -134,8 +134,8 @@ changes to scope or contracts; neither triage nor a pause waives review.
 
 Resolve INTRODUCED findings in the PR and require a fresh exact-head review
 after changes. Report confirmed PRE-EXISTING findings to Main; file them as
-separate Pad follow-ups rather than patching them to clear this PR. Record the
-follow-up refs on Pad/PR before Main gives GO.
+separate Pad follow-ups rather than patching them to clear this PR. Include
+the follow-up refs in the exact-head PASS receipt on Pad/PR before Main gives GO.
 
 Gate one requires an explicit `PASS` from the standard independent review with
 zero INTRODUCED findings (uncertain classification counts as INTRODUCED).

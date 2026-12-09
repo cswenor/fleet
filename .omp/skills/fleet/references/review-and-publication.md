@@ -146,9 +146,10 @@ draws findings in two consecutive review rounds, stop patching: cut it, redesign
 by removing machinery, or pause it behind a flag. Escalate changes to scope
 or contracts to Main; this is not a review waiver.
 
-Resolve INTRODUCED findings and re-review the new head. Report PRE-EXISTING
-findings to Main; file separate follow-ups and link their refs on Pad/PR before
-GO/RELEASE (or before arming or merging if no ruling is required).
+Resolve INTRODUCED findings and re-review the new head. For PRE-EXISTING
+findings, report them to Main and record separate follow-up refs on Pad before
+posting the exact-head PASS. Include the refs in the same PR comment as PASS,
+not a later comment. That complete receipt precedes GO/RELEASE or arming.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
@@ -181,9 +182,9 @@ including its current PR, still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: once the independent final-head **PASS and any required follow-up
-  refs are posted on the PR**, the builder arms native auto-merge before
-  CI/App completion, without a Main ruling. GitHub enforces configured Review App
+- `none`: immediately after the complete independent final-head **PASS receipt
+  is posted on the PR**, the builder arms native auto-merge before CI/App
+  completion, without a Main ruling. GitHub enforces configured Review App
   exact-head APPROVE, required checks and `app-approval`; no bypass is authorized.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
@@ -194,7 +195,7 @@ substitute raw GitHub arming. Record the observed actor and PR/head on Pad,
 plus the RELEASE ruling for `main`; an unknown actor is not identity evidence.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it on the PR before rearming. For `main`,
+independent exact-head PASS and post its complete receipt before rearming. For `main`,
 also obtain fresh CI/App gates and a new RELEASE; the push invalidates the old
 ruling. Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.

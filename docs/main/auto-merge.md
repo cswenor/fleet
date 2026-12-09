@@ -33,8 +33,8 @@ the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, once the independent final-head **PASS and any required
-follow-up refs are posted on the PR**, the builder arms native auto-merge before
+With `release: none`, immediately after the complete independent final-head
+**PASS receipt is posted on the PR**, the builder arms native auto-merge before
 CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy

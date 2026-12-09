@@ -82,10 +82,12 @@ add/remove the hold label. `publication.release` selects the arming policy:
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: once an independent final-head **PASS and any required follow-up
-  refs are posted on the PR**, the builder arms native auto-merge before
-  CI/App completion, without a Main ruling. GitHub still enforces the configured
-  Review App's exact-head APPROVE, required checks and `app-approval`.
+- `none`: immediately after the independent final-head [PASS receipt][pass-receipt]
+  is posted on the PR, the builder arms native auto-merge, before CI/App completion
+  and without a Main ruling. GitHub still enforces the configured Review App's
+  exact-head APPROVE, required checks and `app-approval`; arming cannot bypass them.
+
+[pass-receipt]: .omp/skills/fleet/references/review-and-publication.md#publication-two-independent-gates
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. It rechecks live
