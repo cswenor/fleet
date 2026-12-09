@@ -123,8 +123,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
 Ask forms and booldecks show Main as up and awaiting owner input instead of
-triggering `main_unknown`. A pending Ask is not idle or safe for an inbox wake
-or guarded retirement. Shared rollout is Main-owned.
+triggering `main_unknown`. A screen showing Ask does not satisfy the idle proof
+used by inbox wake or guarded retirement. Shared rollout is Main-owned.
 
 ### TASK-185 — Advisory PR churn and divergence
 
