@@ -6,7 +6,7 @@ import subprocess
 
 from .review_bot_api import APIError, GitHub, app_client
 from .review_bot_apps import verify_app, verify_installation
-from .review_bot_ruleset import verify_live_ruleset
+from .review_bot_ruleset import RepositoryMergeMethodUnavailable, verify_live_ruleset
 from .github import _queued
 from .commands import CommandError
 
@@ -28,6 +28,8 @@ def guard(c):
         if not isinstance(receipt, dict) or receipt.get('verified') is not True:
             raise ValueError('unverified protection')
         return {**receipt, 'required': True}
+    except RepositoryMergeMethodUnavailable as exc:
+        return {'required': True, 'verified': False, 'reason': str(exc)}
     except ValueError:
         return {'required': True, 'verified': False,
                 'reason': 'auto-merge blocked: live ruleset is unverified; run review-bot ruleset --dry-run with operator auth and bypass visibility'}

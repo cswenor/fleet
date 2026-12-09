@@ -16,6 +16,10 @@ from .review_bot_config import queue_parameters
 from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
 
+class RepositoryMergeMethodUnavailable(ValueError):
+    """The repository has not explicitly enabled the configured merge method."""
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, indent=2) + '\n'
 
@@ -153,8 +157,8 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
     for role in ('review', 'builder'):
         if not all(apps.get(role, {}).get(key) for key in ('id', 'slug', 'installation_id')):
             raise ValueError(f'auto-merge blocked: verified {role} App receipts are required')
+    publication = c.get('publication', {})
     if require_publication:
-        publication = c.get('publication', {})
         if (publication.get('mode') != 'auto_merge'
                 or publication.get('review_app') != apps['review']['slug']
                 or publication.get('hold_label', 'hold') != 'hold'):
@@ -216,6 +220,13 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             raise ValueError('auto-merge blocked: codex-review is not published on native merge-group heads; reapply the queue-mode ruleset')
     elif 'merge_queue' in rules:
         raise ValueError('auto-merge blocked: live merge queue differs from configured non-queue mode')
+    else:
+        method = publication.get('merge_method', 'squash')
+        setting = {'squash': 'allow_squash_merge', 'merge': 'allow_merge_commit',
+                   'rebase': 'allow_rebase_merge'}[method]
+        if repository.get(setting) is not True:
+            raise RepositoryMergeMethodUnavailable(
+                f'auto-merge blocked: publication.merge_method={method} requires repository {setting}=true')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
             'review_app_id': apps['review']['id'], 'required_checks': expected}
 

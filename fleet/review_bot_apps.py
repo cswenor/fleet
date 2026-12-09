@@ -299,7 +299,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     with state.lock(c, 'review-bot-install', operation='Review Bot installation'):
         document, encoded = read_config(c)
         if (document.get('review_bot') != bot
-                or document.get('publication', {}).get('hold_label', 'hold') != hold_label):
+                or document.get('publication', {}).get('hold_label', 'hold') != hold_label
+                or document.get('publication', {}).get('merge_method', 'squash')
+                != c.get('publication', {}).get('merge_method', 'squash')):
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:

@@ -140,6 +140,11 @@ an active PR crosses a configured threshold or carries a divergence marker.
 No freeze, cap, or publication gate changes. Bot-side marker emission is
 separate work in `fleet-review-bot` after TASK-187; rollout remains Main-owned.
 
+### TASK-203 — Verify the repository merge method before auto-merge
+
+Non-queue activation and arming require GitHub to explicitly allow the configured
+merge method. Native merge queues still use the method in the live queue rule.
+
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 
 Land the review policy, reviewer configuration and overlay, and calibrated
