@@ -44,6 +44,14 @@ def _reject_constant(_):
     raise ValueError('invalid JSON constant')
 
 
+def _is_yaml_mapping(text):
+    try:
+        return isinstance(yaml.safe_load(text), dict)
+    except IndexError:
+        # PyYAML's tagged numeric constructors index the scalar without checking for empty text.
+        return False
+
+
 def _valid_thresholds(text, source):
     # fleet-review-bot v0.2.5 bot/mirror.mjs loadThresholds; JSON numbers are JS doubles.
     value = json.loads(text, parse_int=float, parse_constant=_reject_constant)
@@ -140,7 +148,7 @@ def inspect_trusted_inputs(c, github, *, revision=None):
                 raise entries
             text = _read_file(github, root, entries, name)
             if (not text.strip(_JS_SPACE)
-                    or (path in (CONFIG, OVERLAY) and not isinstance(yaml.safe_load(text), dict))
+                    or (path in (CONFIG, OVERLAY) and not _is_yaml_mapping(text))
                     or (path == CONFIG and not _has_review_role(text))
                     or (path == THRESHOLDS and not _valid_thresholds(text, source))):
                 raise ValueError('invalid trusted input')

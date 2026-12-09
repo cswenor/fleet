@@ -90,6 +90,8 @@ same blockers for projects with a configured ruleset.
 The two `.omp` files must parse as plain YAML mappings (block or flow syntax,
 no dialect extensions). Rewrite a rejected file as a plain mapping on `main`
 and rerun. This checks syntax and root shape, not OMP's settings schema.
+Only known upstream legacy pins may ignore `baselineUnchangedMin`; forks
+follow the current threshold contract.
 
 Run from the operator host, using the private project config:
 

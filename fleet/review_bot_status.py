@@ -209,5 +209,15 @@ def status(c, *, github=None):
             result['blockers'].append(role + ' App selected-only-this-repository installation is unverifiable')
     if trusted_revision is not None and trusted_main_revision(root, github) != trusted_revision:
         result['blockers'].append('Trusted main changed during status; rerun to verify the current inputs')
+    if trusted_revision is not None and not result['blockers']:
+        try:
+            current = github.request('GET', root)
+            if (not isinstance(current, dict) or type(current.get('id')) is not int
+                    or current['id'] != repository['id']
+                    or str(current.get('full_name', '')).lower() != c['repo'].lower()
+                    or current.get('default_branch') != 'main'):
+                raise ValueError('repository evidence changed')
+        except ValueError:
+            result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result

@@ -142,6 +142,34 @@ class StatusTests(unittest.TestCase):
                 result = status(c)
             self.assertEqual(result['healthy'], expected)
 
+    def test_healthy_status_requires_repository_identity_and_default_to_hold(self):
+        c = self.config()
+        c['review_bot']['ruleset'] = {'id': 1009}
+        valid = {'ok': True, 'revision': 'a' * 40, 'mode': 'advisory', 'mode_degraded': None,
+                 'mergeLaneEnabled': False, 'runner': 'up', 'gateway': 'up'}
+        delivered = [{'id': 1, 'repository_id': 45, 'installation_id': 11,
+                      'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
+        original = {'id': 45, 'full_name': 'example/project', 'default_branch': 'main'}
+
+        for change in ({}, {'default_branch': 'trunk'}, {'id': 46}):
+            with self.subTest(change=change):
+                reads = iter((original, {**original, **change}))
+
+                class Owner:
+                    def request(self, method, path):
+                        if path.endswith('/git/ref/heads/main'):
+                            return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'a' * 40}}
+                        return next(reads)
+
+                with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
+                      patch('fleet.review_bot_status.inspect_trusted_inputs', return_value=('a' * 40, [])),
+                      patch('fleet.review_bot_status.health', return_value=(200, valid)),
+                      patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
+                      patch('fleet.review_bot_status.verify_installation', return_value=11),
+                      patch('fleet.review_bot_status._deliveries', return_value=delivered)):
+                    result = status(c, github=Owner())
+                self.assertEqual(result['healthy'], not change)
+
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):
             result = status({'root': '/checkout', 'repo': 'example/project'})

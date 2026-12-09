@@ -1059,10 +1059,12 @@ class ReviewBotTests(unittest.TestCase):
     def test_malformed_reviewer_yaml_blocks_ruleset_plan(self):
         c = self.installed()
         path = '.omp/unadvised-review.yml'
-        github = self.client(c, None, files={**TRUSTED_FILES, path: 'advisor: ['})
-        result = ruleset(c, github=github)
-        self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
-                        result['blockers'])
+        for text in ('advisor: [', 'setting: !!int ""'):
+            with self.subTest(text=text):
+                github = self.client(c, None, files={**TRUSTED_FILES, path: text})
+                result = ruleset(c, github=github)
+                self.assertTrue(any(f'{path} is invalid on trusted main' in blocker for blocker in result['blockers']),
+                                result['blockers'])
 
     def test_trusted_thresholds_do_not_depend_on_capped_contents_directory(self):
         c = self.installed()
