@@ -1,9 +1,10 @@
 # Publication: two independent gates
 
-Open a small PR with Pad ref and real runtime evidence. After opening the PR,
-set `PR_NUMBER` to its number and run this Bash recipe asynchronously within the
-repository, where `origin` points to the PR's target repository. The fetched
-target commit supplies the overlay and review policy. The pinned head tree uses
+Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
+from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Copy this
+recipe from that commit, set `PR_NUMBER`, and run it asynchronously in the
+repository. It rechecks its source blob against the pinned target, which also
+supplies the overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 Skill discovery is off. The recipe lists only readable, operator-installed
@@ -26,10 +27,15 @@ REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
 review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
 TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
 review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
+REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
+REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set to the fetched recipe commit}:$REVIEW_RUNBOOK") &&
+REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
+{ test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
+  { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
 REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
-REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "${REVIEW_POLICY_PATHS[@]}") &&
+REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
     entry=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
@@ -87,7 +93,8 @@ Report concrete correctness/security findings with severity and file:line. List 
 )
 ```
 
-Set `REVIEW_POLICY_PATHS=(path ...)` in the shell before running the recipe; it adds `AGENTS.md` and `.omp/AGENTS.md`.
+Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
+The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
 
 1. Independent fresh read-only **unadvised Sol medium** review. Do not substitute
    self-review, a custom runner/bot or requested argv for evidence. Inspect the
@@ -174,10 +181,10 @@ including its current PR, still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: immediately after independent final-head **PASS is posted on the PR**,
-  the builder arms native auto-merge before CI/App completion, without a Main
-  ruling. GitHub still enforces configured Review App exact-head APPROVE,
-  required checks and the App-owned `app-approval` gate; no bypass is authorized.
+- `none`: once the independent final-head **PASS and any required follow-up
+  refs are posted on the PR**, the builder arms native auto-merge before
+  CI/App completion, without a Main ruling. GitHub enforces configured Review App
+  exact-head APPROVE, required checks and `app-approval`; no bypass is authorized.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
 Fleet revalidates live protection using operator gh authentication with ruleset
