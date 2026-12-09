@@ -873,6 +873,16 @@ class ReviewBotTests(unittest.TestCase):
         self.assertEqual(request.call_count, 3)
         self.assertFalse(any('/git/' in call.args[1] for call in request.call_args_list))
 
+    def test_auto_merge_publication_guard_reports_disabled_repository_method(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        self.raw['publication'] = {'mode': 'auto_merge', 'review_app': 'project-review'}
+        c = self.installed()
+        github = self.client(c, self.existing(c), merge_flags={'allow_squash_merge': False})
+        with patch('fleet.review_bot_ruleset.GitHub.owner', return_value=github):
+            receipt = publication.guard(c)
+        self.assertFalse(receipt['verified'])
+        self.assertRegex(receipt['reason'], r'merge_method=squash.*allow_squash_merge')
+
     def test_onboarding_rejects_each_missing_or_invalid_trusted_input(self):
         c = self.installed()
         live = self.existing(c)
