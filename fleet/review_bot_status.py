@@ -179,6 +179,7 @@ def status(c, *, github=None):
             result['blockers'].append('health readiness, exact revision or requested/native mode is unknown, degraded or mismatched')
     except (ValueError, KeyError, TypeError):
         result['blockers'].append('HTTPS health diagnostics unavailable')
+    review_client = None
     for role in ('review', 'builder'):
         try:
             client = app_client(bot['apps'][role], role)
@@ -186,6 +187,7 @@ def status(c, *, github=None):
             installation = verify_installation(c, role, client)
             result['installations'][role] = {'verified': True, 'installation_id': installation}
             if role == 'review':
+                review_client = client
                 try:
                     result['deliveries'] = _deliveries(client)
                     if not ruleset_configured:
@@ -219,5 +221,17 @@ def status(c, *, github=None):
                 raise ValueError('repository evidence changed')
         except ValueError:
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
+    if review_client is not None:
+        # Recheck identity after the other observations without minting another token.
+        try:
+            current = review_client.request('GET', f'/repos/{c["repo"]}/installation')
+            if (not isinstance(current, dict) or type(current.get('id')) is not int
+                    or current['id'] != result['installations']['review']['installation_id']
+                    or current.get('suspended_at') is not None):
+                raise ValueError('Review App installation evidence changed')
+        except ValueError:
+            result['installations']['review'] = {'verified': False}
+            result['deliveries'] = None
+            result['blockers'].append('Review App installation changed or became unverifiable during status; rerun to verify')
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result

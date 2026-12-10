@@ -95,6 +95,8 @@ class StatusTests(unittest.TestCase):
         c = self.config()
         class Client:
             def request(self, method, path):
+                if path == '/repos/example/project/installation':
+                    return {'id': 11}
                 if path.startswith('/repos/'):
                     return {'id': 45, 'full_name': 'example/project'}
                 return [{'id': 1, 'repository_id': 45, 'installation_id': 11,
@@ -148,7 +150,7 @@ class StatusTests(unittest.TestCase):
                     patch('fleet.review_bot_status.GitHub.owner', return_value=Owner()), \
                     patch('fleet.review_bot_status.docker', self.daemon()), \
                     patch('fleet.review_bot_status.health', return_value=(200, valid)), \
-                    patch('fleet.review_bot_status.app_client'), \
+                    patch('fleet.review_bot_status.app_client', **{'return_value.request.return_value': {'id': 11}}), \
                     patch('fleet.review_bot_status.verify_app'), \
                     patch('fleet.review_bot_status.verify_installation', return_value=11), \
                     patch('fleet.review_bot_status._deliveries', return_value=rows):
@@ -177,11 +179,59 @@ class StatusTests(unittest.TestCase):
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.inspect_trusted_inputs', return_value=('a' * 40, [])),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
-                      patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
+                      patch('fleet.review_bot_status.app_client', **{'return_value.request.return_value': {'id': 11}}),
+                      patch('fleet.review_bot_status.verify_app'),
                       patch('fleet.review_bot_status.verify_installation', return_value=11),
                       patch('fleet.review_bot_status._deliveries', return_value=delivered)):
                     result = status(c, github=Owner())
                 self.assertEqual(result['healthy'], not change)
+
+    def test_clears_review_evidence_when_installation_drifts_after_delivery(self):
+        repository = {'id': 45, 'full_name': 'example/project'}
+        delivered = [{'id': 1, 'repository_id': 45, 'installation_id': 11,
+                      'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
+        valid = {'ok': True, 'revision': 'a' * 40, 'mode': 'advisory', 'mode_degraded': None,
+                 'mergeLaneEnabled': False, 'runner': 'up', 'gateway': 'up'}
+        for current, healthy in (({'id': 11}, True), ({'id': 13}, False),
+                                 (ValueError('not found'), False),
+                                 ({'id': 11, 'suspended_at': '2026-11-12T18:01:00Z'}, False)):
+            with self.subTest(current=current):
+                class ReviewApp:
+                    installation = {'id': 11}
+
+                    def request(client, method, path):
+                        if method == 'GET' and path == '/app/hook/deliveries?per_page=10':
+                            return delivered
+                        self.assertEqual((method, path), ('GET', '/repos/example/project/installation'))
+                        if isinstance(client.installation, ValueError):
+                            raise client.installation
+                        return client.installation
+
+                review = ReviewApp()
+
+                def verify_installation(_, role, client):
+                    if role == 'review':
+                        return 11
+                    review.installation = current
+                    return 12
+
+                with (patch('fleet.review_bot_status.verify_pin'),
+                      patch('fleet.review_bot_status.GitHub.owner') as owner,
+                      patch('fleet.review_bot_status.docker', self.daemon()),
+                      patch('fleet.review_bot_status.health', return_value=(200, valid)),
+                      patch('fleet.review_bot_status.app_client', side_effect=[review, object()]),
+                      patch('fleet.review_bot_status.verify_app'),
+                      patch('fleet.review_bot_status.verify_installation', side_effect=verify_installation)):
+                    owner.return_value.request.return_value = repository
+                    result = status(self.config())
+                self.assertEqual(result['healthy'], healthy)
+                self.assertEqual(result['installations']['review']['verified'], healthy)
+                if healthy:
+                    self.assertEqual(result['deliveries'][0]['installation_id'], 11)
+                else:
+                    self.assertIsNone(result['deliveries'])
+                    self.assertIn('Review App installation changed or became unverifiable during status; rerun to verify',
+                                  result['blockers'])
 
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):

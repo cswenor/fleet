@@ -158,6 +158,12 @@ the REST observation and the queue query. A queue entry for the new head is
 not evidence that the earlier head was queued. No additional GitHub requests;
 arming authority and native merge enforcement are unchanged.
 
+### TASK-204 — Recheck the Review App installation before reporting health
+
+`review-bot status` makes one final read-only GitHub request. A replaced,
+suspended, or unverifiable Review installation makes status unhealthy and
+invalidates the earlier delivery evidence. No bot runtime or rollout change.
+
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 
 Land the review policy, reviewer configuration and overlay, and calibrated
