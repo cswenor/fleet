@@ -167,6 +167,12 @@ or publication without them. Status checks inputs only with a configured ruleset
 for advisory-only deployments without one, inputs are not evaluated. Init creates
 the configured hold label if missing; the bot's literal `hold` requirement is unchanged.
 
+### TASK-198 — Bind Review Bot apply to the reviewed dry-run
+
+`review-bot init` and `ruleset` apply require `--plan` with the latest dry-run's
+`plan_id` for that operation. If another dry-run replaces it before apply
+admission, review a fresh plan. Existing live protection checks remain in force.
+
 ### TASK-189 — Advisory builder-session rotation
 
 Projects can set `builder.max_turns` (default 300; `0` or `null` disables new

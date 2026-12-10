@@ -1,10 +1,30 @@
 """Atomic, private installer writes; never overwrite an existing credential file."""
 import os
+import secrets
 import stat
 import tempfile
 from pathlib import Path
 
 import yaml
+
+from . import state
+
+
+def save_plan(c, operation, digest):
+    plan_id = secrets.token_hex(16)
+    state.write(c, f'review-bot-{operation}-plan', {'plan_id': plan_id, 'digest': digest})
+    return plan_id
+
+
+def reviewed_plan(c, operation, plan_id):
+    receipt = state.read(c, f'review-bot-{operation}-plan', {})
+    latest = receipt.get('plan_id')
+    if not latest:
+        raise ValueError(f'no latest plan ID for {operation}; run {operation} --dry-run before --apply')
+    if plan_id != latest:
+        raise ValueError(f'{operation} --apply requires --plan PLAN_ID matching the latest plan ({latest}); '
+                         f'review that plan or run {operation} --dry-run again')
+    return receipt
 
 
 def private_parent(path):

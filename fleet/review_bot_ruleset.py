@@ -11,7 +11,7 @@ import yaml
 from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_apps import prerequisites, verify_app, verify_installation
-from .review_bot_files import read_config, save_config
+from .review_bot_files import read_config, reviewed_plan, save_config, save_plan
 from .review_bot_config import queue_parameters
 from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
@@ -303,7 +303,7 @@ def _queue_workflow_warnings(c, github):
     return warnings
 
 
-def ruleset(c, *, apply=False, github=None):
+def ruleset(c, *, apply=False, plan_id=None, github=None):
     github = github or GitHub.owner()
     bot = c.get('review_bot', {})
     config = bot.get('ruleset', {})
@@ -369,15 +369,14 @@ def ruleset(c, *, apply=False, github=None):
                                   'source': bot.get('source')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
-        if not result['blockers']:
-            state.write(c, 'review-bot-ruleset-plan', {'digest': digest})
+        result['plan_id'] = save_plan(c, 'ruleset', digest if not result['blockers'] else None)
         return result
-    if result['blockers']:
-        raise ValueError('; '.join(result['blockers']))
-    if repository.get('permissions', {}).get('admin') is not True:
-        raise ValueError('ruleset --apply requires repository administration authority')
     with state.lock(c, 'review-bot-install', operation='Review Bot ruleset application'):
-        receipt = state.read(c, 'review-bot-ruleset-plan', {})
+        receipt = reviewed_plan(c, 'ruleset', plan_id)
+        if result['blockers']:
+            raise ValueError('; '.join(result['blockers']))
+        if repository.get('permissions', {}).get('admin') is not True:
+            raise ValueError('ruleset --apply requires repository administration authority')
         if receipt.get('digest') != digest:
             raise ValueError('run ruleset --dry-run and review its current diff before --apply; live/config changes invalidate the plan')
         prerequisites(c)

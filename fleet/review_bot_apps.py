@@ -1,5 +1,6 @@
 """Owner-operated App creation; only live App APIs establish installation authority."""
 import base64
+import hashlib
 import html
 import json
 import re
@@ -15,7 +16,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
-from .review_bot_files import create_environment, private_parent, read_config, save_config
+from .review_bot_files import (create_environment, private_parent, read_config, reviewed_plan,
+                               save_config, save_plan)
 from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
 
@@ -226,13 +228,14 @@ def _hold_label(github, root, name, *, create=False):
     return 'archived' if label.get('archived_at') else 'created'
 
 
-def initialize(c, *, apply=False, release='main', timeout=600, github=None,
+def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, github=None,
                notify=print, confirm=_confirm_install):
     bot = prerequisites(c)
     github = github or GitHub.owner()
     root = f'/repos/{c["repo"]}'
     repository = github.request('GET', root)
     hold_label = c.get('publication', {}).get('hold_label', 'hold')
+    merge_method = c.get('publication', {}).get('merge_method', 'squash')
     owner_type = {'user': 'User', 'organization': 'Organization'}[bot['apps']['owner_type']]
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
@@ -251,12 +254,12 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                      for role in ('review', 'builder')},
             'publication': {'mode': 'auto_merge', 'release': release, 'hold_label': hold_label,
                             'applied': False,
-                            'activation_prerequisite': 'Explicit live-verified App-bound ruleset; run ruleset --dry-run, ruleset --apply, then rerun init --apply'},
+                            'activation_prerequisite': 'Explicit live-verified App-bound ruleset; review and apply a ruleset dry-run first'},
             'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
             'pin': bot.get('source'),
             'owner_steps': ['Create each private App through the local manifest form',
                             'Install each App selecting ONLY this repository',
-                            'Review and apply the App-bound ruleset, enable repository auto-merge, then rerun init --apply to activate publication'],
+                            'Review and apply the App-bound ruleset, enable repository auto-merge, then review and apply a fresh init dry-run'],
             'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
 
     def prepare_hold_label(*, create=False, recheck=False):
@@ -279,6 +282,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
         plan['blockers'].append(str(exc))
     if repository.get('default_branch') != 'main':
         plan['blockers'].append('The current bot requires the main default branch')
+    digest = hashlib.sha256(json.dumps(
+        [repository.get('id'), c['repo'], bot, hold_label, merge_method, release], sort_keys=True
+    ).encode()).hexdigest()
     if not apply:
         try:
             prepare_hold_label()
@@ -288,20 +294,23 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             plan['blockers'].append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
             plan['blockers'].extend(trusted_input_blockers(c, github))
+        plan['plan_id'] = save_plan(c, 'init', digest)
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError('invalid release policy or owner-step timeout (1–600 seconds)')
-    if plan['blockers']:
-        raise ValueError('; '.join(plan['blockers']))
-    if not shutil.which('openssl'):
-        raise ValueError('openssl is required for GitHub App authentication')
-    verify_pin(bot['source'], github)
     with state.lock(c, 'review-bot-install', operation='Review Bot installation'):
+        receipt = reviewed_plan(c, 'init', plan_id)
+        if plan['blockers']:
+            raise ValueError('; '.join(plan['blockers']))
+        if receipt.get('digest') != digest:
+            raise ValueError('init repository, configuration or release changed; review a fresh init --dry-run before --apply')
+        if not shutil.which('openssl'):
+            raise ValueError('openssl is required for GitHub App authentication')
+        verify_pin(bot['source'], github)
         document, encoded = read_config(c)
         if (document.get('review_bot') != bot
                 or document.get('publication', {}).get('hold_label', 'hold') != hold_label
-                or document.get('publication', {}).get('merge_method', 'squash')
-                != c.get('publication', {}).get('merge_method', 'squash')):
+                or document.get('publication', {}).get('merge_method', 'squash') != merge_method):
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:
@@ -384,7 +393,7 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged']
             return plan
         except ValueError as exc:
-            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
+            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Review and apply a ruleset dry-run, then review and apply a fresh init dry-run']
             return plan
         prepare_hold_label(recheck=True)
         if plan['blockers']:

@@ -154,6 +154,8 @@ def main():
         action = p.add_mutually_exclusive_group()
         action.add_argument('--apply', action='store_true', help='explicitly perform the reviewed owner-authorized mutation')
         action.add_argument('--dry-run', action='store_true', help='show the read-only plan/diff (default)')
+        if name in ('init', 'ruleset'):
+            p.add_argument('--plan', metavar='PLAN_ID', help='required with --apply; copy plan_id from the latest reviewed dry-run')
         if name == 'init':
             p.add_argument('--release', choices=('main', 'none'), default='main')
             p.add_argument('--timeout', type=int, default=600, help='owner-step timeout in seconds, 1–600')
@@ -164,6 +166,8 @@ def main():
     p = bot_commands.add_parser('status', help='observe exact deployed image, HTTPS health, Apps and webhook delivery metadata')
     p.add_argument('--config', default=argparse.SUPPRESS, help='private project config (also accepted globally)')
     args = parser.parse_args()
+    if getattr(args, 'plan', None) is not None and args.command == 'review-bot' and not args.apply:
+        parser.error('review-bot --plan requires --apply')
     usage_token = None
     try:
         if args.command == 'wait' and args.summary and not args.save:
@@ -187,10 +191,10 @@ def main():
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
                 from .review_bot_apps import initialize
-                result = initialize(c, apply=args.apply, release=args.release, timeout=args.timeout)
+                result = initialize(c, apply=args.apply, plan_id=args.plan, release=args.release, timeout=args.timeout)
             elif args.review_bot_command == 'ruleset':
                 from .review_bot_ruleset import ruleset
-                result = ruleset(c, apply=args.apply)
+                result = ruleset(c, apply=args.apply, plan_id=args.plan)
             elif args.review_bot_command == 'deploy':
                 from .review_bot_deploy import deploy
                 result = deploy(c, apply=args.apply)

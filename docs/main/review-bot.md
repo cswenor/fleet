@@ -97,47 +97,44 @@ Use the private config on the operator host:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
-fleet review-bot init --config CONFIG --apply
+fleet review-bot init --config CONFIG --apply --plan INIT_PLAN_ID
 fleet review-bot ruleset --config CONFIG --dry-run
-fleet review-bot ruleset --config CONFIG --apply
-fleet review-bot init --config CONFIG --apply
+fleet review-bot ruleset --config CONFIG --apply --plan RULESET_PLAN_ID
+fleet review-bot init --config CONFIG --dry-run
+fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 ```
 
-`init --apply` checks ruleset capability before creating either App. The owner
-opens the loopback URL (forward the port if remote) and creates both private
-Apps. The nonce-bound callback keeps the code out of output and argv. Select
-**only the target repository**. Fleet verifies the unrestricted installation
-grant and saves separate credentials atomically. Reconcile ambiguous creation
-against live Apps/installations and local files; never create a duplicate.
-Dry-run shows the `publication.hold_label` action, or blocks on an unknown lookup
-while still checking inputs. Apply creates an absent label even during bootstrap,
-keeps case-insensitive matches, and requires literal `hold` to activate publication.
+Apply requires the latest reviewed `plan_id` for that operation. Another
+dry-run supersedes it even if the output is otherwise identical. For init,
+keep `--release` unchanged; publication blockers may still permit App bootstrap.
 
-Init reuses existing Apps. Publication requires valid trusted inputs and an
-active, repository-owned, literal-main-only, visibly bypass-free ruleset.
-Apply the reviewed diff and rerun init to activate auto_merge with the verified
-Review App and release `main` (or `--release none`), preserving the merge method.
-Enable repository auto-merge. Outside the [native queue](auto-merge.md#native-merge-queue),
-the repository and any selected `pull_request` allowlist must allow the method;
-the queue still uses the live `merge_queue` rule's method.
+Init checks ruleset capability before creating Apps. Open the nonce-bound
+loopback URL (forward the port if remote); select **only the target repository**.
+Fleet verifies the installation grant and saves separate credentials atomically.
+Reconcile ambiguous creation against live Apps and local files; never duplicate.
+Dry-run reports the `publication.hold_label` action or blocks on unknown lookup.
+Apply creates missing labels, keeps case-insensitive matches, and requires literal
+`hold` for publication.
 
-Ruleset planning preserves unrelated protections and refuses ambiguous
-replacement, producer changes and multi-branch replacement. Approval-count
-downgrades refuse except 1→0 on the explicitly selected ruleset whose name
-matches `review_bot.ruleset.name` (default `fleet-review-bot`), with a verified
-Review App ID and the desired App-bound checks. Higher counts and unrelated
-rulesets remain protected; choose a separately named additive ruleset instead.
-The plan states `approval authority: app-approval (Review App <id>), human approval count 0`.
-Require strict checks: project CI bound to its producer and `app-approval`
-bound to the Review App ID, plus `codex-review` outside queue mode, and no bypass.
-The Review App keeps contents read: GitHub does not count its APPROVE toward the ordinary
-approval requirement, which cannot name an App anyway. The App-owned
-`app-approval` check supplies authority by requiring a non-dismissed exact-head
-Review App APPROVE, including every merge-group member. Stale dismissal and
-last-push approval are unnecessary with count 0. Human approval requirements
-in other rulesets remain. The dry-run receipt binds the ruleset diff, repository
-ID and bot pin, not trusted input contents. Apply revalidates current `main`
-inputs after App verification. Live/config drift or a new pin requires a fresh plan.
+Init reuses Apps. Enable repository auto-merge and verify trusted inputs and
+active, repository-owned, literal-main-only, bypass-free protection. Then a
+fresh init plan can activate `auto_merge` with the verified Review App and
+chosen release, preserving the merge method. Outside the
+[native queue](auto-merge.md#native-merge-queue), the repository and any selected
+`pull_request` allowlist must allow the method; the queue uses its live rule.
+
+Planning preserves unrelated protections and refuses ambiguous or multi-branch
+replacement and producer changes. The only approval-count downgrade is 1→0 on
+the explicitly selected `review_bot.ruleset.name` (default `fleet-review-bot`)
+with verified App-bound checks. Otherwise choose a separately named ruleset.
+Require strict, producer-bound project CI, `app-approval` bound to the Review
+App, `codex-review` outside queue mode, and no bypass. GitHub does not count
+the contents-read App toward human approval. Its `app-approval` check requires
+a non-dismissed exact-head App APPROVE, including each merge-group member.
+Stale dismissal and last-push approval are unnecessary with count 0; other
+rulesets' human requirements remain. The ruleset receipt binds the diff, repo
+ID and bot pin. Apply revalidates trusted `main` inputs after App verification.
+Live/config drift or a new pin requires a fresh plan.
 
 #### Known residual risks (accepted)
 
@@ -254,7 +251,8 @@ fleet --config /absolute/private/project.yml review-bot status
 Rollout order, with separate owner/Main authorization:
 1. Deploy `mode: advisory` and verify status.
 2. Prove a real scratch PR receives the expected App review/checks.
-3. Review then apply protection with `review-bot ruleset --apply`.
+3. Review `review-bot ruleset --dry-run`, then apply with
+   `review-bot ruleset --apply --plan RULESET_PLAN_ID`.
 4. Set `mode: approve`, deploy again and verify effective approve health.
 5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
 
