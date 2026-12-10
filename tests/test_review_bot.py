@@ -586,6 +586,15 @@ class ReviewBotTests(unittest.TestCase):
             self.assertRegex(blocked['blockers'][0], r'merge_method=rebase.*allow_rebase_merge')
             self.assertFalse(blocked['publication']['applied'])
             self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
+            pull = live['rules'][0]['parameters']
+            pull['allowed_merge_methods'] = ['squash']
+            blocked = initialize(c, apply=True, release='none', github=self.client(c, live))
+            self.assertRegex(blocked['blockers'][0],
+                             r'merge_method=rebase.*pull_request.*choose a method allowed by both')
+            self.assertNotIn('ruleset --apply', blocked['blockers'][0])
+            self.assertFalse(blocked['publication']['applied'])
+            self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
+            del pull['allowed_merge_methods']
             complete = initialize(c, apply=True, release='none', github=self.client(c, live))
         self.assertEqual(complete['blockers'], [])
         self.assertTrue(complete['publication']['applied'])
@@ -615,6 +624,21 @@ class ReviewBotTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, rf'merge_method={method}.*{setting}'):
                             verify_live_ruleset(c, github)
+
+    def test_non_queue_verifies_the_live_pull_request_merge_methods(self):
+        c = self.installed()
+        c['publication']['merge_method'] = 'rebase'
+        live = self.existing(c)
+        c['review_bot']['ruleset']['id'] = live['id']
+        pull = live['rules'][0]['parameters']
+        self.assertTrue(verify_live_ruleset(c, self.client(c, live))['verified'])
+        pull['allowed_merge_methods'] = ['squash', 'rebase']
+        self.assertTrue(verify_live_ruleset(c, self.client(c, live))['verified'])
+        for allowed in (['merge', 'squash'], [], 'rebase', None):
+            with self.subTest(allowed=allowed):
+                pull['allowed_merge_methods'] = allowed
+                with self.assertRaisesRegex(ValueError, r'merge_method=rebase.*pull_request.*allowed_merge_methods'):
+                    verify_live_ruleset(c, self.client(c, live))
 
     def test_live_authority_rejects_invisible_bypass_wrong_app_and_missing_checks(self):
         c = self.installed()
@@ -731,6 +755,7 @@ class ReviewBotTests(unittest.TestCase):
             live = self.existing(c)
             c['review_bot']['ruleset']['id'] = live['id']
             queue = next(rule['parameters'] for rule in live['rules'] if rule['type'] == 'merge_queue')
+            live['rules'][0]['parameters']['allowed_merge_methods'] = ['squash']
             self.assertEqual(queue, {
                 'grouping_strategy': 'HEADGREEN' if selection and selection is not True else 'ALLGREEN',
                 'max_entries_to_build': 1 if selection and selection is not True else 5,

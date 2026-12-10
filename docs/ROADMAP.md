@@ -148,6 +148,8 @@ separate work in `fleet-review-bot` after TASK-187; rollout remains Main-owned.
 
 Non-queue activation and arming require GitHub to explicitly allow the configured
 merge method. Native merge queues still use the method in the live queue rule.
+TASK-212 also requires any explicit `pull_request` merge-method allowlist on
+the selected live ruleset to permit the configured non-queue method.
 
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 
