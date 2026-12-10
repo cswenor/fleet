@@ -20,6 +20,10 @@ class RepositoryMergeMethodUnavailable(ValueError):
     """The repository has not explicitly enabled the configured merge method."""
 
 
+class RulesetMergeMethodUnavailable(ValueError):
+    """The live pull request rule does not allow the configured merge method."""
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, indent=2) + '\n'
 
@@ -227,6 +231,14 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
         if repository.get(setting) is not True:
             raise RepositoryMergeMethodUnavailable(
                 f'auto-merge blocked: publication.merge_method={method} requires repository {setting}=true')
+        # GitHub's optional allowlist adds no restriction when omitted:
+        # https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset
+        if 'allowed_merge_methods' in pull:
+            allowed = pull['allowed_merge_methods']
+            if not isinstance(allowed, list) or method not in allowed:
+                raise RulesetMergeMethodUnavailable(
+                    f'auto-merge blocked: publication.merge_method={method} is not allowed by '
+                    'the live pull_request rule (allowed_merge_methods)')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
             'review_app_id': apps['review']['id'], 'required_checks': expected}
 

@@ -113,12 +113,13 @@ Dry-run shows the `publication.hold_label` action, or blocks on an unknown looku
 while still checking inputs. Apply creates an absent label even during bootstrap,
 keeps case-insensitive matches, and requires literal `hold` to activate publication.
 
-Existing Apps are reused. Publication stays unchanged until trusted inputs are
-valid and the explicit ruleset is active, repository-owned, literal-main-only and
-visibly bypass-free. Review and apply the diff, then rerun init to set auto_merge
-with the verified Review App and release `main` (or `--release none`), preserving
-merge method. Enable repository auto-merge and, outside the
-[native queue](auto-merge.md#native-merge-queue), the configured merge method.
+Init reuses existing Apps. Publication requires valid trusted inputs and an
+active, repository-owned, literal-main-only, visibly bypass-free ruleset.
+Apply the reviewed diff and rerun init to activate auto_merge with the verified
+Review App and release `main` (or `--release none`), preserving the merge method.
+Enable repository auto-merge. Outside the [native queue](auto-merge.md#native-merge-queue),
+the repository and any selected `pull_request` allowlist must allow the method;
+the queue still uses the live `merge_queue` rule's method.
 
 Ruleset planning preserves unrelated protections and refuses ambiguous
 replacement, producer changes and multi-branch replacement. Approval-count
