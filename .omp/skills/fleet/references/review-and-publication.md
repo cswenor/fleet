@@ -177,12 +177,12 @@ PRE-EXISTING TASK-123: finding summary
 PRE-EXISTING BUG-456: another finding summary
 ```
 
-Immediately before each arm or re-arm, the builder runs the launch's
-`fleet --config CONFIG review-bot baseline-preflight N --head FULL_SHA --launch ID --comment COMMENT_ID`.
-Missing or mismatched evidence blocks; never turn BASELINE-ONLY into PASS.
-Preflight checks the posted lines and Pad refs, not whether the review omitted
-findings or the linked tasks address them. `arm` itself cannot distinguish a
-mislabeled BASELINE-ONLY from a clean PASS in the legacy governance path.
+For each arm or re-arm, run from the builder slot:
+`fleet --config CONFIG review-bot arm N --head FULL_SHA --baseline-launch ID --baseline-comment COMMENT_ID`.
+Both flags are mandatory for this verdict. `baseline-preflight` only diagnoses.
+Changes after final verification and before GitHub accepts arming cannot be
+prevented. Fleet verifies the posted lines and Pad refs, not their completeness
+or substance. Never pass BASELINE-ONLY through the unflagged clean-PASS path.
 `publication.release` accepts `main` (default) or `none` and is ignored in manual
 mode; manual prompts and policy remain unchanged. Fleet's own manual policy,
 including its current PR, still requires exact-head Main GO.
@@ -193,12 +193,12 @@ including its current PR, still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: immediately after posting eligible exact-head evidence and passing any required preflight,
-  the builder arms native auto-merge before CI/App completion, without a Main
-  ruling. GitHub still enforces configured Review App exact-head APPROVE,
-  required checks and the App-owned `app-approval` gate; no bypass is authorized.
+- `none`: after posting eligible exact-head evidence, arm before CI/App completion
+  without Main RELEASE. GitHub still enforces exact-head Review App APPROVE,
+  required checks and App-owned `app-approval`; no bypass is authorized.
 
-Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
+Arm only with `fleet --config CONFIG review-bot arm` (use both evidence flags
+for BASELINE-ONLY). The CLI cannot detect a mislabeled verdict without the flags.
 Fleet revalidates live protection using operator gh authentication with ruleset
 bypass visibility, then arms as the separate Builder App using the configured
 merge method. Missing protection/visibility blocks launch and arming; never
@@ -206,7 +206,7 @@ substitute raw GitHub arming. Record the observed actor and PR/head on Pad,
 plus the RELEASE ruling for `main`; an unknown actor is not identity evidence.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
 verify removal; unknown removal evidence blocks pushing. Then push, obtain and
-post fresh exact-head review evidence, and repeat any required preflight. For `main`,
+post fresh exact-head review evidence, then arm for that verdict. For `main`,
 also obtain fresh CI/App gates and a new RELEASE; the push invalidates the old
 ruling. Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.

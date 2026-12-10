@@ -16,13 +16,14 @@ Both releases default to clean independent final-head PASS. Either may use
 `BASELINE-ONLY` only where target policy permits and the current launch and
 live config both opt in (`publication.baseline_only: true`, default false).
 The builder must post the distinct verdict, full head and one project Pad
-follow-up per confirmed PRE-EXISTING finding, then run `baseline-preflight`
-from the launch slot just before every arm or re-arm. Use the
+follow-up per confirmed PRE-EXISTING finding, then arm from the launch slot
+with both `--baseline-launch` and `--baseline-comment` flags every time. See the
 [comment format and exact command](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
-Old launches and mismatches withhold. Preflight cannot verify completeness of
-the finding list or the follow-ups' substance. The unchanged `arm` CLI cannot
-distinguish a mislabeled BASELINE-ONLY from a clean PASS; never use the clean
-PASS path as a fallback.
+The diagnostic `baseline-preflight` does not authorize arming. The flagged arm
+revalidates evidence just before sending; it cannot prevent changes after the
+last verification and before GitHub accepts arming. Fleet cannot verify whether
+the finding list is complete or the follow-ups address the findings. The
+unflagged CLI cannot distinguish a mislabeled BASELINE-ONLY from a clean PASS.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
@@ -38,16 +39,15 @@ With `release: main`, for each exact-head `release_ready` request, Main checks:
    No builder/admin bypass; human count 0 does not require last-push approval.
 
 Reply **RELEASE PR N HEAD FULL_SHA** in the original native question thread,
-not MERGE GO, and record the ruling on Pad. After any required builder preflight
-passes, the authorized builder or Main may run
+not MERGE GO, and record the ruling on Pad. The builder then runs the flagged
+arm command for BASELINE-ONLY. For clean PASS, the builder or Main can run
 `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
 With `release: none`, immediately after eligible exact-head evidence is
-posted on the PR and any required builder preflight passes,
-the builder arms that same native auto-merge command, before
+posted on the PR, the builder uses the command for its verdict, before
 CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
@@ -55,9 +55,8 @@ changes arming timing, never merge eligibility or bypass authority.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
-Only then push, obtain and post fresh exact-head review evidence, then rerun any
-required preflight and rearm; `main` additionally requires fresh CI/App gates
-and a new RELEASE.
+Only then push, obtain and post fresh exact-head review evidence, and rearm for
+that verdict; `main` additionally requires fresh CI/App gates and a new RELEASE.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.
@@ -133,7 +132,7 @@ Review the dry-run diff before apply. Migrating an existing `codex-review`
 requirement is allowed only for the explicitly selected Fleet-named ruleset
 with the configured Review App producer; unrelated checks/protections remain.
 
-Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
+Use the [guarded arm command for the verdict](#opt-in-native-auto-merge-publication).
 Its native `gh pr merge --auto` request enters the queue once GitHub's required
 gates allow it; pending gates may first leave auto-merge armed. Output distinguishes
 `armed`, `queued`, terminal outcomes and unknown queue visibility, retaining the

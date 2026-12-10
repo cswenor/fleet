@@ -130,9 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 Both releases default to clean PASS. An approved opt-in requires matching
 launch and live policy, a distinct exact-head PR verdict, and a project Pad
-follow-up per finding. A read-only builder preflight is required before each
-BASELINE-ONLY arm; the existing clean-PASS governance and GitHub merge gates
-are unchanged. Shared rollout and project opt-ins are separately approved.
+follow-up per finding. A flagged arm verifies that evidence before invoking
+GitHub; clean-PASS governance and GitHub merge gates are unchanged. Shared
+rollout and project opt-ins are separately approved.
 
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 

@@ -230,17 +230,17 @@ class RestartTests(unittest.TestCase):
                     self.assertIs(receipt['publication_baseline_only'], enabled)
                     if enabled:
                         self.assertIn(
-                            'review-bot baseline-preflight N --head FULL_SHA '
-                            f'--launch {receipt["id"]} --comment COMMENT_ID', prompt)
-                        self.assertIn('never fall back to the clean PASS path', prompt)
+                            'review-bot arm N --head FULL_SHA '
+                            f'--baseline-launch {receipt["id"]} --baseline-comment COMMENT_ID', prompt)
+                        self.assertIn('Never fall back to the clean PASS path', prompt)
                     else:
-                        self.assertNotIn('baseline-preflight', prompt)
+                        self.assertNotIn('--baseline-launch', prompt)
                         self.assertIn('requires a clean independent PASS', prompt)
                     if release == 'none':
                         self.assertIn('Do not send a release_ready report', prompt)
                     else:
                         self.assertIn('Only after that exact-head Main RELEASE', prompt)
-                    self.assertIn('rerun any required BASELINE-ONLY preflight before re-arming', prompt)
+                    self.assertIn('use the command for the new verdict to re-arm', prompt)
 
     def test_builder_disables_auxiliary_widgets_and_title_refresh(self):
         overlay = Path(self.launch()['overlay'])

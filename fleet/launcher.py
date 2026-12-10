@@ -424,19 +424,19 @@ On a durable PARK request: finish your current step, commit and push WIP to this
 '''
         if auto_merge:
             if baseline_only:
-                preflight = publication_command + ' baseline-preflight N --head FULL_SHA'
-                review_policy = f'''This launch allows independent BASELINE-ONLY evidence, never as PASS, where the target project policy permits it. Use this verdict only for confirmed PRE-EXISTING findings with no INTRODUCED or uncertain findings. On the exact reviewed PR head, post a comment as your gh account with these lines, no code fence: BASELINE-ONLY; Head: FULL_SHA; then one PRE-EXISTING TASK-123: description line per finding (TASK or BUG follow-up in this project's Pad workspace). Match every finding to its actual follow-up; do not omit findings. Immediately before every arm or re-arm on this verdict, the builder MUST pass {preflight} --launch {nonce} --comment COMMENT_ID. Unknown evidence, changed head, config or launch disagreement, or any missing follow-up withholds arming; never fall back to the clean PASS path.'''
+                baseline_arm = f'{arm_command} --baseline-launch {nonce} --baseline-comment COMMENT_ID'
+                review_policy = f'''This launch allows independent BASELINE-ONLY evidence, never as PASS, where the target project policy permits it. Use this verdict only for confirmed PRE-EXISTING findings with no INTRODUCED or uncertain findings. On the exact reviewed PR head, post a comment as your gh account with these lines, no code fence: BASELINE-ONLY; Head: FULL_SHA; then one PRE-EXISTING TASK-123: description line per finding (TASK or BUG follow-up in this project's Pad workspace). Match every finding to its actual follow-up; do not omit findings. For every BASELINE-ONLY arm or re-arm, run {baseline_arm} from the builder slot. Both flags are required; the command verifies launch, live config and posted evidence again. Never fall back to the clean PASS path.'''
             else:
                 review_policy = 'This launch requires a clean independent PASS; BASELINE-ONLY never authorizes arming on this launch, even if live policy later opts in.'
             release = publication.get('release', 'main')
             if release == 'none':
-                release_policy = f'''After independent review of the final current head, post its eligible verdict with the full exact head SHA on the PR. As soon as that evidence is posted and any required BASELINE-ONLY preflight passes, arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
+                release_policy = f'''After independent review of the final current head, post its eligible verdict with the full exact head SHA on the PR. As soon as that evidence is posted, arm with the BASELINE-ONLY command above for that verdict, or {arm_command} for clean PASS, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
 GitHub itself must enforce the configured Review App's exact-head APPROVE, App-bound app-approval (which subsumes codex-review in native queue mode; non-queue mode also requires codex-review), and producer-bound required CI through the configured required rules before actual merge. Arming is not approval or proof those gates passed; pending CI/App gates are expected when arming. Respect the configured hold label and any veto: do not arm while either is present, never alter the hold label, and never bypass required rules.
 Record the actual actor who armed auto-merge on Pad with the PR/full head SHA and the posted independent review evidence.'''
             else:
                 release_policy = f'''After posting eligible independent review evidence and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
 Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
-Only after that exact-head Main RELEASE and any required BASELINE-ONLY preflight may the builder or Main arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
+Only after that exact-head Main RELEASE, arm from the builder slot with the BASELINE-ONLY command above for that verdict; for clean PASS, the builder or Main may arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
 Any push invalidates the release; obtain fresh independent review, green CI and Main RELEASE for the new head before arming again.'''
             prompt += f'''
 PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions):
@@ -444,7 +444,7 @@ Configured review GitHub App slug: {json.dumps(publication['review_app'])}; hold
 {review_policy}
 {release_policy}
 Arming MUST use the guarded Fleet command above; it revalidates live operator-visible protection and uses only the separate Builder App token. Never substitute raw GitHub auto-merge commands, direct-merge, --admin, project footer bypasses, or add/remove/change the hold label.
-Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain fresh independent review of the new exact head and post its eligible verdict with the full head SHA on the PR. Satisfy the release policy and rerun any required BASELINE-ONLY preflight before re-arming.
+Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain fresh independent review of the new exact head and post its eligible verdict with the full head SHA on the PR. Satisfy the release policy and use the command for the new verdict to re-arm.
 Auto-merge armed or queued is not completion. Keep watch-pr armed and process events until the PR is actually merged or closed; only that observed terminal outcome completes the publication watch, and a closed-unmerged PR must be reported as such, never as merged.
 '''
         path = state.directory(c)
@@ -532,6 +532,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'argv': argv, **c['_model_selection'],
                    'publication_baseline_only': baseline_only,
                    'publication_release': publication.get('release', 'main'),
+                   'publication_repo': c['repo'],
                    'publication_config': c.get('_path'),
                    'pad_workspace': c['pad_workspace'],
                    'orca_status_extension': b.get('orca_status_extension'),

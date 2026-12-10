@@ -66,6 +66,13 @@ class ArmingTests(unittest.TestCase):
     def arm(self):
         return publication.arm(self.c, 7, HEAD)
 
+    def test_baseline_flags_must_be_paired(self):
+        for flags in ({'baseline_launch': '123'}, {'baseline_comment': 42}):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, 'requires both'):
+                publication.arm(self.c, 7, HEAD, **flags)
+        self.owner.request.assert_not_called()
+        self.assertEqual(self.executions, [])
+
     def test_pending_checks_do_not_block_builder_only_exact_head_arming(self):
         with patch.dict(os.environ, {'GH_TOKEN': 'operator-token', 'GITHUB_TOKEN': 'other-operator',
                                      'GH_ENTERPRISE_TOKEN': 'enterprise-secret', 'REVIEW_PRIVATE_KEY': 'review-key'}):

@@ -30,8 +30,8 @@ PR head. Record that SHA with the review evidence and meet any stricter evidence
 requirements. A changed head requires fresh review and CI. Never arm auto-merge
 before eligible independent exact-head review evidence is posted or bypass the
 configured release policy. Clean PASS is the default for arming. An opted-in
-launch and matching live policy can accept BASELINE-ONLY only after the
-[required preflight](references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+launch and matching live policy can accept BASELINE-ONLY using the
+[flagged arm command](references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
 It is never PASS. Main must use `publication.release: main` when project policy
 requires CI, Review App approval or other sign-off before arming.
 

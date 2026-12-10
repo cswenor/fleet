@@ -161,6 +161,8 @@ def main():
     p.add_argument('--config', default=argparse.SUPPRESS, help='private project config (also accepted globally)')
     p.add_argument('pr', type=int)
     p.add_argument('--head', required=True, help='independently reviewed full current commit SHA')
+    p.add_argument('--baseline-launch', help='current launch ID for BASELINE-ONLY; requires --baseline-comment')
+    p.add_argument('--baseline-comment', type=int, help='PR evidence comment ID; requires --baseline-launch')
     p = bot_commands.add_parser('baseline-preflight', help='read-only check of exact-launch BASELINE-ONLY evidence')
     p.add_argument('pr', type=int)
     p.add_argument('--head', required=True, help='independently reviewed full current commit SHA')
@@ -207,7 +209,8 @@ def main():
                 result = baseline_preflight(c, args.pr, args.head, args.launch, args.comment)
             else:
                 from .publication import arm
-                result = arm(c, args.pr, args.head)
+                result = arm(c, args.pr, args.head, baseline_launch=args.baseline_launch,
+                             baseline_comment=args.baseline_comment)
             print(json.dumps(result, indent=2))
             return 2 if result.get('blockers') else 0
         if getattr(args, 'debug', False):
