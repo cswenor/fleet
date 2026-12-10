@@ -713,9 +713,13 @@ def wake_main(c, ledger, now, deliver):
     coordinator = c['coordinator']
     if not coordinator.get('wake', True) or not coordinator.get('terminal'):
         return []
-    from .orca_capture import _mailbox
+    from .orca_capture import _mailbox, _peek_run
+
+    def query(label, *args):
+        return orca(c, *args)
+
     try:
-        mailbox = _mailbox(lambda label, *args: orca(c, *args), coordinator['run'])
+        mailbox = _mailbox(query, coordinator['run'])
         if not mailbox['valid']:
             return []
         # fleet wait classifies native question/escalation as decisions or urgent;
@@ -729,15 +733,15 @@ def wake_main(c, ledger, now, deliver):
             if created.tzinfo is None:
                 return []
             dated.append((created.timestamp(), message))
-        oldest_at, oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
+        oldest_at = min(at for at, _ in dated)
         if not math.isfinite(oldest_at) or now - oldest_at < coordinator.get('wake_after_seconds', 120):
             return []
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
-    signature = digest([coordinator['run'], sorted(m['id'] for m in messages)])
-    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    terminal = mailbox['run'].get('coordinator_handle')
+    proof = None
     try:
-        if mailbox['run'].get('coordinator_handle') != coordinator['terminal']:
+        if terminal != coordinator['terminal']:
             raise ValueError('Main Run binding unproven')
         proof = health.main_wake_proof(c)
     except ValueError as exc:
@@ -751,7 +755,24 @@ def wake_main(c, ledger, now, deliver):
         ) else 'Main observation unavailable'
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'
-    else:
+
+    # Main can acknowledge the candidates while we inspect its pane. Use the
+    # same native unread source, not inbox history, for the final decision.
+    try:
+        unread_ids, _ = _peek_run(query, coordinator['run'], terminal)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
+        return []
+    if not unread_ids:
+        return []
+    dated = [(at, message) for at, message in dated if message['id'] in unread_ids]
+    if not dated:
+        return []
+    oldest_at, oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
+    if now - oldest_at < coordinator.get('wake_after_seconds', 120):
+        return []
+    signature = digest([coordinator['run'], sorted(message['id'] for _, message in dated)])
+    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    if proof is not None:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []

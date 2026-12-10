@@ -253,21 +253,13 @@ def _processes(paths):
     return rows, sorted(set(errors)), diagnostics
 
 
-def _mailbox(query, run_id):
-    current = query('run', 'orchestration', 'run-show', '--id', run_id)
-    run = current.get('run')
-    run = run if isinstance(run, dict) else {}
-    history = query('inbox', 'orchestration', 'inbox', '--terminal', 'run:' + run_id,
-                    '--limit', '1000')
-    history_rows = history.get('messages')
-    history_returned = len(history_rows) if isinstance(history_rows, list) else None
+def _peek_run(query, run_id, terminal):
     # Orca's read-only Run peek selects unread current_delivery rows (including
     # delivered but unacknowledged rows), oldest first, with a fixed limit of 100.
     # Its count is the returned size, not a total. At the cap completeness is unknown.
-    terminal = run.get('coordinator_handle')
     pending = (query('pending', 'orchestration', 'check', '--terminal', terminal,
                      '--run', run_id, '--peek')
-               if run.get('id') == run_id and isinstance(terminal, str) and terminal else {})
+               if isinstance(terminal, str) and terminal else {})
     rows = pending.get('messages')
     valid = (isinstance(rows, list) and len(rows) <= 100 and
                 type(pending.get('count')) is int and pending['count'] == len(rows) and
@@ -284,6 +276,20 @@ def _mailbox(query, run_id):
             valid = False
         else:
             ids.add(row['id'])
+    return (ids if valid else None), rows
+
+
+def _mailbox(query, run_id):
+    current = query('run', 'orchestration', 'run-show', '--id', run_id)
+    run = current.get('run')
+    run = run if isinstance(run, dict) else {}
+    history = query('inbox', 'orchestration', 'inbox', '--terminal', 'run:' + run_id,
+                    '--limit', '1000')
+    history_rows = history.get('messages')
+    history_returned = len(history_rows) if isinstance(history_rows, list) else None
+    terminal = run.get('coordinator_handle') if run.get('id') == run_id else None
+    ids, rows = _peek_run(query, run_id, terminal)
+    valid = ids is not None
     return {'run': _pick(run, RUN_FIELDS),
             'messages': [_pick(row, MESSAGE_FIELDS) for row in rows if isinstance(row, dict)]
                         if isinstance(rows, list) else [],
