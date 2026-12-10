@@ -151,6 +151,13 @@ merge method. Native merge queues still use the method in the live queue rule.
 TASK-212 also requires any explicit `pull_request` merge-method allowlist on
 the selected live ruleset to permit the configured non-queue method.
 
+### TASK-213 — Correlate arming receipts with the observed PR head
+
+`review-bot arm` reports an unknown result if the PR head changes between
+the REST observation and the queue query. A queue entry for the new head is
+not evidence that the earlier head was queued. No additional GitHub requests;
+arming authority and native merge enforcement are unchanged.
+
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 
 Land the review policy, reviewer configuration and overlay, and calibrated

@@ -8,7 +8,7 @@ from .review_bot_api import APIError, GitHub, app_client
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_ruleset import (RepositoryMergeMethodUnavailable, RulesetMergeMethodUnavailable,
                                  verify_live_ruleset)
-from .github import _queued
+from .github import _pr_queue
 from .commands import CommandError
 
 
@@ -99,29 +99,40 @@ def _eligible(client, c, pr, head):
         raise ValueError('arming withheld: human changes-requested veto is active')
 
 def _observed(c, pr, head, pull):
+    observed_head = pull.get('head', {}).get('sha')
     queue = None
     entry = None
+    head_changed = False
     if pull.get('state') == 'open' and pull.get('merged') is not True:
         try:
-            entry = _queued(c, pr, details=True)
-            if entry is not None and (not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not entry['id']):
-                raise ValueError('invalid queue entry')
-            queue = entry is not None
+            queue_head, entry = _pr_queue(c, pr)
+            if not isinstance(queue_head, str) or not queue_head:
+                raise ValueError('missing PR head in queue observation')
+            # The entry's headCommit can be a synthetic merge-group commit.
+            head_changed = queue_head != observed_head
+            if not head_changed:
+                if entry is not None and (not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not entry['id']):
+                    raise ValueError('invalid queue entry')
+                queue = entry is not None
         except (CommandError, ValueError, KeyError, TypeError):
             pass
-    auto = pull.get('auto_merge')
+    auto = None if head_changed else pull.get('auto_merge')
     enabled_by = auto.get('enabled_by') if isinstance(auto, dict) else None
     actor = enabled_by.get('login') if isinstance(enabled_by, dict) else None
     if actor is not None and (not isinstance(actor, str) or not re.fullmatch(r'[A-Za-z0-9_\[\]-]+', actor)):
         actor = None
     state = ('merged' if pull.get('merged') is True else
              'closed' if pull.get('state') == 'closed' else
-             'queued' if queue is True else 'armed' if isinstance(auto, dict) else
+             'unknown' if head_changed else 'queued' if queue is True else
+             'armed' if isinstance(auto, dict) else
              'not_armed' if queue is False and auto is None and 'auto_merge' in pull else 'unknown')
-    return {'operation': 'arm', 'repository': c['repo'], 'pr': pr, 'head': head,
-            'observed_head': pull.get('head', {}).get('sha'),
-            'state': state, 'arming_actor': actor, 'merge_queue': queue,
-            'merge_queue_entry': entry if queue is True else None}
+    receipt = {'operation': 'arm', 'repository': c['repo'], 'pr': pr, 'head': head,
+               'observed_head': observed_head,
+               'state': state, 'arming_actor': actor, 'merge_queue': queue,
+               'merge_queue_entry': entry if queue is True else None}
+    if head_changed:
+        receipt['blockers'] = ['PR head changed during observation; inspect native auto-merge and queue state before any retry or push']
+    return receipt
 
 
 def arm(c, pr, head):
@@ -187,6 +198,8 @@ def arm(c, pr, head):
             failed = True
         observed = _observed(c, pr, head, _pull(owner, c, pr))
         observed['command_succeeded'] = not failed
+        if observed.get('blockers'):
+            return observed
         if observed['observed_head'] != head:
             observed['blockers'] = ['PR head changed during arming; inspect native auto-merge and queue state before any retry or push']
         elif failed and observed['state'] not in ('merged', 'closed'):
