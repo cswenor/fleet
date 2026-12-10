@@ -214,6 +214,34 @@ class RestartTests(unittest.TestCase):
                 self.launch(snapshots=[before, after])
         self.assertEqual((self.sent, self.created), ([], 0))
 
+    def test_auto_merge_prompt_binds_baseline_preflight_to_only_opted_in_launches(self):
+        self.s['publication'] = {'verified': True}
+        for release in ('none', 'main'):
+            for enabled in (False, True):
+                with self.subTest(release=release, enabled=enabled):
+                    self.c['publication'] = {'mode': 'auto_merge', 'review_app': 'review-app',
+                                             'release': release, 'baseline_only': enabled}
+                    self.c['_state'] = str(Path(self.directory.name) / f'{release}-{enabled}')
+                    self.prompt = 'user@host:~/slot$ '
+                    with patch.object(launcher.publication_guard, 'verify_live_ruleset',
+                                      return_value={'verified': True}):
+                        receipt = self.launch()
+                    prompt = Path(receipt['prompt']).read_text().split('PUBLICATION POLICY')[1]
+                    self.assertIs(receipt['publication_baseline_only'], enabled)
+                    if enabled:
+                        self.assertIn(
+                            'review-bot baseline-preflight N --head FULL_SHA '
+                            f'--launch {receipt["id"]} --comment COMMENT_ID', prompt)
+                        self.assertIn('never fall back to the clean PASS path', prompt)
+                    else:
+                        self.assertNotIn('baseline-preflight', prompt)
+                        self.assertIn('requires a clean independent PASS', prompt)
+                    if release == 'none':
+                        self.assertIn('Do not send a release_ready report', prompt)
+                    else:
+                        self.assertIn('Only after that exact-head Main RELEASE', prompt)
+                    self.assertIn('rerun any required BASELINE-ONLY preflight before re-arming', prompt)
+
     def test_builder_disables_auxiliary_widgets_and_title_refresh(self):
         overlay = Path(self.launch()['overlay'])
         settings = yaml.safe_load(overlay.read_text())

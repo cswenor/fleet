@@ -75,16 +75,18 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. Both release modes require a clean independent PASS
-(no findings). `publication.release` selects the arming policy:
+add/remove the hold label. Both release modes default to a clean independent
+PASS. `publication.baseline_only: true` is a separate opt-in that must match the
+current launch; see the [required preflight and evidence](docs/MAIN.md#opt-in-native-auto-merge-publication).
+`publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: immediately after an independent final-head **PASS is posted on the
-  PR**, the builder arms native auto-merge, before CI/App completion, without a
+- `none`: once eligible exact-head evidence is posted and any required
+  preflight passes, the builder arms native auto-merge before CI/App completion, without a
   Main ruling. GitHub still enforces the configured Review App's exact-head
   APPROVE, required checks and `app-approval`; arming is not permission to bypass.
 
@@ -94,8 +96,9 @@ protection with operator auth and invokes native auto-merge using only the separ
 Builder App token and configured merge method. Never substitute raw GitHub arming.
 Before **any push after arming**, disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it on the PR before rearming. With `main`,
-also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
+independent exact-head verdict and post it on the PR, then rerun any required
+preflight before rearming. With `main`, also obtain fresh CI/App gates and a new
+RELEASE; a push invalidates the old one.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.

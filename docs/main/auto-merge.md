@@ -12,12 +12,21 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
-Both `auto_merge` release modes require an independent final-head PASS with no
-findings. Fleet's manual-publication exception does not apply.
+Both releases default to clean independent final-head PASS. Either may use
+`BASELINE-ONLY` only where target policy permits and the current launch and
+live config both opt in (`publication.baseline_only: true`, default false).
+The builder must post the distinct verdict, full head and one project Pad
+follow-up per confirmed PRE-EXISTING finding, then run `baseline-preflight`
+from the launch slot just before every arm or re-arm. Use the
+[comment format and exact command](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+Old launches and mismatches withhold. Preflight cannot verify completeness of
+the finding list or the follow-ups' substance. The unchanged `arm` CLI cannot
+distinguish a mislabeled BASELINE-ONLY from a clean PASS; never use the clean
+PASS path as a fallback.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and final-head PASS.
+1. Independent unadvised reviewer/session evidence and eligible exact-head verdict.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
@@ -29,14 +38,16 @@ With `release: main`, for each exact-head `release_ready` request, Main checks:
    No builder/admin bypass; human count 0 does not require last-push approval.
 
 Reply **RELEASE PR N HEAD FULL_SHA** in the original native question thread,
-not MERGE GO, and record the ruling on Pad. The authorized builder or Main may
-then run `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
+not MERGE GO, and record the ruling on Pad. After any required builder preflight
+passes, the authorized builder or Main may run
+`fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, immediately after the independent final-head **PASS is
-posted on the PR**, the builder arms that same native auto-merge command, before
+With `release: none`, immediately after eligible exact-head evidence is
+posted on the PR and any required builder preflight passes,
+the builder arms that same native auto-merge command, before
 CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
@@ -44,8 +55,9 @@ changes arming timing, never merge eligibility or bypass authority.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
-Only then push, obtain a fresh independent exact-head PASS and post it on the PR,
-then rearm; `main` additionally requires fresh CI/App gates and a new RELEASE.
+Only then push, obtain and post fresh exact-head review evidence, then rerun any
+required preflight and rearm; `main` additionally requires fresh CI/App gates
+and a new RELEASE.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.

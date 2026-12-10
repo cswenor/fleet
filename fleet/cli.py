@@ -161,6 +161,11 @@ def main():
     p.add_argument('--config', default=argparse.SUPPRESS, help='private project config (also accepted globally)')
     p.add_argument('pr', type=int)
     p.add_argument('--head', required=True, help='independently reviewed full current commit SHA')
+    p = bot_commands.add_parser('baseline-preflight', help='read-only check of exact-launch BASELINE-ONLY evidence')
+    p.add_argument('pr', type=int)
+    p.add_argument('--head', required=True, help='independently reviewed full current commit SHA')
+    p.add_argument('--launch', required=True, help='launch ID from the generated publication contract')
+    p.add_argument('--comment', required=True, type=int, help='numeric issue comment ID on this PR')
     p = bot_commands.add_parser('status', help='observe exact deployed image, HTTPS health, Apps and webhook delivery metadata')
     p.add_argument('--config', default=argparse.SUPPRESS, help='private project config (also accepted globally)')
     args = parser.parse_args()
@@ -197,6 +202,9 @@ def main():
             elif args.review_bot_command == 'status':
                 from .review_bot_status import status
                 result = status(c)
+            elif args.review_bot_command == 'baseline-preflight':
+                from .publication import baseline_preflight
+                result = baseline_preflight(c, args.pr, args.head, args.launch, args.comment)
             else:
                 from .publication import arm
                 result = arm(c, args.pr, args.head)

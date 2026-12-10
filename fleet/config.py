@@ -180,13 +180,15 @@ def load(path):
             raise ValueError('github.read_auth requires an absolute app_env_file and positive installation_id')
     publication = c.setdefault('publication', {})
     if (not isinstance(publication, dict) or
-            set(publication) - {'mode', 'release', 'review_app', 'hold_label', 'merge_method'}):
-        raise ValueError('publication must map mode, release, review_app, hold_label and merge_method')
+            set(publication) - {'mode', 'release', 'review_app', 'hold_label', 'merge_method', 'baseline_only'}):
+        raise ValueError('publication must map mode, release, review_app, hold_label, merge_method and baseline_only')
     publication.setdefault('mode', 'manual')
     publication.setdefault('release', 'main')
     publication.setdefault('review_app', '')
     publication.setdefault('hold_label', 'hold')
     publication.setdefault('merge_method', 'squash')
+    if type(publication.setdefault('baseline_only', False)) is not bool:
+        raise ValueError('publication.baseline_only must be a boolean')
     if publication['mode'] not in ('manual', 'auto_merge'):
         raise ValueError('publication.mode must be manual or auto_merge')
     if publication['release'] not in ('main', 'none'):

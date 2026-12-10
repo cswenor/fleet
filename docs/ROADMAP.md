@@ -77,8 +77,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
   with final-head green CI. Uncertain classification blocks. The owner threshold first applied to
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
-  `01a25c80`). Both `auto_merge` release modes retain no-findings PASS until
-  TASK-207. Consumer resync is Main-owned.
+  `01a25c80`). Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
@@ -126,6 +125,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 | Guarded builder retirement | Implemented TASK-20; publication receipts retained on Pad/PR | One exit only after publication + exact idle/session proof; shell verified before normal fresh launch. Real scratch retirement/fresh Sol medium and refusal evidence below. |
 
 ## Remaining work and concrete acceptance
+
+### TASK-207 — Opt-in BASELINE-ONLY evidence for auto-merge
+
+Both releases default to clean PASS. An approved opt-in requires matching
+launch and live policy, a distinct exact-head PR verdict, and a project Pad
+follow-up per finding. A read-only builder preflight is required before each
+BASELINE-ONLY arm; the existing clean-PASS governance and GitHub merge gates
+are unchanged. Shared rollout and project opt-ins are separately approved.
 
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
