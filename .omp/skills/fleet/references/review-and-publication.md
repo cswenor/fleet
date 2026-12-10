@@ -1,8 +1,5 @@
 # Publication: two independent gates
 
-A project may set a threat model in its committed review policy. The portable
-verdict still requires no findings for PASS, and auto-merge arming is unchanged.
-
 Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
 from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
 this recipe from that exact revision with `git --no-replace-objects show`, set
