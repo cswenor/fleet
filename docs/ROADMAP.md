@@ -161,8 +161,8 @@ arming authority and native merge enforcement are unchanged.
 ### TASK-204 — Recheck the Review App installation before reporting health
 
 `review-bot status` makes one final read-only GitHub request. A replaced,
-suspended, or unverifiable Review installation makes status unhealthy and
-invalidates the earlier delivery evidence. No bot runtime or rollout change.
+suspended, or unverifiable Review installation, or a switch to all repositories,
+makes status unhealthy and invalidates the earlier delivery evidence.
 
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 

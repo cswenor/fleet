@@ -1,5 +1,6 @@
 """Observe runtime identity, health and App metadata without exposing credentials."""
 from datetime import datetime
+from http.client import IncompleteRead
 import json
 import re
 from urllib.error import HTTPError
@@ -227,9 +228,10 @@ def status(c, *, github=None):
             current = review_client.request('GET', f'/repos/{c["repo"]}/installation')
             if (not isinstance(current, dict) or type(current.get('id')) is not int
                     or current['id'] != result['installations']['review']['installation_id']
+                    or current.get('repository_selection') != 'selected'
                     or current.get('suspended_at') is not None):
                 raise ValueError('Review App installation evidence changed')
-        except ValueError:
+        except (ValueError, IncompleteRead):
             result['installations']['review'] = {'verified': False}
             result['deliveries'] = None
             result['blockers'].append('Review App installation changed or became unverifiable during status; rerun to verify')

@@ -1,3 +1,4 @@
+from http.client import IncompleteRead
 import json
 import unittest
 from unittest.mock import patch
@@ -96,7 +97,7 @@ class StatusTests(unittest.TestCase):
         class Client:
             def request(self, method, path):
                 if path == '/repos/example/project/installation':
-                    return {'id': 11}
+                    return {'id': 11, 'repository_selection': 'selected'}
                 if path.startswith('/repos/'):
                     return {'id': 45, 'full_name': 'example/project'}
                 return [{'id': 1, 'repository_id': 45, 'installation_id': 11,
@@ -150,7 +151,8 @@ class StatusTests(unittest.TestCase):
                     patch('fleet.review_bot_status.GitHub.owner', return_value=Owner()), \
                     patch('fleet.review_bot_status.docker', self.daemon()), \
                     patch('fleet.review_bot_status.health', return_value=(200, valid)), \
-                    patch('fleet.review_bot_status.app_client', **{'return_value.request.return_value': {'id': 11}}), \
+                    patch('fleet.review_bot_status.app_client', **{
+                        'return_value.request.return_value': {'id': 11, 'repository_selection': 'selected'}}), \
                     patch('fleet.review_bot_status.verify_app'), \
                     patch('fleet.review_bot_status.verify_installation', return_value=11), \
                     patch('fleet.review_bot_status._deliveries', return_value=rows):
@@ -179,7 +181,8 @@ class StatusTests(unittest.TestCase):
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.inspect_trusted_inputs', return_value=('a' * 40, [])),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
-                      patch('fleet.review_bot_status.app_client', **{'return_value.request.return_value': {'id': 11}}),
+                      patch('fleet.review_bot_status.app_client', **{
+                          'return_value.request.return_value': {'id': 11, 'repository_selection': 'selected'}}),
                       patch('fleet.review_bot_status.verify_app'),
                       patch('fleet.review_bot_status.verify_installation', return_value=11),
                       patch('fleet.review_bot_status._deliveries', return_value=delivered)):
@@ -192,18 +195,20 @@ class StatusTests(unittest.TestCase):
                       'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
         valid = {'ok': True, 'revision': 'a' * 40, 'mode': 'advisory', 'mode_degraded': None,
                  'mergeLaneEnabled': False, 'runner': 'up', 'gateway': 'up'}
-        for current, healthy in (({'id': 11}, True), ({'id': 13}, False),
-                                 (ValueError('not found'), False),
-                                 ({'id': 11, 'suspended_at': '2026-11-12T18:01:00Z'}, False)):
+        selected = {'id': 11, 'repository_selection': 'selected'}
+        for current, healthy in ((selected, True), ({**selected, 'id': 13}, False),
+                                 (ValueError('not found'), False), (IncompleteRead(b''), False),
+                                 ({**selected, 'suspended_at': '2026-11-12T18:01:00Z'}, False),
+                                 ({**selected, 'repository_selection': 'all'}, False)):
             with self.subTest(current=current):
                 class ReviewApp:
-                    installation = {'id': 11}
+                    installation = selected
 
                     def request(client, method, path):
                         if method == 'GET' and path == '/app/hook/deliveries?per_page=10':
                             return delivered
                         self.assertEqual((method, path), ('GET', '/repos/example/project/installation'))
-                        if isinstance(client.installation, ValueError):
+                        if isinstance(client.installation, Exception):
                             raise client.installation
                         return client.installation
 
