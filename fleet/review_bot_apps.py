@@ -195,7 +195,7 @@ def verify_repository_scope(client, repo):
         raise ValueError('App installation must select ONLY this repository')
 
 
-def _hold_label(github, root, name, *, create=False):
+def _hold_label(github, root, name, *, create=False, reviewed_action=None):
     def existing_action():
         try:
             label = github.request('GET', f'{root}/labels/{quote(name, safe="")}')
@@ -211,11 +211,11 @@ def _hold_label(github, root, name, *, create=False):
         return (isinstance(label, dict) and isinstance(label.get('name'), str)
                 and label['name'].casefold() == name.casefold())
 
-    action = existing_action()
-    if action:
+    action = existing_action() or 'create'
+    if reviewed_action is not None and action != reviewed_action:
+        raise ValueError(f'hold label action changed ({reviewed_action} → {action}); review a fresh init --dry-run')
+    if action != 'create' or not create:
         return action
-    if not create:
-        return 'create'
     try:
         label = github.request('POST', f'{root}/labels', {'name': name, 'color': 'b60205'})
     except APIError as exc:
@@ -262,8 +262,9 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
                             'Review and apply the App-bound ruleset, enable repository auto-merge, then review and apply a fresh init dry-run'],
             'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
 
-    def prepare_hold_label(*, create=False, recheck=False):
-        action = _hold_label(github, root, hold_label, create=create)
+    def prepare_hold_label(*, reviewed_action=None, recheck=False):
+        action = _hold_label(github, root, hold_label, create=reviewed_action is not None,
+                             reviewed_action=reviewed_action)
         if recheck and action == 'keep':
             return
         if recheck and action == 'create':
@@ -294,7 +295,8 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             plan['blockers'].append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
             plan['blockers'].extend(trusted_input_blockers(c, github))
-        plan['plan_id'] = save_plan(c, 'init', digest)
+        plan['plan_id'] = save_plan(c, 'init', digest=digest,
+                                    hold_label_action=plan['hold_label_action'])
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError('invalid release policy or owner-step timeout (1–600 seconds)')
@@ -304,6 +306,8 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             raise ValueError('; '.join(plan['blockers']))
         if receipt.get('digest') != digest:
             raise ValueError('init repository, configuration or release changed; review a fresh init --dry-run before --apply')
+        reviewed_action = receipt['hold_label_action']
+        _hold_label(github, root, hold_label, reviewed_action=reviewed_action)
         if not shutil.which('openssl'):
             raise ValueError('openssl is required for GitHub App authentication')
         verify_pin(bot['source'], github)
@@ -380,7 +384,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             encoded = save_config(c, document, encoded)
             (state.directory(c) / ('review-bot-create-' + role + '.json')).unlink(missing_ok=True)
         unchanged()
-        prepare_hold_label(create=True)
+        prepare_hold_label(reviewed_action=reviewed_action)
         revision, blockers = inspect_trusted_inputs(c, github)
         plan['blockers'].extend(blockers)
         if plan['blockers']:

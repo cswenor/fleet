@@ -582,6 +582,38 @@ class ReviewBotTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, latest['plan_id']):
                         run(c, apply=True, plan_id=older['plan_id'], github=github)
 
+    def test_plan_cannot_be_applied_to_another_config_for_the_same_repository(self):
+        c = self.installed()
+        other_path = self.path.with_name('other.yml')
+        other_path.write_bytes(self.path.read_bytes())
+        other_path.chmod(0o600)
+        other = config.load(other_path)
+        other['_state'] = c['_state']
+        github = self.client(c, None)
+        for operation, run, module in (('init', initialize, 'apps'), ('ruleset', ruleset, 'ruleset')):
+            with self.subTest(operation=operation):
+                plan_id = run(c, github=github)['plan_id']
+                with patch(f'fleet.review_bot_{module}.verify_pin',
+                           side_effect=AssertionError('another config reached apply')):
+                    with self.assertRaisesRegex(ValueError, 'different config'):
+                        run(other, apply=True, plan_id=plan_id, github=github)
+
+    def test_init_does_not_create_a_hold_label_the_plan_would_keep(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        labels = {'hold': {'name': 'hold'}}
+        github = self.client(c, self.existing(c), labels=labels)
+        dry = initialize(c, github=github)
+        self.assertEqual(dry['hold_label_action'], 'keep')
+        labels.clear()
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'),
+              patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            with self.assertRaisesRegex(ValueError, 'hold label action changed'):
+                initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
+        self.assertNotIn('hold', labels)
+
     def test_init_capability_failure_preserves_config_and_never_creates_apps(self):
         c = self.load()
         before = self.path.read_bytes()

@@ -104,9 +104,10 @@ fleet review-bot init --config CONFIG --dry-run
 fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 ```
 
-Apply requires the latest reviewed `plan_id` for that operation. Another
-dry-run supersedes it even if the output is otherwise identical. For init,
-keep `--release` unchanged; publication blockers may still permit App bootstrap.
+Apply requires the latest reviewed `plan_id` for that operation and the same
+config path. Another dry-run supersedes it even if the output is otherwise
+identical. For init, keep `--release` unchanged and replan if the hold-label
+action changes. Publication blockers may still permit App bootstrap.
 
 Init checks ruleset capability before creating Apps. Open the nonce-bound
 loopback URL (forward the port if remote); select **only the target repository**.

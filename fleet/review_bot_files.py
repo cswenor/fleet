@@ -10,9 +10,10 @@ import yaml
 from . import state
 
 
-def save_plan(c, operation, digest):
+def save_plan(c, operation, **details):
     plan_id = secrets.token_hex(16)
-    state.write(c, f'review-bot-{operation}-plan', {'plan_id': plan_id, 'digest': digest})
+    state.write(c, f'review-bot-{operation}-plan',
+                {**details, 'plan_id': plan_id, 'config_path': c['_path']})
     return plan_id
 
 
@@ -24,6 +25,9 @@ def reviewed_plan(c, operation, plan_id):
     if plan_id != latest:
         raise ValueError(f'{operation} --apply requires --plan PLAN_ID matching the latest plan ({latest}); '
                          f'review that plan or run {operation} --dry-run again')
+    if receipt.get('config_path') != c['_path']:
+        raise ValueError(f'latest {operation} plan ({latest}) was created for a different config; '
+                         f'run {operation} --dry-run with this config before --apply')
     return receipt
 
 

@@ -369,7 +369,7 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
                                   'source': bot.get('source')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
-        result['plan_id'] = save_plan(c, 'ruleset', digest if not result['blockers'] else None)
+        result['plan_id'] = save_plan(c, 'ruleset', digest=digest if not result['blockers'] else None)
         return result
     with state.lock(c, 'review-bot-install', operation='Review Bot ruleset application'):
         receipt = reviewed_plan(c, 'ruleset', plan_id)
