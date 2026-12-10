@@ -142,6 +142,9 @@ concerns under “Out of threat model”; they do not block. An error or unhealt
 status can be acceptable; a false pass is not. Apply the
 [manual classification rules](../docs/main/independent-review.md#threat-model).
 This exception does not apply to portable review or auto-merge arming.
+`cswenor/fleet` and `cswenor/fleet-review-bot` publish manually only, with
+exact-head Main GO. If this policy changes, close or re-review every open PR
+under the new mode before any arming. A manual-mode PASS is never arming evidence.
 
 Builders self-merge only after both gates and exact-head Main GO; never merge
 a failing head. CI failures caused by the task are the builder's responsibility.
