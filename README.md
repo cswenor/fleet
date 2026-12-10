@@ -76,7 +76,7 @@ See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-prot
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
 add/remove the hold label. Both release modes require a clean independent PASS
-(no in-scope findings). `publication.release` selects the arming policy:
+(no findings). `publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.

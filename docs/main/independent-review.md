@@ -2,9 +2,10 @@
 
 ### Independent review
 
-This procedure and its findings exception apply only to Fleet's own manual
-publication. The portable auto-merge review still requires no in-scope findings.
-See the [portable policy](../../.omp/skills/fleet/references/review-and-publication.md#threat-model-default).
+This policy applies to manual reviews for `cswenor/fleet` and
+`cswenor/fleet-review-bot` once committed on the PR target. The
+[portable review and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md)
+are unchanged.
 
 #### Threat model
 
@@ -19,8 +20,10 @@ that fails closed (error or unhealthy, never a false pass) is acceptable.
 
 #### Run the pinned recipe
 
-Use stock omp, not an improvised reviewer agent/runner. Fetch the PR's target
-branch from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
+Use stock omp, not an improvised reviewer agent/runner. Use a checkout whose
+`origin` is the PR's base repository, not a fork. Confirm `gh pr view` resolves
+the PR in that same repository. Fetch the PR's target branch from `origin` and
+set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
 Extract this recipe from that exact revision with `git --no-replace-objects show`,
 set `PR_NUMBER`, and run it asynchronously in the repository. The recipe checks
 that the runbook at the declared source commit matches the pinned target's
@@ -134,9 +137,9 @@ Before accepting the verdict, inspect that new directory's session JSONL locally
 `thinking_level_change` must be `medium`. Verify no subsequent model/effort
 change or advisor/delegation occurred. Match successful `read`/`grep`/`glob`
 results to their calls. Require successful reads covering the whole pinned
-patch, following any truncation, and inspection of relevant pinned head content
-when needed to resolve the review. A tree listing alone, error, or partial
-patch cannot support a PASS.
+patch and `target-policy.md`, following any truncation. Require inspection of
+relevant pinned head content when needed to resolve the review. A tree listing,
+error, or partial patch or policy read cannot support an eligible verdict.
 Require a successful read of each listed applicable `SKILL.md` (both when
 docs, policy, or contracts change; otherwise `code-review` only). An unlisted
 skill uses the prompt; a failed read of a listed one is not fallback.
@@ -161,8 +164,9 @@ finding has a Pad follow-up ref recorded with the review evidence and final-head
 CI is green. Never post or record `BASELINE-ONLY` as `PASS`; it cannot authorize
 arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
 
-Before accepting either eligible verdict, verify the live PR targets `REVIEW_TARGET` at the
-same PR head, and freshly fetch that target. Verify that the merge base with
+Before accepting either eligible verdict, confirm the live PR still belongs to
+that base repository, targets `REVIEW_TARGET`, and has the same head. Freshly
+fetch that target from the same repository. Verify that the merge base with
 the PR head is unchanged. Re-resolve the applicable policy paths from the
 fetched target and rerun review if that set differs from `REVIEW_POLICY_PATHS`
 used for the review. Use `review_git` throughout the recheck. Compare

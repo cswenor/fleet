@@ -29,8 +29,10 @@ Project policy cannot waive independent review or green CI on the exact final
 PR head. Record that SHA with the review evidence and meet any stricter evidence
 requirements. A changed head requires fresh review and CI. Never arm auto-merge
 before the exact-head independent PASS or bypass the configured release policy.
-Auto-merge requires an independent PASS with no in-scope findings, for either
-release mode. A manual-only `BASELINE-ONLY` verdict is not PASS and never authorizes arming.
+A project may set a threat model in its committed review policy. The portable
+verdict and arming rules are unchanged: auto-merge requires an independent PASS
+with no findings, for either release mode. A manual-only `BASELINE-ONLY` verdict
+is not PASS and never authorizes arming.
 
 This clause governs the skill's recipe, not Fleet's generated launcher policy.
 The configured release mode controls the generated prompt and is not overridden

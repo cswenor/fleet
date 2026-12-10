@@ -72,19 +72,19 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
-- **TASK-220 (owner, 2026-12-10; PLAN-9):** Fleet review and publication
-  guard against honest mistakes and normal concurrency, not deliberate bypass.
-  The [target review policy](main/independent-review.md#threat-model) records
-  adversarial-only concerns separately without blocking the verdict. The
-  portable default yields to committed consumer policy. Publication gates
-  are unchanged; consumer resync is Main-owned.
+- **TASK-220 (owner, 2026-12-10; PLAN-9):** Manual reviews for Fleet and
+  Fleet Review Bot guard against honest mistakes and normal concurrency,
+  not deliberate bypass. The [target review policy](main/independent-review.md#threat-model)
+  records adversarial-only concerns separately without blocking the verdict.
+  Portable verdicts and arming are unchanged; TASK-209 owns the portable
+  change, including target repository binding and complete policy reads.
 - **TASK-205 (owner, 2026-12-09; PLAN-9):** Fleet's manual gate permits
   `BASELINE-ONLY` (zero INTRODUCED findings, all PRE-EXISTING findings tracked)
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
   with final-head green CI. Uncertain classification blocks. The owner threshold first applied to
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
-  `01a25c80`). Both `auto_merge` release modes still require a clean PASS, not
-  `BASELINE-ONLY`. Consumer resync is Main-owned.
+  `01a25c80`). Both `auto_merge` release modes retain no-findings PASS until
+  TASK-207. Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
