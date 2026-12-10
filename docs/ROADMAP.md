@@ -72,6 +72,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
+- **TASK-220 (owner, 2026-12-10; PLAN-9):** Manual reviews for Fleet and
+  Fleet Review Bot guard against honest mistakes and normal concurrency,
+  not deliberate bypass. The [target review policy](main/independent-review.md#threat-model)
+  records adversarial-only concerns separately without blocking the verdict.
+  Portable verdicts and arming are unchanged; TASK-209 owns the portable
+  change, including target repository binding and complete policy reads.
 - **TASK-205 (owner, 2026-12-09; PLAN-9):** Fleet's manual gate permits
   `BASELINE-ONLY` (zero INTRODUCED findings, all PRE-EXISTING findings tracked)
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
