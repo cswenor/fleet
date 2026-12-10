@@ -13,7 +13,7 @@ ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
 Both `auto_merge` release modes require an independent final-head PASS with no
-findings. Fleet's manual-publication exception does not apply.
+in-scope findings. Fleet's manual-publication exception does not apply.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 

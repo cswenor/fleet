@@ -154,8 +154,9 @@ or contracts to Main; this is not a review waiver.
 Resolve blocking findings and re-review the new head.
 
 Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
-same head. Freshly fetch the target;
-verify the merge base and applicable policy paths are unchanged. Use `review_git`
+same head. Freshly fetch the target and verify the merge base is unchanged.
+Re-resolve the applicable policy paths from the fetched target and rerun review
+if that set differs from `REVIEW_POLICY_PATHS` used for the review. Use `review_git`
 throughout the recheck. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each

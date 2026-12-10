@@ -163,8 +163,9 @@ arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
 
 Before accepting either eligible verdict, verify the live PR targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
-the PR head and the applicable policy paths are unchanged. Use `review_git`
-throughout the recheck. Compare
+the PR head is unchanged. Re-resolve the applicable policy paths from the
+fetched target and rerun review if that set differs from `REVIEW_POLICY_PATHS`
+used for the review. Use `review_git` throughout the recheck. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
