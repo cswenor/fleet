@@ -45,6 +45,8 @@ class ArmingTests(unittest.TestCase):
         self.stack.enter_context(patch.object(publication.subprocess, 'run', side_effect=self.execute))
         self.queue_entry = None
         self.queue_head = HEAD
+        self.queue_base = 'main'
+        self.native_queue = None
         self.queue_state = 'OPEN'
         self.merge_commit = None
         self.queue = self.stack.enter_context(patch.object(github, 'gh', side_effect=self.read_queue))
@@ -61,8 +63,11 @@ class ArmingTests(unittest.TestCase):
 
     def read_queue(self, c, *args):
         self.assertEqual(args[:2], ('api', 'graphql'))
-        return {'data': {'repository': {'pullRequest': {
+        return {'data': {'repository': {
+            **({'mergeQueue': self.native_queue} if 'mergeQueue(branch:' in args[3] else {}),
+            'pullRequest': {
             **({'headRefOid': self.queue_head} if 'headRefOid' in args[3] else {}),
+            **({'baseRefName': self.queue_base} if 'baseRefName' in args[3] else {}),
             **({'state': self.queue_state} if 'state' in args[3] else {}),
             **({'mergeCommit': self.merge_commit} if 'mergeCommit' in args[3] else {}),
             'mergeQueueEntry': self.queue_entry,
@@ -216,7 +221,8 @@ class ArmingTests(unittest.TestCase):
         self.queue.assert_called_once()
 
     def test_queue_disappearance_does_not_confirm_unarmed(self):
-        self.c['review_bot']['ruleset'] = {'merge_queue': True}
+        # Another live rule can require a queue even without Fleet's queue config.
+        self.native_queue = {'id': 'native-queue'}
         self.after_process = lambda: None
         result = self.arm()
         self.assertEqual(result['state'], 'unknown')
@@ -238,6 +244,16 @@ class ArmingTests(unittest.TestCase):
         self.assertEqual(result['state'], 'unknown')
         self.assertNotIn('merge_commit_sha', result)
         self.assertTrue(result['blockers'])
+
+    def test_merge_after_retarget_on_same_head_is_unconfirmed(self):
+        self.after_process = lambda: None
+        self.queue_base = 'other'
+        self.queue_state = 'MERGED'
+        self.merge_commit = {'oid': 'c' * 40}
+        result = self.arm()
+        self.assertEqual(result['state'], 'unknown')
+        self.assertNotIn('merge_commit_sha', result)
+        self.assertIn('base changed', ' '.join(result['blockers']))
 
     def test_cli_refuses_to_pair_old_rest_head_with_new_queue_observation(self):
         self.queue_head = 'b' * 40

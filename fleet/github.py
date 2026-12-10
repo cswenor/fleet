@@ -36,16 +36,18 @@ def _permission_unknown(error, unavailable):
 
 def _pr_queue(c, number, *, include_state=False):
     owner, name = c['repo'].split('/')
-    fields = 'headRefOid mergeQueueEntry{id headCommit{oid}}'
+    pull_fields = 'headRefOid mergeQueueEntry{id headCommit{oid}}'
+    repo_fields = ''
     if include_state:
-        fields += ' state mergeCommit{oid}'
-    query = ('query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)'
-             '{pullRequest(number:$number){' + fields + '}}}')
+        pull_fields += ' baseRefName state mergeCommit{oid}'
+        repo_fields = 'mergeQueue(branch:"main"){id} '
+    query = ('query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){'
+             + repo_fields + 'pullRequest(number:$number){' + pull_fields + '}}}')
     data = gh(c, 'api', 'graphql', '-f', 'query=' + query,
               '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}')
     if data.get('errors'):
         raise ValueError('GitHub PR queue query failed')
-    return data['data']['repository']['pullRequest']
+    return data['data']['repository']
 
 
 def _review_snapshot(c, reviews, head, carrier=None):
@@ -515,7 +517,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
             churn = {'churn': _pr_churn(p, reviews, comments)}
             try:
-                queue_entry = _pr_queue(c, number)['mergeQueueEntry']
+                queue_entry = _pr_queue(c, number)['pullRequest']['mergeQueueEntry']
             except (CommandError, ValueError, KeyError, TypeError) as error:
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True

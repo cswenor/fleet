@@ -160,9 +160,9 @@ arming authority and native merge enforcement are unchanged.
 
 ### TASK-217 — Observe queue completion in arming receipts
 
-The arming receipt uses PR state from the same GitHub read as the queue entry.
-If the exact head merged between reads, the receipt reports `merged` and
-includes the merge commit when available. An open native-queue PR with no
+The arming receipt reads the PR state, head and base alongside the queue entry.
+If the exact head merged into `main` between reads, the receipt reports `merged`
+and includes the merge commit when available. An open native-queue PR with no
 auto-merge request or queue entry is unconfirmed, not `not_armed`. No additional
 GitHub requests; arming authority and native merge enforcement are unchanged.
 
