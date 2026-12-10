@@ -109,8 +109,9 @@ def omp_ui(text):
     if ask_footer and end and lines[end - 1].startswith('  ⎋ '):
         end -= 1
     if end and re.fullmatch(r'╰─+╯\s*', lines[end - 1]):
-        # A numbered deck needs the current Ask footer, unlike the legacy Ask box.
-        widget_title = r'Ask(?: · \d+ of \d+)?' if ask_footer else r'Ask|Allow tool: .+?'
+        # Progress titles (booldeck position or form answers) need a current Ask footer.
+        widget_title = (r'Ask(?: · \d+ of \d+(?: answered)?)?' if ask_footer
+                        else r'Ask|Allow tool: .+?')
         for i in range(end - 2, -1, -1):
             title = re.fullmatch(rf'╭─ ({widget_title}) ─+╮\s*', lines[i])
             if title:

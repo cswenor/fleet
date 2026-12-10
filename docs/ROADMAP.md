@@ -133,6 +133,10 @@ Ask forms and booldecks show Main as up and awaiting owner input instead of
 triggering `main_unknown`. A screen showing Ask does not satisfy the idle proof
 used by inbox wake or guarded retirement. Shared rollout is Main-owned.
 
+TASK-208 extends this to multi-fieldset forms that show answer progress in the
+title, including compact and scrolled views. The current Ask footer is still
+required for progress-titled widgets; they never count as idle.
+
 ### TASK-185 — Advisory PR churn and divergence
 
 Fleet reuses GitHub reads to expose churn in `watch-pr` and alert Main when

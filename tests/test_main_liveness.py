@@ -34,8 +34,9 @@ class MainObservationTests(unittest.TestCase):
                 self.assertEqual(self.observe('\n'.join(screen['tail']))['state'], 'up')
 
     def test_captured_ask_form_and_booldeck_are_up_but_not_idle(self):
-        screens = json.loads((Path(__file__).parent / 'fixtures' /
-                              'omp-19.4-ask.json').read_text())
+        fixtures = Path(__file__).parent / 'fixtures'
+        screens = json.loads((fixtures / 'omp-19.4-ask.json').read_text())
+        screens.update(json.loads((fixtures / 'omp-19.4-ask-radio.json').read_text()))
         for name, screen in screens.items():
             with self.subTest(name=name):
                 text = '\n'.join(screen)
@@ -45,11 +46,12 @@ class MainObservationTests(unittest.TestCase):
                                  ('up', 'awaiting owner input (ask prompt)'))
 
     def test_current_ask_requires_both_widget_and_footer_boundary(self):
-        screens = json.loads((Path(__file__).parent / 'fixtures' /
-                              'omp-19.4-ask.json').read_text())
+        fixtures = Path(__file__).parent / 'fixtures'
+        screens = json.loads((fixtures / 'omp-19.4-ask.json').read_text())
+        radio = json.loads((fixtures / 'omp-19.4-ask-radio.json').read_text())['scrolled']
         form = screens['form']
         for screen in (form[-3:], form[1:], form[:-1], [*form, 'new transcript'],
-                       screens['booldeck'][:-3]):
+                       screens['booldeck'][:-3], radio[:-3], radio[-3:]):
             with self.subTest(screen=screen):
                 self.assertEqual(self.observe('\n'.join(screen))['state'], 'unknown')
 
