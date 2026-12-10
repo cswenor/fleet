@@ -136,11 +136,12 @@ events and the reviewed final head; argv or `@review` alone is not evidence.
 
 ### Threat model
 
-Fleet review and publication guard against honest mistakes and normal
-concurrency, not deliberate bypass. Report adversarial-only concerns under
-“Out of threat model”; they do not block. A benign failure may return an error
-or unhealthy status, but never a false pass. Apply the
-[classification rules](../docs/main/independent-review.md#threat-model).
+Fleet's manual independent review guards against honest mistakes and normal
+concurrency, not deliberate bypass. In manual review, list adversarial-only
+concerns under “Out of threat model”; they do not block. An error or unhealthy
+status can be acceptable; a false pass is not. Apply the
+[manual classification rules](../docs/main/independent-review.md#threat-model).
+This exception does not apply to portable review or auto-merge arming.
 
 Builders self-merge only after both gates and exact-head Main GO; never merge
 a failing head. CI failures caused by the task are the builder's responsibility.
