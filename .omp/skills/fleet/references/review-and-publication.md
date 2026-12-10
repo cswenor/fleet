@@ -86,7 +86,7 @@ Apply the review rules in $REVIEW_DIR/target-policy.md within this scope. Read $
 Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
 Read and apply code-review if listed; consult only its listed references as needed. Check agreements across boundaries; explicitly probe authority reconciliation (requested versus effective values) and identity correlation (results versus the originating entity under overlap or reuse). Each finding needs a supported obligation, feasible trigger, concrete contradiction, observable consequence, and strongest checked counterargument. Label supported findings INTRODUCED or PRE-EXISTING. Cite baseline evidence that a PRE-EXISTING defect was already present and that the PR neither introduced nor worsened it. If classification is uncertain, count the finding as INTRODUCED and explain why.
 When docs, policy, or contracts change, read and apply intended-vs-implemented if listed: compare documented claims with actual enforcement and cite both sides of consequential mismatches. For an unlisted skill, apply its method from this prompt alone. Do not look for other skills.
-Report concrete findings with severity and file:line; list PRE-EXISTING findings separately. End with a standalone PASS only if the required evidence is available and there are no findings; otherwise end with WITHHOLD and give the blocking findings or evidence gaps above it. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
+Report findings with severity and file:line; list PRE-EXISTING findings separately. End with exactly one standalone verdict: PASS for complete evidence and no findings; BASELINE-ONLY for complete evidence and only confirmed PRE-EXISTING findings; WITHHOLD for missing evidence or any INTRODUCED or uncertain finding. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
 )
 ```
 
@@ -105,7 +105,8 @@ The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
    docs, policy, or contracts change; otherwise `code-review` only). An
    unlisted skill uses the prompt; a failed read of a listed one is not fallback.
    The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
-   Require explicit `PASS`; `WITHHOLD` or missing evidence does not pass.
+   Require explicit `PASS` unless the target policy and launch allow
+   `BASELINE-ONLY`; `WITHHOLD` or missing evidence does not pass.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
    as an async background command. Process each event and re-arm after every
@@ -142,15 +143,15 @@ or contracts to Main; this is not a review waiver.
 
 Resolve blocking findings and re-review the new head.
 
-Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
-same head. Freshly fetch the target;
+Before accepting either eligible verdict, verify the live PR still targets
+`REVIEW_TARGET` at the same head. Freshly fetch the target;
 verify the merge base and applicable policy paths are unchanged. Use `review_git`
 throughout the recheck. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept a
-PASS if the recheck fails. A changed PR head also requires fresh CI.
+or removal counts as a change. Rerun review if any value changed or the recheck
+fails. A changed PR head also requires fresh CI.
 
 Record reviewer session ID, target branch and commit,
 review base and head, findings/resolutions and CI run URL on Pad/PR; never upload
@@ -163,7 +164,25 @@ second model reviewer is implied.
 With `publication.mode: auto_merge`, builders NEVER merge directly or with
 `--admin`, and NEVER touch `publication.hold_label` (default `hold`). Both gates
 above remain necessary for merge, not necessarily for arming.
-Both release modes require a clean independent PASS (no findings).
+Both release modes default to a clean independent PASS. To arm on
+`BASELINE-ONLY`, the target policy must permit it, the generated launch must
+allow it, and `publication.baseline_only: true` must still be effective in the
+same config. Post this exact-head PR comment as the builder's gh account,
+without fences, one line per finding and no omissions:
+
+```text
+BASELINE-ONLY
+Head: FULL_SHA
+PRE-EXISTING TASK-123: finding summary
+PRE-EXISTING BUG-456: another finding summary
+```
+
+For each arm or re-arm, run from the builder slot:
+`fleet --config CONFIG review-bot arm N --head FULL_SHA --baseline-launch ID --baseline-comment COMMENT_ID`.
+Both flags are mandatory for this verdict. `baseline-preflight` only diagnoses.
+Changes after final verification and before GitHub accepts arming cannot be
+prevented. Fleet verifies the posted lines and Pad refs, not their completeness
+or substance. Never pass BASELINE-ONLY through the unflagged clean-PASS path.
 `publication.release` accepts `main` (default) or `none` and is ignored in manual
 mode; manual prompts and policy remain unchanged. Fleet's own manual policy,
 including its current PR, still requires exact-head Main GO.
@@ -174,20 +193,20 @@ including its current PR, still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: immediately after independent final-head **PASS is posted on the PR**,
-  the builder arms native auto-merge before CI/App completion, without a Main
-  ruling. GitHub still enforces configured Review App exact-head APPROVE,
-  required checks and the App-owned `app-approval` gate; no bypass is authorized.
+- `none`: after posting eligible exact-head evidence, arm before CI/App completion
+  without Main RELEASE. GitHub still enforces exact-head Review App APPROVE,
+  required checks and App-owned `app-approval`; no bypass is authorized.
 
-Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
+Arm only with `fleet --config CONFIG review-bot arm` (use both evidence flags
+for BASELINE-ONLY). The CLI cannot detect a mislabeled verdict without the flags.
 Fleet revalidates live protection using operator gh authentication with ruleset
 bypass visibility, then arms as the separate Builder App using the configured
 merge method. Missing protection/visibility blocks launch and arming; never
 substitute raw GitHub arming. Record the observed actor and PR/head on Pad,
 plus the RELEASE ruling for `main`; an unknown actor is not identity evidence.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it before rearming. For `main`,
+verify removal; unknown removal evidence blocks pushing. Then push, obtain and
+post fresh exact-head review evidence, then arm for that verdict. For `main`,
 also obtain fresh CI/App gates and a new RELEASE; the push invalidates the old
 ruling. Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.

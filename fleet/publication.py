@@ -3,7 +3,9 @@ from datetime import datetime
 import os
 import re
 import subprocess
+from pathlib import Path
 
+from . import config, dispatcher, state, threads
 from .review_bot_api import APIError, GitHub, app_client
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_ruleset import RepositoryMergeMethodUnavailable, verify_live_ruleset
@@ -97,6 +99,98 @@ def _eligible(client, c, pr, head):
     if any(status == 'CHANGES_REQUESTED' for _, status in effective.values()):
         raise ValueError('arming withheld: human changes-requested veto is active')
 
+def _baseline_launch(c, slot, launch_id, caller):
+    policy = c['publication']
+    if policy['mode'] != 'auto_merge' or policy['baseline_only'] is not True:
+        raise ValueError('BASELINE-ONLY withheld: live auto_merge policy has not opted in')
+    if slot not in c['builder']['slots']:
+        raise ValueError('BASELINE-ONLY preflight must run in the current builder slot')
+    launch = state.read(c, 'launches', {}).get(slot, {})
+    if (launch.get('id') != launch_id or launch.get('terminal') != caller
+            or launch.get('publication_baseline_only') is not True
+            or launch.get('publication_release') != policy['release']
+            or launch.get('publication_repo') != c['repo']
+            or launch.get('publication_config') != c['_path']
+            or launch.get('pad_workspace') != c['pad_workspace']
+            or not launch.get('branch') or not launch.get('ref')
+            or state.read(c, 'reconciliations', {}).get(launch_id, {}).get('launch_id') == launch_id
+            or state.read(c, 'retirements', {}).get(slot, {}).get('launch_id') == launch_id):
+        raise ValueError('BASELINE-ONLY withheld: current launch has no matching publication allowance')
+    return launch
+
+
+def _baseline_head(client, c, pr, head, branch):
+    try:
+        pull = _pull(client, c, pr)
+        if (pull.get('state') == 'open' and pull.get('merged') is False
+                and pull['head'].get('sha') == head and pull['head'].get('ref') == branch):
+            return
+    except (AttributeError, KeyError, TypeError):
+        pass
+    raise ValueError('BASELINE-ONLY withheld: open PR head or launch branch mismatched or unavailable')
+
+
+def _baseline_comment(client, root, pr, comment_id, actor_id):
+    comment = client.request('GET', f'{root}/issues/comments/{comment_id}')
+    author = comment.get('user') if isinstance(comment, dict) else None
+    if (not isinstance(author, dict) or author.get('type') != 'User'
+            or type(author.get('id')) is not int or author['id'] != actor_id
+            or comment.get('id') != comment_id
+            or not isinstance(comment.get('issue_url'), str)
+            or comment['issue_url'].lower() != f'https://api.github.com{root}/issues/{pr}'.lower()
+            or not isinstance(comment.get('body'), str)):
+        raise ValueError('BASELINE-ONLY withheld: evidence must be your comment on this PR')
+    return comment['body']
+
+
+def _baseline_evidence(c, client, pr, head, launch_id, comment_id):
+    """Resolve follow-ups, then provide a fresh evidence check for the arm boundary."""
+    if pr < 1 or comment_id < 1 or not re.fullmatch(r'[0-9a-f]{40}', head):
+        raise ValueError('BASELINE-ONLY requires a positive PR/comment ID and a full lowercase head SHA')
+    if not re.fullmatch(r'[1-9][0-9]*', launch_id):
+        raise ValueError('BASELINE-ONLY requires the exact launch ID from the launch prompt')
+    slot = str(Path.cwd().resolve())
+    caller = threads.identity(c)
+    launch = _baseline_launch(c, slot, launch_id, caller)
+    root = f'/repos/{c["repo"]}'
+    who = client.request('GET', '/user')
+    if not isinstance(who, dict) or type(who.get('id')) is not int:
+        raise ValueError('BASELINE-ONLY withheld: GitHub commenter identity unavailable')
+    body = _baseline_comment(client, root, pr, comment_id, who['id'])
+    lines = body.strip().splitlines()
+    if len(lines) < 3 or lines[:2] != ['BASELINE-ONLY', f'Head: {head}']:
+        raise ValueError('BASELINE-ONLY withheld: missing exact-head BASELINE-ONLY verdict or findings')
+    refs = set()
+    for line in lines[2:]:
+        finding = re.fullmatch(r'PRE-EXISTING ((?:TASK|BUG)-[1-9][0-9]*): \S.*', line)
+        if not finding or finding[1] == launch['ref']:
+            raise ValueError('BASELINE-ONLY withheld: each finding needs a project Pad follow-up ref')
+        refs.add(finding[1])
+    for ref in sorted(refs):
+        item = dispatcher.pad(c, 'item', 'show', ref)
+        if not isinstance(item, dict) or item.get('ref') != ref:
+            raise ValueError(f'BASELINE-ONLY withheld: project Pad follow-up {ref} could not be verified')
+
+    def confirm():
+        threads._ownership(c, launch, slot, caller)
+        _baseline_head(client, c, pr, head, launch['branch'])
+        if _baseline_comment(client, root, pr, comment_id, who['id']) != body:
+            raise ValueError('BASELINE-ONLY withheld: evidence comment changed during verification')
+        live = config.load(c['_path'])
+        if (live['repo'] != c['repo'] or live['publication'] != c['publication']
+                or _baseline_launch(live, slot, launch_id, caller) != launch):
+            raise ValueError('BASELINE-ONLY withheld: publication context changed during verification')
+        return {'verdict': 'BASELINE-ONLY', 'repository': c['repo'], 'pr': pr, 'head': head,
+                'launch': launch_id, 'comment': comment_id, 'pad_followups': sorted(refs)}
+
+    return confirm
+
+
+def baseline_preflight(c, pr, head, launch_id, comment_id):
+    """Diagnose posted evidence without arming, minting a token, or writing to Pad."""
+    return _baseline_evidence(c, GitHub.owner(), pr, head, launch_id, comment_id)()
+
+
 def _observed(c, pr, head, pull):
     queue = None
     entry = None
@@ -123,7 +217,7 @@ def _observed(c, pr, head, pull):
             'merge_queue_entry': entry if queue is True else None}
 
 
-def arm(c, pr, head):
+def arm(c, pr, head, *, baseline_launch=None, baseline_comment=None):
     """Reverify protection and live PR, then arm using a separate Builder token.
 
     Independent PASS / exact-head Main RELEASE remain builder/Main governance,
@@ -134,6 +228,8 @@ def arm(c, pr, head):
     if not isinstance(head, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', head):
         raise ValueError('head must be a full 40-hex commit SHA')
     head = head.lower()
+    if (baseline_launch is None) != (baseline_comment is None):
+        raise ValueError('arming requires both --baseline-launch and --baseline-comment, or neither')
     policy = c.get('publication', {})
     if policy.get('mode') != 'auto_merge':
         raise ValueError('arming requires explicit publication.mode=auto_merge')
@@ -144,6 +240,8 @@ def arm(c, pr, head):
     protection = verify_live_ruleset(c, owner, require_publication=True)
     if not isinstance(protection, dict) or protection.get('verified') is not True:
         raise ValueError('arming withheld: live protection unverified')
+    confirm_baseline = (_baseline_evidence(c, owner, pr, head, baseline_launch, baseline_comment)
+                        if baseline_launch is not None else None)
     builder = app_client(c['review_bot']['apps']['builder'], 'builder')
     verify_app(c, 'builder', builder)
     installation = verify_installation(c, 'builder', builder)
@@ -170,6 +268,8 @@ def arm(c, pr, head):
         if github_usage.enabled():
             env['GH_DEBUG'] = 'api'
         failed = False
+        if confirm_baseline is not None:
+            confirm_baseline()
         try:
             result = subprocess.run(
                 ['gh', 'pr', 'merge', str(pr), '--repo', c['repo'], '--auto',

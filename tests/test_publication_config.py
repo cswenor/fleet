@@ -30,7 +30,7 @@ class PublicationConfigTests(unittest.TestCase):
 
     def test_omitted_and_empty_policy_default_to_manual(self):
         expected = {'mode': 'manual', 'release': 'main', 'review_app': '',
-                    'hold_label': 'hold', 'merge_method': 'squash'}
+                    'hold_label': 'hold', 'merge_method': 'squash', 'baseline_only': False}
         self.assertEqual(self.load(omitted=True), expected)
         self.assertEqual(self.load({}), expected)
         self.assertEqual(self.load({'mode': 'manual'}), expected)
@@ -39,12 +39,12 @@ class PublicationConfigTests(unittest.TestCase):
         for method in ('merge', 'squash', 'rebase'):
             publication = {'mode': 'auto_merge', 'release': 'main',
                            'review_app': 'review-bot-2',
-                           'hold_label': 'human hold', 'merge_method': method}
+                           'hold_label': 'human hold', 'merge_method': method, 'baseline_only': True}
             with self.subTest(method=method):
                 self.assertEqual(self.load(publication), publication)
         self.assertEqual(self.load({'mode': 'auto_merge', 'review_app': 'a'}),
                          {'mode': 'auto_merge', 'release': 'main', 'review_app': 'a',
-                          'hold_label': 'hold', 'merge_method': 'squash'})
+                          'hold_label': 'hold', 'merge_method': 'squash', 'baseline_only': False})
 
     def test_release_values_are_preserved_in_both_modes(self):
         for mode in ('manual', 'auto_merge'):
@@ -54,6 +54,11 @@ class PublicationConfigTests(unittest.TestCase):
                                         'review_app': 'review-app'})
                     self.assertEqual(policy['mode'], mode)
                     self.assertEqual(policy['release'], release)
+
+    def test_baseline_only_refuses_non_booleans(self):
+        for value in (None, 0, 1, 'true', [], {}):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'publication.baseline_only'):
+                self.load({'baseline_only': value})
 
     def test_invalid_release_values_are_rejected_in_both_modes(self):
         for mode in ('manual', 'auto_merge'):

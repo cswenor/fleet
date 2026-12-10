@@ -2,8 +2,9 @@
 
 ### Independent review
 
-This procedure and its findings exception apply only to Fleet's own manual
-publication. The portable auto-merge review still requires no findings.
+This procedure and its findings exception cover Main-gated manual publication
+for `cswenor/fleet` and `cswenor/fleet-review-bot`. Auto-merge projects
+use the [portable recipe and arming policy](../../.omp/skills/fleet/references/review-and-publication.md).
 
 Use stock omp, not an improvised reviewer agent/runner. Fetch the PR's target
 branch from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
@@ -138,11 +139,11 @@ Cut it, redesign to remove machinery, or pause behind a flag. Main decides
 changes to scope or contracts; neither triage nor a pause waives review.
 
 Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
-For Fleet's manual publication, a clean `PASS` satisfies gate one. Only Main
+For these two manual repositories, a clean `PASS` satisfies gate one. Only Main
 may accept `BASELINE-ONLY` for manual exact-head GO, after every PRE-EXISTING
 finding has a Pad follow-up ref recorded with the review evidence and final-head
-CI is green. Never post or record `BASELINE-ONLY` as `PASS`; it cannot authorize
-arming. `WITHHOLD`, uncertain classification or missing evidence blocks.
+CI is green. Never post or record `BASELINE-ONLY` as `PASS`. `WITHHOLD`,
+uncertain classification or missing evidence blocks.
 
 Before accepting either eligible verdict, verify the live PR targets `REVIEW_TARGET` at the
 same PR head, and freshly fetch that target. Verify that the merge base with
