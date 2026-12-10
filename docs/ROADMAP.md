@@ -158,6 +158,14 @@ the REST observation and the queue query. A queue entry for the new head is
 not evidence that the earlier head was queued. No additional GitHub requests;
 arming authority and native merge enforcement are unchanged.
 
+### TASK-217 — Observe queue completion in arming receipts
+
+The arming receipt uses PR state from the same GitHub read as the queue entry.
+If the exact head merged between reads, the receipt reports `merged` and
+includes the merge commit when available. An open native-queue PR with no
+auto-merge request or queue entry is unconfirmed, not `not_armed`. No additional
+GitHub requests; arming authority and native merge enforcement are unchanged.
+
 ### TASK-197 — Bootstrap Review Bot inputs before branch protection
 
 Land the review policy, reviewer configuration and overlay, and calibrated

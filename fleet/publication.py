@@ -102,34 +102,53 @@ def _observed(c, pr, head, pull):
     observed_head = pull.get('head', {}).get('sha')
     queue = None
     entry = None
+    terminal = ('merged' if pull.get('merged') is True else
+                'closed' if pull.get('state') == 'closed' else None)
+    merge_commit = pull.get('merge_commit_sha') if terminal == 'merged' else None
     head_changed = False
-    if pull.get('state') == 'open' and pull.get('merged') is not True:
+    auto = pull.get('auto_merge')
+    if pull.get('state') == 'open' and terminal is None:
         try:
-            queue_head, entry = _pr_queue(c, pr)
+            snapshot = _pr_queue(c, pr, include_state=True)
+            queue_head = snapshot['headRefOid']
             if not isinstance(queue_head, str) or not queue_head:
                 raise ValueError('missing PR head in queue observation')
             # The entry's headCommit can be a synthetic merge-group commit.
             head_changed = queue_head != observed_head
-            if not head_changed:
-                if entry is not None and (not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not entry['id']):
-                    raise ValueError('invalid queue entry')
-                queue = entry is not None
+            if head_changed:
+                auto = None
+            else:
+                entry = snapshot['mergeQueueEntry']
+                queue_state = snapshot.get('state')
+                if queue_state == 'OPEN':
+                    if entry is not None and (not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not entry['id']):
+                        raise ValueError('invalid queue entry')
+                    queue = entry is not None
+                elif entry is None and queue_head == head and queue_state in ('MERGED', 'CLOSED'):
+                    terminal = queue_state.lower()
+                    auto = None
+                    if terminal == 'merged':
+                        commit = snapshot.get('mergeCommit')
+                        merge_commit = commit.get('oid') if isinstance(commit, dict) else None
+                else:
+                    auto = None
         except (CommandError, ValueError, KeyError, TypeError):
             pass
-    auto = None if head_changed else pull.get('auto_merge')
     enabled_by = auto.get('enabled_by') if isinstance(auto, dict) else None
     actor = enabled_by.get('login') if isinstance(enabled_by, dict) else None
     if actor is not None and (not isinstance(actor, str) or not re.fullmatch(r'[A-Za-z0-9_\[\]-]+', actor)):
         actor = None
-    state = ('merged' if pull.get('merged') is True else
-             'closed' if pull.get('state') == 'closed' else
-             'unknown' if head_changed else 'queued' if queue is True else
-             'armed' if isinstance(auto, dict) else
-             'not_armed' if queue is False and auto is None and 'auto_merge' in pull else 'unknown')
+    native_queue = c.get('review_bot', {}).get('ruleset', {}).get('merge_queue', False) is not False
+    # With a native queue, empty fields cannot distinguish no arming from dequeue.
+    state = (terminal or ('queued' if queue is True else 'armed' if isinstance(auto, dict) else
+                          'not_armed' if not native_queue and queue is False and auto is None
+                          and 'auto_merge' in pull else 'unknown'))
     receipt = {'operation': 'arm', 'repository': c['repo'], 'pr': pr, 'head': head,
                'observed_head': observed_head,
                'state': state, 'arming_actor': actor, 'merge_queue': queue,
                'merge_queue_entry': entry if queue is True else None}
+    if isinstance(merge_commit, str) and re.fullmatch(r'[0-9a-f]{40}', merge_commit):
+        receipt['merge_commit_sha'] = merge_commit
     if head_changed:
         receipt['blockers'] = ['PR head changed during observation; inspect native auto-merge and queue state before any retry or push']
     return receipt

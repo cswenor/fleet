@@ -45,6 +45,8 @@ class ArmingTests(unittest.TestCase):
         self.stack.enter_context(patch.object(publication.subprocess, 'run', side_effect=self.execute))
         self.queue_entry = None
         self.queue_head = HEAD
+        self.queue_state = 'OPEN'
+        self.merge_commit = None
         self.queue = self.stack.enter_context(patch.object(github, 'gh', side_effect=self.read_queue))
         self.exit_code = 0
         self.process_error = None
@@ -61,6 +63,8 @@ class ArmingTests(unittest.TestCase):
         self.assertEqual(args[:2], ('api', 'graphql'))
         return {'data': {'repository': {'pullRequest': {
             **({'headRefOid': self.queue_head} if 'headRefOid' in args[3] else {}),
+            **({'state': self.queue_state} if 'state' in args[3] else {}),
+            **({'mergeCommit': self.merge_commit} if 'mergeCommit' in args[3] else {}),
             'mergeQueueEntry': self.queue_entry,
         }}}}
 
@@ -192,6 +196,48 @@ class ArmingTests(unittest.TestCase):
         self.assertEqual(result['merge_queue_entry'], self.queue_entry)
         self.assertIsNone(result['arming_actor'])
         self.assertNotIn('blockers', result)
+
+    def test_cli_observes_queued_head_merging_after_rest_read(self):
+        self.c['review_bot']['ruleset'] = {'merge_queue': True}
+        self.after_process = lambda: None
+        self.queue_state = 'MERGED'
+        self.merge_commit = {'oid': 'c' * 40}
+        with (patch.object(cli, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'review-bot', 'arm', '7', '--head', HEAD]),
+              redirect_stdout(StringIO()) as output):
+            code = cli.main()
+        receipt = json.loads(output.getvalue())
+        self.assertEqual(receipt['state'], 'merged')
+        self.assertEqual(receipt['observed_head'], HEAD)
+        self.assertEqual(receipt['merge_commit_sha'], self.merge_commit['oid'])
+        self.assertIsNone(receipt['merge_queue'])
+        self.assertNotIn('blockers', receipt)
+        self.assertEqual(code, 0)
+        self.queue.assert_called_once()
+
+    def test_queue_disappearance_does_not_confirm_unarmed(self):
+        self.c['review_bot']['ruleset'] = {'merge_queue': True}
+        self.after_process = lambda: None
+        result = self.arm()
+        self.assertEqual(result['state'], 'unknown')
+        self.assertTrue(result['blockers'])
+
+    def test_absent_entry_reports_same_head_closure_but_not_missing_state(self):
+        self.after_process = lambda: None
+        for state, expected in (('CLOSED', 'closed'), (None, 'unknown')):
+            with self.subTest(state=state):
+                self.queue_state = state
+                self.assertEqual(self.arm()['state'], expected)
+
+    def test_merge_on_changed_head_is_unconfirmed(self):
+        self.after_process = lambda: None
+        self.queue_head = 'b' * 40
+        self.queue_state = 'MERGED'
+        self.merge_commit = {'oid': 'c' * 40}
+        result = self.arm()
+        self.assertEqual(result['state'], 'unknown')
+        self.assertNotIn('merge_commit_sha', result)
+        self.assertTrue(result['blockers'])
 
     def test_cli_refuses_to_pair_old_rest_head_with_new_queue_observation(self):
         self.queue_head = 'b' * 40
