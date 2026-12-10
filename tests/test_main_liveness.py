@@ -36,6 +36,9 @@ class MainObservationTests(unittest.TestCase):
     def test_captured_ask_form_and_booldeck_are_up_but_not_idle(self):
         fixtures = Path(__file__).parent / 'fixtures'
         screens = json.loads((fixtures / 'omp-19.4-ask.json').read_text())
+        # Orca terminal read --screen from omp 19.4.9: 40 rows (full), 14 rows
+        # (compact), then Tab to the second fieldset (scrolled). The form uses
+        # sample values; the UI is real. Only the workspace footer was redacted.
         screens.update(json.loads((fixtures / 'omp-19.4-ask-radio.json').read_text()))
         for name, screen in screens.items():
             with self.subTest(name=name):
