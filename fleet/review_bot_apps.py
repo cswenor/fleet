@@ -237,7 +237,7 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
         raise ValueError('repository identity/owner type differs from the private project config')
-    from .review_bot_ruleset import verify_capability, verify_live_ruleset
+    from .review_bot_ruleset import RulesetMergeMethodUnavailable, verify_capability, verify_live_ruleset
     plan = {'operation': 'init', 'apply': apply, 'repository': c['repo'],
             'webhook_url': bot['webhook_url'],
             'create_url': (f'https://github.com/organizations/{bot["apps"]["owner"]}/settings/apps/new'
@@ -380,6 +380,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             plan['protection'] = verify_live_ruleset(c, github)
             if trusted_main_revision(root, github) != revision:
                 raise ValueError('trusted main changed during init; rerun before activating publication')
+        except RulesetMergeMethodUnavailable as exc:
+            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged']
+            return plan
         except ValueError as exc:
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
             return plan

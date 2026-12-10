@@ -238,7 +238,8 @@ def verify_live_ruleset(c, github=None, *, require_publication=False):
             if not isinstance(allowed, list) or method not in allowed:
                 raise RulesetMergeMethodUnavailable(
                     f'auto-merge blocked: publication.merge_method={method} is not allowed by '
-                    'the live pull_request rule (allowed_merge_methods)')
+                    'the live pull_request rule (allowed_merge_methods); choose a method allowed '
+                    'by both the repository and the ruleset')
     return {'verified': True, 'ruleset_id': config['id'], 'branch': 'main',
             'review_app_id': apps['review']['id'], 'required_checks': expected}
 

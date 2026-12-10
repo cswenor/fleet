@@ -586,6 +586,15 @@ class ReviewBotTests(unittest.TestCase):
             self.assertRegex(blocked['blockers'][0], r'merge_method=rebase.*allow_rebase_merge')
             self.assertFalse(blocked['publication']['applied'])
             self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
+            pull = live['rules'][0]['parameters']
+            pull['allowed_merge_methods'] = ['squash']
+            blocked = initialize(c, apply=True, release='none', github=self.client(c, live))
+            self.assertRegex(blocked['blockers'][0],
+                             r'merge_method=rebase.*pull_request.*choose a method allowed by both')
+            self.assertNotIn('ruleset --apply', blocked['blockers'][0])
+            self.assertFalse(blocked['publication']['applied'])
+            self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
+            del pull['allowed_merge_methods']
             complete = initialize(c, apply=True, release='none', github=self.client(c, live))
         self.assertEqual(complete['blockers'], [])
         self.assertTrue(complete['publication']['applied'])
