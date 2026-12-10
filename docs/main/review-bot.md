@@ -93,7 +93,7 @@ not validate OMP settings or guarantee runner compatibility.
 Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
 `UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
-Use the private config on the operator host:
+Enable repository auto-merge before planning init. Use the private config:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
@@ -107,7 +107,7 @@ fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 Apply requires the latest reviewed `plan_id` for that operation and the same
 config path. Another dry-run supersedes it even if the output is otherwise
 identical. For init, keep `--release` unchanged and replan if the hold-label
-action changes. Publication blockers may still permit App bootstrap.
+action changes. Neither command can apply a plan that recorded blockers.
 
 Init checks ruleset capability before creating Apps. Open the nonce-bound
 loopback URL (forward the port if remote); select **only the target repository**.
@@ -117,11 +117,11 @@ Dry-run reports the `publication.hold_label` action or blocks on unknown lookup.
 Apply creates missing labels, keeps case-insensitive matches, and requires literal
 `hold` for publication.
 
-Init reuses Apps. Enable repository auto-merge and verify trusted inputs and
-active, repository-owned, literal-main-only, bypass-free protection. Then a
-fresh init plan can activate `auto_merge` with the verified Review App and
-chosen release, preserving the merge method. Outside the
-[native queue](auto-merge.md#native-merge-queue), the repository and any selected
+Init reuses Apps. After applying protection, a fresh init plan can activate
+`auto_merge` with the verified Review App and chosen release. It still requires
+trusted inputs and active, repository-owned, literal-main-only, bypass-free
+protection. Outside the [native queue](auto-merge.md#native-merge-queue),
+the repository and any selected
 `pull_request` allowlist must allow the method; the queue uses its live rule.
 
 Planning preserves unrelated protections and refuses ambiguous or multi-branch

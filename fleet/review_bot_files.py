@@ -10,10 +10,11 @@ import yaml
 from . import state
 
 
-def save_plan(c, operation, **details):
+def save_plan(c, operation, digest, blockers, **details):
     plan_id = secrets.token_hex(16)
     state.write(c, f'review-bot-{operation}-plan',
-                {**details, 'plan_id': plan_id, 'config_path': c['_path']})
+                {**details, 'plan_id': plan_id, 'config_path': c['_path'],
+                 'digest': None if blockers else digest})
     return plan_id
 
 
@@ -28,6 +29,8 @@ def reviewed_plan(c, operation, plan_id):
     if receipt.get('config_path') != c['_path']:
         raise ValueError(f'latest {operation} plan ({latest}) was created for a different config; '
                          f'run {operation} --dry-run with this config before --apply')
+    if receipt.get('digest') is None:
+        raise ValueError('plan recorded blockers; re-run --dry-run after fixing them')
     return receipt
 
 

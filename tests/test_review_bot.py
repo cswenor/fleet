@@ -395,7 +395,7 @@ class ReviewBotTests(unittest.TestCase):
                 raise APIError(403)
         result = ruleset(c, github=Client())
         self.assertTrue(any('GitHub403' in blocker for blocker in result['blockers']))
-        with self.assertRaisesRegex(ValueError, 'GitHub403'):
+        with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
             ruleset(c, apply=True, plan_id=result['plan_id'], github=Client())
 
     def test_changed_live_rules_invalidate_a_previously_reviewed_apply_plan(self):
@@ -621,11 +621,29 @@ class ReviewBotTests(unittest.TestCase):
         with patch('fleet.review_bot_apps.ManifestCallback', side_effect=AssertionError('App creation forbidden')):
             plan = initialize(c, github=github)
             self.assertTrue(any('GitHub403' in reason for reason in plan['blockers']))
-            with self.assertRaisesRegex(ValueError, 'GitHub403'):
+            with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
                 initialize(c, apply=True, plan_id=plan['plan_id'], github=github)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertFalse((self.private / 'review.env').exists())
         self.assertFalse((self.private / 'builder.env').exists())
+
+    def test_init_requires_fresh_plan_after_repository_auto_merge_is_enabled(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        disabled = self.client(c, live, merge_flags={'allow_auto_merge': False})
+        plan = initialize(c, github=disabled)
+        enabled = self.client(c, live)
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'),
+              patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
+                initialize(c, apply=True, plan_id=plan['plan_id'], github=enabled)
+            self.assertTrue(any('auto-merge' in reason for reason in plan['blockers']))
+            fresh = initialize(c, github=enabled)
+            applied = initialize(c, apply=True, plan_id=fresh['plan_id'], github=enabled)
+        self.assertTrue(applied['publication']['applied'])
 
     def test_init_preserves_publication_until_live_protection_then_reuses_apps(self):
         self.raw['publication'] = {'mode': 'manual', 'release': 'main', 'review_app': '',
@@ -1005,13 +1023,15 @@ class ReviewBotTests(unittest.TestCase):
                         self.assertEqual(len(plan['blockers']), 1)
                         self.assertIn(blocker, plan['blockers'][0])
                         self.assertIn('land the trusted inputs on main', plan['blockers'][0])
-                    with self.assertRaisesRegex(ValueError, blocker):
-                        ruleset(c, apply=True, plan_id=ruleset_plan['plan_id'], github=github)
+                    for run, plan in ((ruleset, ruleset_plan), (initialize, init_plan)):
+                        with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
+                            run(c, apply=True, plan_id=plan['plan_id'], github=github)
+                    reviewed = initialize(c, github=self.client(c, live))
                     with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
                           patch('fleet.review_bot_apps.verify_app'),
                           patch('fleet.review_bot_apps.verify_installation',
                                 side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
-                        result = initialize(c, apply=True, plan_id=init_plan['plan_id'], github=github)
+                        result = initialize(c, apply=True, plan_id=reviewed['plan_id'], github=github)
                     self.assertIn(blocker, result['blockers'][0])
                     self.assertEqual(yaml.safe_load(self.path.read_text()).get('publication'), before_publication)
 
@@ -1192,6 +1212,12 @@ class ReviewBotTests(unittest.TestCase):
                 self.assertEqual(dry['publication']['hold_label'], name)
                 self.assertEqual(dry['hold_label_action'], 'keep' if existing else 'create')
                 self.assertEqual(bool(labels), existing is not None)
+                if name != 'hold':
+                    self.assertTrue(any("literal 'hold'" in blocker for blocker in dry['blockers']))
+                    with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
+                        initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
+                    self.assertEqual(labels, {})
+                    continue
                 with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
                       patch('fleet.review_bot_apps.verify_app'),
                       patch('fleet.review_bot_apps.verify_installation',
@@ -1206,7 +1232,7 @@ class ReviewBotTests(unittest.TestCase):
                     self.assertEqual(labels['hold']['color'], '123456')
                 persisted = yaml.safe_load(self.path.read_text())['publication']
                 self.assertEqual(persisted['hold_label'], name)
-                self.assertEqual(persisted.get('mode'), 'auto_merge' if name == 'hold' else None)
+                self.assertEqual(persisted['mode'], 'auto_merge')
 
     def test_init_dry_run_reports_unknown_label_and_missing_input(self):
         c = self.installed()
@@ -1356,15 +1382,11 @@ class ReviewBotTests(unittest.TestCase):
         archived = {'name': 'HOLD', 'archived_at': '2026-01-01T00:00:00Z'}
         labels = {'hold': archived.copy()}
         github = self.client(c, self.existing(c), labels=labels)
-        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
-              patch('fleet.review_bot_apps.verify_app'), patch('fleet.review_bot_apps.verify_installation',
-                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
-            dry = initialize(c, github=github)
-            applied = initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
-            for plan in (dry, applied):
-                self.assertEqual(plan['hold_label_action'], 'archived')
-                self.assertFalse(plan['publication']['applied'])
-                self.assertTrue(any('unarchive' in b for b in plan['blockers']))
+        dry = initialize(c, github=github)
+        self.assertEqual(dry['hold_label_action'], 'archived')
+        self.assertTrue(any('unarchive' in b for b in dry['blockers']))
+        with self.assertRaisesRegex(ValueError, 'plan recorded blockers'):
+            initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
         self.assertEqual(labels, {'hold': archived})
         self.assertNotEqual(yaml.safe_load(self.path.read_text()).get('publication', {}).get('mode'), 'auto_merge')
 

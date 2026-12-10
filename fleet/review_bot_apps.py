@@ -287,6 +287,8 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
         [repository.get('id'), c['repo'], bot, hold_label, merge_method, release], sort_keys=True
     ).encode()).hexdigest()
     if not apply:
+        if not plan['repository_auto_merge_enabled']:
+            plan['blockers'].append('Enable repository auto-merge before reviewing the init plan')
         try:
             prepare_hold_label()
         except APIError as exc:
@@ -295,7 +297,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             plan['blockers'].append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
             plan['blockers'].extend(trusted_input_blockers(c, github))
-        plan['plan_id'] = save_plan(c, 'init', digest=digest,
+        plan['plan_id'] = save_plan(c, 'init', digest, plan['blockers'],
                                     hold_label_action=plan['hold_label_action'])
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
