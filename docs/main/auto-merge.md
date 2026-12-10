@@ -125,7 +125,9 @@ Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
 Its native `gh pr merge --auto` request enters the queue once GitHub's required
 gates allow it; pending gates may first leave auto-merge armed. Output distinguishes
 `armed`, `queued`, terminal outcomes and unknown queue visibility, retaining the
-observed `merge_queue_entry`. Null actor is unknown, never identity proof.
+observed `merge_queue_entry` only when the queue query's PR head matches the
+REST observation. If the head changes between reads, the receipt is unknown:
+inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
 Rollback: Main pauses publication with hold, disables auto-merge/dequeues and
