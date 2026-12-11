@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -128,6 +129,59 @@ def _foreground(c, record, slot, handle):
         raise ValueError('recorded session has no unique matching foreground OMP process; '
                          'argv must match the old launch receipt exactly, with only its recorded Orca status extension permitted; retirement withheld')
     return owners[0]
+
+
+def _legacy_session_owner(pid, session, log):
+    """Check the foreground process's own descriptors, not global lock presence."""
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session):
+        return False
+    proc = PROC / str(pid)
+    try:
+        log_stat = Path(log).stat()
+        descriptors = list((proc / 'fd').iterdir())
+    except OSError:
+        return False
+    lock_suffix = ('run', 'session-owners', session + '.lock')
+    has_log = has_lock = False
+    for fd in descriptors:
+        try:
+            if not has_log:
+                has_log = os.path.samestat(log_stat, fd.stat())
+            if not has_lock:
+                target = fd.readlink()
+                if target.is_absolute() and target.parts[-3:] == lock_suffix:
+                    lock = target.stat()
+                    device = f'{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}'
+                    for line in (proc / 'fdinfo' / fd.name).read_text().splitlines():
+                        fields = line.split()
+                        if (len(fields) == 9 and fields[0] == 'lock:'
+                                and fields[2] in ('OFDLCK', 'FLOCK')
+                                and fields[3:5] == ['ADVISORY', 'WRITE']
+                                and fields[6:] == [device, '0', 'EOF']):
+                            has_lock = True
+                            break
+        except OSError:
+            # A descriptor can disappear while we scan; it supplies no proof.
+            continue
+        if has_lock and has_log:
+            return True
+    return False
+
+
+def _session_owner(c, record, slot, handle, session, log):
+    try:
+        lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
+    except CommandError:
+        lease = None
+    process = _foreground(c, record, slot, handle)
+    if isinstance(lease, dict) and lease.get('held') == [session] and lease.get('unknown') == []:
+        return process
+    if (_legacy_session_owner(process['pid'], session, log)
+            and _foreground(c, record, slot, handle) == process):
+        return process
+    raise ValueError('recorded session is no longer positively owned by a live omp process; '
+                     'input withheld. For a finished builder only, verify exact identity, idle '
+                     'and empty composer before manual /exit + reconcile + launch')
 
 
 def _timestamp(value):
@@ -483,10 +537,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
-    if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
-        raise ValueError('recorded session is no longer positively owned by a live omp process')
-    proof['process'] = _foreground(c, record, tree['path'], handle)
+    proof['process'] = _session_owner(c, record, tree['path'], handle, proof['id'], proof['path'])
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')
     return proof

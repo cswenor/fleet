@@ -6,7 +6,7 @@ import time
 import uuid
 
 from . import health, restart, state, steering, threads
-from .commands import json_run, orca
+from .commands import orca
 
 
 def _proof(c, launch, previous=None):
@@ -37,11 +37,8 @@ def _proof(c, launch, previous=None):
     if len(headers) != 1 or headers[0].get('cwd') != slot or not headers[0].get('id'):
         raise ValueError('stop session does not belong to this slot')
     session = headers[0]['id']
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
-    if lease.get('held') != [session] or lease.get('unknown') != []:
-        raise ValueError('stop session lease unproven')
-    proof = {'session': session, 'path': str(logs[0]), 'pane': pane,
-             'process': restart._foreground(c, launch, slot, handle)}
+    process = restart._session_owner(c, launch, slot, handle, session, logs[0])
+    proof = {'session': session, 'path': str(logs[0]), 'pane': pane, 'process': process}
     if previous is not None and proof != previous:
         raise ValueError('stop target process/session/pane changed; input withheld')
     return proof, agents[0]

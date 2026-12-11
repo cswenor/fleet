@@ -66,9 +66,12 @@ retirement receipt. Ordinary restart refuses any existing retirement attempt for
 the current launch, so the receipt does not authorize retrying restart.
 No fake PR URL is stored or reported. Publication gates remain.
 
-Its launch must have a canonical `launches.json` binding, dedicated session log
-and live lease. Local Linux `/proc` must bind
-the OLD receipt argv/session directory to the terminal's live foreground OMP process.
+Its launch must have a canonical `launches.json` binding and dedicated session
+log. Local Linux `/proc` must bind the OLD receipt argv/session directory to the
+terminal's live foreground OMP process. Both guarded restart and emergency stop
+require a positive `omp session lease` answer, or a legacy whole-file write lock
+on the session's owner file and the matching open JSONL in that exact process.
+An empty broker answer is not proof that the session is free.
 Current model/thinking changes affect only the NEW launch. Legacy receipts bind
 nonce-scoped `--session-dir` and `--config` artifacts, not current model/thinking.
 One optional leading `--extension PATH` must match the recorded extension (legacy:
@@ -148,6 +151,18 @@ escalate to Main/owner. Never send Ctrl-L/Escape to an unproven composer.
 No stock CLI terminal resize/refresh command was found; no exit override was added.
 Upstream geometry/resize API changes require an owner decision. See
 [the feature map](../orca-feature-map.md#task-88-post-restart-screen-investigation-2026-11-10).
+
+### Manual recovery when the session lease is unproven
+
+Fleet sends no input when it cannot prove the live session lease. A lease
+refusal does not authorize an emergency stop or use of the clipped-screen
+exception. For a **finished** builder only, Main or the owner can verify the exact
+launch, terminal incarnation, foreground PID/start time and matching open session
+log, settled completion, idle pane, and current empty composer with no drafts,
+background jobs or dialogs. If any evidence is missing, stop. Otherwise submit
+`/exit` once, prove the exact process exited and the same terminal now has a
+clean foreground shell, then use `fleet reconcile` and a normal Main-approved
+`fleet launch`. Do not repeat ambiguous input.
 
 ### Manual recovery after agent_prompt_blocked
 

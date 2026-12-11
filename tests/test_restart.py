@@ -2,6 +2,7 @@ import copy
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import shlex
@@ -1312,7 +1313,54 @@ class RetirementTests(unittest.TestCase):
         def unheld(argv, cwd):
             return {'held': [], 'unknown': []} if argv[0] == 'omp' else original(argv, cwd)
         with patch.object(restart, 'json_run', side_effect=unheld):
-            self.refused('no longer positively owned')
+            self.refused(r'no longer positively owned.*manual /exit \+ reconcile \+ launch')
+
+    def legacy_descriptors(self):
+        lock = Path(self.slot) / 'run/session-owners/session.lock'
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        fd = self.process / 'fd'
+        fd.mkdir()
+        (fd / '30').symlink_to(lock)
+        (fd / '76').symlink_to(self.log)
+        fdinfo = self.process / 'fdinfo'
+        fdinfo.mkdir()
+        st = lock.stat()
+        device = f'{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}'
+        info = fdinfo / '30'
+        info.write_text(f'pos:\t0\nlock:\t1: OFDLCK ADVISORY  WRITE -1 {device} 0 EOF\n')
+        return info, device
+
+    def test_same_foreground_legacy_write_lock_and_log_allow_retirement(self):
+        self.legacy_descriptors()
+
+        def unavailable(argv, cwd):
+            if argv[0] == 'omp':
+                raise CommandError('lease unavailable')
+            return self.pad(argv, cwd)
+
+        with patch.object(restart, 'json_run', side_effect=unavailable):
+            self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+
+    def test_legacy_proof_requires_exact_lock_and_open_session_inode(self):
+        info, device = self.legacy_descriptors()
+        with patch.object(restart, 'json_run', return_value={'held': [], 'unknown': []}):
+            for entry in ('', f'OFDLCK ADVISORY READ -1 {device} 0 EOF',
+                          f'POSIX ADVISORY WRITE 123 {device} 0 EOF',
+                          f'FLOCK ADVISORY WRITE 123 {device} 0 1',
+                          'OFDLCK ADVISORY WRITE -1 00:01:1 0 EOF'):
+                with self.subTest(entry=entry):
+                    info.write_text(f'lock:\t1: {entry}\n')
+                    with self.assertRaisesRegex(ValueError, 'input withheld'):
+                        restart._idle(self.c, self.record, self.tree, 'target')
+            info.write_text(f'lock:\t1: FLOCK ADVISORY WRITE 123 {device} 0 EOF\n')
+            self.assertEqual(restart._idle(self.c, self.record, self.tree, 'target')['process']['pid'], 123)
+            link = self.process / 'fd/76'
+            link.unlink()
+            link.symlink_to(info)
+            with self.assertRaisesRegex(ValueError, 'input withheld'):
+                restart._idle(self.c, self.record, self.tree, 'target')
 
     def test_unsent_single_and_multiline_drafts_never_receive_exit(self):
         for composer in (['╰─ draft'], ['╰─ first', '   second'],

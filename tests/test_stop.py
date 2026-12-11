@@ -62,7 +62,7 @@ class StopTests(unittest.TestCase):
         p = patch.object(emergency.restart, '_foreground', side_effect=lambda *a: dict(self.process))
         p.start()
         self.addCleanup(p.stop)
-        p = patch.object(emergency, 'json_run', side_effect=lambda *a: dict(self.lease))
+        p = patch.object(emergency.restart, 'json_run', side_effect=lambda *a: dict(self.lease))
         p.start()
         self.addCleanup(p.stop)
 
@@ -181,6 +181,23 @@ class StopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             emergency._proof(self.c, self.launch)
         self.assertEqual(self.inputs, [])
+
+    def test_unproven_session_leaves_composer_untouched_and_names_manual_path(self):
+        self.lease['held'] = []
+        with self.assertRaisesRegex(ValueError, r'finished builder only.*manual /exit \+ reconcile \+ launch'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
+        self.assertEqual(self.native, [])
+
+    def test_legacy_session_proof_cannot_follow_a_replacement_process(self):
+        self.lease['held'] = []
+        with patch.object(emergency.restart, '_legacy_session_owner', return_value=True):
+            proof, _ = emergency._proof(self.c, self.launch)
+            self.assertEqual(proof['process'], self.process)
+            with patch.object(emergency.restart, '_foreground',
+                              side_effect=[self.process, dict(self.process, start='other')]):
+                with self.assertRaisesRegex(ValueError, 'input withheld'):
+                    emergency._proof(self.c, self.launch)
 
     def test_process_replacement_after_escape_prevents_clear(self):
         original = self.orca

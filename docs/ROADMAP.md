@@ -133,6 +133,15 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-223 — Preserve session ownership proof across omp upgrades
+
+Guarded restart and emergency stop accept a legacy write lease only when the exact
+foreground omp holds both the session owner lock and the recorded session log open.
+With no positive lease, Fleet withholds input and points Main to the
+[manual path for a finished, verified-idle builder](main/retire-builders.md#manual-recovery-when-the-session-lease-is-unproven).
+omp 19.5.1 can report an empty result against a pre-lease daemon even while a session
+has an offline claim. Upstream evidence is on TASK-223; shared rollout is Main-owned.
+
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
 Ask forms and booldecks show Main as up and awaiting owner input instead of
