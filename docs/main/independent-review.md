@@ -24,9 +24,10 @@ Use stock omp, not an improvised reviewer agent/runner. Use a checkout whose
 `origin` is the PR's base repository, not a fork. Confirm `gh pr view` resolves
 the PR in that same repository. Fetch the PR's target branch from `origin` and
 set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
-Extract this recipe from that exact revision with `git --no-replace-objects show`,
-export `PR_NUMBER` and `REVIEW_RECIPE_COMMIT`, and run the extracted script in
-the repository with `bash SCRIPT &` in the Bash tool. The recipe checks
+Extract this recipe from that exact revision with `git --no-replace-objects show`.
+In the repository, set `PR_NUMBER`, `REVIEW_RECIPE_COMMIT` and any additional
+policy paths in the Bash tool, then run `( source SCRIPT ) &` there. The subshell
+inherits the policy array; a separate `bash SCRIPT` process does not. The recipe checks
 that the runbook at the declared source commit matches the pinned target's
 runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses

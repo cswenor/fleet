@@ -73,11 +73,11 @@ completion (including timeout/error) until merged or closed. Never rely on retir
 `pr-wait.sh` scripts or a single-workflow `gh run watch` alone; inbox enqueue does
 not prove wake. Fix reported failures even if an initial failure returns again.
 
-Run anything that can exceed a few minutes (test suites, evals, profilers,
-CI waits) with `cmd &` in the Bash tool. Set a job timeout sized to expected
-runtime plus margin, and process completion when it wakes you. Use `wait` when
-blocked or read `proc://<id>` for the result. Keep inbox and CI wait segments
-at most 600 seconds. Finish or stop your jobs before FRESH-READY, PARK or the final message.
+Start long tests, evals, profilers and CI waits with `cmd &` in the Bash tool.
+Set a job timeout for runtime plus margin. Let completion wake you or use `wait`
+when blocked; results are at `proc://<id>`. Cap inbox and CI wait segments at 600
+seconds. Keep watching open PRs while awaiting Main; stop your jobs before
+FRESH-READY, PARK or the final message.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
 Background jobs are exempt from the `stalled` alert, so the explicit timeout

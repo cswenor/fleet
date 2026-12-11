@@ -3,8 +3,9 @@
 Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
 from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
 this recipe from that exact revision with `git --no-replace-objects show`.
-Export `PR_NUMBER` and `REVIEW_RECIPE_COMMIT`, then run the extracted script in
-the repository with `bash SCRIPT &` in the Bash tool. The recipe compares
+Set `PR_NUMBER`, `REVIEW_RECIPE_COMMIT` and any additional policy paths in the
+Bash tool. From the repository run `( source SCRIPT ) &` there; the subshell
+inherits the policy array, unlike `bash SCRIPT`. The recipe compares
 the runbook at the declared source commit with the pinned target's runbook; it
 cannot verify pasted shell text. The target supplies policy and overlay.
 Review reads raw committed blobs; symlinks are link text and submodule trees

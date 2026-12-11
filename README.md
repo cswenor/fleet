@@ -773,7 +773,8 @@ Run anything that can exceed a few minutes (test suites, evals, profilers,
 CI waits) with `cmd &` in the Bash tool. Set a job timeout sized to expected
 runtime plus margin, and let completion wake you. Use the `wait` tool when
 blocked or read the job result from `proc://<id>`. `notify` matches output, not
-job lifetime. Finish or stop your own jobs before FRESH-READY, PARK or the final message.
+job lifetime. While awaiting Main, keep watching any open PR you own. Finish or
+stop your own jobs before FRESH-READY, an approved PARK or the final message.
 Keep each inbox or CI wait segment at most 600 seconds.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
