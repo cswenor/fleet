@@ -15,7 +15,7 @@ No timer, fresh Main command, idle confirmation, handoff mtime gate, session lea
 or builder idle proof belongs in this shared-service operation. Do not restart
 supervisors, rewrite configs or launch replacement agents.
 Keep Main inbox waits running across the restart; do not go quiet or stop
-`fleet wait`/main-inbox jobs. Run the conductor asynchronously with a bounded
+`fleet wait`/main-inbox jobs. Run the conductor as a Bash tool job (`cmd &`) with a bounded
 deadline including its default 120-second consumption window. Fleet wait's
 30-second transport recovery returns `rearm` (exit 4) once available again after
 an ambiguous consuming request, or `runtime_unavailable` (exit 2) if still down.

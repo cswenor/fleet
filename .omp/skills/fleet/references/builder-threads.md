@@ -5,7 +5,7 @@ Open the durable thread immediately; read the item and **all** comments:
 ```sh
 fleet --config /private/project/fleet.yml thread open TASK-N --slot /path/to/lane
 fleet --config /private/project/fleet.yml thread question TASK-N --body 'Proposal, risk, decision needed'
-fleet --config /private/project/fleet.yml thread wait TASK-N --timeout 600
+fleet --config /private/project/fleet.yml thread wait TASK-N --timeout 600 &
 ```
 
 For a Main action, use `fleet --config CONFIG thread report TASK-N --kind
@@ -16,9 +16,13 @@ kind/PR/head. Await `thread wait`; do not duplicate via direct question.
 The same pending/ambiguous-question guards apply. Typed `result` does not
 settle the attempt; `thread result` remains final settlement.
 
-Run anything that can exceed a few minutes (test suites, evals, profilers,
-CI waits) as an async background job with an explicit timeout sized to the
-expected runtime plus margin, and process its completion when it wakes you.
+Start long work (test suites, evals, profilers, CI waits) with `cmd &` in the Bash
+tool and set a timeout sized to runtime plus margin. Completion wakes the session;
+use `wait` only when blocked or read `proc://<id>` for the job result. `notify`
+matches output but does not background the command. Bash and eval share a
+60-second foreground window. Finish or stop your own jobs before the final
+message, FRESH-READY or PARK. Interactive omp reaps unregistered children on
+exit, even under `nohup`; don't use it to detach Fleet waits.
 Bound EVERY wait segment to at most 600 seconds, including background inbox,
 CI/watch-pr and wait-tool calls; long jobs may have longer execution deadlines.
 Between waits run `fleet --config CONFIG thread check TASK-N`, act on each
@@ -56,7 +60,7 @@ never resume interrupted work unless Main says so. This is not routine steering
 or cooperative PARK, and does not authorize restart/retirement.
 
 
-Run thread waits asynchronously. Do not bind a builder terminal to **any** Run.
+Run thread waits as Bash tool jobs (`cmd &`). Do not bind a builder terminal to **any** Run.
 After recording a pending decision and finishing unaffected work, you may end
 your turn. With supervisor delivery and `coordinator.builder_wake` enabled
 (default true), Fleet wakes a positively idle, empty-composer builder only for

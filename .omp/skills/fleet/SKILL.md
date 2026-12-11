@@ -53,7 +53,7 @@ emergency stop procedure.
   contracts, security posture and cross-project changes. Owner alone approves
   budget/reset spending, rollout projects/order, shared-runtime restarts and
   dispatcher mode. Record decisions on Pad before acting; unknown is not approval.
-- Use stock omp skill discovery, config overlays and async commands, native Orca
+- Use stock omp skill discovery, config overlays and background jobs, native Orca
   transport/reply/replay/ack, gh network/CI operations and systemd user services.
   Retain Fleet `next`, `launch`, `restart`, `reconcile`, `wait`, `watch-pr` and task
   threads: stock commands do not provide equivalent admission, overlay/thinking

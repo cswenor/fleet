@@ -25,7 +25,8 @@ Use stock omp, not an improvised reviewer agent/runner. Use a checkout whose
 the PR in that same repository. Fetch the PR's target branch from `origin` and
 set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA.
 Extract this recipe from that exact revision with `git --no-replace-objects show`,
-set `PR_NUMBER`, and run it asynchronously in the repository. The recipe checks
+export `PR_NUMBER` and `REVIEW_RECIPE_COMMIT`, and run the extracted script in
+the repository with `bash SCRIPT &` in the Bash tool. The recipe checks
 that the runbook at the declared source commit matches the pinned target's
 runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses

@@ -2,16 +2,16 @@
 
 ## Run the bound wait
 
-Main inbox wait, also as an async background command from Main's own terminal:
+Start the wait in the Bash tool from Main's own Orca terminal:
 
 ```sh
-fleet --config ~/.config/fleet/fleet.yml wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save ~/.local/state/fleet/main-inbox.json --summary --auto-ack
+fleet --config ~/.config/fleet/fleet.yml wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save ~/.local/state/fleet/main-inbox.json --summary --auto-ack &
 ```
 
 The save directory must already exist. No `main-inbox.sh` wrapper is needed.
 `--loop` continues internally across timeout checkpoints and recovered transport
-interruptions, returning only messages or a real error. Give the async job an
-explicit deadline. The default without `--loop` remains single-shot.
+interruptions, returning only messages or a real error. Set an explicit job
+deadline; let completion wake the session. Without `--loop` the wait is single-shot.
 `--loop` also retries batch-free `runtime_unavailable` before a consuming check, with 5–30s backoff and a ten-minute consecutive-failure budget.
 An initial `--ack-run` is submitted only once, never replayed after an ambiguous
 check; inspect saved `rearmEvents` for native recovery/request IDs and reconcile
@@ -55,7 +55,7 @@ remains selectable for supervised workers. Existing native-only selections
 retain native blocking behavior.
 
 Stock Orca has no sender/class predicate for `check --wait`. Builder-selected
-waits therefore classify read-only `check --peek` rows within the single async
+waits therefore classify read-only `check --peek` rows within the single
 process every 3 seconds (`--interval` 1–30), consuming exactly one whole native
 batch after a matching row appears. A 100-row peek without a match fails with
 `builder_peek_incomplete` (exit 2), never silently assuming the unseen tail is

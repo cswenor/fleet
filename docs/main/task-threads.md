@@ -13,7 +13,7 @@ message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. Native question subthreads are
 unique per attempt/question, so a late reply cannot authorize another decision/task.
-Builders run `thread wait REF` as an **async background command**; one process
+Builders run `fleet thread wait REF --timeout 600 &` in the Bash tool; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
 metadata rows per attempt, never bodies; canonical question replies retain the

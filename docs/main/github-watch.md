@@ -2,7 +2,7 @@
 
 ## Keep the builder watch armed
 
-Finite long work runs via omp async shell; completion wakes the owning session.
+Start long work with `cmd &` in the Bash tool; completion wakes the session.
 Its job timeout may exceed 600 seconds. Every foreground/background inbox or CI
 wait segment, including wait-tool calls and watcher timeouts, is at most
 **600 seconds (10 minutes)**, not an overall job-runtime limit. Between waits,
@@ -12,11 +12,11 @@ acting. Bounded event waits plus checkpoints are not model-turn status polling.
 For PR state (including initial failure/DIRTY, reviews, queue failures and merge):
 
 ```sh
-fleet --config ~/.config/fleet/fleet.yml watch-pr PR_NUMBER --timeout 600
+fleet --config ~/.config/fleet/fleet.yml watch-pr PR_NUMBER --timeout 600 &
 ```
 
-While owning an open PR, builders **MUST** keep this armed as an **async background
-command** with `--timeout 600` (or less). Process each event and the steering
+While owning an open PR, builders **MUST** keep this Bash tool job armed with
+`--timeout 600` (or less). Process each event and the steering
 checkpoint before re-arming after every completion (including timeout/error)
 until merged or closed; work on actionable items or use a wait of at most 600
 seconds only when blocked. Unchanged initial events are deduped per caller terminal/repo/PR
@@ -24,7 +24,7 @@ in private state; `--include-seen` re-emits them. Native `ORCA_TERMINAL_HANDLE` 
 over the `--terminal` fallback; anonymous calls retain repeated initial delivery.
 Terminal `event: merged`/`closed` always returns immediately, even with a prior
 receipt: stop looping. `github_budget_deferred` exits 5 with Unix `until`; wait
-until reset in bounded async segments with steering checkpoints before re-arming.
+until reset in bounded background segments with steering checkpoints before re-arming.
 Watches reuse matching supervisor snapshots for one measured completion-to-completion
 cycle plus 15 seconds, including collection duration (legacy: publication mtime).
 `--debug` gives age, period, expected next completion, source and request counters.

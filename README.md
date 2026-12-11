@@ -303,7 +303,7 @@ fleet install-service --deliver
 fleet next --json              # proposal only; Main confirms every launch
 fleet launch TASK-123 --slot /path/to/slot-a
 fleet restart TASK-124 --slot /path/to/slot-a --finished-ref TASK-123
-fleet watch-pr 42               # run with the agent's async shell facility
+fleet watch-pr 42 --timeout 600 & # start in the agent's Bash tool
 ```
 
 From source, `python3 -m fleet.cli --config /absolute/project/fleet.yml
@@ -567,7 +567,7 @@ over the `--terminal HANDLE` fallback; without either, initial events always ret
 occurrence returns again. Live changes still wake normally; returned live failures
 also record their current initial diagnosis to avoid an immediate re-arm duplicate.
 Otherwise it blocks on only the selected PR (including merge-group failures naming
-it) and exits on changes, timeout, or API failure, so async shell completion can
+it) and exits on changes, timeout, or API failure, so job completion can
 wake a builder without polling model turns. Check-failure subjects name the failing checks.
 Only one watch owns each repo/PR/resolved caller key (anonymous is a key too).
 A replacement registers a new generation; the older process returns
@@ -726,7 +726,7 @@ Below 10% REST remaining, or on a rate-limit 403/429, GitHub reads defer until r
 (at most one hour; secondary limits honor `Retry-After`). Permission-denied 403s
 are not rate exhaustion. A watch returns `github_budget_deferred` with Unix `until`
 and exit 5 instead of silently timing out; do not re-arm until that reset (use
-bounded async waits and process steering between segments). A fresh usable
+bounded background waits and process steering between segments). A fresh usable
 supervisor snapshot still answers with zero calls despite budget deferral.
 Supervisors continue
 terminal/quota/disk collection and emit one nonurgent `github budget low` report
@@ -760,8 +760,9 @@ JSON with a sanitized endpoint path (no query) and bounded, credential-redacted
 `gh` stderr. Keep token EnvironmentFiles private; never copy another project's
 installation token to diagnose a lane.
 
-While owning an open PR, builders **MUST** keep `fleet --config CONFIG watch-pr N`
-armed as an async background command. Process each event and re-arm after every
+While owning an open PR, builders **MUST** keep
+`fleet --config CONFIG watch-pr N --timeout 600 &` armed in the Bash tool.
+Process each event and re-arm after every
 completion, including timeout/error, until the PR merges or closes. A `superseded`
 completion belongs to a newer watch; do not re-arm the older job. Fix reported
 failures even when re-arming suppresses their unchanged initial event; quiet inboxes
@@ -769,9 +770,11 @@ are not success. Never rely on retired `pr-wait.sh` scripts or a single-workflow
 `gh run watch` alone.
 
 Run anything that can exceed a few minutes (test suites, evals, profilers,
-CI waits) as an async background job with an explicit timeout sized to the
-expected runtime plus margin, and process its completion when it wakes you.
-Never block your turn in a single foreground wait longer than ~10 minutes.
+CI waits) with `cmd &` in the Bash tool. Set a job timeout sized to expected
+runtime plus margin, and let completion wake you. Use the `wait` tool when
+blocked or read the job result from `proc://<id>`. `notify` matches output, not
+job lifetime. Finish or stop your own jobs before FRESH-READY, PARK or the final message.
+Keep each inbox or CI wait segment at most 600 seconds.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
 Background jobs are exempt from the `stalled` alert, so the explicit timeout
@@ -790,9 +793,8 @@ failure cannot end a watch or accompany its selected PR's initial diagnostic.
 
 ### Inbox wait
 
-Run `fleet wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save ~/.local/state/fleet/main-inbox.json --summary --auto-ack` using Main's
-**async background shell** from
-its own Orca terminal. The caller must already be bound to the configured
+Run `fleet wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save ~/.local/state/fleet/main-inbox.json --summary --auto-ack &` in Main's
+Bash tool from its own Orca terminal. The caller must already be bound to the configured
 `coordinator.run` (`orca orchestration run-use --id RUN` from that terminal).
 An unbound caller or different Run fails closed before any wait or acknowledgment.
 Caller identity comes from `ORCA_TERMINAL_HANDLE`; `--terminal HANDLE` is an
@@ -803,7 +805,7 @@ never used as the caller.
 The save parent must exist. `--loop` continues across timeout/rearm checkpoints
 until messages or a real error; omit it for existing single-shot exit behavior.
 With `--loop`, a batch-free `runtime_unavailable` before any consuming check retries with 5–30s backoff for up to ten minutes of consecutive failures; retries are recorded in `rearmEvents`.
-Use a bounded async-job deadline. `--save PATH` atomically replaces the complete
+Set a bounded job deadline. `--save PATH` atomically replaces the complete
 JSON result (0600) after each result, including errors. `--summary` defaults to
 `--bodies`: delimited blocks show every ID, sender, type/classification, subject,
 typed kind/PR/head and full body, including relays. Read-only legacy terminal
@@ -836,7 +838,7 @@ to select builder reports and decisions without matching routine supervisor
 status. This does not prevent Orca's own terminal notification on enqueue.
 Stock native waits lack sender/class predicates: builder-selected waits classify
 read-only `check --peek` rows every 3 seconds (`--interval` 1–30) within the
-single async process, then consume one whole native batch when a class matches.
+single process, then consume one whole native batch when a class matches.
 A native 100-row peek without a match fails explicitly (`builder_peek_incomplete`),
 not silently ignoring an unseen tail. `all` and native-only selections use native blocking waits.
 An explicit `--ack-run` (or previous `--auto-ack` receipt) submits one immediate
@@ -945,7 +947,7 @@ Only Main executes without `--dry-run`, from its own configured Run-bound termin
 after owner approval and cross-project notice. No timer or external transient
 service is needed. Builders never execute a live shared restart.
 Keep all Main inbox waits running across the restart; do not ask them to go
-quiet. Run the conductor asynchronously, with a bounded deadline including its
+quiet. Run the conductor as a Bash tool job (`cmd &`), with a deadline including its
 result-consumption window. Each `fleet wait` transport recovery attempt is
 bounded to 30 seconds. An ambiguous consuming request is never automatically replayed:
 `rearm` (exit 4) tells Main to inspect retained native receipts and re-arm;
@@ -989,7 +991,7 @@ Use the same project `--config` on every command:
 ```sh
 fleet --config CONFIG thread open TASK-123 --slot /path/to/slot-a
 fleet --config CONFIG thread question TASK-123 --body 'Proposal, risk, decision needed'
-fleet --config CONFIG thread wait TASK-123 --timeout 600  # async background shell
+fleet --config CONFIG thread wait TASK-123 --timeout 600 & # start in the Bash tool
 fleet --config CONFIG thread result TASK-123 --body 'Published PR, review/CI receipts, outcome'
 fleet --config CONFIG thread ready NEXT --body 'Concrete next-piece handoff'
 ```

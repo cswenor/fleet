@@ -2,8 +2,9 @@
 
 Open a small PR with Pad ref and real runtime evidence. Fetch its target branch
 from `origin` and set `REVIEW_RECIPE_COMMIT` to the fetched commit SHA. Extract
-this recipe from that exact revision with `git --no-replace-objects show`, set
-`PR_NUMBER`, and run it asynchronously in the repository. The recipe compares
+this recipe from that exact revision with `git --no-replace-objects show`.
+Export `PR_NUMBER` and `REVIEW_RECIPE_COMMIT`, then run the extracted script in
+the repository with `bash SCRIPT &` in the Bash tool. The recipe compares
 the runbook at the declared source commit with the pinned target's runbook; it
 cannot verify pasted shell text. The target supplies policy and overlay.
 Review reads raw committed blobs; symlinks are link text and submodule trees
@@ -107,14 +108,14 @@ The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
    The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
    Require explicit `PASS`; `WITHHOLD` or missing evidence does not pass.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
-   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
-   as an async background command. Process each event and re-arm after every
+   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600 &` armed
+   in the Bash tool. Process each event and re-arm after every
    completion (including timeout/error) until merged or closed. Exception:
    `superseded` means a newer watch owns the same repo/PR/terminal; do not
    re-arm the old job.
    Stop looping on `event: merged` or `closed` (exit 0), including already-terminal
    PRs. `github_budget_deferred` (exit 5) carries Unix `until`: wait until reset
-   in bounded async segments, processing steering between segments, before
+   in bounded background segments, processing steering between segments, before
    re-arming. Fresh supervisor snapshots serve watches without GitHub requests;
    freshness includes collection duration and observed cycle period, plus 15s.
    `--debug` shows publication age/expected next completion, source and counters.

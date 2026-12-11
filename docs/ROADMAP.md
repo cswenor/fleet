@@ -133,6 +133,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-224 — Background jobs for Fleet waits
+
+Builder launch instructions and operator runbooks use `cmd &` in the Bash tool
+for PR watches, CI, and inbox waits. Job completion drives re-arming; wait
+bounds, steering checkpoints and publication gates are unchanged. Shared
+launcher deployment and consumer skill resync are Main-owned.
+
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
 Ask forms and booldecks show Main as up and awaiting owner input instead of
@@ -2556,7 +2563,7 @@ Publication receipts belong on TASK-54/PR; shared rollout remains Main-owned.
 
 ### TASK-53 — Keep builders awake for their PR events
 
-Owning an open PR requires an armed async `fleet --config CONFIG watch-pr N`.
+Owning an open PR requires an armed Bash tool job: `fleet --config CONFIG watch-pr N --timeout 600 &`.
 Process every event and re-arm after every completion (including timeout/error)
 until merged or closed. Retired `pr-wait.sh` scripts and single-workflow
 `gh run watch` alone are not substitutes: terminal inbox enqueue cannot start
