@@ -61,9 +61,10 @@ or cooperative PARK, and does not authorize restart/retirement.
 
 
 Run thread waits as Bash tool jobs (`cmd &`). Do not bind a builder terminal to **any** Run.
-After recording a pending decision and finishing unaffected work, you may end
-your turn only if you do not own an open PR or owe other active work. Keep the
-PR watch armed while awaiting Main. With supervisor delivery and `coordinator.builder_wake` enabled
+After recording a pending decision and finishing unaffected work, end the turn
+only without watch custody.
+The builder keeps `watch-pr` armed while it owns the open PR; Main takes custody only after an explicit Main takeover.
+With supervisor delivery and `coordinator.builder_wake` enabled
 (default true), Fleet wakes a positively idle, empty-composer builder only for
 native reply evidence on its exact pending-question subthread. It journals once
 per question/reply pair, including ambiguous input; unsafe panes never receive

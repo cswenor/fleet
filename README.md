@@ -502,8 +502,10 @@ decisions in the same lane. Unsafe proof older than `unwakeable_after_seconds`
 from the reply emits one ordinary `builder_reply_unwakeable` status to Main.
 No interrupt, restart, settlement or deployment permission is added.
 
-After recording a pending decision and completing unaffected work, a builder
-may end its turn. With delivery and builder wake enabled, Fleet wakes its
+After recording a pending decision and finishing unaffected work, a builder
+without watch custody may end its turn.
+The builder keeps `watch-pr` armed while it owns the open PR; Main takes custody only after an explicit Main takeover.
+With delivery and builder wake enabled, Fleet wakes the builder's
 positively idle pane when Main replies. On wake, run `thread check REF`, then
 `thread wait REF --timeout 600` with the original `--config` to record the
 decision on Pad before continuing; `thread check` alone does not read replies.
@@ -773,8 +775,8 @@ Run anything that can exceed a few minutes (test suites, evals, profilers,
 CI waits) with `cmd &` in the Bash tool. Set a job timeout sized to expected
 runtime plus margin, and let completion wake you. Use the `wait` tool when
 blocked or read the job result from `proc://<id>`. `notify` matches output, not
-job lifetime. While awaiting Main, keep watching any open PR you own. Finish or
-stop your own jobs before FRESH-READY, an approved PARK or the final message.
+job lifetime. Finish or stop your own jobs before FRESH-READY, an approved PARK
+or the final message.
 Keep each inbox or CI wait segment at most 600 seconds.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
