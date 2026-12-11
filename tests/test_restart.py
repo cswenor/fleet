@@ -367,6 +367,20 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
 
+    def test_relaunch_lease_refusal_does_not_recommend_stop(self):
+        self.relaunch_repo()
+
+        def unavailable(argv, cwd):
+            if argv[0] == 'omp':
+                raise CommandError('lease unavailable')
+            return self.pad(argv, cwd)
+
+        with patch.object(restart, 'json_run', side_effect=unavailable), \
+                self.assertRaisesRegex(ValueError, 'manual /exit') as refusal:
+            self.run_relaunch()
+        self.assertNotIn('thread stop', str(refusal.exception))
+        self.assertEqual(self.sent, [])
+
     def test_relaunch_tracked_and_staged_work_requires_explicit_preservation(self):
         git = self.relaunch_repo()
         rules = Path(self.slot) / 'RULES.md'
@@ -1342,6 +1356,23 @@ class RetirementTests(unittest.TestCase):
         with patch.object(restart, 'json_run', side_effect=unavailable):
             self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+
+    def test_draft_during_final_legacy_lookup_withholds_retirement(self):
+        self.legacy_descriptors()
+        lookups = 0
+
+        def unavailable(argv, cwd):
+            nonlocal lookups
+            if argv[0] != 'omp':
+                return self.pad(argv, cwd)
+            lookups += 1
+            if lookups == 2:
+                self.screen = ['finished', ' π > ◑ Sol >', '╰─ unsent draft']
+            raise CommandError('lease unavailable')
+
+        with patch.object(restart, 'json_run', side_effect=unavailable):
+            self.refused('draft')
+        self.assertFalse(state.read(self.c, 'retirements', {}))
 
     def test_legacy_proof_requires_exact_lock_and_open_session_inode(self):
         info, device = self.legacy_descriptors()

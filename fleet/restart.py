@@ -25,6 +25,10 @@ class _StaleScreen(ValueError):
     """The pane must be refit before considering any terminal input."""
 
 
+class _SessionOwnershipUnproven(ValueError):
+    """An ownership refusal is not a request to interrupt a turn."""
+
+
 def _post_turn_metadata(events):
     """Accept only known metadata and adjacent omp 18.18.1 compaction pairs."""
     index = 0
@@ -179,9 +183,10 @@ def _session_owner(c, record, slot, handle, session, log):
     if (_legacy_session_owner(process['pid'], session, log)
             and _foreground(c, record, slot, handle) == process):
         return process
-    raise ValueError('recorded session is no longer positively owned by a live omp process; '
-                     'input withheld. For a finished builder only, verify exact identity, idle '
-                     'and empty composer before manual /exit + reconcile + launch')
+    raise _SessionOwnershipUnproven(
+        'recorded session is no longer positively owned by a live omp process; '
+        'input withheld. For a finished builder only, verify exact identity, idle '
+        'and empty composer before manual /exit + reconcile + launch')
 
 
 def _timestamp(value):
@@ -504,6 +509,10 @@ def _terminal_predates_runtime(c, record, tree, handle):
 
 
 def _idle(c, record, tree, handle, previous=None, *, stopped=None):
+    # The lease command can block. Read the actionable pane and final log
+    # state after it returns, using the earlier log proof to bind the query.
+    binding = previous if previous is not None else _session(record, tree['path'], stopped=stopped)
+    process = _session_owner(c, record, tree['path'], handle, binding['id'], binding['path'])
     terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
     if (not terminal.get('connected') or terminal.get('orphaned') or not terminal.get('writable') or
             terminal.get('worktreeId') != tree['id'] or terminal.get('agentIdentity') != 'omp' or
@@ -536,8 +545,10 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
              (not isinstance(agents[0]['programStatus'], dict) or
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
-    proof = _session(record, tree['path'], previous, stopped=stopped)
-    proof['process'] = _session_owner(c, record, tree['path'], handle, proof['id'], proof['path'])
+    proof = _session(record, tree['path'], binding, stopped=stopped)
+    proof['process'] = _foreground(c, record, tree['path'], handle)
+    if proof['process'] != process:
+        raise ValueError('retirement evidence changed; input withheld')
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')
     return proof
@@ -635,7 +646,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         try:
             proof = _idle(c, record, tree, target['terminal'], **(
                 {'stopped': stopped} if stopped is not None else {}))
-        except _StaleScreen:
+        except (_StaleScreen, _SessionOwnershipUnproven):
             raise
         except ValueError as exc:
             if reason is not None:
