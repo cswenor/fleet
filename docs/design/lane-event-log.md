@@ -248,7 +248,41 @@ per-slot phase, last committed event and sequence, and the known non-free count
 (`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
 check quota or protection, update caches, or repair logs. Live comparison belongs
-to reconcile. Default status/admission and all lifecycle writers use legacy state.
+to reconcile. Default status/admission and the existing lifecycle writers still
+use legacy state.
+
+### Launch journal evidence
+
+Piece 3 exercises the existing lease-held log using synthetic replies. It adds
+pure evidence classification, not a launch command, opt-in, or native writer.
+The default launcher, restart and supervised dispatch are unchanged. The live
+cutover must bind journal and native worktree to the identical slot lease.
+
+| Boundary | Event | Fold before the event commits |
+|---|---|---|
+| Prepare exact launch, session and argv | `reserve` | `FREE` |
+| Record the intended target before input | `dispatch_intent` | `RESERVED` |
+| Correlate a native acknowledgement to that intent | `dispatch_accepted` | `DISPATCHING` |
+| Verify the OMP journal | `started` or `startup_unconfirmed` | `DISPATCHED` |
+
+A lost, malformed or mismatched reply leaves `DISPATCHING`; it is not refusal
+and does not permit a second reservation. The journal sample must have the
+expected UUID in its filename and a complete UTF-8 session header containing
+that UUID and cwd. OMP title metadata may precede the header. Missing,
+incomplete or mismatched samples yield `UNCONFIRMED`. This is not a claim of
+process custody, prompt consumption or continuing liveness. Journal discovery,
+executable checks, and native dispatch are cutover responsibilities.
+
+**Stock Orca receipt probe (1.4.305).** Independent disposable-terminal probes
+observed create returning `result.terminal.{handle,incarnationId,worktreeId}`;
+`worktreeId` matched the selected worktree. A shell send of `:` returned
+`result.send.{accepted,handle,prompt.processIncarnation}`; the handle matched
+the target, and `processIncarnation` matched `terminal show`'s `incarnationId`.
+The shell receipt had no top-level `send.incarnationId`. The tests retain only
+the consumed fields with synthetic identities. Read-only `terminal create
+--help` and `terminal send --help` identify the stock operations; neither
+command is invoked by the journal tests. The probes did not test incarnation
+replacement during send.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,

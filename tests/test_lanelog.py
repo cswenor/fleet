@@ -191,6 +191,90 @@ class LaneLogTests(unittest.TestCase):
         self.slot = '/lane-a'
         self.path = self.root / (state.slot_key(self.slot) + '.jsonl')
 
+    def _launch_intent(self, lane, mode):
+        reserved = lane.append('reserve', IDENTITY, expected_seq=0)
+        intent = {'mode': mode, 'slot': SLOT_A, 'session_id': reserved.session_id,
+                  'worktree': 'scratch-worktree'}
+        if mode == 'reuse':
+            intent.update(terminal='scratch-pane', incarnation='scratch-incarnation')
+        return lane.append('dispatch_intent', {'launch_id': reserved.launch_id, 'intent': intent},
+                           expected_seq=reserved.seq)
+
+    def test_launch_records_fold_across_each_crash_boundary(self):
+        # Stock Orca 1.4.305 result shapes, reduced to consumed fields and
+        # normalized identities (see the design's receipt probe).
+        receipts = {
+            'create': {'terminal': {'handle': 'scratch-pane', 'incarnationId': 'scratch-incarnation',
+                                    'worktreeId': 'scratch-worktree'}},
+            'reuse': {'send': {'handle': 'scratch-pane', 'accepted': True,
+                              'prompt': {'processIncarnation': 'scratch-incarnation'}}},
+        }
+        for mode, receipt in receipts.items():
+            with self.subTest(mode=mode):
+                self.path.write_bytes(b'')
+                with lanelog.locked(self.config, self.slot) as lane:
+                    pending = self._launch_intent(lane, mode)
+                    payload = lanelog._native_launch_acceptance(pending, receipt)
+                    accepted = lane.append('dispatch_accepted', payload, expected_seq=pending.seq)
+                    title = b'{"type":"title","title":"scratch"}\n'
+                    header = json.dumps({'type': 'session', 'id': accepted.session_id,
+                                         'cwd': self.slot}).encode() + b'\n'
+                    kind, startup = lanelog._launch_startup_evidence(
+                        accepted, self.slot, f'log_{accepted.session_id}.jsonl', (title, header))
+                    lane.append(kind, startup, expected_seq=accepted.seq)
+                committed = b''
+                for line, (before, after) in zip(self.path.read_bytes().splitlines(keepends=True), (
+                    ('FREE', 'RESERVED'), ('RESERVED', 'DISPATCHING'),
+                    ('DISPATCHING', 'DISPATCHED'), ('DISPATCHED', 'STARTED'),
+                ), strict=True):
+                    self.assertEqual(fold(committed + line[:-1]).phase, before)
+                    committed += line
+                    self.assertEqual(fold(committed).phase, after)
+                final = fold(committed)
+                self.assertEqual((final.launch_id, final.session_id, final.terminal, final.incarnation),
+                                 ('A', 'uuid-A', 'scratch-pane', 'scratch-incarnation'))
+
+    def test_unavailable_or_mismatched_native_reply_leaves_exact_intent(self):
+        receipts = {
+            'create': (None, {'terminal': {}},
+                       {'terminal': {'handle': 'scratch-pane', 'incarnationId': 'scratch-incarnation',
+                                     'worktreeId': 'other-worktree'}}),
+            'reuse': (None, {'send': {'handle': 'scratch-pane', 'accepted': True}},
+                      {'send': {'handle': 'scratch-pane', 'accepted': True,
+                                'prompt': {'processIncarnation': 'replacement'}}}),
+        }
+        for mode, failures in receipts.items():
+            self.path.write_bytes(b'')
+            with lanelog.locked(self.config, self.slot) as lane:
+                pending = self._launch_intent(lane, mode)
+                for result in failures:
+                    with self.subTest(mode=mode, result=result):
+                        self.assertIsNone(lanelog._native_launch_acceptance(pending, result))
+                with self.assertRaisesRegex(lanelog.LaneLogError, 'reserve is not allowed from DISPATCHING'):
+                    lane.append('reserve', IDENTITY | {'launch_id': 'B'}, expected_seq=pending.seq)
+                self.assertEqual(lane.snapshot(), pending)
+                self.assertEqual((pending.phase, pending.launch_id, pending.session_id),
+                                 ('DISPATCHING', 'A', 'uuid-A'))
+
+    def test_startup_evidence_does_not_promote_incomplete_or_foreign_samples(self):
+        valid = b'{"type":"session","id":"uuid-A","cwd":"/lane-a"}\n'
+        for journal, records in ((None, ()), ('log_uuid-B.jsonl', (valid,)),
+                                 ('log_uuid-A.jsonl', (valid[:-1],)),
+                                 ('log_uuid-A.jsonl', (valid.replace(b'/lane-a', b'/lane-b'),)),
+                                 ('log_uuid-A.jsonl', (b'\xff\n',))):
+            with self.subTest(journal=journal, records=records):
+                self.path.write_bytes(b'')
+                with lanelog.locked(self.config, self.slot) as lane:
+                    pending = self._launch_intent(lane, 'create')
+                    payload = lanelog._native_launch_acceptance(pending, {
+                        'terminal': {'handle': 'scratch-pane', 'incarnationId': 'scratch-incarnation',
+                                     'worktreeId': 'scratch-worktree'},
+                    })
+                    accepted = lane.append('dispatch_accepted', payload, expected_seq=pending.seq)
+                    kind, observation = lanelog._launch_startup_evidence(accepted, self.slot, journal, records)
+                    self.assertEqual(lane.append(kind, observation, expected_seq=accepted.seq).phase,
+                                     'UNCONFIRMED')
+
     def test_allowed_and_refused_from_every_phase(self):
         for origin, prefix in PREFIXES.items():
             data = log_bytes(prefix)
