@@ -226,6 +226,7 @@ legacy files.
 | `parks.json`, `park-reconciliations.json` | Preserve claims and resume notes without verifying settlement. A receipt with no slot stays a claim on all slots it cannot be excluded from. |
 | `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
+| `supervisor.json` governor `active` | Retain a durable PARK request for its exact slot as unresolved. Cached inventory is not imported. |
 | Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
 
 The scratch importer requires an explicit absolute path to an existing copy,

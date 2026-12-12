@@ -8,7 +8,7 @@ import stat
 from . import lanelog, state
 
 
-_SLOT_FILES = ('launches', 'launch-preparations', 'retirements')
+_SLOT_FILES = ('launches', 'launch-preparations', 'retirements', 'supervisor')
 _RECEIPT_FILES = ('reconciliations', 'parks', 'park-reconciliations')
 _RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)
 
@@ -42,6 +42,16 @@ def _read(scratch, name):
         value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
     if not isinstance(value, dict):
         raise ValueError(f'{name} is not an object')
+    if name == 'supervisor':
+        governor = value.get('governor', {})
+        if not isinstance(governor, dict):
+            raise ValueError('supervisor governor is not an object')
+        active = governor.get('active')
+        if active is None or active == {}:
+            return {}
+        if not isinstance(active, dict) or not _slot_path(active.get('path')):
+            raise ValueError('supervisor PARK request has no valid slot')
+        return {active['path']: active}
     rows = (('', value),) if name == 'last-launch' else value.items()
     for key, row in rows:
         if not isinstance(row, dict):
@@ -119,6 +129,11 @@ def _event(rows):
     if not any(rows.values()):
         return 'import_free', {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'checked': list(_RECORD_FILES)}}
     claims = {name: _summary(row) for name, row in rows.items() if row and name not in _RECEIPT_FILES}
+    if active := rows['supervisor']:
+        for key, source in (('slot', 'path'), ('terminal_incarnation_id', 'incarnation_id'),
+                            ('park_key', 'key'), ('worktree_id', 'worktree'), ('stage', 'status')):
+            if _text(active.get(source)):
+                claims['supervisor'][key] = active[source]
     for name in _RECEIPT_FILES:
         if rows[name]:
             claims[name] = {key: _summary(row) for key, row in rows[name].items()}
@@ -136,6 +151,17 @@ def _event(rows):
     if reasons:
         return 'import_pending_input', {'claims': claims, 'reasons': reasons}
     return 'import_unresolved', {'claims': claims, 'reasons': ['legacy claims require explicit reconciliation']}
+
+
+def _check_output(path):
+    try:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            info = path.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f'{path.name} is not a regular file')
 
 
 def import_legacy(c, scratch_dir):
@@ -172,6 +198,8 @@ def import_legacy(c, scratch_dir):
     for slot in slots:
         try:
             key = state.slot_key(slot)
+            for suffix in ('.lock', '.jsonl'):
+                _check_output(scratch / (key + suffix))
             with lanelog.locked(c, slot) as log:
                 current = log.snapshot()
                 if current.seq == 0:

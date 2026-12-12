@@ -125,9 +125,8 @@ class LaneImportTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob('slot-*')))
 
     def test_real_preview_needs_no_orca_and_does_not_block_on_pipes(self):
-        env = {'PATH': '', 'XDG_STATE_HOME': str(self.root / 'xdg')}
-        if 'HOME' in os.environ:
-            env['HOME'] = os.environ['HOME']
+        env = {**os.environ, 'PATH': str(self.root / 'no-bin'), 'XDG_STATE_HOME': str(self.root / 'xdg')}
+        env.pop('ORCA_CLI_COMMAND', None)
         scratch = Path(env['XDG_STATE_HOME']) / 'fleet/team--fleet'
         scratch.mkdir(parents=True)
         config = self.root / 'fleet.yml'
@@ -143,7 +142,8 @@ class LaneImportTests(unittest.TestCase):
         def run(command):
             result = subprocess.run(
                 [sys.executable, '-m', 'fleet.cli', '--config', str(config), command, '--lane-log', '--json'],
-                env=env, capture_output=True, text=True, timeout=3)
+                cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=3)
+            self.assertTrue(result.stdout, result.stderr)
             return result.returncode, [lane['phase'] for lane in json.loads(result.stdout)['lane_log']['lanes']]
 
         self.assertEqual(run('status'), (0, ['FREE', 'FREE']))
@@ -156,6 +156,17 @@ class LaneImportTests(unittest.TestCase):
                 os.mkfifo(entry)
                 self.assertEqual(run('status'), (1, ['UNAVAILABLE', 'FREE']))
                 self.assertEqual(run('may-start'), (1, ['UNAVAILABLE', 'FREE']))
+                child = subprocess.run(
+                    [sys.executable, '-c',
+                     'import json,sys; from fleet.config import load; from fleet.lane_import import import_legacy; '
+                     'c=load(sys.argv[1],require_orca=False); c["_state"]=sys.argv[3]; '
+                     'print(json.dumps(import_legacy(c,sys.argv[2])))',
+                     str(config), str(scratch), str(self.live['_state'])],
+                    cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=3)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                results = json.loads(child.stdout)
+                self.assertEqual(results[self.a]['phase'], 'UNAVAILABLE')
+                self.assertEqual(results[self.b], {'phase': 'FREE', 'seq': 1})
                 entry.unlink()
                 entry.write_bytes(original)
 
@@ -260,6 +271,20 @@ class LaneImportTests(unittest.TestCase):
         self.retire(stage='launch-attempted', finished_ref='TASK-1', next_ref='TASK-2')
         claim = self.assert_hold('LEGACY_INPUT_PENDING')['retirements']
         self.assertEqual((claim['finished_ref'], claim['next_ref']), ('TASK-1', 'TASK-2'))
+
+    def test_supervisor_park_request_holds_only_its_named_slot(self):
+        state.write(self.c, 'supervisor', {
+            'governor': {'active': {'ref': 'TASK-9', 'path': self.a, 'terminal': 'term-left',
+                                    'worktree': 'tree-left', 'incarnation_id': 'inc-park',
+                                    'key': 'park-window-A', 'status': 'requested'}},
+            'inventory': {'builders': [{'path': self.b, 'connected': True}]},
+        })
+        claim = self.assert_hold()['supervisor']
+        self.assertEqual(claim['slot'], self.a)
+        self.assertEqual(claim['terminal'], 'term-left')
+        self.assertEqual(claim['terminal_incarnation_id'], 'inc-park')
+        self.assertEqual(claim['park_key'], 'park-window-A')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.b).phase, 'FREE')
 
     def test_park_claim_holds_regardless_of_thread_settlement(self):
         for settled, result in ((False, None), (True, 'Main authorized relaunch'), (True, 'PARKED')):
