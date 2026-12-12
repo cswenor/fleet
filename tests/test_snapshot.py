@@ -38,6 +38,43 @@ class MainStatusTests(unittest.TestCase):
 
 
 class CollectionReasonTests(unittest.TestCase):
+    def test_bad_launch_ledgers_refuse_admission_but_preserve_other_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'repo': 'owner/project', 'root': '.', 'quota': {}, '_state': directory,
+                 'builder': {'max': 1, 'slots': ['/lane']}, 'disk': {'path': '/', 'min_free_gb': 0}}
+            read = state.read
+            order = []
+
+            def read_ledger(config, name, default):
+                order.append(name)
+                if name == 'last-launch':
+                    raise PermissionError('unreadable launch pointer')
+                return read(config, name, default)
+
+            def inventory(*args):
+                order.append('inventory')
+                return {'builders': []}
+
+            with patch.object(state, 'read', side_effect=read_ledger), \
+                    patch.object(snapshot.health, 'collect', side_effect=inventory), \
+                    patch.object(snapshot.health, 'coordinator', return_value={'state': 'up'}), \
+                    patch.object(snapshot.health, 'add_pr_stalls'), \
+                    patch.object(snapshot, '_github', return_value={'prs': []}), \
+                    patch.object(snapshot.quota, 'collect', return_value={'may_start': True}):
+                unreadable = snapshot.collect(c)
+                self.assertLess(order.index('last-launch'), order.index('inventory'))
+                (state.directory(c) / 'launches.json').write_text('{')
+                invalid = snapshot.collect(c)
+
+            self.assertEqual(unreadable['errors'], ['pending_starts collection unavailable'])
+            self.assertIn('launches collection unavailable', invalid['errors'])
+            for result in (unreadable, invalid):
+                self.assertNotIn('pending_starts', result)
+                self.assertEqual(snapshot.may_start(c, result)['reasons'], result['errors'])
+                self.assertEqual(result['inventory'], {'builders': []})
+                self.assertEqual(result['github'], {'prs': []})
+                self.assertEqual(result['coordinator'], {'state': 'up'})
+
     def test_collection_failure_is_immediate_with_safe_reason(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

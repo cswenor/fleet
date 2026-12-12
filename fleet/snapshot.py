@@ -136,9 +136,16 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
+    def unavailable(key, error):
+        label = key + ' collection unavailable'
+        result['errors'].append(label)
+        result.setdefault('error_details', {})[label] = _collection_reason(error)
     # Preserve reservations observed before the first terminal read, even if a
     # startup finalizes while inventory still reflects the preceding shell.
-    result['pending_starts'] = _pending_starts(c)
+    try:
+        result['pending_starts'] = _pending_starts(c)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        unavailable('pending_starts', error)
     for key, fn in (('inventory', lambda: health.collect(c, now)),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
@@ -149,10 +156,8 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         except github_api.BudgetLow as error:
             result['github_budget'] = {**result.get('github_budget', {}), 'reset': error.reset,
                                        'blocked': True}
-        except (CommandError, ValueError, KeyError, TypeError) as error:
-            label = key + ' collection unavailable'
-            result['errors'].append(label)
-            result.setdefault('error_details', {})[label] = _collection_reason(error)
+        except (CommandError, OSError, ValueError, KeyError, TypeError) as error:
+            unavailable(key, error)
     if error := result.get('quota', {}).get('error'):
         label = 'quota collection unavailable'
         result['errors'].append(label)
@@ -164,10 +169,14 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
-    launches = state.read(c, 'launches', {})
-    providers = {quota.bound_provider(c, b, launches)
-                 for b in (result.get('inventory') or {}).get('builders', [])
-                 if health.active(b)}
+    try:
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        unavailable('launches', error)
+        providers = set()
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)

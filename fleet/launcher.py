@@ -638,6 +638,12 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         startup = 'launch_unconfirmed' if failure else 'session_started'
         state.record_launch_startup(c, receipt, startup)
         if failure:
+            # Replace the previous task claim without reporting a builder start.
+            try:
+                orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'],
+                     '--comment', ref + ': builder startup unconfirmed')
+            except CommandError as exc:
+                failure += '; worktree card update failed: ' + snapshot._collection_reason(exc)
             raise ValueError('launch_unconfirmed: ' + failure)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):

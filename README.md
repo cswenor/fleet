@@ -216,8 +216,9 @@ the sole session journal's filename and header to match it. Launch waits up to
 requires the live foreground process to match the recorded argv; macOS checks
 the journal only and does not support guarded retirement. Fleet keeps the
 accepted receipt and separately records the exact launch's `session_started` or
-`launch_unconfirmed` outcome. An unconfirmed launch exits nonzero; reconcile the
-receipts instead of retrying blindly.
+`launch_unconfirmed` outcome. An unconfirmed launch exits nonzero and updates
+the worktree comment to name the new task without marking it in progress.
+Reconcile the receipts instead of retrying blindly.
 Startup evidence is not proof of prompt submission or a completed turn.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
 status extension. Retirement checks OLD receipt argv even after configuration

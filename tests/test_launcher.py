@@ -157,6 +157,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(shlex.split(command.removesuffix(')'))[-len(receipt['argv']):], receipt['argv'])
 
     def test_accepted_command_without_matching_startup_stays_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
         for kind in ('absent', 'wrong-id', 'no-model'):
             with self.subTest(kind=kind):
                 self.startup_log = kind
@@ -180,7 +181,28 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
                 self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
                                  'launch-attempted')
-                self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+                cards = [call for call in self.calls if call[:2] == ('worktree', 'set')]
+                self.assertEqual(cards, [('worktree', 'set', '--worktree', 'id:tree',
+                                          '--comment', 'TASK-123: builder startup unconfirmed')])
+
+    def test_failed_unconfirmed_card_update_preserves_startup_error_and_evidence(self):
+        self.startup_log = 'absent'
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+
+        def fail_card(config, *args):
+            if args[:2] == ('worktree', 'set'):
+                raise CommandError('card update rejected')
+            return original(config, *args)
+
+        with patch.object(self, 'orca', side_effect=fail_card), \
+                patch.object(self, 'command', wraps=self.command) as command, \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*worktree card update failed'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
 
     def test_contended_receipt_locks_refuse_before_terminal_mutation(self):
         for binding in (self.binding, {'run': {'id': 'run_new'}}):
@@ -323,7 +345,8 @@ class RestartTests(unittest.TestCase):
                 self.launch()
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
-        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+        self.assertIn(('worktree', 'set', '--worktree', 'id:tree',
+                       '--comment', 'TASK-123: builder startup unconfirmed'), self.calls)
 
     def test_linux_startup_retries_transient_foreground_loss(self):
         with patch.object(launcher.sys, 'platform', 'linux'), \
