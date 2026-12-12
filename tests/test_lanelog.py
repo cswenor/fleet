@@ -14,12 +14,28 @@ from fleet import lanelog, state
 IDENTITY = {'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A',
             'request': {'argv': ['omp', '--session-id', 'uuid-A'], 'journal_dir': '/journals',
                         'authority': {'executable': '/bin/omp'}}}
-ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
 NO_DISPATCH = {'launch_id': 'A', 'evidence': {
     'disposition': 'DISPATCH-NOT-APPLIED', 'proof': {'request': 'cannot still apply'},
 }}
 SLOT_A = state.slot_key('/lane-a')
+LEGACY_FREE = {'evidence': {
+    'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'all_claims': 'stale pointers'},
+}}
+
+
+def acceptance(launch='A', terminal='pane', incarnation='incarnation'):
+    return {'launch_id': launch, 'terminal': terminal, 'incarnation': incarnation}
+
+
+def accepted(launch='A', terminal='pane', incarnation='incarnation'):
+    identity = acceptance(launch, terminal, incarnation)
+    return identity | {'evidence': identity | {
+        'session_id': f'uuid-{launch}', 'proof': {'native': 'exact'},
+    }}
+
+
+ACCEPTED = accepted()
 
 
 def outcome(disposition, launch='A'):
@@ -43,8 +59,8 @@ ABORTED = outcome('EXIT-NOT-APPLIED')
 NEVER_STARTED = outcome('NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
-ADOPTED = {key: value for key, value in (IDENTITY | ACCEPTED).items() if key != 'request'}
-ADOPTION = IDENTITY | ACCEPTED | {'evidence': ADOPTED | {'proof': {'ownership': 'exact'}}}
+ADOPTED = {key: value for key, value in (IDENTITY | acceptance()).items() if key != 'request'}
+ADOPTION = IDENTITY | acceptance() | {'evidence': ADOPTED | {'proof': {'ownership': 'exact'}}}
 ADOPTION_PARKED = ADOPTION | PARK | {
     'evidence': ADOPTION['evidence'] | PARK,
     'proof': ADOPTED | PROVEN['proof'],
@@ -84,7 +100,7 @@ CASES = {
     'dispatch_intent': ({'launch_id': 'A', 'intent': {'mode': 'create'}},
                         {'RESERVED': 'DISPATCHING'}),
     'dispatch_accepted': (ACCEPTED, {'DISPATCHING': 'DISPATCHED'}),
-    'reconcile_dispatch_accepted': (ACCEPTED | EXACT, {'DISPATCHING': 'DISPATCHED'}),
+    'reconcile_dispatch_accepted': (ACCEPTED, {'DISPATCHING': 'DISPATCHED'}),
     'reconcile_no_dispatch': (NO_DISPATCH, {'DISPATCHING': 'FREE'}),
     'started': (PROVEN, {'DISPATCHED': 'STARTED'}),
     'startup_unconfirmed': ({'launch_id': 'A', 'reason': 'journal enumeration: EIO'},
@@ -100,7 +116,7 @@ CASES = {
     'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE'}),
     'reconcile_legacy_accepted': (ADOPTION, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
     'reconcile_legacy_parked': (ADOPTION_PARKED, {'LEGACY_UNRESOLVED': 'PARKED'}),
-    'reconcile_legacy_free': ({'evidence': EXACT['evidence']}, {'LEGACY_UNRESOLVED': 'FREE'}),
+    'reconcile_legacy_free': (LEGACY_FREE, {'LEGACY_UNRESOLVED': 'FREE'}),
 }
 
 
@@ -291,6 +307,36 @@ class LaneLogTests(unittest.TestCase):
             with self.assertRaisesRegex(lanelog.LaneLogError, 'does not belong to the locked slot'):
                 lane.snapshot()
 
+    def test_dispatch_acceptance_rejects_mixed_native_receipts(self):
+        prefix = log_bytes(PREFIXES['DISPATCHING'])
+        for kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+            self.path.write_bytes(prefix)
+            for key, value in (('launch_id', 'B'), ('session_id', 'uuid-B'),
+                               ('terminal', 'B-pane'), ('incarnation', 'B-incarnation')):
+                mixed = ACCEPTED | {'evidence': ACCEPTED['evidence'] | {key: value}}
+                with self.subTest(kind=kind, key=key):
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'acceptance evidence'):
+                        fold(prefix + record(3, kind, mixed))
+                    with lanelog.locked(self.config, self.slot) as lane:
+                        with self.assertRaisesRegex(lanelog.LaneLogError, 'acceptance evidence'):
+                            append_fixture(lane, kind, mixed, expected_seq=2)
+                        self.assertEqual(lane.snapshot().phase, 'DISPATCHING')
+
+    def test_legacy_exit_cannot_use_the_never_occupied_resolution(self):
+        prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
+        self.path.write_bytes(prefix)
+        exited = {'evidence': EXITED['evidence'] | {'shell': CLEAN['shell']}}
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'NO-LEGACY-OCCUPANCY'):
+            fold(prefix + record(2, 'reconcile_legacy_free', exited))
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'NO-LEGACY-OCCUPANCY'):
+                append_fixture(lane, 'reconcile_legacy_free', exited, expected_seq=1)
+            append_fixture(lane, 'reconcile_legacy_accepted', ADOPTION, expected_seq=1)
+            append_fixture(lane, 'settled_outcome', EXITED, expected_seq=2)
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'committed event'):
+                lane.append('release', observed(CLEAN, 2), expected_seq=3)
+            self.assertEqual(append_fixture(lane, 'release', CLEAN, expected_seq=3).phase, 'FREE')
+
     def test_outcome_and_shell_evidence_remain_fenced_to_current_identity(self):
         for origin, kind, payload, field in (
             ('RETIRING', 'settled_outcome', EXITED, 'evidence'),
@@ -320,7 +366,7 @@ class LaneLogTests(unittest.TestCase):
                         expected_seq=7)
             lane.append('dispatch_intent', {'launch_id': 'B', 'intent': {
                 'mode': 'reuse', 'terminal': 'pane', 'incarnation': 'incarnation'}}, expected_seq=8)
-            append_fixture(lane, 'dispatch_accepted', ACCEPTED | {'launch_id': 'B'}, expected_seq=9)
+            append_fixture(lane, 'dispatch_accepted', accepted('B'), expected_seq=9)
             cached = observed(shell_observation('CLEAN', 'B'), 10)
             append_fixture(lane, 'settled_outcome', outcome('EXITED', 'B'), expected_seq=10)
             for stale in (cached, observed(CLEAN | {'launch_id': 'B'}, 11)):
@@ -437,10 +483,9 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             with self.assertRaises(lanelog.LaneLogError):
                 lane.append('reserve', IDENTITY | {'launch_id': 'B'}, expected_seq=2)
             with self.assertRaisesRegex(lanelog.LaneLogError, 'does not match the reused terminal'):
-                append_fixture(lane, 'reconcile_dispatch_accepted', ACCEPTED | EXACT, expected_seq=2)
-            append_fixture(lane, 'reconcile_dispatch_accepted', EXACT | {
-                'terminal': 'old-pane', 'incarnation': 'same-incarnation',
-            }, expected_seq=2)
+                append_fixture(lane, 'reconcile_dispatch_accepted', ACCEPTED, expected_seq=2)
+            append_fixture(lane, 'reconcile_dispatch_accepted',
+                           accepted(terminal='old-pane', incarnation='same-incarnation'), expected_seq=2)
             self.assertEqual(lane.snapshot().terminal, 'old-pane')
 
     def test_accepted_identity_and_startup_survive_unwritable_holder_metadata(self):
@@ -462,7 +507,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                 with self.assertRaisesRegex(OSError, 'outcome not committed'):
                     append_fixture(lane, 'dispatch_accepted', ACCEPTED, expected_seq=2)
             self.assertEqual((lane.snapshot().seq, lane.snapshot().phase), (2, 'DISPATCHING'))
-            append_fixture(lane, 'reconcile_dispatch_accepted', ACCEPTED | EXACT, expected_seq=2)
+            append_fixture(lane, 'reconcile_dispatch_accepted', ACCEPTED, expected_seq=2)
         persisted = fold(self.path.read_bytes())
         self.assertEqual((persisted.seq, persisted.phase), (3, 'DISPATCHED'))
 
@@ -498,7 +543,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                             seq += 1
                             self.assertEqual((result.phase, result.park), ('FREE', PARK))
                             continue
-                        result = append_fixture(lane, 'dispatch_accepted', ACCEPTED | {'launch_id': launch},
+                        result = append_fixture(lane, 'dispatch_accepted', accepted(launch),
                                              expected_seq=seq)
                         self.assertIsNone(result.park)
                         result = append_fixture(lane, 'startup_unconfirmed',
@@ -561,6 +606,6 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                          ('PARKED', PARK, ADOPTION_PARKED['proof']))
         for data in (record(1, 'import_free', {'evidence': EXACT['evidence'], 'park': PARK}),
                      prefix + record(2, 'reconcile_legacy_free',
-                                     {'evidence': EXACT['evidence'], 'park': PARK})):
+                                     LEGACY_FREE | {'park': PARK})):
             result = fold(data)
             self.assertEqual((result.phase, result.park, result.launch_id), ('FREE', PARK, None))

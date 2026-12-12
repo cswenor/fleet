@@ -95,8 +95,8 @@ secrets, or raw environments.
 | `FREE` | `reserve` | `RESERVED` | new `launch_id`, `ref`, `session_id`, `request` (exact argv, journal location and approved launch authority) |
 | `RESERVED` | `cancel_reservation` | `FREE` | `reason`; no input intent yet |
 | `RESERVED` | `dispatch_intent` | `DISPATCHING` | `intent`: create vs. reuse, exact target identity if known |
-| `DISPATCHING` | `dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation` from native acceptance |
-| `DISPATCHING` | `reconcile_dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` bound to the reserved attempt |
+| `DISPATCHING` | `dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` from native acceptance |
+| `DISPATCHING` | `reconcile_dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` from independently reconciled acceptance |
 | `DISPATCHING` | `reconcile_no_dispatch` | `FREE` | `evidence`: `DISPATCH-NOT-APPLIED` and non-empty `proof` that input did not take effect and cannot still occur |
 | `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
@@ -109,7 +109,7 @@ secrets, or raw environments.
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
-| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt; optional `park` |
 
 **Observation ordering:** Import, acceptance, startup (including unconfirmed),
 PARK, settled outcome, abort and reconciliation observations require `observed_slot`
@@ -120,6 +120,10 @@ Record this scope when obtaining proof, not when submitting it to the writer.
 Zero means observing an empty log. Equal sequences across different slots are
 not interchangeable; `expected_seq` only fences a write. Neither tail bytes
 nor wall-clock timestamps qualify as observation boundaries.
+
+Dispatch acceptance evidence independently names the reserved `launch_id` and
+`session_id`, the accepted `terminal` and `incarnation`, and non-empty `proof`.
+The identity of a receipt is distinct from the scope of the lookup.
 
 **Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
 require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
@@ -155,6 +159,11 @@ Legacy adoption evidence must independently name the proposed `launch_id`,
 `proof`. Parked adoption also requires the same identities in its startup
 `proof` and the matching `resume_note` in its ownership evidence. Proof for
 one legacy claim cannot settle another claim on the same slot and sequence.
+`NO-LEGACY-OCCUPANCY` only resolves an imported claim that did not represent an
+occupied attempt (for example, a stale alias). For an occupied or exited
+attempt, adopt the exact identity, commit `settled_outcome`, then obtain a
+fresh shell observation for `release`. Without positive proof either way, the
+slot stays occupied.
 
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the

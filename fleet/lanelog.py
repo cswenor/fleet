@@ -47,7 +47,7 @@ _TRANSITIONS = {
     'reserve': (('FREE',), 'RESERVED', _LAUNCH),
     'cancel_reservation': (('RESERVED',), 'FREE', 'launch_id reason'),
     'dispatch_intent': (('RESERVED',), 'DISPATCHING', 'launch_id intent'),
-    'dispatch_accepted': (('DISPATCHING',), 'DISPATCHED', f'launch_id {_ACCEPTANCE}'),
+    'dispatch_accepted': (('DISPATCHING',), 'DISPATCHED', f'launch_id {_ACCEPTANCE} evidence'),
     'reconcile_dispatch_accepted': (
         ('DISPATCHING',), 'DISPATCHED', f'launch_id {_ACCEPTANCE} evidence'),
     'reconcile_no_dispatch': (('DISPATCHING',), 'FREE', 'launch_id evidence'),
@@ -166,11 +166,19 @@ def _apply(current, event):
             if (evidence.get('resume_note') != payload['resume_note']
                     or any(payload['proof'].get(key) != payload[key] for key in identity)):
                 raise LaneLogError('legacy startup and PARK evidence must name the adopted attempt')
-    if kind == 'reconcile_no_dispatch':
+    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
         evidence = payload['evidence']
-        if (evidence.get('disposition') != 'DISPATCH-NOT-APPLIED'
+        if (evidence.get('session_id') != current.session_id
+                or any(evidence.get(key) != payload[key] for key in ('launch_id', 'terminal', 'incarnation'))
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
-            raise LaneLogError('no-dispatch requires DISPATCH-NOT-APPLIED with proof')
+            raise LaneLogError('acceptance evidence must name the reserved session and accepted terminal')
+    if kind in ('reconcile_no_dispatch', 'reconcile_legacy_free'):
+        disposition = ('DISPATCH-NOT-APPLIED' if kind == 'reconcile_no_dispatch'
+                       else 'NO-LEGACY-OCCUPANCY')
+        evidence = payload['evidence']
+        if (evidence.keys() != {'disposition', 'proof'} or evidence['disposition'] != disposition
+                or not isinstance(evidence['proof'], dict) or not evidence['proof']):
+            raise LaneLogError(f'{kind} requires {disposition} with proof')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
