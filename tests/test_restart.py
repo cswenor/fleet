@@ -1245,6 +1245,7 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
+            kwargs['_project_lock'].dispatch = ('replacement', 'replacement-terminal')
             state.write(self.c, 'launches', {self.slot: {
                 'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}})
             state.write(self.c, 'last-launch', {
@@ -1258,6 +1259,7 @@ class RetirementTests(unittest.TestCase):
             self.assertNotEqual(cli.main(), 0)
         receipt = state.read(self.c, 'retirements')[self.slot]
         self.assertEqual(receipt['launch_outcome'], 'replacement-receipt-present')
+        self.assertEqual(receipt['next_launch_id'], 'replacement')
         self.assertIn('replacement may already be running', stderr.getvalue())
         self.assertIn('do not retry launch without reconciliation', stderr.getvalue())
         self.assertNotIn('did not launch TASK-2', stderr.getvalue())
@@ -1354,11 +1356,30 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
         retirement = state.read(self.c, 'retirements')[self.slot]
         self.assertEqual(retirement['launch_outcome'], 'unconfirmed')
-        self.assertEqual(retirement['next_launch_id'], attempt['launch_id'])
-        self.assertEqual(retirement['next_terminal'], 'term_replacement')
+        self.assertNotIn('next_launch_id', retirement)
+        self.assertEqual(retirement['attempted_launch_id'], attempt['launch_id'])
+        self.assertEqual(retirement['attempted_terminal'], 'term_replacement')
         self.assertIn('fixture canonical read failed', retirement['launch_lookup_failure'])
         self.assertIn(attempt['launch_id'], str(failure.exception))
         self.assertIn('term_replacement', str(failure.exception))
+
+        from fleet import governor
+        active = {'key': 'park:old', 'at': self.record['at'],
+                  'path': self.slot, 'launch_record_id': 'old', 'ref': self.record['ref'],
+                  'terminal': self.record['terminal'],
+                  'incarnation_id': self.record['terminal_incarnation_id']}
+        ledger = {'governor': {'active': active, 'episode': None, 'parked': []}}
+        inventory = {'errors': [], 'builders': [{**self.builder, 'shell_ready': True}]}
+        with patch.object(restart.health, 'collect', return_value=inventory), \
+                patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}):
+            restart.launcher.dispatcher.reconcile(self.c, self.slot, attempt['launch_id'], 'no replacement started')
+        replacement = {**self.record, 'id': 'recovered', 'ref': 'TASK-2', 'at': retirement['at'] + 1}
+        state.write(self.c, 'launches', {self.slot: replacement})
+        inventory['builders'][0].update(task='TASK-2', shell_ready=False)
+        governor.advance(self.c, {'inventory': inventory, 'quota': {'known': True, 'may_start': True}},
+                         ledger, replacement['at'] + 1)
+        self.assertIsNone(ledger['governor']['active'])
+        self.assertEqual(ledger['governor']['parked'][0]['resolution']['next_launch_id'], 'recovered')
 
     def test_restart_preserves_holder_cleanup_warning_when_native_create_reply_is_lost(self):
         self.c.update(hooks={}, orca='/orca')
