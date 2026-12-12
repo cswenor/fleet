@@ -445,6 +445,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 w = _exact_tree(native, chosen)
                 if w['id'] != _exact_tree(inventory, chosen)['id']:
                     raise ValueError('slot worktree identity changed before preparation; launch withheld')
+                if Path(chosen).resolve() != Path(chosen):
+                    raise ValueError('slot path changed before preparation; launch withheld')
             else:
                 matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
                 if len(matches) != 1:

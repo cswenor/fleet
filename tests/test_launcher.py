@@ -325,17 +325,31 @@ class RestartTests(unittest.TestCase):
         target = Path(self.directory.name) / 'other'
         target.mkdir()
 
-        def collect(_c):
+        def substitute():
             slot = Path(self.slot)
             slot.rename(slot.with_suffix('.original'))
             slot.symlink_to(target, target_is_directory=True)
+
+        def initial(_c):
+            substitute()
             return self.s
 
-        with patch.object(launcher, '_prepare_branch') as prepare:
-            with self.assertRaisesRegex(ValueError, 'slot path changed before preparation'):
-                self.launch(snapshots=collect, automatic=True)
-            prepare.assert_not_called()
-        self.assertEqual(self.created, 0)
+        def under_lease(_c):
+            substitute()
+            return self.s['inventory']
+
+        for snapshots, native in ((initial, self.collect_native), (None, under_lease)):
+            with self.subTest(during_native_read=snapshots is None):
+                self.collect_native = native
+                prepared = []
+                with self.assertRaisesRegex(ValueError, 'slot path changed before preparation'):
+                    self.launch(snapshots=snapshots, automatic=True,
+                                preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                slot = Path(self.slot)
+                slot.unlink()
+                slot.with_suffix('.original').rename(slot)
 
     def test_log_launch_refuses_unjournaled_pane_even_in_other_free_slot(self):
         self._log_mode()
