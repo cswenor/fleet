@@ -138,14 +138,9 @@ def _pending(slot, rows):
             if (not _text(retirement.get('launch_id')) or not _text(retirement.get('next_launch_id'))
                     or retirement['next_launch_id'] == retirement['launch_id']):
                 reasons.append('completed replacement lacks a recorded successor')
-        elif stage == 'launch-attempted' and not (
-            accepted and prep.get('slot') == slot and prep.get('worktree') == launch.get('worktree')
-            and launch['id'] != retirement.get('launch_id') and launch['ref'] == retirement.get('next_ref')
-            and retirement.get('next_launch_id') in (None, launch['id'])
-            and all(_time(value) for value in (retirement.get('at'), prep.get('started_at'), launch.get('at')))
-            and retirement['at'] <= prep['started_at'] <= launch['at']
-        ):
-            reasons.append('replacement dispatch has no matching acceptance')
+        elif stage == 'launch-attempted':
+            # A later canonical receipt can overwrite the replacement's preparation.
+            reasons.append('legacy replacement dispatch lacks its own recorded outcome')
     return reasons
 
 
@@ -170,7 +165,35 @@ def _identity(launch):
             'incarnation': launch.get('terminal_incarnation_id')}
 
 
-def _park(c, slot, launch, parks):
+def _relaunch_rewrote_park(attempt, receipt, retired, launch):
+    relaunch = retired.get('relaunch')
+    session = retired.get('session')
+    completion = retired.get('completion')
+    if not all(isinstance(row, dict) for row in (relaunch, session, completion)):
+        return False
+    reason, prior_session = relaunch.get('reason'), relaunch.get('old_session_id')
+    return (
+        _text(reason) and _text(prior_session) and session.get('id') == prior_session
+        and (receipt['launch_id'] != launch.get('id') or (
+            launch.get('ref') == receipt['ref'] and launch.get('session_id') == prior_session
+            and launch.get('terminal') == receipt['terminal']
+            and launch.get('terminal_incarnation_id') == receipt['terminal_incarnation_id']
+            and _time(launch.get('at')) and launch['at'] < receipt['at']))
+        and retired.get('launch_id') == relaunch.get('old_launch_id') == receipt['launch_id']
+        and retired.get('terminal') == receipt['terminal']
+        and retired.get('terminal_incarnation_id') == receipt['terminal_incarnation_id']
+        and retired.get('finished_ref') == retired.get('next_ref') == receipt['ref']
+        and retired.get('retired') is True
+        and retired.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
+        and completion.get('kind') == 'relaunch' and completion.get('reason') == reason
+        and attempt.get('relaunch') == relaunch
+        and attempt.get('result') == 'Main authorized same-task relaunch: ' + reason
+        and _time(retired.get('at')) and _time(attempt.get('settled_at'))
+        and receipt['at'] < retired['at'] == relaunch.get('at') <= attempt['settled_at']
+    )
+
+
+def _park(c, slot, launch, parks, retired):
     # Only a recorded, settled pushed-WIP completion qualifies. A newer exact
     # accepted successor clears it; a preparation or pointer alone does not.
     candidates = []
@@ -185,7 +208,7 @@ def _park(c, slot, launch, parks):
                 done = parking.completion(c, ref, launch)
                 if done:
                     candidates.append(receipt)
-                continue
+                    continue
             task = _object(c, 'threads-' + ref).get(ref, {})
             attempt = task.get('attempts', {}).get(key, {})
             if (receipt.get('recorded') is True and _text(receipt.get('message_id'))
@@ -194,11 +217,12 @@ def _park(c, slot, launch, parks):
                     and all(_text(receipt.get(field)) for field in ('terminal', 'terminal_incarnation_id',
                                                                     'attempt', 'branch', 'body'))
                     and attempt.get('settled') is True
-                    and attempt.get('settled_at') == receipt.get('at')
-                    and attempt.get('result') == receipt.get('body')
                     and attempt.get('terminal') == receipt.get('terminal') and attempt.get('slot') == slot
                     and attempt.get('attempt_id', key) == receipt.get('attempt')
-                    and attempt.get('branch') == receipt.get('branch')):
+                    and attempt.get('branch') == receipt.get('branch')
+                    and ((key != launch.get('id') and attempt.get('settled_at') == receipt['at']
+                          and attempt.get('result') == receipt['body'])
+                         or _relaunch_rewrote_park(attempt, receipt, retired, launch))):
                 candidates.append(receipt)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ValueError('invalid PARK evidence') from exc
@@ -214,7 +238,7 @@ def _park(c, slot, launch, parks):
 
 def _classify(c, slot, rows, inventory):
     launch, pointer, retired = rows['launches'], rows['last-launch'], rows['retirements']
-    park = _park(c, slot, launch, rows['parks'])
+    park = _park(c, slot, launch, rows['parks'], retired)
     if pending := _pending(slot, rows):
         return 'import_pending_input', _evidence(rows, pending), park
     trees = [w for w in inventory['worktrees'] if w['path'] == slot]
@@ -231,8 +255,9 @@ def _classify(c, slot, rows, inventory):
         return 'import_unresolved', _evidence(rows, reasons), park
     prior = launch or pointer
     released = (bool(prior) and _released(retired, prior)
-                and all(row.get('slot') == slot and row.get('launch_id') == prior['id']
-                        for row in rows['reconciliations'].values()))
+                and all(_reconciliation_matches(key, row, slot)
+                        and (key == prior['id'] or _historical_reconciliation(key, row, slot, prior))
+                        for key, row in rows['reconciliations'].items()))
     if (len(builders) == 1 and not health.active(builders[0])
             and builders[0].get('worktree') == trees[0]['id']
             and (released or (not launch and not pointer and not retired and not rows['reconciliations']
@@ -249,10 +274,14 @@ def _classify(c, slot, rows, inventory):
     return 'import_unresolved', _evidence(rows, ['legacy ownership requires classification']), park
 
 
+def _reconciliation_matches(key, row, slot):
+    return (_text(key) and key == row.get('launch_id') and row.get('slot') == slot
+            and _text(row.get('evidence')) and _time(row.get('at')))
+
+
 def _historical_reconciliation(key, row, slot, launch):
-    return (_text(key) and key == row.get('launch_id') and key != launch['id']
-            and row.get('slot') == slot and _text(row.get('evidence'))
-            and _time(row.get('at')) and _time(launch.get('at')) and row['at'] < launch['at'])
+    return (_reconciliation_matches(key, row, slot) and key != launch['id']
+            and _time(launch.get('at')) and row['at'] < launch['at'])
 
 
 def _adoption(c, slot, claims, observe):

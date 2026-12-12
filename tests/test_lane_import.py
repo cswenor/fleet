@@ -121,12 +121,12 @@ class LaneImportTests(unittest.TestCase):
         self.inventory['builders'][0]['shell_ready'] = False
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
 
-    def test_replacement_intent_can_use_exact_durable_successor_acceptance(self):
-        launch = self.configure_launch(self.receipt(launch_id='B'))
+    def test_pending_replacement_survives_later_same_ref_launch(self):
+        launch = self.configure_launch(self.receipt(launch_id='C'))
         self.preparation(worktree=launch['worktree'], started_at=2)
         self.retirement(stage='launch-attempted', next_ref='TASK-1', at=1)
         self.inventory['builders'][0]['shell_ready'] = False
-        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
 
     def test_partial_preview_works_with_network_and_shared_cache_disabled(self):
         self.run_import()
@@ -263,6 +263,20 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(self.run_import()[self.a]['phase'], 'FREE')
         self.assertEqual(lanelog.read_snapshot(self.c, self.a).evidence['disposition'], 'LEGACY-RELEASED')
 
+    def test_older_reconciliation_does_not_veto_exact_durable_release(self):
+        self.configure_launch()
+        self.retirement()
+        state.write(self.c, 'reconciliations', {'old': {
+            'slot': self.a, 'launch_id': 'old', 'at': 2, 'evidence': 'positive exit proof'}})
+        self.assertEqual(self.run_import()[self.a]['phase'], 'FREE')
+
+    def test_competing_reconciliation_still_withholds_exact_release(self):
+        self.configure_launch()
+        self.retirement()
+        state.write(self.c, 'reconciliations', {'other': {
+            'slot': self.a, 'launch_id': 'other', 'at': 4, 'evidence': 'positive exit proof'}})
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+
     def test_malformed_pointer_does_not_commit_import(self):
         Path(self.c['_state'], 'last-launch.json').write_text('{')
         self.assertEqual(self.run_import()[self.a]['phase'], 'UNAVAILABLE')
@@ -288,20 +302,47 @@ class LaneImportTests(unittest.TestCase):
         self.assertIn('legacy ownership is unresolved', self.preview('may-start')[1])
         self.assertEqual(self.preview('status', '--json')[0], 1)
 
-    def test_historical_park_is_preserved_with_pending_successor(self):
-        launch = self.configure_launch()
-        self.preparation(session='next-ambiguous')
+    def record_park(self, launch, **settlement):
         state.write(self.c, 'parks', {'launch-left': {'launch_id': 'launch-left', 'ref': 'TASK-1',
                     'terminal': launch['terminal'], 'terminal_incarnation_id': launch['terminal_incarnation_id'],
                     'slot': self.a, 'attempt': 'launch-left', 'branch': 'task-1', 'head': 'a' * 40,
                     'resume_note': 'pad-note', 'message_id': 'park-message', 'recorded': True,
                     'body': 'recorded PARK', 'at': 4}})
-        state.write(self.c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
-            'launch-left': {'terminal': launch['terminal'], 'slot': self.a, 'branch': 'task-1',
-                            'settled': True, 'settled_at': 4, 'result': 'recorded PARK'}}}})
+        attempt = {'terminal': launch['terminal'], 'slot': self.a, 'branch': 'task-1',
+                   'settled': True, 'settled_at': 4, 'result': 'recorded PARK', **settlement}
+        state.write(self.c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {'launch-left': attempt}}})
+
+    def test_historical_park_is_preserved_with_pending_successor(self):
+        self.record_park(self.configure_launch())
+        self.preparation(session='next-ambiguous')
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
         self.assertEqual(lanelog.read_snapshot(self.c, self.a).park,
                          {'launch_id': 'launch-left', 'resume_note': 'pad-note'})
+
+    def test_relaunch_settlement_rewrite_preserves_exact_park(self):
+        launch = self.configure_launch()
+        relaunch = {'at': 5, 'reason': 'change model', 'old_launch_id': launch['id'],
+                    'old_session_id': launch['session_id']}
+        self.record_park(launch, settled_at=6, relaunch=relaunch,
+                         result='Main authorized same-task relaunch: change model')
+        self.retirement(stage='launch-attempted', at=5, next_ref='TASK-1', finished_ref='TASK-1',
+                        completion={'kind': 'relaunch', 'reason': 'change model'},
+                        session={'id': launch['session_id']}, relaunch=relaunch)
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.a).park,
+                         {'launch_id': 'launch-left', 'resume_note': 'pad-note'})
+
+    def test_relaunch_of_different_incarnation_does_not_prove_park(self):
+        launch = self.configure_launch()
+        relaunch = {'at': 5, 'reason': 'change model', 'old_launch_id': launch['id'],
+                    'old_session_id': launch['session_id']}
+        self.record_park(launch, settled_at=6, relaunch=relaunch,
+                         result='Main authorized same-task relaunch: change model')
+        self.retirement(stage='launch-attempted', at=5, next_ref='TASK-1', finished_ref='TASK-1',
+                        completion={'kind': 'relaunch', 'reason': 'change model'}, terminal_incarnation_id='other',
+                        session={'id': launch['session_id']}, relaunch=relaunch)
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
+        self.assertIsNone(lanelog.read_snapshot(self.c, self.a).park)
 
     def test_each_nonfree_slot_counts_even_with_same_id_and_no_inventory_rows(self):
         self.run_import()

@@ -237,8 +237,10 @@ lease, records sanitized claim identities and digests, and collects a new
 observation after the import before adopting an exact canonical acceptance.
 An imported acceptance does not assert startup. A clean shell is not release
 evidence for an existing claim. A completed restart is historical even after a
-later launch; a replacement intent requires correlated acceptance. Pending claims
-retain original worktree and session identities and the recorded cleanup stage.
+later launch. A legacy replacement intent without its own recorded outcome stays
+pending for reconcile; later acceptance at the same slot and ref is not proof.
+Pending claims retain original worktree and session identities and the recorded
+cleanup stage.
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
 per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). An unresolved, busy, missing or corrupt
