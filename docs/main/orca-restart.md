@@ -25,6 +25,7 @@ re-arm explicitly after the recovery event.
 
 Inspect private BEFORE/AFTER receipts: new active service PID/runtime, every prior
 handle still connected, each coordinator still bound and supervisors active.
+For multi-project restarts, the diagnostic process census is partial: it uses only the initiating project's launch ledger and is not a restart gate.
 Automatic per-Run pending-ID comparison reports lost/new IDs; loss or incomplete
 capture prevents success. Capture never consumes or acknowledges mail. Active
 waits may legitimately remove pending IDs during capture; a reported loss needs

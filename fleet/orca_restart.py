@@ -140,7 +140,7 @@ def _wait_ready(c, plan, target):
 def _capture(c, projects, journal, name):
     return journal.record(name, orca_capture.collect(
         c, list(dict.fromkeys(p['service'] for p in projects)),
-        run_ids=list(dict.fromkeys(p['run'] for p in projects))))
+        run_ids=list(dict.fromkeys(p['run'] for p in projects)), shared_runtime=len(projects) > 1))
 
 
 def _restart_service(c, plan, proof, journal):

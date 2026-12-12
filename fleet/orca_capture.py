@@ -342,7 +342,7 @@ def _mailbox(query, run_id):
             'native_delivery_identity': 'unavailable_read_only_api'}
 
 
-def collect(c, services, *, run_ids=()):
+def collect(c, services, *, run_ids=(), shared_runtime=False):
     errors = []
     def query(label, *args):
         try:
@@ -392,6 +392,9 @@ def collect(c, services, *, run_ids=()):
         proc_diagnostics.append({'field': 'launch_ledger', 'reason': ledger_gap})
         proc_errors.append('proc_scan_incomplete')
     errors.extend(proc_errors)
+    if shared_runtime or len(mailboxes) > 1:
+        proc_diagnostics.append({'field': 'process_census', 'reason': 'partial: project-local'})
+        errors.append('proc_scan_incomplete')
     states = []
     for service in services:
         try:

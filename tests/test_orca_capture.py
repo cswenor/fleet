@@ -140,6 +140,9 @@ class CaptureTests(unittest.TestCase):
                 result = capture.collect(c, [], run_ids=['second'])
             self.assertEqual(set(result['mailboxes']), {'run', 'second'})
             self.assertEqual('inbox_inventory_incomplete' in result['errors'], second_count == 100)
+            self.assertIn('proc_scan_incomplete', result['errors'])
+            self.assertIn({'field': 'process_census', 'reason': 'partial: project-local'},
+                          result['proc_diagnostics'])
             self.assertEqual(result['mailboxes']['second']['complete'], second_count < 100)
 
     def test_no_overwrite_and_private_permissions(self):
