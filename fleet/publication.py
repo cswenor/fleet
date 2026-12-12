@@ -138,7 +138,7 @@ def _observed(c, pr, head, pull):
 def arm(c, pr, head):
     """Reverify protection and live PR, then arm using a separate Builder token.
 
-    Independent PASS / exact-head Main RELEASE remain builder/Main governance,
+    Independent verdict / exact-head Main RELEASE remain builder/Main governance,
     not fabricated receipts. Pending CI and App approval are enforced by GitHub.
     """
     if type(pr) is not int or pr < 1:

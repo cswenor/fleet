@@ -49,7 +49,19 @@ and restart recovery; it uses project bindings rather than fleet's host names.
 self-publication after independent review + required final-head CI. For Fleet's
 own manual publication, Main can accept a [BASELINE-ONLY review](docs/main/independent-review.md#independent-review)
 with tracked pre-existing findings. It is not PASS. Green CI and exact-head
-Main GO are still required. Opt-in:
+Main GO are still required.
+
+`review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
+`BASELINE-ONLY` verdicts (default `[PASS]`, preserving existing prompt text).
+Set `review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only when the pinned
+target's review policy permits it. The generated prompt accepts `BASELINE-ONLY`
+only with no INTRODUCED findings and every remaining finding confirmed
+PRE-EXISTING on the pinned base, filed on Pad and listed with its ref in the PR
+body. This setting changes builder instructions, not verdict production,
+GitHub enforcement, or `watch-pr` events. Required exact-head CI and, where
+used, Review App approval remain merge gates.
+
+Opt-in auto-merge:
 
 ```yaml
 publication:
@@ -82,16 +94,17 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. Both release modes require a clean independent PASS
-(no findings). `publication.release` selects the arming policy:
+add/remove the hold label. Both release modes require an independent final-head
+verdict accepted by the project (`PASS` by default).
+`publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: immediately after an independent final-head **PASS is posted on the
-  PR**, the builder arms native auto-merge, before CI/App completion, without a
+- `none`: immediately after an accepted independent final-head verdict is posted
+  on the PR, the builder arms native auto-merge, before CI/App completion, without a
   Main ruling. GitHub still enforces the configured Review App's exact-head
   APPROVE, required checks and `app-approval`; arming is not permission to bypass.
 
@@ -101,8 +114,8 @@ protection with operator auth and invokes native auto-merge using only the separ
 Builder App token and configured merge method. Never substitute raw GitHub arming.
 Before **any push after arming**, disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it on the PR before rearming. With `main`,
-also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
+accepted independent exact-head verdict and post it on the PR before rearming.
+With `main`, also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.

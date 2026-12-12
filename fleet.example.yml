@@ -130,15 +130,18 @@ github:
   # read_auth:
   #   app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
   #   installation_id: 12345  # active installation selecting ONLY this repo
+# Optional launcher instruction override; must agree with the pinned target policy.
+# review:
+#   accepted_verdicts: [PASS, BASELINE-ONLY] # default [PASS]; see README for conditions
 publication:
-  # manual preserves existing prompts/self-publication; release is ignored.
+  # manual self-publishes under project rules; release is ignored.
   mode: manual
   # auto_merge arming: main requires exact-head Main RELEASE (default).
-  # none: builder arms immediately after independent final-head PASS posted on PR,
+  # none: builder arms once an accepted independent final-head verdict is posted on PR,
   # before CI/App completion; GitHub still enforces exact-head App approval,
   # required checks and App-owned app-approval. No bypass; builder never changes hold.
   # Before any push after arming: disarm/dequeue and verify removal, then push,
-  # obtain/post new exact-head PASS and rearm (main also needs fresh RELEASE).
+  # obtain/post an accepted verdict on the new exact head (main also needs fresh RELEASE).
   # Record arming actor; watch until actual merge/close, not just queue entry.
   # Owner/Main stop: hold plus disarm/dequeue with verified removal.
   # Arm ONLY through: fleet --config CONFIG review-bot arm N --head FULL_SHA
