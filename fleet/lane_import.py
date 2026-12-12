@@ -230,7 +230,8 @@ def _classify(c, slot, rows, inventory):
     if reasons:
         return 'import_unresolved', _evidence(rows, reasons), park
     prior = launch or pointer
-    released = (bool(prior) and _released(retired, prior)
+    released = (bool(prior) and retired.get('stage') == 'shell-verified'
+                and 'next_launch_id' not in retired and _released(retired, prior)
                 and all(_reconciliation_matches(key, row, slot)
                         and (key == prior['id'] or _historical_reconciliation(key, row, slot, prior))
                         for key, row in rows['reconciliations'].items()))
@@ -247,7 +248,10 @@ def _classify(c, slot, rows, inventory):
                           'incarnation': shell['incarnation_id'],
                           **({'release': _summary(retired)} if released else {})},
             }, park
-    return 'import_unresolved', _evidence(rows, ['legacy ownership requires classification']), park
+    reason = ('completed restart is missing newer canonical ownership'
+              if retired.get('stage') == 'launched' and not _newer_canonical(retired, launch)
+              else 'legacy ownership requires classification')
+    return 'import_unresolved', _evidence(rows, [reason]), park
 
 
 def _reconciliation_matches(key, row, slot):
@@ -260,6 +264,14 @@ def _historical_reconciliation(key, row, slot, launch):
             and _time(launch.get('at')) and row['at'] < launch['at'])
 
 
+def _newer_canonical(retired, launch):
+    # A completed restart was recorded only after the successor was published.
+    # A copied predecessor (or missing launch) cannot account for that successor.
+    return (_text(launch.get('id')) and launch['id'] != retired.get('launch_id')
+            and _time(launch.get('at')) and _time(retired.get('at')) and launch['at'] > retired['at']
+            and (launch['id'] != retired.get('next_launch_id') or launch.get('ref') == retired.get('next_ref')))
+
+
 def _adoption(c, slot, claims, observe):
     # Recollect after import commits; proof read before the import cannot resolve it.
     rows = _collect(c, slot)
@@ -268,6 +280,7 @@ def _adoption(c, slot, claims, observe):
     launch, pointer, retired = rows['launches'], rows['last-launch'], rows['retirements']
     identity = _identity(launch)
     if (not _accepted(launch) or _launch_path(launch) != slot
+            or (retired.get('stage') == 'launched' and not _newer_canonical(retired, launch))
             or (pointer and launch != pointer and not _released(retired, pointer))
             or _released(retired, launch) or (retired and retired.get('launch_id') == launch['id'])
             or any(not _historical_reconciliation(key, row, slot, launch)

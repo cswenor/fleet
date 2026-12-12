@@ -236,9 +236,11 @@ Piece 2 imports only an isolated copy of quiesced legacy state via the internal
 lease, records sanitized claim identities and digests, and collects a new
 observation after the import before adopting an exact canonical acceptance.
 An imported acceptance does not assert startup. A clean shell is not release
-evidence for an existing claim. A completed restart is historical even after a
-later launch. A legacy replacement intent without its own recorded outcome stays
-pending for reconcile; later acceptance at the same slot and ref is not proof.
+evidence for an existing claim. A completed restart is historical, not release
+proof for its successor. Without a newer canonical launch, its successor claim
+remains occupied and unresolved. A legacy replacement intent without its own
+recorded outcome stays pending for reconcile; later acceptance at the same slot
+and ref is not proof.
 Pending claims retain original worktree and session identities and the recorded
 cleanup stage.
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:

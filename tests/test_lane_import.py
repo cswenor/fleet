@@ -105,6 +105,32 @@ class LaneImportTests(unittest.TestCase):
                 result = self.run_import(lambda _: self.native_inventory(screen))
                 self.assertEqual(result[self.a]['phase'], 'LEGACY_UNRESOLVED')
 
+    def test_completed_restart_with_restored_predecessor_cannot_import_free(self):
+        old = self.configure_launch()
+        self.preparation(worktree=old['worktree'], stage='launched')
+        self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-2', at=4)
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+        lane = lanelog.read_snapshot(self.c, self.a)
+        self.assertEqual(lane.evidence['claims']['retirements']['next_launch_id'], 'B')
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def test_completed_restart_with_only_predecessor_pointer_cannot_import_free(self):
+        state.write(self.c, 'last-launch', self.receipt())
+        self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-2', at=4)
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+
+    def test_completed_restart_requires_newer_canonical_even_if_exactly_accepted(self):
+        self.configure_launch(self.receipt(launch_id='C'))
+        self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-2', at=4)
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+
+    def test_completed_restart_can_adopt_exact_newer_successor(self):
+        self.configure_launch(self.receipt(launch_id='B'))
+        self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-1', at=2)
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+
     def test_completed_restart_does_not_require_immediate_successor_as_current(self):
         self.configure_launch(self.receipt(launch_id='C'))
         self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-2', at=1)
