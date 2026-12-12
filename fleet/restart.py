@@ -573,9 +573,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
-    with ExitStack() as project_lock, ExitStack() as lane:
+    with state.slot_lock(c, slot, wait_seconds=15, operation=operation), ExitStack() as project_lock:
         project_lock.enter_context(state.lock(c, 'launcher', operation=operation))
-        lane.enter_context(state.slot_lock(c, slot, operation=operation))
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
         tree, target = _target(c, slot)

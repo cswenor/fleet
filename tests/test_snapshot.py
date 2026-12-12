@@ -1,7 +1,7 @@
 import unittest
 import tempfile
 from unittest.mock import patch
-from fleet import snapshot
+from fleet import snapshot, state
 
 
 class MainStatusTests(unittest.TestCase):
@@ -118,6 +118,27 @@ class PublicationAdmissionTests(unittest.TestCase):
 
     def test_manual_admission_is_unchanged_without_guard(self):
         self.c['publication']['mode'] = 'manual'
+        self.assertTrue(snapshot.may_start(self.c, self.healthy)['may_start'])
+
+    def test_pending_and_unconfirmed_receipts_reserve_capacity_until_reconciled(self):
+        self.c['publication']['mode'] = 'manual'
+        self.c['builder']['max'] = 1
+        self.healthy['inventory']['builders'] = [
+            {'path': '/lane', 'connected': True, 'shell_ready': True}]
+        receipt = {'id': 'launch', 'startup': 'pending'}
+        state.write(self.c, 'launches', {'/lane': receipt})
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, self.healthy)['reasons'])
+
+        self.c['builder']['max'] = 2
+        self.healthy['inventory']['builders'][0]['shell_ready'] = False
+        self.assertTrue(snapshot.may_start(self.c, self.healthy)['may_start'])
+
+        self.c['builder']['max'] = 1
+        self.healthy['inventory']['builders'][0]['shell_ready'] = True
+        receipt['startup'] = 'launch_unconfirmed'
+        state.write(self.c, 'launches', {'/lane': receipt})
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, self.healthy)['reasons'])
+        state.write(self.c, 'reconciliations', {'launch': {'slot': '/lane', 'launch_id': 'launch'}})
         self.assertTrue(snapshot.may_start(self.c, self.healthy)['may_start'])
 
     def test_unavailable_live_protection_is_visible_in_snapshot_and_render(self):

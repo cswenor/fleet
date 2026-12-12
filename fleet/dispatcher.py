@@ -113,7 +113,7 @@ def unresolved(c, inventory):
     for receipt in receipts:
         path = receipt['worktree']['path']
         incarnation = receipt.get('terminal_incarnation_id')
-        exited = bool(incarnation) and any(
+        exited = receipt.get('startup') not in ('pending', 'launch_unconfirmed') and bool(incarnation) and any(
             b['path'] == path and b['terminal'] == receipt['terminal']
             and b.get('incarnation_id') == incarnation and not health.active(b)
             for b in inventory.get('builders', []))
@@ -142,7 +142,7 @@ def reconcile(c, slot, launch_id, evidence):
         raise ValueError('reconcile requires the configured Main terminal identity')
     if slot not in c['builder']['slots'] or not evidence.strip():
         raise ValueError('reconcile requires a configured slot and non-empty exit evidence')
-    with state.lock(c, 'launcher', operation='reconcile'):
+    with state.slot_lock(c, slot, operation='reconcile'), state.lock(c, 'launcher', operation='reconcile'):
         inventory = health.collect(c)
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')

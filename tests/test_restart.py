@@ -1147,6 +1147,13 @@ class RetirementTests(unittest.TestCase):
         self.assertNotIn('restart retired', str(raised.exception))
         self.launch.assert_not_called()
 
+    def test_retirement_can_journal_while_steering_holds_publication_lock(self):
+        with state.lock(self.c, 'launch-publication'):
+            result = self.run_restart()
+        self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+        self.assertEqual(result['retirement']['stage'], 'launched')
+        self.assertEqual(state.read(self.c, 'retirements')[self.slot], result['retirement'])
+
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):

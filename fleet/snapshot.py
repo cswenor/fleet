@@ -172,7 +172,14 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if len([b for b in inventory.get('builders', []) if health.active(b)]) >= c['builder']['max']:
+    active = [b for b in inventory.get('builders', []) if health.active(b)]
+    active_slots = {b.get('path') for b in active}
+    reconciliations = state.read(c, 'reconciliations', {})
+    reservations = sum(
+        1 for slot, receipt in state.read(c, 'launches', {}).items()
+        if receipt.get('startup') in ('pending', 'launch_unconfirmed') and slot not in active_slots
+        and reconciliations.get(receipt['id'], {}).get('slot') != slot)
+    if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')
     return {'may_start': not reasons, 'reasons': reasons}
 

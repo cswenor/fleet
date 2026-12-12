@@ -57,7 +57,7 @@ def _publish_launch(c, receipt, *, accepted=False):
 
 
 def _record_slot(c, ledger, slot, receipt):
-    with state.lock(c, 'launch-publication', wait_seconds=5, operation=ledger):
+    with state.lock(c, ledger, wait_seconds=5):
         records = state.read(c, ledger, {})
         records[slot] = receipt
         state.write(c, ledger, records)
@@ -303,16 +303,16 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with ExitStack() as own_project_lock, ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
-        if _project_lock is None:
-            own_project_lock.enter_context(state.lock(c, 'launcher', operation='launch'))
+    with ExitStack() as lease, ExitStack() as own_project_lock, _preparation_receipt(c, ref) as preparation:
         preparation_started_at = time.time()
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
             if _project_lock is None:
-                lease.enter_context(state.slot_lock(c, slot, operation='launch'))
+                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+        if _project_lock is None:
+            own_project_lock.enter_context(state.lock(c, 'launcher', operation='launch'))
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})

@@ -120,10 +120,13 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='thread reply re
                     stderr = io.StringIO()
                     real_sleep = time.sleep
 
-                    def release_and_sleep(seconds):
-                        holder.stdin.close()
-                        holder.wait()
-                        real_sleep(seconds)
+                    def wait_for_slot(seconds):
+                        # A waiting explicit launch must not delay STOP in another lane.
+                        with state.lock(self.c, 'launcher'):
+                            if release:
+                                holder.stdin.close()
+                                holder.wait()
+                                real_sleep(seconds)
 
                     with patch.object(sys, 'argv', ['fleet', command, 'TASK-1',
                                                    '--slot', slot, *extra]), \
@@ -133,8 +136,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='thread reply re
                             patch.object(launcher, 'resolve_model',
                                          side_effect=ValueError('reached admission')) as admission, \
                             patch.object(state.time, 'monotonic', side_effect=[0, 0, 15]), \
-                            patch.object(state.time, 'sleep',
-                                         side_effect=release_and_sleep if release else None) as sleep, \
+                            patch.object(state.time, 'sleep', side_effect=wait_for_slot) as sleep, \
                             contextlib.redirect_stderr(stderr):
                         result = cli.main()
                     sleep.assert_called_once()

@@ -133,11 +133,13 @@ Wake takes a nonblocking per-slot lease before its task lock; a busy lease skips
 the slot until the next cycle. It holds that lease across native proof, final
 launch/question revalidation, journaling and send. Launch/restart hold the same
 lease across terminal mutation, so retirement/reuse cannot race wake input.
-Main-invoked `launch`, `restart` and `relaunch` wait up to 15 seconds for this
-slot lease. A still-held lease exits **4** (retryable) with the readable slot
-path and holder PID, operation and UTC start; retry later, never loop tightly.
-Supervisor wake/PARK remain nonblocking. Reconcile and `thread stop` do not
-take a slot lease; their existing lock behavior is unchanged.
+An explicit-slot `launch`, `restart` or `relaunch` waits up to 15 seconds for
+this lease before acquiring the project launcher lock. Auto-selected launch,
+`reconcile`, `thread stop`, and supervisor wake/PARK take the slot lease without
+waiting. A held lease exits **4** (retryable) for Main commands; retry later,
+never loop tightly. Pending launches retain the slot lease and reserve builder
+capacity while Fleet observes the journal without the project launcher lock.
+An unconfirmed launch reserves capacity until Main reconciles the receipt.
 Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
 terminal decision lease is nonblocking for wake: an active wait skips that cycle.
 It spans proof/journaling/send and is released immediately after native send,

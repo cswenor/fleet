@@ -74,12 +74,13 @@ def check(c, ref, acknowledge=None):
         if (launch.get('terminal') != caller or launch.get('id') not in task['attempts']
                 or task['attempts'][launch['id']] is not attempt):
             raise ValueError('launch changed; re-run check')
-        threads._ownership(c, launch, attempt['slot'], caller)
         receipts = attempt.get('steering', {})
+    threads._ownership(c, launch, attempt['slot'], caller)
     if acknowledge is not None:
-        # Ownership proof stays outside the short publication commit section.
-        with state.lock(c, 'launch-publication', wait_seconds=5,
-                        operation='thread check --ack'), state.lock(c, name, operation='thread check --ack'):
+        # Neither the native ownership proof nor waiting for the task lock
+        # may hold the launch publication lock.
+        with state.lock(c, name, operation='thread check --ack'), state.lock(
+                c, 'launch-publication', wait_seconds=5, operation='thread check --ack'):
             latest = state.read(c, 'launches', {}).get(attempt['slot'], {})
             if any(latest.get(field) != launch.get(field)
                    for field in ('id', 'terminal', 'terminal_incarnation_id')):
