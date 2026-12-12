@@ -45,7 +45,10 @@ REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 REVIEW_SCOPE=$(
   set -o pipefail
   review_git log -1 --format=%B "$REVIEW_HEAD" |
-    awk '/^Review-Scope:$/ && !found { found = in_scope = 1; next }
+    awk '/^Review-Scope:$/ {
+           if (found++) { print "Multiple Review-Scope blocks" > "/dev/stderr"; exit 2 }
+           in_scope = 1; next
+         }
          in_scope && !NF { in_scope = 0 }
          in_scope'
 ) &&
@@ -130,7 +133,8 @@ Set `REVIEW_POLICY_PATHS=(path ...)` for other target policy files. The recipe
 includes `AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`, and this runbook.
 Before requesting review, paste the brief's invariants and non-goals under
 `Review-Scope:` on its own line in the tip commit message. A blank line ends
-the block. Include prior resolutions if any, not an intended verdict or
+the block; a second header makes the recipe refuse. Include prior resolutions
+if any, not an intended verdict or
 suggested findings. Changing scope requires a new head and another review.
 The PR description may echo scope but is not a recipe input.
 `--no-tools --tools read,grep,glob` restricts the reviewer to those
