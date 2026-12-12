@@ -259,6 +259,7 @@ guarded restart and supervised dispatch do not use it, and there is no CLI or
 configuration toggle. Only in scratch, the log must be `FREE` and commit
 reservation plus intent under the slot lease before any native input. An
 unavailable, unwritable, invalid or non-free log withholds scratch dispatch.
+An unterminated tail also withholds scratch dispatch; launch does not repair it.
 The global launcher lock still spans native I/O; no hook is gated on `STARTED`.
 
 | Boundary | Shadow event | Result if interrupted before the append commits |

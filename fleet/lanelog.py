@@ -362,8 +362,11 @@ class _LockedLog:
         with open(self._file.fileno(), 'rb', closefd=False) as reader:
             return _scan(reader, self._slot)
 
-    def snapshot(self):
-        return self._read()[0]
+    def snapshot(self, *, require_complete=False):
+        current, committed = self._read()
+        if require_complete and self._file.tell() != committed:
+            raise LaneLogError('uncommitted lane log tail; reconcile before dispatch')
+        return current
 
     def append(self, kind, payload, *, expected_seq):
         current, committed = self._read()

@@ -307,7 +307,7 @@ class _ShadowLaunch:
         if authority is None or _shadow_executable(argv[0]) != authority:
             raise ValueError('scratch launch withheld: checked OMP executable identity unavailable or changed')
         self.log = stack.enter_context(lanelog._open_slot_log(c, slot))
-        self.current = self.log.snapshot()
+        self.current = self.log.snapshot(require_complete=True)
         if self.current.phase != 'FREE':
             raise ValueError(f'scratch lane remains {self.current.phase}; reconcile before dispatch')
         self._append('reserve', ref=ref, session_id=self.session_id, request={

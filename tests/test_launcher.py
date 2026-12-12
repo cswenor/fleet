@@ -338,6 +338,17 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual(self.sent, ['old-shell'] if seq >= 2 else [])
                     self.assertEqual(bool(state.read(self.c, 'launches', {})), seq == 3)
 
+    def test_scratch_launch_refuses_uncommitted_reservation_tail(self):
+        state.write(self.c, 'reconciliations', {})
+        path = Path(self.c['_state']) / (state.slot_key(self.slot) + '.jsonl')
+        tail = b'{"type":"reserve","pay'
+        path.write_bytes(tail)
+        with self.assertRaisesRegex(ValueError, 'uncommitted lane log tail'):
+            self.launch(_scratch_lane_log=True)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 0)
+        self.assertEqual(path.read_bytes(), tail)
+
     def test_scratch_successor_cannot_dispatch_on_nonfree_fold(self):
         with patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)):
             self.launch(_scratch_lane_log=True)
