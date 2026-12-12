@@ -1,7 +1,8 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
+from fleet.review_bot_api import APIError
 from fleet.review_bot_status import _containers, _deliveries, status
 
 
@@ -67,7 +68,7 @@ class StatusTests(unittest.TestCase):
 
     def test_unknown_runtime_never_inferred_from_configured_pin(self):
         with patch('fleet.review_bot_status.verify_pin'), \
-                patch('fleet.review_bot_status.GitHub.owner', return_value=object()), \
+                patch('fleet.review_bot_status.GitHub.owner', side_effect=ValueError), \
                 patch('fleet.review_bot_status.docker', side_effect=ValueError('secret daemon failure')), \
                 patch('fleet.review_bot_status.health', side_effect=ValueError('secret health failure')), \
                 patch('fleet.review_bot_status.app_client', side_effect=ValueError('secret credential failure')):
@@ -83,7 +84,8 @@ class StatusTests(unittest.TestCase):
         c['review_bot']['source'] = None
         with (patch('fleet.review_bot_status.docker', self.daemon()),
               patch('fleet.review_bot_status.health', side_effect=ValueError),
-              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError),
+              patch('fleet.review_bot_status.GitHub.owner', side_effect=ValueError)):
             result = status(c)
         self.assertIn('immutable release pin is missing, unverifiable or mismatched', result['blockers'])
         self.assertFalse(result['healthy'])
@@ -172,6 +174,8 @@ class StatusTests(unittest.TestCase):
                     def request(self, method, path):
                         if path.endswith('/git/ref/heads/main'):
                             return {'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': 'a' * 40}}
+                        if path.endswith('/labels/hold'):
+                            return {'name': 'hold'}
                         return next(reads)
 
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
@@ -182,6 +186,41 @@ class StatusTests(unittest.TestCase):
                       patch('fleet.review_bot_status._deliveries', return_value=delivered)):
                     result = status(c, github=Owner())
                 self.assertEqual(result['healthy'], not change)
+
+    def test_configured_hold_label_status_distinguishes_missing_from_unknown(self):
+        c = self.config()
+        c['publication'] = {'hold_label': 'do not merge'}
+        valid = {'ok': True, 'revision': 'a' * 40, 'mode': 'advisory', 'mode_degraded': None,
+                 'mergeLaneEnabled': False, 'runner': 'up', 'gateway': 'up'}
+        delivered = [{'id': 1, 'repository_id': 45, 'installation_id': 11,
+                      'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
+
+        repository = {'id': 45, 'full_name': 'example/project'}
+        delivery_blocker = 'successful verified repository/installation webhook delivery evidence unavailable'
+        for repo, label, state, blockers in (
+            (repository, {'name': 'Do Not Merge'}, 'present', []),
+            (repository, APIError(404), 'missing', ["configured hold label 'do not merge' is missing"]),
+            (repository, APIError(503), 'unknown', []),
+            (APIError(404), APIError(404), 'unknown', [delivery_blocker]),
+            (repository, {'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'},
+             'archived', ["configured hold label 'do not merge' is archived"]),
+        ):
+            with self.subTest(state=state, repo=repo):
+                owner = Mock()
+                owner.request.side_effect = [repo, label]
+                with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
+                      patch('fleet.review_bot_status.health', return_value=(200, valid)),
+                      patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
+                      patch('fleet.review_bot_status.verify_installation', return_value=11),
+                      patch('fleet.review_bot_status._deliveries', return_value=delivered)):
+                    result = status(c, github=owner)
+                self.assertEqual(result['hold_label'], {'name': 'do not merge', 'state': state})
+                self.assertEqual(result['healthy'], not blockers)
+                self.assertEqual(result['blockers'], blockers)
+                self.assertEqual(owner.request.call_args_list, [
+                    call('GET', '/repos/example/project'),
+                    call('GET', '/repos/example/project/labels/do%20not%20merge'),
+                ])
 
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):
