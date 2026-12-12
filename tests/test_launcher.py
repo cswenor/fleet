@@ -183,6 +183,7 @@ class RestartTests(unittest.TestCase):
                                  'launch-attempted')
                 cards = [call for call in self.calls if call[:2] == ('worktree', 'set')]
                 self.assertEqual(cards, [('worktree', 'set', '--worktree', 'id:tree',
+                                          '--workspace-status', 'todo',
                                           '--comment', 'TASK-123: builder startup unconfirmed')])
 
     def test_failed_unconfirmed_card_update_preserves_startup_error_and_evidence(self):
@@ -345,7 +346,7 @@ class RestartTests(unittest.TestCase):
                 self.launch()
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
-        self.assertIn(('worktree', 'set', '--worktree', 'id:tree',
+        self.assertIn(('worktree', 'set', '--worktree', 'id:tree', '--workspace-status', 'todo',
                        '--comment', 'TASK-123: builder startup unconfirmed'), self.calls)
 
     def test_linux_startup_retries_transient_foreground_loss(self):

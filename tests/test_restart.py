@@ -239,6 +239,36 @@ class RetirementTests(unittest.TestCase):
                 self.assertIsNone(state.read(self.c, 'retirements'))
                 self.launch.assert_not_called()
 
+    def test_replacement_omp_changed_during_final_proof_never_receives_exit(self):
+        idle = restart._idle
+        preflight = restart.require_session_id_support
+        ready = False
+
+        def arm(**kwargs):
+            nonlocal ready
+            checked = preflight(**kwargs)
+            ready = True
+            return checked
+
+        def replace_during_final_proof(*args, **kwargs):
+            result = idle(*args, **kwargs)
+            if ready:
+                self.replacement.unlink()
+                if replace:
+                    self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.1\\n"\n')
+                    self.replacement.chmod(0o755)
+            return result
+
+        for replace in (True, False):
+            with self.subTest(replace=replace):
+                ready = False
+                self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+                self.replacement.chmod(0o755)
+                with patch.object(restart, 'require_session_id_support', side_effect=arm), \
+                        patch.object(restart, '_idle', side_effect=replace_during_final_proof):
+                    self.refused('replacement omp executable changed or is unavailable; input withheld')
+                self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_exact_stock_argv_without_omp_kernel_image_never_receives_exit(self):
         self.argv[0] = str(self.replacement)
         self.record['argv'] = list(self.argv)

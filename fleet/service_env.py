@@ -80,14 +80,17 @@ def _native_omp(executable):
 
 
 def require_session_id_support(*, cwd):
-    """Return the checked stock installer path, independent of the caller's PATH."""
+    """Return the checked stock installer path and its on-disk identity."""
     executable = str(Path.home() / '.local/bin/omp')
     try:
+        identity = _executable_identity(executable)
         if not _native_omp(executable):
             raise ValueError('~/.local/bin/omp must be a native ELF or Mach-O omp binary')
         version = run([executable, '--version'], cwd=cwd,
                       env=builder_environment(), capture_output=True,
                       check=True, timeout=5).stdout.decode('ascii').strip()
+        if _executable_identity(executable) != identity:
+            raise ValueError('stock omp executable changed during preflight; retry from fresh preflight')
     except (OSError, SubprocessError, UnicodeError):
         raise ValueError('cannot run ~/.local/bin/omp; requires omp 19.4.2 or newer') from None
     match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
@@ -95,7 +98,7 @@ def require_session_id_support(*, cwd):
     if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
             or (actual == minimum and match[4])):
         raise ValueError('~/.local/bin/omp requires omp 19.4.2 or newer')
-    return executable
+    return executable, identity
 
 
 def read_environment(path):
@@ -131,7 +134,7 @@ def read_environment(path):
 
 def _executable_identity(path):
     info = os.stat(path)
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def main():

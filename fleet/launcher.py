@@ -404,7 +404,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = Path(chosen).is_dir()
-        executable = require_session_id_support(cwd=chosen if existing else c['root'])
+        executable, _ = require_session_id_support(cwd=chosen if existing else c['root'])
         shells = []
         skipped = []
         if existing:
@@ -641,7 +641,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             # Replace the previous task claim without reporting a builder start.
             try:
                 orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'],
-                     '--comment', ref + ': builder startup unconfirmed')
+                     '--workspace-status', 'todo', '--comment', ref + ': builder startup unconfirmed')
             except CommandError as exc:
                 failure += '; worktree card update failed: ' + snapshot._collection_reason(exc)
             raise ValueError('launch_unconfirmed: ' + failure)

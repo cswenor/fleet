@@ -11,7 +11,7 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
-from .service_env import require_session_id_support
+from .service_env import _executable_identity, require_session_id_support
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -698,7 +698,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             launcher._record_slot(c, 'retirements', slot, receipt)
 
         try:
-            require_session_id_support(cwd=slot)
+            executable, replacement_identity = require_session_id_support(cwd=slot)
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
@@ -706,6 +706,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         if latest['process'] != proof['process']:
             raise ValueError('retirement evidence changed before exit; input withheld')
         receipt['session'] = proof = latest
+        try:
+            replacement_unchanged = _executable_identity(executable) == replacement_identity
+        except OSError:
+            replacement_unchanged = False
+        if not replacement_unchanged:
+            raise ValueError('replacement omp executable changed or is unavailable; input withheld; retry from fresh preflight')
         # Refuse on contention rather than waiting with stale proof or
         # blocking another lane's completion across native checks.
         with state.lock(c, 'retirements', wait_seconds=0):

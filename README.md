@@ -7,7 +7,9 @@ omp installer binary (19.4.2+ for `--session-id`) at `$HOME/.local/bin/omp`.
 Fleet checks its format and version before starting or retiring a builder for
 replacement. Guarded STOP and retirement query the session lease using the path
 recorded at launch; legacy receipts keep using `omp` from `PATH`. Monitoring does
-not require the builder binary.
+not require the builder binary. The stock updater has no rollback flag and is
+monotonic; `update --force` does not downgrade as of omp 19.4.11. Pause managed
+retirement before manually rolling back or repointing the installer path.
 
 ## Fleet's own project
 
@@ -217,7 +219,7 @@ requires the live foreground process to match the recorded argv; macOS checks
 the journal only and does not support guarded retirement. Fleet keeps the
 accepted receipt and separately records the exact launch's `session_started` or
 `launch_unconfirmed` outcome. An unconfirmed launch exits nonzero and updates
-the worktree comment to name the new task without marking it in progress.
+the worktree comment to name the new task and resets its board state to `todo`.
 Reconcile the receipts instead of retrying blindly.
 Startup evidence is not proof of prompt submission or a completed turn.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
