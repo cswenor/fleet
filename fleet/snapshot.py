@@ -77,16 +77,21 @@ def shared(c):
 
 
 def _pending_starts(c):
+    slots = c.get('builder', {}).get('slots')
+    if not slots:
+        return []
     preparations = state.read(c, 'launch-preparations', {})
     launches = state.read(c, 'launches', {})
     pending = [(slot, receipt) for slot, receipt in launches.items()
-               if state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')]
+               if slot in slots and state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')]
     reservations = []
     orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
-    if orphan is not None:
+    if orphan is not None and orphan['worktree']['path'] in slots:
         reservations.append(_reservation(orphan['worktree']['path'], orphan, canonical=False))
     reconciliations = state.read(c, 'reconciliations', {}) if preparations or pending else {}
     for slot, prep in preparations.items():
+        if slot not in slots:
+            continue
         attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciliations)
         if attempt is not None and (orphan is None or orphan['id'] != attempt['id']):
             reservations.append(_reservation(slot, attempt, canonical=False))

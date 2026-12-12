@@ -1324,7 +1324,9 @@ sets `compaction.modelThresholds[resolved_model]` to `f200000` (fixed trigger,
 not a scaled window; see the
 [OMP threshold contract](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/config/compaction-threshold.ts)).
 The launch receipt is saved before later hooks/metadata updates: an error after
-terminal creation is **not** permission to launch again. Inspect `last-launch.json`.
+terminal creation is **not** permission to launch again. Inspect the exact slot
+in `launches.json` and its startup outcome, or `launch-preparations.json` if the
+canonical launch receipt is missing.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.
 
 `restart NEXT --slot PATH --finished-ref OLD` is the guarded replacement for

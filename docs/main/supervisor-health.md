@@ -141,7 +141,9 @@ never loop tightly. Pending launches retain the slot lease and reserve builder
 capacity while Fleet observes the journal without the project launcher lock.
 An unconfirmed launch reserves capacity until exact verified retirement or Main
 reconciliation. If the accepted receipt is missing, the pre-send attempt reserves
-capacity until Main reconciles that exact launch ID.
+capacity until Main reconciles that exact launch ID. Capacity counts configured
+slots only; removing a slot does not erase its receipt or prove exit, and
+re-adding it restores any unresolved hold.
 Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
 terminal decision lease is nonblocking for wake: an active wait skips that cycle.
 It spans proof/journaling/send and is released immediately after native send,

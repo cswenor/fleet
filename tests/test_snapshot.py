@@ -99,7 +99,7 @@ class PublicationAdmissionTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.c = {'repo': 'owner/project', 'root': '.', '_state': self.directory.name,
-                  'builder': {'max': 8}, 'publication': {'mode': 'auto_merge'},
+                  'builder': {'max': 8, 'slots': ['/lane']}, 'publication': {'mode': 'auto_merge'},
                   'disk': {'path': '/', 'min_free_gb': 0}}
         self.healthy = {'errors': [], 'quota': {'may_start': True},
                         'disk': {'low': False}, 'inventory': {'builders': []}}
@@ -233,6 +233,14 @@ class PublicationAdmissionTests(unittest.TestCase):
                     for cap in (1, 2, 3):
                         self.c['builder']['max'] = cap
                         self.assertEqual(snapshot.may_start(self.c, observed)['may_start'], count < cap)
+
+                    if name == 'missing':
+                        self.c['builder'].update(slots=['/remaining-slot'], max=1)
+                        deconfigured = {**observed, 'pending_starts': snapshot._pending_starts(self.c)}
+                        self.assertTrue(snapshot.may_start(self.c, deconfigured)['may_start'])
+                        self.c['builder']['slots'] = [slot]
+                        restored = {**observed, 'pending_starts': snapshot._pending_starts(self.c)}
+                        self.assertEqual(snapshot.may_start(self.c, restored)['may_start'], count == 0)
 
                     diagnostic = {'stage': 'preparation-attempted', 'slot': slot}
                     if kind == 'pre-send':
