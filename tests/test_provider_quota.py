@@ -13,11 +13,11 @@ class ProviderQuotaTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.c = {'_state': tmp.name, 'root': tmp.name, 'repo': 'owner/repo',
-                  'builder': {'resolved_model': 'default/model', 'max': 3},
+                  'builder': {'resolved_model': 'default/model', 'max': 3, 'slots': ['/lane']},
                   'quota': {}, 'disk': {'path': tmp.name, 'min_free_gb': 0}}
         self.builders = [{'path': '/lane', 'terminal': 'builder', 'task': 'TASK-1',
                           'incarnation_id': 'one', 'connected': True, 'shell_ready': False}]
-        self.receipt = {'terminal': 'builder', 'ref': 'TASK-1',
+        self.receipt = {'id': 'launch', 'worktree': {'path': '/lane'}, 'terminal': 'builder', 'ref': 'TASK-1',
                         'terminal_incarnation_id': 'one', 'resolved_model': 'alternate/model'}
         state.write(self.c, 'launches', {'/lane': self.receipt})
         self.pools = {'default': {'provider': 'default', 'known': True, 'may_start': True},

@@ -602,6 +602,16 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         previous = retirements.get(slot, {})
         if previous.get('launch_id') == record['id']:
             raise ValueError('retirement already attempted for this launch; inspect retirement and launch receipts, never retry blindly')
+        pointer = state.read(c, 'last-launch', {})
+        pointer_id = pointer.get('id')
+        if (pointer_id and pointer_id not in (record['id'], record.get('superseded_last_launch_id'))
+                and pointer.get('worktree', {}).get('path') == slot
+                and state.launch_retired(pointer, previous)):
+            reconciliation = state.read(c, 'reconciliations', {}).get(pointer_id, {})
+            if (reconciliation.get('slot'), reconciliation.get('launch_id')) != (slot, pointer_id):
+                raise ValueError(f'retirement would resurrect the previous launch pointer {pointer_id}; '
+                                 'Main must record exact release with fleet reconcile before replacing '
+                                 'its retirement evidence; no exit sent')
         stopped = None
         if reason is not None:
             stop = state.read(c, 'stops', {}).get(record['id'], {})

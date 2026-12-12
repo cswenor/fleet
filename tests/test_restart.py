@@ -1287,6 +1287,38 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
         self.assertEqual(len(self.sent), 1)
 
+    def test_restart_preserves_retirement_needed_to_release_previous_pointer(self):
+        prior = {**self.record, 'id': 'earlier', 'ref': 'TASK-9'}
+        released = {'launch_id': prior['id'], 'terminal': prior['terminal'],
+                    'terminal_incarnation_id': prior['terminal_incarnation_id'], 'stage': 'shell-verified'}
+        state.write(self.c, 'last-launch', prior)
+        state.write(self.c, 'retirements', {self.slot: released})
+
+        with self.assertRaisesRegex(ValueError, 'retirement would resurrect.*earlier.*fleet reconcile'):
+            self.run_restart()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'retirements'), {self.slot: released})
+        self.launch.assert_not_called()
+
+    def test_restart_accepts_independent_release_of_previous_pointer(self):
+        for release in ('reconciled', 'superseded'):
+            with self.subTest(release=release):
+                self.c['_state'] = str(Path(self.slot) / release)
+                prior = {**self.record, 'id': 'earlier', 'ref': 'TASK-9'}
+                released = {'launch_id': prior['id'], 'terminal': prior['terminal'],
+                            'terminal_incarnation_id': prior['terminal_incarnation_id'], 'stage': 'shell-verified'}
+                state.write(self.c, 'last-launch', prior)
+                state.write(self.c, 'retirements', {self.slot: released})
+                record = self.record
+                if release == 'superseded':
+                    record = {**record, 'superseded_last_launch_id': prior['id']}
+                else:
+                    state.write(self.c, 'reconciliations', {prior['id']: {
+                        'slot': self.slot, 'launch_id': prior['id']}})
+                state.write(self.c, 'launches', {self.slot: record})
+                self.exited = False
+                self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+
     def test_restart_journals_persistent_canonical_read_failure_after_native_acceptance(self):
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10

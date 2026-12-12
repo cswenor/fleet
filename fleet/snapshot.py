@@ -162,6 +162,10 @@ def collect(c, *, shared_github=False, github_scheduler=None, resample_pending=F
             # A new attempt can be durably reserved before it is visible in inventory.
             earlier = result.get('pending_starts')
             if earlier:
+                # The merged receipt can be canonical even though inventory was
+                # sampled while dispatch still made the owner ambiguous.
+                if ambiguous := sorted({row['slot'] for row in earlier if not row['canonical']}):
+                    result['ambiguous_capacity_slots'] = ambiguous
                 by_launch = {(row['slot'], row['launch_id']): row for row in earlier}
                 by_launch.update(((row['slot'], row['launch_id']), row) for row in later)
                 later = list(by_launch.values())
@@ -247,24 +251,26 @@ def may_start(c, s, *, retiring=None):
         reasons.append('terminal health incomplete')
     configured = set(c['builder']['slots'])
     occupied = set()
-    ambiguous = set()
+    ambiguous = set(s.get('ambiguous_capacity_slots', ()))
     for builder in inventory.get('builders', ()):
         slot = builder.get('path')
         if slot in configured and health.active(builder):
             if slot in occupied or not builder.get('launch_id'):
                 ambiguous.add(slot)
             occupied.add(slot)
+    held = set()
     for hold in s.get('pending_starts', ()):
         slot = hold['slot']
         if (slot not in configured or (slot, hold['launch_id']) == retiring
                 or _released_legacy(c, hold, inventory)):
             continue
         occupied.add(slot)
-        if not hold['canonical']:
+        if slot in held or not hold['canonical']:
             ambiguous.add(slot)
+        held.add(slot)
     if len(occupied) >= c['builder']['max']:
         reasons.append('builder cap reached')
-        if ambiguous:
+        if ambiguous := ambiguous & occupied:
             reasons.append('occupied slots with ambiguous ownership: ' + ', '.join(sorted(ambiguous)))
     return {'may_start': not reasons, 'reasons': reasons}
 

@@ -1330,8 +1330,11 @@ card to `todo`. An error after input is **not** permission to launch again.
 Inspect `launches.json` and the slot's preparation and startup receipts.
 If Fleet cannot read or classify the previous `last-launch.json` after Orca
 accepts the launch, it leaves that file intact and still records the new
-ownership and startup outcome. A superseded pointer may then need Main
-reconciliation before it stops reserving capacity.
+ownership and startup outcome. A superseded pointer may then need exact Main
+reconciliation before it stops reserving capacity. Guarded restart refuses
+before `/exit` if replacing a retirement record would remove that pointer's
+only release evidence. Reconciliation still requires verified exit evidence
+and non-live slot health; use the documented manual recovery path if needed.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.
 
 `restart NEXT --slot PATH --finished-ref OLD` is the guarded replacement for

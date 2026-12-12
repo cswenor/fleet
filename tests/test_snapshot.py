@@ -326,7 +326,8 @@ class PublicationAdmissionTests(unittest.TestCase):
 
                 def inventory(*args):
                     state.write(self.c, 'launch-preparations', {'/lane': attempt})
-                    state.write(self.c, 'launches', {'/lane': new})
+                    state.write(self.c, 'launches', {'/lane': {**new, 'superseded_last_launch_id': 'old'}})
+                    state.write(self.c, 'last-launch', new)
                     return {'builders': [pane]}
 
                 with patch.object(snapshot.health, 'collect', side_effect=inventory), \
@@ -335,7 +336,8 @@ class PublicationAdmissionTests(unittest.TestCase):
                         patch.object(snapshot, '_github', return_value={}):
                     observed = snapshot.collect(self.c, resample_pending=True)
                 self.assertEqual({row['launch_id'] for row in observed['pending_starts']}, {'old', 'new'})
-                self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
+                self.assertEqual(snapshot.may_start(self.c, observed)['reasons'],
+                                 ['builder cap reached', 'occupied slots with ambiguous ownership: /lane'])
                 self.c['builder']['max'] = 2
                 self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
                 live_other = {**pane, 'path': '/other', 'terminal': 'other'}
