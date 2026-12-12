@@ -155,8 +155,8 @@ installation or wake delivery. Retain evidence as source-bound where appropriate
 
 ## Events and threads
 
-No model-turn polling. While owning an open PR, builders MUST keep
-`fleet --config CONFIG watch-pr PR --timeout 600 &` armed as a Bash tool
+No model-turn polling. Use async builds and CI watches. While owning an open PR,
+builders MUST keep `fleet --config CONFIG watch-pr PR` armed as an async background
 command, process each event, and re-arm after every completion (including
 timeout/error) until merged or closed. Never rely on retired `pr-wait.sh` scripts
 or a single-workflow `gh run watch` alone. Fix named failures even if an initial

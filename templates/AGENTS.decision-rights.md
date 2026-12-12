@@ -36,18 +36,16 @@ Builder -> Main: decision requests use **exactly one channel**:
 `run:<coordinator.run>` itself. Never also send a direct orca send/ask/question for
 the same decision. Follow-ups use reply/status in the same pending native
 subthread, not a new direct question. Reports use `--type status`. Identify the
-Pad task, proposal, risk, and decision needed. Run `fleet thread wait REF --timeout 600 &`
-in the Bash tool. Reply in the original question thread with `orchestration reply --id`;
+Pad task, proposal, risk, and decision needed. Run `fleet thread wait REF` as an
+async background command. Reply in the original question thread with `orchestration reply --id`;
 the builder wait records the ruling on Pad before returning. Main escalates
 owner-only decisions to the owner and records approval before action.
 Enqueue is not approval or proof of wake. Proceed only with unaffected in-scope
 work while a decision is pending. Never bind a builder terminal to any Run;
 scratch Runs belong only to separate owned scratch terminals, closed after use.
-End the turn only after recording the pending decision and finishing unaffected
-work, and only without watch custody.
-The builder keeps `watch-pr` armed while it owns the open PR; Main takes custody only after an explicit Main takeover.
-With delivery and `coordinator.builder_wake` enabled, Main's reply wakes the
-proven-idle builder. Run `thread check REF`, then
+After recording a pending decision and finishing unaffected work, ending the turn
+is acceptable. With delivery and `coordinator.builder_wake` enabled, Fleet wakes
+the proven-idle builder when Main replies. On wake run `thread check REF`, then
 `thread wait REF --timeout 600` using the original `--config` to record the reply
 on Pad before continuing. No settlement, restart or interrupt is authorized.
 Read-only `thread check` uses only the per-task lock. `--ack` additionally uses a
@@ -69,16 +67,16 @@ after BOTH gates on the final head:
    resolve findings and retain reviewer/session and exact-head evidence.
 2. Green required CI on that same head; fix task-caused failures before merge.
 
-Start `fleet --config CONFIG watch-pr N --timeout 600 &` in the Bash tool.
-Process events; re-arm after each completion (including timeout/error) until
-merged or closed, unless Main explicitly takes over. Never substitute retired
-`pr-wait.sh` scripts or `gh run watch` alone. Enqueue is not wake proof.
-Fix reported failures even if repeated.
+While owning an open PR, builders **MUST** keep `fleet --config CONFIG watch-pr N`
+armed as an async background command. Process each event and re-arm after every
+completion (including timeout/error) until merged or closed. Never rely on retired
+`pr-wait.sh` scripts or a single-workflow `gh run watch` alone; inbox enqueue does
+not prove wake. Fix reported failures even if an initial failure returns again.
 
-Start long work (tests, evals, profilers, CI) with `cmd &` in the Bash tool.
-Set a timeout for runtime plus margin. Use `wait` when blocked; results are at
-`proc://<id>`. Cap inbox/CI wait segments at 600 seconds. Finish or stop jobs
-before FRESH-READY, PARK or the final message.
+Run anything that can exceed a few minutes (test suites, evals, profilers,
+CI waits) as an async background job with an explicit timeout sized to the
+expected runtime plus margin, and process its completion when it wakes you.
+Never block your turn in a single foreground wait longer than ~10 minutes.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
 Background jobs are exempt from the `stalled` alert, so the explicit timeout

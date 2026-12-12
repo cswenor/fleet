@@ -87,7 +87,7 @@ exact-head GO; merge does not authorize deployment.
 ### Emergency lane stop (TASK-89, source-only)
 
 From the configured Main terminal bound to its Run (owner uses that same
-terminal), start the following as a Bash tool job (`cmd &`):
+terminal), run asynchronously:
 
 ```sh
 fleet --config CONFIG thread stop REF --reason 'Concrete emergency' --timeout 120

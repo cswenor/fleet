@@ -20,7 +20,7 @@ own evidence.
    service identity/authority, incomplete pending mail, coordinator binding,
    terminal inventory or supervisor blockers before execution.
 4. Only Main executes the same command without `--dry-run`, directly from its
-   configured Run-bound terminal, as a Bash tool job (`cmd &`) with a deadline.
+   configured Run-bound terminal, asynchronously with a bounded job deadline.
    Verify the new active service PID/runtime, every prior handle connected,
    coordinator bindings and active supervisors.
    Automatic per-Run comparison reports lost/new pending IDs; lost or incomplete

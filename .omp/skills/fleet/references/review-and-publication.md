@@ -107,14 +107,14 @@ The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
    The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
    Require explicit `PASS`; `WITHHOLD` or missing evidence does not pass.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
-   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600 &` armed
-   in the Bash tool. Process each event and re-arm after every
+   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
+   as an async background command. Process each event and re-arm after every
    completion (including timeout/error) until merged or closed. Exception:
    `superseded` means a newer watch owns the same repo/PR/terminal; do not
    re-arm the old job.
    Stop looping on `event: merged` or `closed` (exit 0), including already-terminal
    PRs. `github_budget_deferred` (exit 5) carries Unix `until`: wait until reset
-   in bounded background segments, processing steering between segments, before
+   in bounded async segments, processing steering between segments, before
    re-arming. Fresh supervisor snapshots serve watches without GitHub requests;
    freshness includes collection duration and observed cycle period, plus 15s.
    `--debug` shows publication age/expected next completion, source and counters.

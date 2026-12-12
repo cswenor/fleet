@@ -234,7 +234,7 @@ advisory, not authentication.
 All foreground/background inbox/CI wait segments, including wait-tool calls
 and `watch-pr --timeout 600`, are at most 600 seconds. Between waits, run the
 steering check and act on events/messages before acknowledging and re-waiting.
-Long jobs use `cmd &` in the Bash tool with their own runtime-plus-margin timeout,
+Long jobs remain async with their own expected-runtime-plus-margin timeout,
 which may exceed 600 seconds; bound each wait, not total job duration.
 Bounded event waits/checkpoints are not repeated model-turn status polling.
 
@@ -386,7 +386,7 @@ After approval, Main invokes the same command without `--dry-run` directly from
 its configured, Run-bound terminal. The caller survives the restart; no timer,
 transient systemd unit, new terminal or Main startup command is needed.
 Keep every Main's existing inbox wait job running; do not ask Mains to go quiet
-or stop `fleet wait`/main-inbox jobs. Use `cmd &` in the Bash tool with a deadline
+or stop `fleet wait`/main-inbox jobs. Use an async invocation with a deadline
 covering restart plus the consumption window so the initiating Main can still
 receive mail; keep each inbox/CI wait segment at most 600 seconds and act at
 checkpoints before re-arming. `fleet wait` tolerates transport outages for up to 30 seconds;
@@ -690,7 +690,7 @@ approved stock-unit restart exception above does not authorize builder sudo.
    native Delivery/message IDs to the saved receipt, process all types, reply
    in-thread, then explicitly ack the whole batch once. Verify pending newer
    messages remain deliverable. Capture receipt metadata privately; no message
-   payloads in public evidence. Re-arm the wait job; enqueue alone is not wake.
+   payloads in public evidence. Re-arm the async wait; enqueue alone is not wake.
 5. Publish a dated before/after table with actual commands/receipt IDs and
    GO/NO-GO **per dimension**: model/thinking, process survival vs fresh resume,
    replacement handle mapping, Run rebinding, outstanding replay/ack and

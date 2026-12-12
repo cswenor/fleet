@@ -7,17 +7,13 @@ From Main's own terminal, bind the configured Run (never borrow another identity
 orca orchestration run-use --id RUN --json
 fleet --config /private/project/fleet.yml status
 fleet --config /private/project/fleet.yml may-start --json
+fleet --config /private/project/fleet.yml wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save /private/project/main-inbox.json --summary --auto-ack
 ```
 
-Start the wait in Main's Bash tool; let completion wake the session:
-
-```sh
-fleet --config /private/project/fleet.yml wait --wake-on question,escalation,urgent,builder --timeout 600 --loop --save /private/project/main-inbox.json --summary --auto-ack &
-```
-
-Native routing sends Run and bound-terminal mail into one Run Delivery.
+Run `wait` as an async background command. Current native routing sends Run mail
+and bound-terminal mail into one Run Delivery, not two independent inboxes.
 The save parent must exist. `--loop` absorbs timeout/rearm checkpoints; the
-single-shot default is unchanged. Set an explicit job deadline.
+single-shot default is unchanged. Use an explicit async-job deadline.
 `--save PATH` atomically replaces the full JSON (0600); `--summary` defaults to
 `--bodies`, printing every message's metadata, typed kind/PR/head and FULL body
 in delimited blocks, including relays. Legacy terminal history is hidden unless
@@ -45,7 +41,7 @@ Main selects `question,escalation,urgent,builder` to wake on builder reports and
 decisions while supervisor status relays stay quiet. `urgent` aliases native
 `question`; supervised escalation remains selectable. Native-only selections
 keep blocking waits. Stock Orca lacks sender/class wake predicates: builder
-selection classifies read-only peeks within one process every 3 seconds
+selection classifies read-only peeks within one async process every 3 seconds
 (`--interval` 1–30), consuming one whole native batch only after a match.
 A 100-row peek without a match fails explicitly (`builder_peek_incomplete`);
 `all` and native-only selections bypass peeking. Explicit `--ack-run` submits
