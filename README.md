@@ -218,8 +218,9 @@ records launch ID/time/ref/worktree/handle/incarnation and a unique private
 New launches pass and record a unique `--session-id`; stop and retirement require
 the sole session journal's filename and header to match it. Launch waits up to
 90 seconds for that session's first model event in its journal. Linux also
-requires the live foreground process to match the recorded argv; macOS checks
-the journal only and does not support guarded retirement. Fleet keeps the
+requires the live foreground process to match the recorded argv. On both Linux
+and macOS, Fleet then verifies the recorded Orca terminal incarnation and a
+usable pane. Guarded retirement remains unsupported on macOS. Fleet keeps the
 accepted receipt and separately records the exact launch's `session_started` or
 `launch_unconfirmed` outcome. An unconfirmed launch exits nonzero and updates
 the worktree comment to name the new task and resets its board state to `todo`.

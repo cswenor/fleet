@@ -42,7 +42,7 @@ class RetirementTests(unittest.TestCase):
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
-        self.terminal = {'connected': True, 'writable': True, 'worktreeId': 'tree', 'agentIdentity': 'omp',
+        self.terminal = {'handle': 'target', 'connected': True, 'writable': True, 'worktreeId': 'tree', 'agentIdentity': 'omp',
                          'incarnationId': 'incarnation', 'tabId': 'tab', 'leafId': 'leaf'}
         self.agent = {'paneKey': 'tab:leaf', 'agentType': 'omp', 'state': 'done', 'programStatus': {'state': 'done'}}
         self.screen = ['finished', ' π > ◑ GPT-6.1 Sol >', '╰─']
@@ -181,7 +181,7 @@ class RetirementTests(unittest.TestCase):
             return {'held': [self.events[0]['id']], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
-    def orca(self, c, *args):
+    def orca(self, c, *args, **kwargs):
         if args[:2] == ('orchestration', 'run-show'):
             return {}
         if args[:2] == ('terminal', 'show'):
@@ -1492,7 +1492,8 @@ class RetirementTests(unittest.TestCase):
         link = self.process / 'exe'
         link.unlink()
         link.symlink_to('/opt/omp.1793967975370.308783.0.bak (deleted)')
-        self.assertIsNone(restart.launcher._wait_for_session_start(self.c, self.record))
+        with patch.object(restart.launcher, 'orca', side_effect=self.orca):
+            self.assertIsNone(restart.launcher._wait_for_session_start(self.c, self.record))
         self.assertEqual(self.run_restart()['retirement']['session']['id'], self.record['session_id'])
         self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 

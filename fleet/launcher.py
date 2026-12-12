@@ -36,7 +36,9 @@ def _wait_for_session_start(c, receipt):
     if not isinstance(incarnation, str) or not incarnation.strip():
         return 'Orca did not return an exact terminal incarnation; reconcile the launch before retrying'
     session_id = receipt['session_id']
-    slot = receipt['worktree']['path']
+    worktree = receipt['worktree']
+    slot = worktree['path']
+    handle = receipt['terminal']
     directory = Path(receipt['session_dir'])
     linux = sys.platform.startswith('linux')
     deadline = time.monotonic() + SESSION_START_TIMEOUT
@@ -53,13 +55,13 @@ def _wait_for_session_start(c, receipt):
                 if started:
                     journal_seen = True
                     if not linux:
-                        return None
+                        break
                     try:
-                        _foreground(c, receipt, slot, receipt['terminal'])
+                        _foreground(c, receipt, slot, handle)
                     except ValueError:
                         pass  # Foreground process evidence may be transiently unavailable.
                     else:
-                        return None
+                        break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if journal_seen:
@@ -68,6 +70,18 @@ def _wait_for_session_start(c, receipt):
             return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
                     'verify the pane uses omp 19.4.2+')
         time.sleep(min(0.25, remaining))
+
+    # Process routing identifies the handle, not the native pane incarnation.
+    try:
+        terminal = orca(c, 'terminal', 'show', '--terminal', handle, timeout=10)['terminal']
+    except (CommandError, KeyError, TypeError):
+        return 'Orca terminal identity unavailable after session startup; reconcile before retrying'
+    if (not isinstance(terminal, dict) or terminal.get('handle') != handle
+            or terminal.get('worktreeId') != worktree['id'] or terminal.get('incarnationId') != incarnation):
+        return 'Orca terminal identity changed after session startup; reconcile before retrying'
+    if not terminal.get('connected') or not terminal.get('writable') or terminal.get('orphaned'):
+        return 'Orca terminal pane is unusable after session startup; reconcile before retrying'
+    return None
 
 
 def _publish_launch(c, receipt):

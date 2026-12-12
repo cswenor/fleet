@@ -71,14 +71,17 @@ class RestartTests(unittest.TestCase):
         native_header.start()
         self.addCleanup(native_header.stop)
 
-    def orca(self, config, *args):
+    def orca(self, config, *args, **kwargs):
         self.calls.append(args)
         if args[:2] == ('orchestration', 'run-current'):
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
         if args[:2] == ('terminal', 'show'):
-            return {'terminal': {'connected': True, 'writable': True, 'worktreeId': 'tree', 'incarnationId': self.incarnation}}
+            handle = args[args.index('--terminal') + 1]
+            incarnation = self.create_incarnation if handle == 'new-terminal' else self.incarnation
+            return {'terminal': {'handle': handle, 'connected': True, 'writable': True,
+                                 'worktreeId': 'tree', 'incarnationId': incarnation}}
         if args[:2] == ('terminal', 'read'):
             return {'terminal': {'tail': ['old omp footer', self.prompt]}}
         if args[:2] == ('terminal', 'create'):
@@ -669,7 +672,6 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(health.owner(self.s['inventory'], 'work'), None)
         self.assertEqual(receipt['terminal_selection']['reason'], 'ready_unbound_shell')
-        self.assertEqual(self.calls[-2][:2], ('terminal', 'send'))
         send_index = next(i for i, args in enumerate(self.calls) if args[:2] == ('terminal', 'send'))
         self.assertEqual(self.calls[send_index - 1], ('orchestration', 'run-current', '--from', 'old-shell'))
 
@@ -712,6 +714,43 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(receipt['terminal_selection']['reason'], reason)
                 self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual((self.sent, self.created), ([], 3))
+
+    def test_startup_with_changed_or_unavailable_pane_stays_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+        cases = (
+            ({'incarnationId': 'replacement'}, 'identity changed'),
+            ({'handle': 'different-terminal'}, 'identity changed'),
+            ({'worktreeId': 'different-tree'}, 'identity changed'),
+            ({'connected': False}, 'pane is unusable'),
+            ({'writable': False}, 'pane is unusable'),
+            ({'orphaned': True}, 'pane is unusable'),
+            (None, 'identity unavailable'),
+        )
+        for index, (changes, reason) in enumerate(cases):
+            with self.subTest(changes=changes):
+                self.c['_state'] = str(Path(self.directory.name) / f'state-case-{index}')
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def observe(c, *args, **kwargs):
+                    if self.sent and args[:2] == ('terminal', 'show'):
+                        if changes is None:
+                            raise CommandError('terminal lookup unavailable')
+                        result = original(c, *args, **kwargs)
+                        result['terminal'].update(changes)
+                        return result
+                    return original(c, *args, **kwargs)
+
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: Orca terminal ' + reason):
+                        self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(receipt['terminal_incarnation_id'], 'inc')
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+                self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
 
     def test_create_without_native_incarnation_keeps_unconfirmed_receipt(self):
         self.binding = {'run': {'id': 'bound'}}
