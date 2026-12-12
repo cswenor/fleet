@@ -1,5 +1,6 @@
 import copy
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 import os
@@ -44,6 +45,7 @@ class RetirementTests(unittest.TestCase):
         self.c['builder']['rules_file'] = 'RULES.md'
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
+        self.real_launch = restart.launcher.launch
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -1284,6 +1286,47 @@ class RetirementTests(unittest.TestCase):
                 self.run_restart()
         self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
         self.assertEqual(len(self.sent), 1)
+
+    def test_restart_preserves_holder_cleanup_warning_when_native_create_reply_is_lost(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+        unlink = Path.unlink
+        attempts = []
+
+        def remove_holder(path, **kwargs):
+            if path.name == 'launcher-holder.json':
+                attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                if attempt.get('stage') == 'launch-attempted':
+                    raise OSError(errno.EIO, 'fixture launcher holder unlink')
+            return unlink(path, **kwargs)
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                attempts.append(state.read(c, 'launch-preparations')[self.slot])
+                raise CommandError('fixture native create reply lost')
+            return self.orca(c, *args)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(Path, 'unlink', remove_holder), \
+                patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(CommandError, 'fixture native create reply lost.*'
+                                        'do not retry launch.*fixture launcher holder unlink'):
+                self.run_restart()
+        attempt, = attempts
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], attempt)
+        self.assertEqual(attempt['stage'], 'launch-attempted')
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['launch_outcome'], 'unconfirmed')
+        self.assertIn('fixture launcher holder unlink', retirement['warnings'][0])
+        self.assertIn(retirement['warnings'][0], retirement['error'])
 
     def test_restart_finalized_verdict_survives_late_read_and_outer_holder_failure(self):
         real_read, unlink = state.read, Path.unlink

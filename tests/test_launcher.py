@@ -56,6 +56,7 @@ class RestartTests(unittest.TestCase):
         self.incarnation = 'inc'
         self.create_incarnation = 'new-incarnation'
         self.startup_log = 'valid'
+        self.current_branch = 'task-123'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -132,7 +133,7 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value=self.current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_unusable_builder_executable_refuses_before_preparation_or_input(self):
@@ -1117,41 +1118,19 @@ int main(int argc, char **argv) {
         self.assertEqual(receipt['worktree']['path'], self.slot)
         self.assertEqual(self.sent, ['old-shell'])
 
-    def test_automatic_launch_cannot_prepare_a_slot_whose_startup_just_completed(self):
-        def set_branch(branch):
-            subprocess.run(['git', 'symbolic-ref', 'HEAD', 'refs/heads/' + branch],
-                           cwd=self.slot, check=True)
-
-        branch = 'task-999-already-starting'
-        set_branch(branch)
-        self.s['inventory']['builders'].pop()  # One pending start still fits the cap.
-        prior = {'id': 'earlier', 'ref': 'TASK-999', 'terminal': 'old-shell',
-                 'startup': 'pending', 'terminal_incarnation_id': 'inc',
-                 'worktree': {'path': self.slot}, 'branch': branch}
-        state.write(self.c, 'launches', {self.slot: prior})
-        stale = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
-        live = deepcopy(self.s)
-        live['inventory']['builders'][0]['shell_ready'] = False
+    def test_automatic_launch_refuses_a_slot_that_became_live_after_inventory(self):
+        self.current_branch = 'task-999'
         self.c['hooks']['before_launch'] = ['before-launch']
-
-        def snapshot_frames():
-            # The captured screen still says shell, but A finishes startup
-            # before B's auto-selection and releases the slot lease.
-            with state.slot_lock(self.c, self.slot):
-                state.record_launch_startup(self.c, prior, 'session_started')
-            yield stale
-            yield live
+        live = deepcopy(self.s['inventory'])
+        live['builders'][0]['shell_ready'] = False
 
         def checkout(*args):
-            set_branch('task-123-test')
-            return 'task-123-test'
+            self.fail('branch preparation ran before the refreshed inventory refused the slot')
 
-        with patch.object(health, 'collect', return_value=live['inventory']), \
+        with patch.object(health, 'collect', return_value=live), \
                 patch.object(self, 'command', wraps=self.command) as command:
-            with self.assertRaisesRegex(ValueError, 'launch withheld'):
-                self.launch(snapshot_frames(), automatic=True, preparation=checkout)
-        current = subprocess.check_output(['git', 'branch', '--show-current'], cwd=self.slot, text=True)
-        self.assertEqual(current.strip(), branch)
+            with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session; finish it first'):
+                self.launch(automatic=True, preparation=checkout)
         self.assertNotIn(['before-launch'], [call.args[0] for call in command.call_args_list])
         self.assertEqual((self.sent, self.created), ([], 0))
 

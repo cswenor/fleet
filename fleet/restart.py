@@ -854,6 +854,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 for key in ('command', 'stderr'):
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"
+                if startup_failure is None and project_lock.warnings:
+                    # Append sanitized warning entries separately from the cropped primary error.
+                    receipt['warnings'] = project_lock.warnings
+                    receipt['error'] += '; ' + '; '.join(receipt['warnings'])
                 message = f"{receipt['error']}; {receipt['retry_guidance']}" + journal_failure()
                 if startup_failure is not None:
                     startup_failure.args = (message,)
