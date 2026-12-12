@@ -435,13 +435,18 @@ def collect(c, now=None):
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
+    panes = []
     errors = []
+    logged = c.get('lane_log') == 'log'
     for t in terminals['terminals']:
         if (t.get('worktreeId') not in by_id or
-                (c.get('lane_log') != 'log' and t['handle'] == c['coordinator']['terminal'])):
+                (not logged and t['handle'] == c['coordinator']['terminal'])):
             continue
         w = by_id[t['worktreeId']]
         if w['path'] not in c['builder']['slots']:
+            continue
+        if logged:
+            panes.append({'terminal': t['handle'], 'path': w['path'], 'incarnation_id': t.get('incarnationId')})
             continue
         text = ''
         detail = {}
@@ -453,7 +458,7 @@ def collect(c, now=None):
         ready = (t.get('connected', False) and not t.get('orphaned') and
                  t.get('writable', False) and shell_ready(detail))
         ui = omp_ui(text)
-        launch = None if c.get('lane_log') == 'log' else _launch(c, t, w['path'])
+        launch = _launch(c, t, w['path'])
         launch_at = launch.get('at') if launch else None
         if (isinstance(launch_at, bool) or not isinstance(launch_at, (int, float))
                 or not math.isfinite(launch_at) or launch_at <= 0):
@@ -492,8 +497,11 @@ def collect(c, now=None):
     expected = [path for path in stray if any(
         fnmatchcase(path, pattern)
         for pattern in c['coordinator'].get('expected_worktree_globs', []))]
-    return {'builders': builders, 'worktrees': [{'id': w['id'], 'path': w['path'], 'branch': branch(w.get('branch')), 'comment': w.get('comment')} for w in trees],
-            'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
+    result = {'builders': builders, 'worktrees': [{'id': w['id'], 'path': w['path'], 'branch': branch(w.get('branch')), 'comment': w.get('comment')} for w in trees],
+              'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
+    if logged:
+        result['panes'] = panes
+    return result
 
 
 def owner(inventory, head):

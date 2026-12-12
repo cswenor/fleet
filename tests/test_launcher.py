@@ -139,6 +139,7 @@ class RestartTests(unittest.TestCase):
         if sys.platform != 'linux':
             self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
+        self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
         key = state.slot_key(slot)
         with lanelog.locked(self.c, slot) as log:
@@ -170,7 +171,7 @@ class RestartTests(unittest.TestCase):
         journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
         return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
 
-    def test_log_launch_creates_next_to_ready_shell_without_touching_legacy_receipts(self):
+    def test_log_launch_creates_in_empty_slot_without_touching_legacy_receipts(self):
         path = self._log_mode()
         # A conflicting legacy file must not even be opened.
         legacy = Path(self.c['_state']) / 'launches.json'
@@ -336,31 +337,58 @@ class RestartTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.created, 0)
 
-    def test_log_launch_refuses_unjournaled_active_pane_despite_stale_labels(self):
+    def test_log_launch_refuses_unjournaled_pane_even_in_other_free_slot(self):
         self._log_mode()
         other = str(Path(self.slot).with_name('other-slot'))
         self.c['builder']['slots'].append(other)
         self._log_mode(other)
         changed = deepcopy(self.s)
-        changed['inventory']['builders'].append({
-            'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation',
-            'path': other, 'task': 'TASK-456', 'title': 'Shell', 'connected': True,
+        changed['inventory']['panes'].append({
+            'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation', 'path': other,
         })
         for initial in (changed, self.s):
-            with self.subTest(initial_activity=initial is changed):
+            with self.subTest(pane_present_in_initial_inventory=initial is changed):
                 self.collect_native = lambda _c: changed['inventory']
-                with self.assertRaisesRegex(ValueError, 'unjournaled active terminal'):
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
                     self.launch([initial, changed])
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
-    def test_log_launch_observes_coordinator_becoming_active_during_reset_preflight(self):
+    def test_log_launch_matches_both_terminal_and_incarnation_in_occupied_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            reserved = log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'other', 'intent': {
+                'mode': 'create', 'slot': state.slot_key(other), 'session_id': 'other-session',
+                'worktree': 'other-tree',
+            }}, expected_seq=reserved.seq)
+            accepted = lanelog._native_launch_acceptance(pending, {'terminal': {
+                'handle': 'owned', 'incarnationId': 'owned-inc', 'worktreeId': 'other-tree',
+            }})
+            log.append('dispatch_accepted', accepted, expected_seq=pending.seq)
+        panes = self.s['inventory']['panes']
+        for handle, incarnation in (('owned', 'different-inc'), ('different-handle', 'owned-inc')):
+            with self.subTest(handle=handle, incarnation=incarnation):
+                panes[:] = [{'path': other, 'terminal': handle, 'incarnation_id': incarnation}]
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                    self.launch()
+                self.assertEqual(self.created, 0)
+        panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
+
+    def test_log_launch_refuses_existing_coordinator_by_membership_without_screen_reads(self):
         self._log_mode()
         collect = health.collect
-        output = ['user@host:~/slot$ ']
         original_orca = self.orca
-        original_probe = self.reset_probe
 
         def native(c, *args):
             if args[:2] == ('worktree', 'list'):
@@ -370,19 +398,13 @@ class RestartTests(unittest.TestCase):
                 return {'terminals': [{'handle': 'main', 'incarnationId': 'main-inc',
                                        'worktreeId': 'tree', 'connected': True, 'writable': True}]}
             if args[:2] == ('terminal', 'read'):
-                return {'terminal': {'tail': output}}
+                self.fail('log mode must not read screens for the membership veto')
             return original_orca(c, *args)
-
-        def probe(*args, **kwargs):
-            if args[0][1:] != ['--version']:
-                output[:] = ['OMP in progress']
-            return original_probe(*args, **kwargs)
 
         with patch.object(self, 'orca', side_effect=native):
             self.collect_native = collect
-            with patch.object(self, 'reset_probe', side_effect=probe):
-                with self.assertRaisesRegex(ValueError, 'unjournaled active terminal'):
-                    self.launch()
+            with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                self.launch()
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 

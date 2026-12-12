@@ -283,16 +283,15 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
     return folds
 
 
-def _veto_unowned_activity(inventory, folds):
-    for builder in inventory.get('builders', []):
-        path = builder['path']
-        if path not in folds or not health.active(builder):
+def _veto_unowned_panes(inventory, folds):
+    for pane in inventory.get('panes', []):
+        path = pane['path']
+        if path not in folds:
             continue
         lane = folds[path]
-        if (not lane.terminal or not lane.incarnation or
-                builder.get('terminal') != lane.terminal or
-                builder.get('incarnation_id') != lane.incarnation):
-            raise ValueError(f'launch withheld: unjournaled active terminal in slot {path}')
+        if (lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
+                pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
+            raise ValueError(f'launch withheld: unjournaled pane in slot {path}')
 
 
 def _exact_tree(inventory, path):
@@ -343,7 +342,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
-        _veto_unowned_activity(inventory, folds)
+        _veto_unowned_panes(inventory, folds)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
@@ -397,8 +396,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
         if logged:
-            _veto_unowned_activity(inventory, folds)
-        occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
+            _veto_unowned_panes(inventory, folds)
+        occupied = (set() if logged else
+                    {b['path'] for b in inventory.get('builders', []) if health.active(b)})
         slots = c['builder']['slots']
         chosen = (slot if logged else str(Path(slot).expanduser().resolve())) if slot else next(
             (p for p in slots if p not in occupied and Path(p).is_dir()
@@ -640,10 +640,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
         if logged:
-            # Executable preflight may block; don't admit using its old screen evidence.
             native = health.collect(c)
-            if native['errors']:
-                raise ValueError('launch withheld: terminal health incomplete')
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,

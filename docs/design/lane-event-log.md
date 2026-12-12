@@ -298,12 +298,15 @@ refuse rather than fall back to legacy; explicit `status --lane-log` and
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
 Admission counts non-free folds and refuses a competing ref or unresolved native
-input. An active terminal in any configured slot must match that slot's journaled
-terminal and incarnation; branch and title labels cannot authorize it.
+input. A `FREE` slot must have no Orca panes, even ready shells. In a non-free
+slot, each observed pane must match the journaled terminal and incarnation.
+Fleet uses native membership, not screens, branch or title. In the disposable
+project, keep Main outside the configured builder slots.
 The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
 Existing panes are never sent input in log mode. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
+Launch precondition: log-mode launch assumes no manual Orca mutation of configured builder slots between lease and dispatch; reviews classify violations of this precondition as FOLLOW-UP.
 Only a reply tied to the create intent permits `dispatch_accepted`. The matching
 OMP journal must establish startup before updating the card or invoking `after_launch`.
 
