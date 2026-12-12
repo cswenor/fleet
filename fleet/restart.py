@@ -107,7 +107,7 @@ def _foreground(c, record, slot, handle):
     else:
         expected = argv[1:]
         if argv[0] != 'omp':
-            executable = Path(argv[0])
+            executable = argv[0]
         extension = record.get('orca_status_extension')
     permitted = [expected]
     if extension and expected is not None:
@@ -116,7 +116,7 @@ def _foreground(c, record, slot, handle):
     for proc in PROC.glob('[0-9]*'):
         try:
             argv = [part.decode() for part in (proc / 'cmdline').read_bytes().split(b'\0') if part]
-            if not argv or (argv[0] != str(executable) if executable else Path(argv[0]).name != 'omp'):
+            if not argv or (argv[0] != executable if executable is not None else Path(argv[0]).name != 'omp'):
                 continue
             if expected is None:
                 args = argv[1:]
@@ -134,7 +134,7 @@ def _foreground(c, record, slot, handle):
                 continue
             kernel_exe = (proc / 'exe').readlink()
             if (not (omp_executable(kernel_exe, argv[0], exact_recorded_argv=executable is not None)
-                     or (executable is not None and kernel_exe == executable.resolve()))
+                     or (executable is not None and kernel_exe == Path(executable).resolve()))
                     or str((proc / 'cwd').resolve()) != slot):
                 continue
             # Inspect only equality of this routing key; never log environments.

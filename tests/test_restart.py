@@ -226,13 +226,14 @@ class RetirementTests(unittest.TestCase):
                 self.launch.assert_not_called()
 
     def test_absolute_recorded_executable_proves_foreground_identity(self):
-        argv = [str(self.replacement), *self.argv[1:]]
+        argv = [f'{self.replacement.parent}//./{self.replacement.name}', *self.argv[1:]]
         self.record['argv'] = argv
         (self.process / 'exe').unlink()
         (self.process / 'exe').symlink_to(self.replacement)
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
         self.assertEqual(restart._foreground(self.c, self.record, self.slot, 'target')['pid'], 123)
-        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        alternate = [str(self.replacement), *argv[1:]]
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in alternate) + b'\0')
         with self.assertRaisesRegex(ValueError, 'foreground'):
             restart._foreground(self.c, self.record, self.slot, 'target')
 
@@ -1390,7 +1391,7 @@ class RetirementTests(unittest.TestCase):
     def record_updated_alias(self, kernel_name='omp.1793967975370.308783.0.bak (deleted)'):
         alias = Path(self.slot) / 'omp-alias'
         alias.symlink_to(self.replacement)
-        self.record['argv'] = [str(alias), *self.argv[1:]]
+        self.record['argv'] = [f'{alias.parent}//./{alias.name}', *self.argv[1:]]
         state.write(self.c, 'launches', {self.slot: self.record})
         (self.process / 'cmdline').write_bytes(
             b'\0'.join(a.encode() for a in self.record['argv']) + b'\0')

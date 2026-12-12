@@ -35,9 +35,9 @@ class PublicationConfigTests(unittest.TestCase):
         self.path.write_text(yaml.safe_dump(self.raw))
         with patch.object(config.Path, 'home', return_value=home):
             self.assertEqual(config.load(self.path)['builder']['omp'], str(home / '.local/bin/omp'))
-        self.raw['builder']['omp'] = str(home / 'missing')
+        self.raw['builder']['omp'] = f'{home}//./missing'
         self.path.write_text(yaml.safe_dump(self.raw))
-        self.assertEqual(config.load(self.path)['builder']['omp'], str(home / 'missing'))
+        self.assertEqual(config.load(self.path)['builder']['omp'], f'{home}//./missing')
         for invalid in ('omp', '/invalid\0path', 123):
             with self.subTest(invalid=invalid):
                 self.raw['builder']['omp'] = invalid

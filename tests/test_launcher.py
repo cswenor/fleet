@@ -344,7 +344,8 @@ class RestartTests(unittest.TestCase):
                 '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            self.c['builder']['omp'] = str(omp)
+            configured_executable = f'{stable}//./omp'
+            self.c['builder']['omp'] = configured_executable
             first = str(root / "loader's path")
             second = str(root / 'other loader path')
             separator = ';' if sys.platform == 'linux' else ':'
@@ -358,7 +359,8 @@ class RestartTests(unittest.TestCase):
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
                                          'PATH': f'{stable}:/usr/bin:/bin'}):
-                self.launch_with_probe(None, False, None)
+                receipt = self.launch_with_probe(None, False, None)
+            self.assertEqual(receipt['argv'][0], configured_executable)
             self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))

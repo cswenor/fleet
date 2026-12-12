@@ -162,7 +162,8 @@ class StopTests(unittest.TestCase):
         alias = root / 'omp-alias'
         alias.symlink_to(executable)
         self.launch.update(overlay=str(root / 'overlay'), prompt=str(root / 'prompt'))
-        argv = [str(alias), '--model', 'provider/model', '--thinking', 'medium',
+        executable_spelling = f'{root}//./{alias.name}'
+        argv = [executable_spelling, '--model', 'provider/model', '--thinking', 'medium',
                 '--config', self.launch['overlay'], '--session-dir', self.slot,
                 '--session-id', session_id, '@' + self.launch['prompt']]
         self.launch['argv'] = argv
@@ -184,7 +185,7 @@ class StopTests(unittest.TestCase):
             receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
         for call in self.lease_probe.call_args_list:
-            self.assertEqual(call.args[0], [str(alias), 'session', 'lease', '--json', '--', session_id])
+            self.assertEqual(call.args[0], [executable_spelling, 'session', 'lease', '--json', '--', session_id])
 
     def test_pinned_session_refuses_ambiguous_logs_even_with_matching_lease(self):
         session_id, log = self.pin_session()
