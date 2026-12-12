@@ -37,6 +37,7 @@ class LaneThreadTests(unittest.TestCase):
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid', 'request': {
                 'argv': ['/bin/omp', '--session-id', 'uuid'], 'journal_dir': str(journal_dir), 'worktree': 'tree',
                 'branch': 'task-1', 'pty_process': 'exec-omp',
+                'delivery': {'run': 'main', 'pad_workspace': 'test'},
                 'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
             }}, expected_seq=1)
             lane = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
@@ -117,6 +118,14 @@ class LaneThreadTests(unittest.TestCase):
             self.settle()
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
+
+    def test_first_open_refuses_a_different_launch_delivery_context(self):
+        for config in (dict(self.c, coordinator={'run': 'other-run'}),
+                       dict(self.c, pad_workspace='another-pad')):
+            with self.subTest(config=config), self.assertRaisesRegex(ValueError, 'delivery context'):
+                lane_threads.execute(config, SimpleNamespace(thread_command='open', ref='TASK-1'))
+        self.pad.assert_not_called()
+        self.command('open')
 
     def test_cannot_read_or_replay_ready_from_another_delivery_context(self):
         self.command('open')

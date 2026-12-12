@@ -225,6 +225,19 @@ class RetirementTests(unittest.TestCase):
                 'settled': True, 'result': 'Investigation below threshold; no PR',
                 'terminal': 'target', 'slot': self.slot}}}})
 
+    def test_legacy_crlf_result_keeps_qualifying_publication(self):
+        self.item = {'fields': {'status': 'in-progress'}}
+        self.comments = [{'id': 'handoff', 'created_at': '2026-01-02T00:00:00Z',
+                          'body': 'TASK-1 handoff: continue the probe'}]
+        state.write(self.c, 'threads-TASK-1', {'TASK-1': {
+            'id': 'canonical', 'attempts': {'old': {
+                'settled': True, 'settled_at': 2, 'terminal': 'target', 'slot': self.slot,
+                'result': 'Finished\r\nNo-PR: investigated the log\r\n'}}}})
+        proof = restart._finished_completion(self.c, 'TASK-1', self.record)
+        self.assertEqual(proof['pr'], self.prs[0]['url'])
+        proof = restart._completion(self.c, 'TASK-1', 'TASK-1', self.record, require_handoff=True)
+        self.assertEqual((proof['pr'], proof['handoff']), (self.prs[0]['url'], 'handoff'))
+
     def no_pr_restart(self):
         with patch.dict('os.environ', ORCA_TERMINAL_HANDLE='main'), \
                 patch.object(restart.steering, 'request', return_value={

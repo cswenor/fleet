@@ -276,7 +276,7 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
-        evidence = _no_pr_reason(result)
+        evidence = _no_pr_reason(result, log_mode=journal_attempt is not None)
     if evidence is None:
         if journal_attempt is not None:
             return None
@@ -309,8 +309,9 @@ class _NoPRWithheld(ValueError):
     """Known ineligibility of this proof, not an I/O failure."""
 
 
-def _no_pr_reason(result):
-    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', result, re.M | re.I)
+def _no_pr_reason(result, *, log_mode=False):
+    end = r'\r?$' if log_mode else r'$'
+    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)' + end, result, re.M | re.I)
               if isinstance(result, str) else None)
     return marker[1] if marker else None
 

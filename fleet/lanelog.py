@@ -154,6 +154,11 @@ def _validate_action(current, slot, kind, payload):
                 or not _text(request.get('journal_dir'))
                 or not isinstance(authority, dict) or not authority):
             raise LaneLogError('request requires argv, journal_dir and authority')
+        if 'delivery' in request:
+            delivery = request['delivery']
+            if (not isinstance(delivery, dict) or set(delivery) != {'run', 'pad_workspace'}
+                    or not all(_text(value) for value in delivery.values())):
+                raise LaneLogError('request delivery requires an exact Run and Pad workspace')
         session_option = False
         for index in range(1, len(argv)):
             arg = argv[index]

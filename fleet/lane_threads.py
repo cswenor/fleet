@@ -200,8 +200,11 @@ def execute(c, args):
         _current_session(c, lane, slot, caller)
         if run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], c['root']).strip() != 'yes':
             raise ValueError('log-mode threads require an NTP-synchronized Fleet host')
+        delivery = lane.request.get('delivery')
+        if delivery != {'run': c['coordinator']['run'], 'pad_workspace': c['pad_workspace']}:
+            raise ValueError('thread delivery context does not match the journaled launch Run and Pad workspace')
         binding = {'slot': slot, 'terminal': caller, 'session_id': lane.session_id, 'incarnation': lane.incarnation,
-                   'delivery': {'run': c['coordinator']['run'], 'pad_workspace': c['pad_workspace']}}
+                   'delivery': delivery}
         launch = {'id': lane.launch_id, 'at': lane.accepted_at, 'terminal': caller,
                   'worktree': {'path': slot}, 'branch': lane.request['branch']}
         name = threads._name(ref)
@@ -219,7 +222,7 @@ def execute(c, args):
                 state.write(c, name, ledger)
 
             if command == 'result':
-                no_pr = restart._no_pr_reason(args.body)
+                no_pr = restart._no_pr_reason(args.body, log_mode=True)
                 if no_pr and time.time() < lane.accepted_at + restart._AUTHORITY_MARGIN.total_seconds():
                     raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
                 report = attempt.setdefault('result_report', {

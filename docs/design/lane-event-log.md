@@ -365,8 +365,10 @@ session, terminal and incarnation under the slot lease, then lock only that
 task ledger. Slot path, native Run binding, live OMP session lease, and exact
 foreground process ownership are checked under the slot lease. The startup
 receipt alone is not evidence that the conversation is still active.
-Reuse the Run and Pad workspace recorded by `thread open`; mismatches refuse
-before completion proof, delivery, or a retry. These commands do not read
+Use the Run and Pad workspace recorded when the launch was reserved.
+Mismatches refuse before opening the attempt, checking completion, delivering,
+or retrying. Older reservations without that delivery context can be retired
+but cannot open or report a task thread. These commands do not read
 or write legacy lifecycle state. Accepted dispatch
 time is the launch boundary for merged PRs and no-PR results.
 Questions, reopen, carry, PARK, and supervisor-driven notices are not enabled.
