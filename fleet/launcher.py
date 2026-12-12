@@ -43,6 +43,7 @@ def _wait_for_session_start(c, receipt):
     linux = sys.platform.startswith('linux')
     deadline = time.monotonic() + SESSION_START_TIMEOUT
     journal_seen = False
+    process = None
     while True:
         logs = list(directory.glob(f'*_{session_id}.jsonl'))
         if len(logs) == 1:
@@ -57,7 +58,7 @@ def _wait_for_session_start(c, receipt):
                     if not linux:
                         break
                     try:
-                        _foreground(c, receipt, slot, handle)
+                        process = _foreground(c, receipt, slot, handle)
                     except ValueError:
                         pass  # Foreground process evidence may be transiently unavailable.
                     else:
@@ -81,6 +82,14 @@ def _wait_for_session_start(c, receipt):
         return 'Orca terminal identity changed after session startup; reconcile before retrying'
     if not terminal.get('connected') or not terminal.get('writable') or terminal.get('orphaned'):
         return 'Orca terminal pane is unusable after session startup; reconcile before retrying'
+    if process is not None:
+        # The same shell incarnation can outlive OMP. Fence the native read without another wait.
+        try:
+            final = _foreground(c, receipt, slot, handle)
+        except ValueError:
+            final = None
+        if final != process:
+            return 'foreground OMP process exited or changed during startup verification; reconcile before retrying'
     return None
 
 

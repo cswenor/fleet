@@ -365,13 +365,14 @@ class RestartTests(unittest.TestCase):
                        '--comment', 'TASK-123: builder startup unconfirmed'), self.calls)
 
     def test_linux_startup_retries_transient_foreground_loss(self):
+        samples = [ValueError('process not ready'), {'pid': 412, 'start': '5'}, {'pid': 412, 'start': '5'}]
         with patch.object(launcher.sys, 'platform', 'linux'), \
                 patch.object(launcher, 'time', wraps=launcher.time) as clock, \
-                patch.object(restart, '_foreground', side_effect=[ValueError('process not ready'), {}]):
+                patch.object(restart, '_foreground', side_effect=samples):
             clock.sleep.return_value = None
             self.assertEqual(self.launch()['startup'], 'session_started')
 
-    def test_macos_keeps_journal_only_startup(self):
+    def test_macos_confirms_startup_without_linux_foreground_proof(self):
         with patch.object(launcher.sys, 'platform', 'darwin'), \
                 patch.object(restart, '_foreground', side_effect=AssertionError('no Linux /proc')):
             self.assertEqual(self.launch()['startup'], 'session_started')
@@ -749,6 +750,39 @@ class RestartTests(unittest.TestCase):
                 receipt = state.read(self.c, 'launches')[self.slot]
                 self.assertEqual(self.sent, ['old-shell'])
                 self.assertEqual(receipt['terminal_incarnation_id'], 'inc')
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+                self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux foreground proof')
+    def test_startup_foreground_exit_or_replacement_during_terminal_show_is_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+        before = {'pid': 412, 'start': '5', 'tty': '9', 'pgrp': '412', 'boot_id': 'boot'}
+        for index, after in enumerate((None, {**before, 'start': '6'})):
+            with self.subTest(after=after):
+                self.c['_state'] = str(Path(self.directory.name) / f'foreground-case-{index}')
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+                current = before
+
+                def observe(c, *args, **kwargs):
+                    nonlocal current
+                    if self.sent and args[:2] == ('terminal', 'show'):
+                        current = after
+                    return original(c, *args, **kwargs)
+
+                def foreground(*args):
+                    if current is None:
+                        raise ValueError('recorded OMP is no longer in the foreground')
+                    return current
+
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(restart, '_foreground', side_effect=foreground), \
+                        patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground OMP process exited or changed'):
+                        self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(self.sent, ['old-shell'])
                 self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
                 self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
 
