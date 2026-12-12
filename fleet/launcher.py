@@ -338,7 +338,6 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
                'branch': w['branch'], 'pty_process': 'exec-omp',
-               'delivery': {'run': c['coordinator']['run'], 'pad_workspace': c['pad_workspace']},
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.

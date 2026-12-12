@@ -124,16 +124,10 @@ def main():
     t = commands.add_parser('result')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
-    t = commands.add_parser(
-        'ready', help='report the next handoff after settling the current attempt',
-        description='Log mode: post the Pad comment on NEXT at least 60 seconds after '
-                    'completion, starting with "FINISHED-REF handoff: <next step>".')
+    t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
-    t = commands.add_parser(
-        'needs-next', help='request a next ref after completed task settlement',
-        description='No handoff required. Log mode accepts a merge of the exact launch branch '
-                    'or a validated no-PR result.')
+    t = commands.add_parser('needs-next', help='request a next ref after completed task settlement')
     t.add_argument('ref')
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
@@ -195,12 +189,9 @@ def main():
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
-        logged = c.get('lane_log') == 'log'
-        log_thread = logged and args.command == 'thread' and args.thread_command in (
-            'open', 'result', 'ready', 'needs-next')
-        if logged and not log_thread and args.command not in ('launch', 'retire'):
-            raise ValueError('log mode supports launch, retire, thread open/result/ready/needs-next '
-                             'and explicit --lane-log previews; use a disposable project')
+        if c.get('lane_log') == 'log' and args.command not in ('launch', 'retire'):
+            raise ValueError('only launch, retire and explicit --lane-log previews are available in log mode; '
+                             'use a disposable project until the full cutover')
         if args.command == 'retire':
             from .lane_retirement import retire
             print(json.dumps(retire(c, args.slot, args.launch_id), indent=2))
@@ -244,10 +235,6 @@ def main():
             print(json.dumps(clear_stale(c, args.terminal, dry_run=args.dry_run)))
             return 0
         if args.command == 'thread':
-            if log_thread:
-                from .lane_threads import execute
-                print(json.dumps(execute(c, args)))
-                return 0
             from . import threads
             if args.thread_command == 'stop':
                 from .stop import stop

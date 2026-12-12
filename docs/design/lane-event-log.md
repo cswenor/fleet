@@ -291,9 +291,8 @@ replacement during send.
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished probes. The four task commands
-below support disposable completion; other operations refuse rather than fall
-back to legacy. Explicit `status --lane-log` and
+a task assignment. `retire` releases finished probes. Task-thread commands
+are not enabled yet; no operation falls back to legacy. Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -356,55 +355,34 @@ of legacy-style panes; `retire` does not send input to those panes. Log-mode
 reconcile is not available in this slice. For a held disposable lane, keep the
 log as evidence and do not retry retirement.
 
-### Readiness and next-ref reports
+### Readiness proof selection
 
-From the exact unbound exec-only probe terminal, `thread open` and `thread
-result` provide the canonical attempt required by `thread ready` and `thread
-needs-next`. These commands verify the exact slot, launch,
-session, terminal and incarnation under the slot lease, then lock only that
-task ledger. Slot path, native Run binding, live OMP session lease, and exact
-foreground process ownership are checked under the slot lease. The startup
-receipt alone is not evidence that the conversation is still active.
-Use the Run and Pad workspace recorded when the launch was reserved.
-Mismatches refuse before opening the attempt, checking completion, delivering,
-or retrying. Older reservations without that delivery context can be retired
-but cannot open or report a task thread. These commands do not read
-or write legacy lifecycle state. Accepted dispatch
-time is the launch boundary for merged PRs and no-PR results.
-Questions, reopen, carry, PARK, and supervisor-driven notices are not enabled.
-In log mode, a merge or no-PR settlement must be at least
-60 seconds after launch. A ready handoff must be at least 60 seconds after
-the merge or the no-PR handoff boundary. Wait a minute before creating each
-event; waiting after an early comment or merge does not make it qualifying.
-This margin covers clock uncertainty under the synchronized-host contract.
+The read-only `fleet.lane_completion.select` API consumes the current accepted
+`STARTED` fold and, optionally, the exact settled investigation receipt. It
+does not open a task thread, read or write legacy lifecycle state, or send
+messages. The subsequent delivery slice owns validating the live caller,
+creating settlement receipts, and holding the lane lease across proof and
+submission. Log-mode `thread open`, `result`, `ready` and `needs-next` remain
+disabled.
 
-| Boundary | Durable record | After interruption |
-|---|---|---|
-| After Orca capability discovery, immediately before submitting a result or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
-| Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
+The selector checks host NTP synchronization. Accepted dispatch is the launch
+boundary. A merge of the exact launch branch in the configured repository
+must carry the task ref and occur at least 60 seconds after dispatch, even if
+the PR opened earlier. Alternatively, the exact settled investigation receipt
+must name the folded launch, sequence, slot, session, terminal and incarnation,
+contain a standalone `No-PR:` line, and show settlement at least 60 seconds
+after dispatch. A separate handoff boundary cannot predate settlement and Pad
+must report the task done. Ineligible investigation proof does not veto an
+independently qualifying merge. Unavailable source reads do not count as proof.
 
-A local OS refusal to start the Orca CLI clears the intent. Explicit retry
-checks completion and handoff again. A crash, timeout, or failed response
-after start leaves `sending`.
+With NEXT specified, the selector requires a Pad comment on NEXT whose first
+line gives an actual action, for example `TASK-123 handoff: verify PARK refuses
+submodules`. Bare angle-bracket placeholders and `TBD` do not qualify. Its
+timestamp must be at least 60 seconds after the merge or the investigation
+handoff boundary. Without NEXT, no handoff is needed.
 
-`ready` requires a PR carrying the ref and merging the launch's exact branch
-in the configured repository after accepted dispatch, or Pad done and an exact
-settled `No-PR:` result. A PR opened by an earlier attempt may qualify if it
-merges from the same branch after this launch. An ineligible no-PR result does
-not suppress qualifying merge evidence. The next Pad comment must start with
-an actual next action, for example `TASK-123 handoff: verify PARK refuses
-submodules`. A bare angle-bracket placeholder does not qualify. The note
-must follow the merge or canonical settlement, not merely the result's
-native send. For `No-PR:`, Fleet saves the settled attempt before stamping
-and saving a separate handoff boundary.
-If interrupted between the writes, retry the same `thread result` to save a
-later boundary without resending; neither next report accepts no-PR proof
-without it. `needs-next` omits the handoff requirement. The two next reports
-share one delivery intent per launch, even if the first delivery is ambiguous.
-A `PARKED` fold does not authorize either report or retirement in this slice.
-
-Do not flip a live project before retirement/release, PARK/readiness, reconcile
-and supervisor all support `log`. Main owns the project flip: quiesce writers,
+Do not flip a live project before task-thread delivery, PARK, reconcile and
+supervisor all support `log`. Main owns the project flip: quiesce writers,
 import and verify under the existing leases, then activate with owner approval.
 Rollback also requires quiescence. Never run old writers alongside log authority.
 Task-thread and delivery receipts are separate protocols, not lane authority.

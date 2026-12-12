@@ -236,57 +236,37 @@ def _finished_completion(c, ref, record):
     investigation = _investigation_completion(c, ref, record)
     if investigation:
         return investigation
-    for _, proof in _new_merge_boundaries(c, ref, launched):
-        return proof
+    boundary = (launched - timedelta(days=1)).date().isoformat()
+    pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
+    for pr in _merged_prs(c, ref, '>=' + boundary):
+        if (pattern.search(pr['title'] + '\n' + (pr['body'] or ''))
+                and _timestamp(pr['mergedAt']) > launched):
+            return {'finished_ref': ref, 'pr': pr['url']}
     raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
 
 
-_AUTHORITY_MARGIN = timedelta(seconds=60)
-
-
-def _after_completion_boundary(event, boundary, *, log_mode):
-    return event >= boundary + _AUTHORITY_MARGIN if log_mode else event > boundary
-
-
-def _new_merge_boundaries(c, ref, launched, *, branch=None):
-    boundary = (launched - timedelta(days=1)).date().isoformat()
-    pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
-    search_flags = {'with_head': True} if branch is not None else {}
-    for pr in _merged_prs(c, ref, '>=' + boundary, **search_flags):
-        if branch is not None and (pr.get('headRefName') != branch
-                                   or (pr.get('headRepository') or {}).get('nameWithOwner', '').casefold()
-                                   != c['repo'].casefold()):
-            continue
-        if pattern.search(pr['title'] + '\n' + (pr['body'] or '')):
-            merged = _timestamp(pr['mergedAt'])
-            if _after_completion_boundary(merged, launched, log_mode=branch is not None):
-                yield merged, {'finished_ref': ref, 'pr': pr['url']}
-
-
-def _investigation_completion(c, finished, record, evidence=None, *, journal_attempt=None):
+def _investigation_completion(c, finished, record, evidence=None):
     if not record.get('id'):
         if evidence is not None:
             raise ValueError('no-PR completion requires an exact launch ID')
         return None
-    if journal_attempt is None:
-        task = state.read(c, threads._name(finished), {}).get(finished, {})
-        attempt = task.get('attempts', {}).get(record['id'], {})
-    else:
-        task, attempt = journal_attempt
+    task = state.read(c, threads._name(finished), {}).get(finished, {})
+    attempt = task.get('attempts', {}).get(record['id'], {})
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
-        evidence = _no_pr_reason(result, log_mode=journal_attempt is not None)
-    if evidence is None:
-        if journal_attempt is not None:
-            return None
+        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
+                  if isinstance(result, str) else None)
         receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
         recorded = receipt.get('completion', {})
-        if not (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
-                and recorded.get('actor') == c['coordinator']['terminal']
-                and recorded.get('result') == result and recorded.get('evidence')):
+        if marker:
+            evidence = marker[1]
+        elif (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
+              and recorded.get('actor') == c['coordinator']['terminal']
+              and recorded.get('result') == result and recorded.get('evidence')):
+            evidence = recorded['evidence']
+        else:
             return None
-        evidence = recorded['evidence']
     if (not task.get('id') or attempt.get('settled') is not True
             or not result or attempt.get('terminal') != record['terminal']
             or attempt.get('slot') != record['worktree']['path']):
@@ -295,7 +275,7 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
                      finished, '--format', 'json'], c['root'])
     if dispatcher.fields(item).get('status') != 'done':
-        raise _NoPRWithheld('no-PR completion requires Pad done; finish the investigation on Pad first')
+        raise ValueError('no-PR completion requires Pad done; finish the investigation on Pad first')
     if not explicit_main and _launch_time({'at': attempt.get('settled_at')}) <= _launch_time(record):
         raise ValueError('no-PR completion requires settlement after this launch')
     return {'kind': 'investigation', 'finished_ref': finished, 'pad_status': 'done',
@@ -305,19 +285,7 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
             'result': result}
 
 
-class _NoPRWithheld(ValueError):
-    """Known ineligibility of this proof, not an I/O failure."""
-
-
-def _no_pr_reason(result, *, log_mode=False):
-    end = r'\r?$' if log_mode else r'$'
-    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)' + end, result, re.M | re.I)
-              if isinstance(result, str) else None)
-    return marker[1] if marker else None
-
-
-def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,
-                   require_declaration=False):
+def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
     brief = (re.compile(r'[ \t]*(?:Pad-Ref:[ \t]*)?([A-Z]+-\d+)'
@@ -328,10 +296,7 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,
     for comment in comments:
         body = comment.get('body', '')
         declaration = brief.fullmatch(next(iter(body.splitlines()), '')) if brief else None
-        if require_declaration:
-            if not threads._declares_step(body, finished, 'handoff'):
-                continue
-        elif declaration:
+        if declaration:
             if declaration[1] != finished or not declaration[2].strip():
                 continue
         else:
@@ -341,8 +306,7 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,
             if concrete and not handoff.sub('', body[task_ref.end():]).strip(' \t\r\n:;,.!-'):
                 continue
         for boundary, proof in boundaries:
-            if _after_completion_boundary(_timestamp(comment.get('created_at')), boundary,
-                                          log_mode=require_declaration):
+            if _timestamp(comment.get('created_at')) > boundary:
                 return {**proof, 'handoff': comment['id']}
     return None
 
@@ -483,12 +447,6 @@ def _session(record, slot, previous=None, *, stopped=None):
     return proof
 
 
-def _require_live_session(c, session_id):
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', session_id], c['root'])
-    if lease.get('held') != [session_id] or lease.get('unknown') != []:
-        raise ValueError('recorded session is no longer positively owned by a live omp process')
-
-
 def _terminal_predates_runtime(c, record, tree, handle):
     """Best-effort local chronology for diagnostics only, never input authority."""
     try:
@@ -554,7 +512,9 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    _require_live_session(c, proof['id'])
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
+    if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
+        raise ValueError('recorded session is no longer positively owned by a live omp process')
     proof['process'] = _foreground(c, record, tree['path'], handle)
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')

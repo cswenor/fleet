@@ -21,10 +21,6 @@ class MailboxError(CommandError):
         self.metadata = metadata or {}
 
 
-class NativeProcessNotStarted(MailboxError):
-    """The OS refused to start the CLI, so it could not submit the request."""
-
-
 _UNAVAILABLE = frozenset(('orca_unavailable', 'runtime_unavailable',
                           'service_unavailable', 'connection_lost',
                           'connection_refused', 'transport_error'))
@@ -98,26 +94,7 @@ class _Recovery:
         self.recovered = True
 
 
-def _journaled_submit(argv, timeout, before_submit, **options):
-    before_submit()
-    try:
-        process = subprocess.Popen(argv, **options)
-    except (FileNotFoundError, PermissionError) as error:
-        raise NativeProcessNotStarted('orca_executable_unavailable') from error
-    except OSError as error:
-        if error.errno in (errno.EAGAIN, errno.E2BIG, errno.ENOMEM, errno.EMFILE, errno.ENFILE):
-            raise NativeProcessNotStarted('orca_execution_failed') from error
-        raise
-    with process:
-        try:
-            stdout, _ = process.communicate(timeout=timeout)
-        except BaseException:
-            process.kill()
-            raise
-    return subprocess.CompletedProcess(argv, process.returncode, stdout)
-
-
-def request(c, *args, timeout=60, before_submit=None):
+def request(c, *args, timeout=60):
     deadline = time.monotonic() + timeout
     try:
         args = orchestration_args(c['orca'], args, timeout=min(30, timeout))
@@ -127,13 +104,10 @@ def request(c, *args, timeout=60, before_submit=None):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise MailboxError('orca_unavailable')
-    argv = [c['orca'], 'orchestration', *args, '--json']
-    options = dict(cwd=c['root'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
-        if before_submit is None:
-            p = subprocess.run(argv, timeout=remaining, **options)
-        else:
-            p = _journaled_submit(argv, remaining, before_submit, **options)
+        p = subprocess.run([c['orca'], 'orchestration', *args, '--json'],
+                           cwd=c['root'], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=remaining)
     except (FileNotFoundError, PermissionError) as e:
         raise MailboxError('orca_executable_unavailable') from e
     except subprocess.TimeoutExpired as e:
