@@ -16,6 +16,7 @@ class LaneLogError(ValueError):
 @dataclass(frozen=True)
 class Snapshot:
     seq: int = 0
+    slot: str | None = None
     phase: str = 'FREE'
     launch_id: str | None = None
     ref: str | None = None
@@ -94,7 +95,9 @@ def _validate_action(kind, payload):
         raise LaneLogError(f'invalid {kind} mode')
 
 
-def _validate_observation(current, observation):
+def _validate_observation(current, observation, slot):
+    if observation.get('observed_slot') != slot:
+        raise LaneLogError('observation names a different slot')
     observed_seq = observation.get('observed_seq')
     if type(observed_seq) is not int or observed_seq != current.seq:
         raise LaneLogError(f'observation must follow the committed event at seq {current.seq}')
@@ -110,8 +113,11 @@ def _validate_exact(current, observation):
 
 
 def _apply(current, event):
-    if not isinstance(event, dict) or event.keys() != {'seq', 'timestamp', 'type', 'payload'}:
+    if not isinstance(event, dict) or event.keys() != {'slot', 'seq', 'timestamp', 'type', 'payload'}:
         raise LaneLogError('invalid event fields')
+    slot = event['slot']
+    if not _text(slot) or (current.slot is not None and current.slot != slot):
+        raise LaneLogError('event names a different or invalid slot')
     seq = event['seq']
     if type(seq) is not int or seq != current.seq + 1:
         raise LaneLogError('non-contiguous event sequence')
@@ -131,13 +137,18 @@ def _apply(current, event):
     payload = event['payload']
     required = set(fields.split())
     if required & {'evidence', 'proof', 'terminal', 'resume_note'} or kind == 'startup_unconfirmed':
-        required.add('observed_seq')
+        required.update(('observed_slot', 'observed_seq'))
+        if current.session_id is not None:
+            required.add('observed_session_id')
     allowed = required | {'park'} if kind in ('import_free', 'reconcile_legacy_free') else required
     if not isinstance(payload, dict) or not required <= payload.keys() <= allowed:
         raise LaneLogError(f'invalid {kind} payload fields')
     for key, value in payload.items():
         if key == 'observed_seq':
-            _validate_observation(current, payload)
+            _validate_observation(current, payload, slot)
+        elif key == 'observed_session_id':
+            if value != current.session_id:
+                raise LaneLogError('observation names a different session')
         elif not isinstance(value, dict if key in _OBJECT_FIELDS else str) or not value:
             raise LaneLogError(f'invalid {kind} payload: {key}')
     if 'launch_id' in required and current.launch_id is not None:
@@ -145,6 +156,11 @@ def _apply(current, event):
             raise LaneLogError('event names a different launch')
 
     _validate_action(kind, payload)
+    if kind == 'reconcile_no_dispatch':
+        evidence = payload['evidence']
+        if (evidence.get('disposition') != 'DISPATCH-NOT-APPLIED'
+                or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
+            raise LaneLogError('no-dispatch requires DISPATCH-NOT-APPLIED with proof')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
@@ -169,7 +185,7 @@ def _apply(current, event):
     if kind in _SHELL_STATES:
         shell = payload['shell']
         _validate_exact(current, shell)
-        _validate_observation(current, shell)
+        _validate_observation(current, shell, slot)
         if shell.get('state') not in _SHELL_STATES[kind]:
             raise LaneLogError('shell observation cannot establish this transition')
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
@@ -187,12 +203,14 @@ def _apply(current, event):
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
     if destination == 'FREE':
-        return Snapshot(seq, evidence=current.evidence if kind == 'release' else payload.get('evidence'),
+        return Snapshot(seq, slot=slot,
+                        evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park)
 
-    changes = {key: value for key, value in payload.items() if key not in ('resume_note', 'observed_seq')}
+    changes = {key: value for key, value in payload.items()
+               if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
-        seq=seq, phase=destination or current.retiring_from, park=park,
+        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if 'proof' in payload:
@@ -220,7 +238,7 @@ def _decode(line):
                       object_pairs_hook=_unique_object)
 
 
-def _scan(lines):
+def _scan(lines, slot=None):
     current, committed = Snapshot(), 0
     lines = iter(lines)
     for line in lines:
@@ -234,7 +252,10 @@ def _scan(lines):
         if lf != len(line) - 1:
             raise LaneLogError('each lane record must be one LF-framed line')
         try:
-            current = _apply(current, _decode(line))
+            event = _decode(line)
+            if slot is not None and isinstance(event, dict) and event.get('slot') != slot:
+                raise LaneLogError('record does not belong to the locked slot')
+            current = _apply(current, event)
         except (ValueError, RecursionError) as exc:
             raise LaneLogError(f'invalid lane record {current.seq + 1}: {exc}') from exc
         committed += len(line)
@@ -247,8 +268,9 @@ def fold(lines):
 
 
 class _LockedLog:
-    def __init__(self, file):
+    def __init__(self, file, slot):
         self._file = file
+        self._slot = slot
         self._owner = current_thread()
 
     def _read(self):
@@ -256,7 +278,7 @@ class _LockedLog:
             raise LaneLogError('lane log must be used on the thread holding the slot lease')
         self._file.seek(0)
         with open(self._file.fileno(), 'rb', closefd=False) as reader:
-            return _scan(reader)
+            return _scan(reader, self._slot)
 
     def snapshot(self):
         return self._read()[0]
@@ -266,6 +288,7 @@ class _LockedLog:
         if expected_seq != current.seq:
             raise LaneLogError(f'stale lane sequence {expected_seq}; current is {current.seq}')
         line = (json.dumps({
+            'slot': self._slot,
             'seq': current.seq + 1,
             'timestamp': datetime.now(timezone.utc).isoformat(),
             'type': kind,
@@ -283,7 +306,8 @@ class _LockedLog:
 def locked(c, slot, wait_seconds=0):
     """Read and append on the thread holding the existing slot lease."""
     with state.slot_lock(c, slot, wait_seconds, track_holder=False):
-        path = state.directory(c) / (state.slot_key(slot) + '.jsonl')
+        key = state.slot_key(slot)
+        path = state.directory(c) / (key + '.jsonl')
         fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, 'a+b', buffering=0) as file:
-            yield _LockedLog(file)
+            yield _LockedLog(file, key)

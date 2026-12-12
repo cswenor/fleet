@@ -16,6 +16,10 @@ IDENTITY = {'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A',
                         'authority': {'executable': '/bin/omp'}}}
 ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
+NO_DISPATCH = {'launch_id': 'A', 'evidence': {
+    'disposition': 'DISPATCH-NOT-APPLIED', 'proof': {'request': 'cannot still apply'},
+}}
+SLOT_A = state.slot_key('/lane-a')
 
 
 def outcome(disposition, launch='A'):
@@ -75,7 +79,7 @@ CASES = {
                         {'RESERVED': 'DISPATCHING'}),
     'dispatch_accepted': (ACCEPTED, {'DISPATCHING': 'DISPATCHED'}),
     'reconcile_dispatch_accepted': (ACCEPTED | EXACT, {'DISPATCHING': 'DISPATCHED'}),
-    'reconcile_no_dispatch': (EXACT, {'DISPATCHING': 'FREE'}),
+    'reconcile_no_dispatch': (NO_DISPATCH, {'DISPATCHING': 'FREE'}),
     'started': (PROVEN, {'DISPATCHED': 'STARTED'}),
     'startup_unconfirmed': ({'launch_id': 'A', 'reason': 'journal enumeration: EIO'},
                             {'DISPATCHED': 'UNCONFIRMED'}),
@@ -95,11 +99,14 @@ CASES = {
 }
 
 
-def observed(payload, seq, kind=None):
+def observed(payload, seq, kind=None, *, slot=SLOT_A):
+    scope = {'observed_slot': slot, 'observed_seq': seq}
     if 'shell' in payload:
-        return payload | {'shell': payload['shell'] | {'observed_seq': seq}}
+        return payload | {'shell': payload['shell'] | scope}
     if {'evidence', 'proof', 'terminal', 'resume_note'} & payload.keys() or kind == 'startup_unconfirmed':
-        return payload | {'observed_seq': seq}
+        if 'launch_id' in payload and not kind.startswith('reconcile_legacy_'):
+            scope['observed_session_id'] = f'uuid-{payload["launch_id"]}'
+        return payload | scope
     return payload
 
 
@@ -111,12 +118,16 @@ def append_fixture(lane, kind, payload, *, expected_seq):
     return lane.append(kind, observed(payload, expected_seq, kind), expected_seq=expected_seq)
 
 
-def record(seq, kind, payload=None, **fields):
+def record(seq, kind, payload=None, *, slot=SLOT_A, **fields):
     value = CASES[kind][0] if payload is None else payload
     if payload is None and kind == 'reconcile_retirement_aborted':
         value = abort_receipt(seq - 1)
-    return (json.dumps({'seq': seq, 'timestamp': '2026-12-12T00:00:00+00:00', 'type': kind,
-                        'payload': observed(value, seq - 1, kind)} | fields)
+    return encode(seq, kind, observed(value, seq - 1, kind, slot=slot), slot=slot, **fields)
+
+
+def encode(seq, kind, payload, *, slot=SLOT_A, **fields):
+    return (json.dumps({'slot': slot, 'seq': seq, 'timestamp': '2026-12-12T00:00:00+00:00',
+                        'type': kind, 'payload': payload} | fields)
             + '\n').encode()
 
 
@@ -223,7 +234,9 @@ class LaneLogTests(unittest.TestCase):
             with self.subTest(seq=seq):
                 self.path.write_bytes(data)
                 with lanelog.locked(self.config, self.slot) as lane:
-                    for stale in (CLEAN, observed(CLEAN, seq - 1), observed(CLEAN, seq + 1)):
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'different slot'):
+                        lane.append('release', CLEAN, expected_seq=seq)
+                    for stale in (observed(CLEAN, seq - 1), observed(CLEAN, seq + 1)):
                         with self.assertRaisesRegex(lanelog.LaneLogError, 'committed event'):
                             lane.append('release', stale, expected_seq=seq)
                     with self.assertRaisesRegex(lanelog.LaneLogError, 'unknown event type'):
@@ -237,15 +250,41 @@ class LaneLogTests(unittest.TestCase):
         prefix = log_bytes(PREFIXES['DISPATCHED'])
         self.path.write_bytes(prefix)
         with lanelog.locked(self.config, self.slot) as lane:
-            for stale in (PROVEN, PROVEN | {'observed_seq': 2}, PROVEN | {'observed_seq': True}):
+            proof = observed(PROVEN, 3, 'started')
+            for stale in (PROVEN, proof | {'observed_seq': 2}, proof | {'observed_seq': True}):
                 with self.subTest(stale=stale):
                     with self.assertRaises(lanelog.LaneLogError):
                         lane.append('started', stale, expected_seq=3)
-                    raw = json.dumps({'seq': 4, 'timestamp': '2026-12-12T00:00:00Z',
-                                      'type': 'started', 'payload': stale}).encode() + b'\n'
+                    raw = encode(4, 'started', stale)
                     with self.assertRaises(lanelog.LaneLogError):
                         fold(prefix + raw)
             append_fixture(lane, 'started', PROVEN, expected_seq=3)
+
+    def test_no_dispatch_evidence_cannot_cross_slots_or_sessions(self):
+        slot_b = '/lane-b'
+        key_b = state.slot_key(slot_b)
+        request = IDENTITY['request'] | {'argv': ['omp', '--session-id', 'different']}
+        prefix = record(1, 'reserve', IDENTITY | {'session_id': 'different', 'request': request}, slot=key_b)
+        prefix += record(2, 'dispatch_intent', slot=key_b)
+        path_b = self.root / (key_b + '.jsonl')
+        path_b.write_bytes(prefix)
+        foreign = observed(NO_DISPATCH, 2, 'reconcile_no_dispatch')
+        local = foreign | {'observed_slot': key_b, 'observed_session_id': 'different'}
+        for rejected in (foreign, foreign | {'observed_session_id': 'different'},
+                         foreign | {'observed_slot': key_b}, local | {'evidence': {'proof': {'old': True}}}):
+            with self.subTest(rejected=rejected):
+                with self.assertRaises(lanelog.LaneLogError):
+                    fold(prefix + encode(3, 'reconcile_no_dispatch', rejected, slot=key_b))
+                with lanelog.locked(self.config, slot_b) as lane:
+                    with self.assertRaises(lanelog.LaneLogError):
+                        lane.append('reconcile_no_dispatch', rejected, expected_seq=2)
+                    self.assertEqual(lane.snapshot().phase, 'DISPATCHING')
+        with lanelog.locked(self.config, slot_b) as lane:
+            self.assertEqual(lane.append('reconcile_no_dispatch', local, expected_seq=2).phase, 'FREE')
+        self.path.write_bytes(path_b.read_bytes())
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'does not belong to the locked slot'):
+                lane.snapshot()
 
     def test_outcome_and_shell_evidence_remain_fenced_to_current_identity(self):
         for origin, kind, payload, field in (
@@ -444,7 +483,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                         self.assertEqual(result.park, expected_park)
                         seq += 2
                         if launch == 'B' and not accepted_b:
-                            result = append_fixture(lane, 'reconcile_no_dispatch', EXACT | {'launch_id': 'B'},
+                            result = append_fixture(lane, 'reconcile_no_dispatch', NO_DISPATCH | {'launch_id': 'B'},
                                                  expected_seq=seq)
                             seq += 1
                             self.assertEqual((result.phase, result.park), ('FREE', PARK))

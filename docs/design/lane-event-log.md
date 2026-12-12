@@ -40,8 +40,10 @@ must not infer a result from absence, timeout, or handle identity alone.
 
 The file is `slot-<sha256(os.fsencode(slot))>.jsonl` in the private project state
 directory, next to the corresponding `.lock`. Each record is one UTF-8 JSON object
-with `seq` (integer, starts at 1, contiguous), `timestamp` (UTC ISO 8601), `type`
-(event name below) and `payload` (object). Sequence, not wall time, orders events.
+with `slot` (the hashed lock-file stem), `seq` (integer, starts at 1, contiguous),
+`timestamp` (UTC ISO 8601), `type` (event name below) and `payload` (object).
+The slot key must be constant, and a locked read checks it against the lease
+using that file. Sequence, not wall time, orders events.
 The line feed commits the record. An unterminated final line is ignored, even if its
 JSON is complete. A subsequent valid append under the lease truncates only that
 uncommitted suffix before appending. A malformed complete record, unknown event,
@@ -95,7 +97,7 @@ secrets, or raw environments.
 | `RESERVED` | `dispatch_intent` | `DISPATCHING` | `intent`: create vs. reuse, exact target identity if known |
 | `DISPATCHING` | `dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation` from native acceptance |
 | `DISPATCHING` | `reconcile_dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` bound to the reserved attempt |
-| `DISPATCHING` | `reconcile_no_dispatch` | `FREE` | `evidence`: exact proof input did not take effect and cannot still occur |
+| `DISPATCHING` | `reconcile_no_dispatch` | `FREE` | `evidence`: `DISPATCH-NOT-APPLIED` and non-empty `proof` that input did not take effect and cannot still occur |
 | `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
@@ -110,12 +112,14 @@ secrets, or raw environments.
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
 
 **Observation ordering:** Import, acceptance, startup (including unconfirmed),
-PARK, settled outcome, abort and reconciliation observations require integer
-`observed_seq` in the payload. Zero means no event was committed when observing
-an empty log. Shell observations carry `observed_seq` inside `shell` so it travels
-with the actual read. The field is captured against the fold before obtaining
-proof, not copied from `expected_seq` at append. `expected_seq` only fences a
-write. No tail bytes or wall-clock timestamps qualify as an observation boundary.
+PARK, settled outcome, abort and reconciliation observations require `observed_slot`
+(the hashed slot key) and integer `observed_seq` in the payload. An observation
+of a reserved or accepted session also requires `observed_session_id`. Shell
+observations carry the slot and sequence inside `shell` with their `session_id`.
+Record this scope when obtaining proof, not when submitting it to the writer.
+Zero means observing an empty log. Equal sequences across different slots are
+not interchangeable; `expected_seq` only fences a write. Neither tail bytes
+nor wall-clock timestamps qualify as observation boundaries.
 
 **Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
 require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
@@ -128,7 +132,7 @@ a non-empty `proof` object, and the specified `disposition`:
 | `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending |
 
 Shell events carry a **separate** `shell` receipt with the folded `session_id`,
-`terminal` and `incarnation`, a non-empty `proof` object, `observed_seq`, and
+`terminal` and `incarnation`, a non-empty `proof` object, the observation scope, and
 one of these `state` values:
 - `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
 - `CLEAN`: the exact shell is positively clean.
