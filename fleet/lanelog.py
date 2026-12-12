@@ -341,7 +341,7 @@ def read_snapshot(c, slot):
     """Read an existing log under its slot lease without creating or repairing it."""
     key = state.slot_key(slot)
     with state.read_slot_lock(c, slot):
-        with (Path(c['_state']) / (key + '.jsonl')).open('rb') as file:
+        with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
             return _scan(file, key)[0]
 
 

@@ -178,14 +178,14 @@ def main():
                 from .service import install_central
                 print(json.dumps(install_central(c, args.environment_file)))
             return 0
-        c = load(args.config)
         if getattr(args, 'lane_log', False):
             from . import lane_preview
-            result = lane_preview.collect(c)
+            result = lane_preview.collect(load(args.config, require_orca=False))
             print(json.dumps(result, indent=2) if args.json else lane_preview.render(result, args.command))
             if args.command == 'may-start':
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
+        c = load(args.config)
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)

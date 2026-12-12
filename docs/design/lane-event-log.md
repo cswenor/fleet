@@ -229,7 +229,7 @@ legacy files.
 | Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
 
 The scratch importer requires an explicit absolute path to an existing copy,
-with a directory identity distinct from both configured and default live state.
+outside both configured and default live state trees and not an alias of either root.
 Keep the copy unchanged during import. Concurrent filesystem mutation and
 linked scratch output locks or logs are out of scope. The importer rejects
 receipt symlinks, nonregular entries, ambiguous JSON, noncanonical slot paths,
@@ -237,6 +237,7 @@ and conflicting or unconfigured slot assignments. It writes sanitized identities
 and digests, not commands or screen contents. A repeat never changes an existing
 fold.
 Only a fold with an import as its first event counts as a completed import.
+The previews do not require Orca installed or accept nonregular lock or log files.
 A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
 per-slot phase, last committed event and sequence, and the known non-free count

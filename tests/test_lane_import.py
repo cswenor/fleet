@@ -1,7 +1,10 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -65,6 +68,26 @@ class LaneImportTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'live state'):
                 self.import_scratch(path)
         self.assertFalse(list(live.iterdir()))
+        session = live / 'sessions-left'
+        session.mkdir()
+        with self.assertRaisesRegex(ValueError, 'under it'):
+            self.import_scratch(session)
+        self.assertFalse(list(session.iterdir()))
+
+    def test_same_directory_identity_is_rejected_at_a_distinct_path(self):
+        live = self.live['_state']
+        live.mkdir()
+        candidate = self.root / 'mount'
+        candidate.mkdir()
+        real_stat = Path.stat
+
+        def mounted_stat(path, **kwargs):
+            return real_stat(live if path == candidate else path, **kwargs)
+
+        with patch.object(Path, 'stat', mounted_stat):
+            with self.assertRaisesRegex(ValueError, 'live state'):
+                self.import_scratch(candidate)
+        self.assertFalse(list(candidate.iterdir()))
 
     def test_cannot_import_default_live_root_with_configured_override(self):
         with patch.object(Path, 'home', return_value=self.root):
@@ -72,7 +95,11 @@ class LaneImportTests(unittest.TestCase):
             default.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, 'live state'):
                 self.import_scratch(default)
-        self.assertFalse(list(default.iterdir()))
+            session = default / 'sessions-left'
+            session.mkdir()
+            with self.assertRaisesRegex(ValueError, 'under it'):
+                self.import_scratch(session)
+            self.assertFalse(list(session.iterdir()))
 
     def test_relative_scratch_path_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'absolute'):
@@ -96,6 +123,41 @@ class LaneImportTests(unittest.TestCase):
             self.import_scratch()
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
         self.assertFalse(list(self.root.glob('slot-*')))
+
+    def test_real_preview_needs_no_orca_and_does_not_block_on_pipes(self):
+        env = {'PATH': '', 'XDG_STATE_HOME': str(self.root / 'xdg')}
+        if 'HOME' in os.environ:
+            env['HOME'] = os.environ['HOME']
+        scratch = Path(env['XDG_STATE_HOME']) / 'fleet/team--fleet'
+        scratch.mkdir(parents=True)
+        config = self.root / 'fleet.yml'
+        config.write_text(json.dumps({
+            'version': 1, 'repo': 'team/fleet', 'root': str(self.root),
+            'orca_repo_id': 'repo', 'pad_workspace': 'test',
+            'builder': {'model': 'test', 'resolved_model': 'test/model',
+                        'rules_file': 'rules', 'slots': [self.a, self.b]},
+            'coordinator': {'terminal': 'main', 'run': 'run'},
+        }))
+        self.import_scratch(scratch)
+
+        def run(command):
+            result = subprocess.run(
+                [sys.executable, '-m', 'fleet.cli', '--config', str(config), command, '--lane-log', '--json'],
+                env=env, capture_output=True, text=True, timeout=3)
+            return result.returncode, [lane['phase'] for lane in json.loads(result.stdout)['lane_log']['lanes']]
+
+        self.assertEqual(run('status'), (0, ['FREE', 'FREE']))
+        self.assertEqual(run('may-start'), (0, ['FREE', 'FREE']))
+        for suffix in ('.lock', '.jsonl'):
+            with self.subTest(suffix=suffix):
+                entry = scratch / (state.slot_key(self.a) + suffix)
+                original = entry.read_bytes()
+                entry.unlink()
+                os.mkfifo(entry)
+                self.assertEqual(run('status'), (1, ['UNAVAILABLE', 'FREE']))
+                self.assertEqual(run('may-start'), (1, ['UNAVAILABLE', 'FREE']))
+                entry.unlink()
+                entry.write_bytes(original)
 
     def test_partial_preview_and_empty_import_work_without_live_state(self):
         with (patch('subprocess.Popen', side_effect=AssertionError('native command')),
@@ -193,6 +255,11 @@ class LaneImportTests(unittest.TestCase):
         claim = self.assert_hold('LEGACY_INPUT_PENDING')['retirements']
         self.assertEqual(claim['session_id'], 'uuid-A')
         self.assertEqual(claim['cleanup_stage'], 'input-attempted')
+
+    def test_replacement_retirement_retains_both_task_refs(self):
+        self.retire(stage='launch-attempted', finished_ref='TASK-1', next_ref='TASK-2')
+        claim = self.assert_hold('LEGACY_INPUT_PENDING')['retirements']
+        self.assertEqual((claim['finished_ref'], claim['next_ref']), ('TASK-1', 'TASK-2'))
 
     def test_park_claim_holds_regardless_of_thread_settlement(self):
         for settled, result in ((False, None), (True, 'Main authorized relaunch'), (True, 'PARKED')):

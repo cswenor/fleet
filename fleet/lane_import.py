@@ -101,7 +101,7 @@ def _summary(row):
     # prompts, arbitrary evidence prose or environments.
     fields = ('id', 'launch_id', 'next_launch_id', 'session_id', 'ref', 'terminal', 'slot',
               'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note',
-              'attempt', 'message_id', 'park_key')
+              'attempt', 'message_id', 'park_key', 'finished_ref', 'next_ref')
     summary = {key: row[key] for key in fields if _text(row.get(key))}
     if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
         summary.setdefault('session_id', session['id'])
@@ -149,7 +149,10 @@ def import_legacy(c, scratch_dir):
         scratch_info = scratch.stat()
         if not stat.S_ISDIR(scratch_info.st_mode):
             raise NotADirectoryError('legacy source is not a directory')
+        resolved = scratch.resolve()
         for live in (Path(c['_state']), default_live):
+            if resolved.is_relative_to(live.resolve()):
+                raise ValueError('scratch directory must not be live state or under it')
             try:
                 live_info = live.stat()
             except FileNotFoundError:

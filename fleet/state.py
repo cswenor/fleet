@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 
@@ -59,9 +60,18 @@ def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track
 
 
 @contextmanager
+def open_regular_read(path):
+    """Open existing data without waiting on a nonregular entry such as a FIFO."""
+    with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f'{path.name} is not a regular file')
+        yield file
+
+
+@contextmanager
 def read_slot_lock(c, slot):
     """Share an existing slot lease without creating a lock or writing diagnostics."""
-    with (Path(c['_state']) / (slot_key(slot) + '.lock')).open('rb') as file:
+    with open_regular_read(Path(c['_state']) / (slot_key(slot) + '.lock')) as file:
         try:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError as exc:
