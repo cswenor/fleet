@@ -209,7 +209,8 @@ only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
-status extension. Each new launch also passes and records a fresh `--session-id`.
+status extension. Each new launch passes a fresh `--session-id` and records it
+before dispatching the launch, so an ambiguous send retains the assigned ID.
 Guarded STOP and retirement require the only journal's filename and header to
 match that ID; legacy receipts keep their existing journal checks. Retirement
 checks OLD receipt argv even after configuration changes; the NEW launch uses

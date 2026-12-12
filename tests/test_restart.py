@@ -584,6 +584,15 @@ class RetirementTests(unittest.TestCase):
                 self.refused(reason)
                 self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
+    def test_active_second_pane_during_stock_preflight_withholds_exit(self):
+        def probe_version(*args, **kwargs):
+            self.inventory['builders'].append({**self.builder, 'terminal': 'new-pane'})
+            return subprocess.CompletedProcess(args[0], 0, self.version)
+
+        with patch.object(service_env, 'run', side_effect=probe_version):
+            self.refused('slot must have exactly one non-shell session')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
     def test_contended_retirement_intent_withholds_exit(self):
         with state.lock(self.c, 'retirements', wait_seconds=0):
             self.refused('retirements already running')

@@ -118,6 +118,25 @@ class RestartTests(unittest.TestCase):
         self.assertNotEqual(first['session_id'], second['session_id'])
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
 
+    def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
+        original = self.orca
+
+        def lost_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost reply after delivery')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
+                self.launch()
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        argv = shlex.split(send[send.index('--text') + 1])
+        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
             root = Path(self.directory.name)

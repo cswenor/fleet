@@ -500,7 +500,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
+        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
+                           session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)

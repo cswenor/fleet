@@ -689,7 +689,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
             {'stopped': stopped} if stopped is not None else {}))
-        if latest['process'] != proof['process']:
+        latest_tree, latest_target = _target(c, slot)
+        if (latest_tree != tree or latest_target['terminal'] != target['terminal']
+                or latest['process'] != proof['process']):
             raise ValueError('retirement evidence changed before exit; input withheld')
         receipt['session'] = proof = latest
         try:
