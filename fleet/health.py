@@ -437,7 +437,8 @@ def collect(c, now=None):
     builders = []
     errors = []
     for t in terminals['terminals']:
-        if t.get('worktreeId') not in by_id or t['handle'] == c['coordinator']['terminal']:
+        if (t.get('worktreeId') not in by_id or
+                (c.get('lane_log') != 'log' and t['handle'] == c['coordinator']['terminal'])):
             continue
         w = by_id[t['worktreeId']]
         if w['path'] not in c['builder']['slots']:

@@ -46,6 +46,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.collect_native = lambda _c: self.s['inventory']
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -96,7 +97,7 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
@@ -347,11 +348,43 @@ class RestartTests(unittest.TestCase):
         })
         for initial in (changed, self.s):
             with self.subTest(initial_activity=initial is changed):
+                self.collect_native = lambda _c: changed['inventory']
                 with self.assertRaisesRegex(ValueError, 'unjournaled active terminal'):
                     self.launch([initial, changed])
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_observes_coordinator_becoming_active_during_reset_preflight(self):
+        self._log_mode()
+        collect = health.collect
+        output = ['user@host:~/slot$ ']
+        original_orca = self.orca
+        original_probe = self.reset_probe
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo',
+                                       'branch': 'task-456-stale'}]}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': [{'handle': 'main', 'incarnationId': 'main-inc',
+                                       'worktreeId': 'tree', 'connected': True, 'writable': True}]}
+            if args[:2] == ('terminal', 'read'):
+                return {'terminal': {'tail': output}}
+            return original_orca(c, *args)
+
+        def probe(*args, **kwargs):
+            if args[0][1:] != ['--version']:
+                output[:] = ['OMP in progress']
+            return original_probe(*args, **kwargs)
+
+        with patch.object(self, 'orca', side_effect=native):
+            self.collect_native = collect
+            with patch.object(self, 'reset_probe', side_effect=probe):
+                with self.assertRaisesRegex(ValueError, 'unjournaled active terminal'):
+                    self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
     def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
         self._log_mode()

@@ -640,7 +640,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
         if logged:
-            outcome = _dispatch_logged(c, log, w, fresh['inventory'], ref, nonce, session_id, argv,
+            # Executable preflight may block; don't admit using its old screen evidence.
+            native = health.collect(c)
+            if native['errors']:
+                raise ValueError('launch withheld: terminal health incomplete')
+            if _exact_tree(native, chosen)['id'] != w['id']:
+                raise ValueError('slot worktree identity changed during preparation; launch withheld')
+            outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
