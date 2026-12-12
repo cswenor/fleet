@@ -208,7 +208,7 @@ class PublicationAdmissionTests(unittest.TestCase):
         for field in ('terminal', 'incarnation_id', 'launch_id'):
             with self.subTest(different=field):
                 self.healthy['inventory']['builders'] = [{**builder, 'connected': False, field: 'old'}]
-                self.assertIn('builder cap reached', admission()['reasons'])
+                self.assertTrue(admission()['may_start'])
         self.healthy['inventory']['builders'] = [{**builder, 'shell_ready': False}]
         self.assertTrue(admission()['may_start'])
 
@@ -303,7 +303,45 @@ class PublicationAdmissionTests(unittest.TestCase):
                     self.assertEqual(cli.main(), 1)
                 reason = ('pending_starts collection unavailable' if case.endswith('-after')
                           else 'builder cap reached')
-                self.assertEqual(json.loads(stdout.getvalue()), {'may_start': False, 'reasons': [reason]})
+                reasons = [reason]
+                if not case.endswith('-after'):
+                    reasons.append('occupied slots with ambiguous ownership: /lane')
+                self.assertEqual(json.loads(stdout.getvalue()), {'may_start': False, 'reasons': reasons})
+
+    def test_ownership_switch_during_inventory_keeps_one_occupied_slot(self):
+        self.c['publication']['mode'] = 'manual'
+        self.c['builder'].update(slots=['/lane', '/other'], max=1)
+        old = {'id': 'old', 'ref': 'TASK-1', 'terminal': 'term',
+               'terminal_incarnation_id': 'inc', 'worktree': {'path': '/lane'}}
+        new = {**old, 'id': 'new', 'ref': 'TASK-2', 'startup': 'pending'}
+        attempt = {**new, 'stage': 'launch-attempted', 'launch_id': 'new', 'slot': '/lane'}
+        pane = {'path': '/lane', 'terminal': 'term', 'incarnation_id': 'inc',
+                'connected': True, 'launch_id': 'old'}
+
+        for in_flight in (True, False):
+            with self.subTest(in_flight=in_flight):
+                state.write(self.c, 'last-launch', old)
+                state.write(self.c, 'launches', {'/lane': old})
+                state.write(self.c, 'launch-preparations', {'/lane': attempt} if in_flight else {})
+
+                def inventory(*args):
+                    state.write(self.c, 'launch-preparations', {'/lane': attempt})
+                    state.write(self.c, 'launches', {'/lane': new})
+                    return {'builders': [pane]}
+
+                with patch.object(snapshot.health, 'collect', side_effect=inventory), \
+                        patch.object(snapshot.health, 'coordinator', return_value={}), \
+                        patch.object(snapshot.quota, 'collect', return_value={'may_start': True}), \
+                        patch.object(snapshot, '_github', return_value={}):
+                    observed = snapshot.collect(self.c, resample_pending=True)
+                self.assertEqual({row['launch_id'] for row in observed['pending_starts']}, {'old', 'new'})
+                self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
+                self.c['builder']['max'] = 2
+                self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
+                live_other = {**pane, 'path': '/other', 'terminal': 'other'}
+                observed['inventory']['builders'].append(live_other)
+                self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
+                self.c['builder']['max'] = 1
 
     def test_prior_pointer_only_launch_reserves_capacity_without_double_count(self):
         self.c['publication']['mode'] = 'manual'
@@ -325,7 +363,7 @@ class PublicationAdmissionTests(unittest.TestCase):
         self.c['builder']['max'] = 1
         self.assertTrue(admission()['may_start'])
 
-    def test_admission_matrix_preserves_attempts_and_counts_exact_launch_once(self):
+    def test_admission_matrix_counts_configured_slots_independent_of_attribution(self):
         self.c['publication']['mode'] = 'manual'
         slot, launch_id, terminal, incarnation = '/lane', 'launch', 'term', 'inc'
         launch = {'id': launch_id, 'ref': 'TASK-1', 'startup': 'pending',
@@ -337,9 +375,9 @@ class PublicationAdmissionTests(unittest.TestCase):
         # Columns: exact active, starting/shell, missing, exact disconnected,
         # different terminal disconnected, unattributed active, different launch active.
         cases = {
-            'canonical': (1, 1, 1, 1, 2, 2, 2),
-            'pre-send': (2, 1, 1, 2, 2, 2, 2),
-            'pointer-only': (1, 1, 1, 1, 2, 2, 2),
+            'canonical': (1, 1, 1, 1, 1, 1, 1),
+            'pre-send': (1, 1, 1, 1, 1, 1, 1),
+            'pointer-only': (1, 1, 1, 1, 1, 1, 1),
             'retired': (1, 0, 0, 1, 1, 1, 1),
         }
         for kind, counts in cases.items():

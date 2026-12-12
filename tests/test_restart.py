@@ -1523,6 +1523,7 @@ class RetirementTests(unittest.TestCase):
 
     def test_replacement_cap_excludes_only_its_own_active_terminal(self):
         # Own active target fits max=1, as the successful restart test proves.
+        self.c['builder']['slots'].append('/other')
         self.inventory['builders'].append({'terminal': 'other', 'path': '/other',
                                            'connected': True, 'shell_ready': False})
         self.refused('builder cap reached')

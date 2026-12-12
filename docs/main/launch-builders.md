@@ -13,9 +13,12 @@ Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
-Unresolved receipts withhold the slot and reserve capacity. Only legacy canonical
-receipts can release on an exact connected ready shell without durable retirement
-or reconciliation. Only for positively observed manual retirement, Main may run
+The builder cap counts occupied configured slots, not receipts or terminals.
+A live or unconfirmed pane or a launch hold occupies its slot once, even when
+several claims overlap. Unresolved receipts still withhold the named slot. Only
+legacy canonical receipts can release on an exact connected ready shell without
+durable retirement or reconciliation. Only for positively observed manual
+retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live/unknown/incomplete health refuses. This
 records evidence, never infers exit from missing terminals or stops processes.

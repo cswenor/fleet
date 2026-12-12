@@ -328,7 +328,7 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
     def test_drill_cannot_override_real_launch_gate(self):
-        c = {**self.c, '_drill_usage_file': 'fixture', 'builder': {'max': 3}}
+        c = {**self.c, '_drill_usage_file': 'fixture', 'builder': {'max': 3, 'slots': ['/slot']}}
         s = {**self.s, 'quota': {'may_start': True}, 'real_quota': {'may_start': False, 'reason': 'usage unavailable or stale'}, 'disk': {'low': False}}
         admission = snapshot.may_start(c, s)
         self.assertFalse(admission['may_start'])

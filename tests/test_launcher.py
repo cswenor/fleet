@@ -296,12 +296,9 @@ class RestartTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in dispatcher.unresolved(self.c, self.s['inventory'])],
                          [attempt['launch_id']])
         fresh = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.c['builder']['max'] = 1
         self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
-        builder = self.s['inventory']['builders'][0]
-        builder['shell_ready'] = False
-        self.c['builder']['max'] = 9
-        self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
-        builder['launch_id'] = attempt['launch_id']
+        self.s['inventory']['builders'][0]['shell_ready'] = False
         self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
 
     def test_lost_native_reply_retains_exact_reservation_without_inventing_a_terminal(self):
@@ -572,11 +569,11 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
                                  [('--workspace-status', 'in-progress')])
 
-    def test_lost_reuse_reply_cannot_dedupe_stale_canonical_attribution(self):
+    def test_lost_reuse_reply_keeps_one_occupied_slot_despite_stale_attribution(self):
         builder = self.s['inventory']['builders'][0]
         old = {'id': 'old', 'ref': 'TASK-999', 'terminal': builder['terminal'],
                'terminal_incarnation_id': builder['incarnation_id'], 'worktree': {'path': self.slot}}
-        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=3)
+        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=1)
         state.write(self.c, 'last-launch', old)
         state.write(self.c, 'launches', {self.slot: old})
         self.s['inventory']['builders'] = [builder]
@@ -597,13 +594,16 @@ class RestartTests(unittest.TestCase):
         observed = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
         self.assertEqual({row['launch_id'] for row in observed['pending_starts']},
                          {'old', attempt['launch_id']})
-        self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
+        self.assertEqual(snapshot.may_start(self.c, observed)['reasons'],
+                         ['builder cap reached', 'occupied slots with ambiguous ownership: ' + self.slot])
+        self.c['builder']['max'] = 2
+        self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
 
-    def test_late_same_slot_pointer_failure_cannot_double_dedupe_active_pane(self):
+    def test_late_same_slot_pointer_failure_occupies_one_slot(self):
         builder = self.s['inventory']['builders'][0]
         old = {'id': 'old', 'ref': 'TASK-999', 'terminal': builder['terminal'],
                'terminal_incarnation_id': builder['incarnation_id'], 'worktree': {'path': self.slot}}
-        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=2)
+        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=1)
         state.write(self.c, 'last-launch', old)
         state.write(self.c, 'launches', {self.slot: old})
         self.s['inventory']['builders'] = [builder]
@@ -621,9 +621,9 @@ class RestartTests(unittest.TestCase):
         observed = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
         self.assertEqual({row['launch_id'] for row in observed['pending_starts']},
                          {'old', new['id']})
-        self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
-        state.write(self.c, 'reconciliations', {'old': {'slot': self.slot, 'launch_id': 'old'}})
-        observed['pending_starts'] = snapshot._pending_starts(self.c)
+        self.assertEqual(snapshot.may_start(self.c, observed)['reasons'],
+                         ['builder cap reached', 'occupied slots with ambiguous ownership: ' + self.slot])
+        self.c['builder']['max'] = 2
         self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
 
     def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
@@ -1171,6 +1171,7 @@ int main(int argc, char **argv) {
                          [receipt['id']])
 
     def test_native_dispatch_does_not_hold_shared_ledgers_or_block_other_lane_admission(self):
+        self.c['builder']['slots'] = [b['path'] for b in self.s['inventory']['builders']]
         original = self.orca
         dispatched = False
 
@@ -1227,6 +1228,7 @@ int main(int argc, char **argv) {
         self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_full_live_cap_and_live_target_are_still_withheld(self):
+        self.c['builder']['slots'] = [b['path'] for b in self.s['inventory']['builders']]
         self.s['inventory']['builders'][0]['shell_ready'] = False
         with self.assertRaisesRegex(ValueError, 'builder cap reached'):
             self.launch()

@@ -245,23 +245,27 @@ def may_start(c, s, *, retiring=None):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    active = [b for b in inventory.get('builders', []) if health.active(b)]
-    active_launches = {(b.get('path'), b.get('terminal'), b.get('incarnation_id'), b.get('launch_id'))
-                       for b in active if b.get('incarnation_id')}
-    holds = s.get('pending_starts', ())
-    # Health's canonical ID can describe OLD until an in-flight NEW is published.
-    dispatch_slots = {hold['slot'] for hold in holds if hold['startup'] == 'launch-attempted'}
-    reservations = 0
-    for reservation in holds:
-        slot, launch_id = reservation['slot'], reservation['launch_id']
-        if (slot, launch_id) == retiring or _released_legacy(c, reservation, inventory):
+    configured = set(c['builder']['slots'])
+    occupied = set()
+    ambiguous = set()
+    for builder in inventory.get('builders', ()):
+        slot = builder.get('path')
+        if slot in configured and health.active(builder):
+            if slot in occupied or not builder.get('launch_id'):
+                ambiguous.add(slot)
+            occupied.add(slot)
+    for hold in s.get('pending_starts', ()):
+        slot = hold['slot']
+        if (slot not in configured or (slot, hold['launch_id']) == retiring
+                or _released_legacy(c, hold, inventory)):
             continue
-        # A pane attributed to another launch cannot discharge this hold.
-        owner = (slot, reservation['terminal'], reservation['incarnation_id'], launch_id)
-        if slot in dispatch_slots or owner not in active_launches:
-            reservations += 1
-    if len(active) + reservations >= c['builder']['max']:
+        occupied.add(slot)
+        if not hold['canonical']:
+            ambiguous.add(slot)
+    if len(occupied) >= c['builder']['max']:
         reasons.append('builder cap reached')
+        if ambiguous:
+            reasons.append('occupied slots with ambiguous ownership: ' + ', '.join(sorted(ambiguous)))
     return {'may_start': not reasons, 'reasons': reasons}
 
 

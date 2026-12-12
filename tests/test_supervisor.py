@@ -617,7 +617,7 @@ class QuotaAlertTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.c = {'_state': directory.name, 'coordinator': {'run': 'r'}, 'hooks': {},
-                  'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3}}
+                  'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3, 'slots': ['/slot']}}
         self.s = sample(pr())
         self.s['quota'] = {'known': False, 'may_start': False, 'reason': 'usage unavailable or stale'}
         self.calls = []
