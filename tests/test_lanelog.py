@@ -507,6 +507,27 @@ class LaneLogTests(unittest.TestCase):
                 other.result(timeout=5)
             self.assertEqual((lane.snapshot().phase, lane.snapshot().seq), ('RESERVED', 1))
 
+    def test_forked_process_cannot_use_inherited_writer(self):
+        script = '''
+import json, os, sys
+from fleet import lanelog
+with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
+    lane.append('reserve', json.loads(sys.argv[3]), expected_seq=0)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            lane.append('cancel_reservation', {'launch_id': 'A', 'reason': 'child'},
+                        expected_seq=1)
+        except lanelog.LaneLogError as exc:
+            os._exit(0 if 'process holding the slot lease' in str(exc) else 2)
+        os._exit(1)
+    sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+'''
+        child = subprocess.run([sys.executable, '-c', script, str(self.root), self.slot,
+                                json.dumps(IDENTITY)], timeout=5)
+        persisted = fold(self.path.read_bytes())
+        self.assertEqual((child.returncode, persisted.phase, persisted.seq), (0, 'RESERVED', 1))
+
     def test_stale_sequence_and_wrong_attempt_cannot_change_current_launch(self):
         with lanelog.locked(self.config, self.slot) as lane:
             lane.append('reserve', IDENTITY, expected_seq=0)

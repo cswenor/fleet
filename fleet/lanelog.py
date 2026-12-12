@@ -332,9 +332,12 @@ class _LockedLog:
     def __init__(self, file, slot):
         self._file = file
         self._slot = slot
+        self._pid = os.getpid()
         self._owner = current_thread()
 
     def _read(self):
+        if os.getpid() != self._pid:
+            raise LaneLogError('lane log must be used in the process holding the slot lease')
         if current_thread() is not self._owner:
             raise LaneLogError('lane log must be used on the thread holding the slot lease')
         self._file.seek(0)
@@ -365,7 +368,7 @@ class _LockedLog:
 
 @contextmanager
 def locked(c, slot, wait_seconds=0):
-    """Read and append on the thread holding the existing slot lease."""
+    """Read and append in the process and thread holding the existing slot lease."""
     with state.slot_lock(c, slot, wait_seconds, track_holder=False):
         key = state.slot_key(slot)
         path = state.directory(c) / (key + '.jsonl')

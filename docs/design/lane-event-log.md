@@ -51,8 +51,9 @@ sequence gap or illegal transition fails closed; none is silently skipped.
 
 `fold` consumes a binary file or iterable framed strictly on LF and returns a
 snapshot. An unterminated item before the end or an item containing multiple
-records is an error. `locked` supplies a reader/writer scoped to the thread
-holding the slot lease. Duplicate JSON object members are rejected, including
+records is an error. `locked` scopes the reader/writer to the process and thread
+that acquired the slot lease; a forked child cannot use the inherited writer.
+Duplicate JSON object members are rejected, including
 in payloads. Append requires
 the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
 change the log. A missing or empty log folds
