@@ -119,9 +119,14 @@ def _validate_exact_evidence(current, evidence, disposition, allowed_shell_state
         return
 
     shell = evidence['shell']
-    if (not isinstance(shell, dict) or shell.get('terminal') != current.terminal
+    if (not isinstance(shell, dict) or shell.get('session_id') != current.session_id
+            or shell.get('terminal') != current.terminal
             or shell.get('incarnation') != current.incarnation):
-        raise LaneLogError('exact shell terminal and incarnation required')
+        raise LaneLogError('exact shell session, terminal and incarnation required')
+    if current.phase == 'RESIDUE':
+        after_seq = shell.get('observed_after_seq')
+        if type(after_seq) is not int or after_seq != current.seq:
+            raise LaneLogError('shell observation must follow the recorded residue')
     if shell.get('state') not in allowed_shell_states:
         raise LaneLogError('shell observation cannot establish this transition')
     proof = shell.get('proof')

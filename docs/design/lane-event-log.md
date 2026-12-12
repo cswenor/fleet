@@ -117,16 +117,20 @@ a non-empty `proof` object, and the specified `disposition`:
 | `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply; `receipt.intent_seq` names its `retire_intent` event | None |
 | `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending | `CLEAN` or `WITNESSED-CLOSED` |
 
-When allowed, `evidence.shell` is required with the folded `terminal` and
-`incarnation`, a non-empty `proof` object and one of these `state` values:
+When allowed, `evidence.shell` is required with the folded `session_id`,
+`terminal` and `incarnation`, a non-empty `proof` object and one of these
+`state` values:
 - `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
 - `CLEAN`: the exact shell is positively clean.
 - `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
   absent from inventory.
 
 The reducer checks receipt shape, matching identities and evidence classes.
-Callers validate the proof. Exit alone is insufficient even if the command died
-before observing or recording residue.
+Callers validate the proof and bind the observation to the session when they
+obtain it. In `RESIDUE`, the shell receipt must also name the recorded residue
+sequence as `observed_after_seq`; only an observation made after that event can
+supply it. A cached receipt does not become fresh at a later append. Exit alone
+is insufficient even if the command died before observing or recording residue.
 
 Legacy input resolution requires `evidence.disposition` of `not_applied` or
 `applied_and_settled`, plus a non-empty `proof` object covering all pending input.
