@@ -82,24 +82,28 @@ def _pending_starts(c):
         return []
     preparations = state.read(c, 'launch-preparations', {})
     launches = state.read(c, 'launches', {})
-    pending = [(slot, receipt) for slot, receipt in launches.items()
-               if slot in slots and state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')]
+    # A startup journal can precede the terminal frame. Keep the reservation
+    # until exact retirement/reconciliation, deduping against exact live inventory.
+    started = [(slot, receipt) for slot, receipt in launches.items()
+               if slot in slots and receipt.get('startup') == 'pending']
     reservations = []
     orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
     if orphan is not None and orphan['worktree']['path'] in slots:
         reservations.append(_reservation(orphan['worktree']['path'], orphan, canonical=False))
-    reconciliations = state.read(c, 'reconciliations', {}) if preparations or pending else {}
+    reconciliations = state.read(c, 'reconciliations', {}) if preparations or started else {}
     for slot, prep in preparations.items():
         if slot not in slots:
             continue
         attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciliations)
         if attempt is not None and (orphan is None or orphan['id'] != attempt['id']):
             reservations.append(_reservation(slot, attempt, canonical=False))
-    if pending:
+    if started:
         retirements = state.read(c, 'retirements', {})
-        reservations.extend(_reservation(slot, receipt) for slot, receipt in pending
-                            if not state.launch_retired(receipt, retirements.get(slot, {}))
-                            and reconciliations.get(receipt['id'], {}).get('slot') != slot)
+        for slot, receipt in started:
+            reconciled = reconciliations.get(receipt['id'], {})
+            if (not state.launch_retired(receipt, retirements.get(slot, {}))
+                    and (reconciled.get('slot'), reconciled.get('launch_id')) != (slot, receipt['id'])):
+                reservations.append(_reservation(slot, receipt))
     return reservations
 
 

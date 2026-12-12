@@ -1289,7 +1289,7 @@ unknown/disconnected or incomplete slot health refuses reconciliation. Supply
 only observed, non-secret evidence. Wrong/stale IDs cannot clear another attempt.
 
 Launch checks fresh quota, free disk, active-session cap, and slot occupancy.
-A connected terminal at a verified shell prompt is not an active builder.
+A verified shell is not an active builder, but a recorded launch still reserves capacity until retirement or reconciliation. After a manual exit, run `fleet reconcile` to clear the reservation.
 An existing slot reuses its single verified **unbound** ready shell after fresh
 readiness/identity/binding checks; bound or unknown-binding shells are bypassed
 for a new terminal in the same slot. The launch receipt records

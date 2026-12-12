@@ -168,7 +168,10 @@ class PublicationAdmissionTests(unittest.TestCase):
                 patch.object(snapshot, '_github', return_value={}):
             observed = snapshot.collect(self.c)
         self.assertEqual(snapshot.may_start(self.c, observed)['reasons'], ['builder cap reached'])
-        self.assertEqual(snapshot._pending_starts(self.c), [])
+        with_startup_complete = {**observed, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.assertEqual(snapshot.may_start(self.c, with_startup_complete)['reasons'], ['builder cap reached'])
+        self.assertTrue(snapshot.may_start(self.c, with_startup_complete,
+                                           retiring=('/lane', 'launch'))['may_start'])
         state.write(self.c, 'launches', {'/lane': {**receipt, 'id': 'next-launch'}})
         self.assertEqual(snapshot._pending_starts(self.c)[0]['launch_id'], 'next-launch')
 
