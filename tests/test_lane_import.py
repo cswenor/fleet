@@ -210,6 +210,26 @@ class LaneImportTests(unittest.TestCase):
                 self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
                 self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
+    def test_bad_slot_map_key_cannot_hide_pending_exit(self):
+        for key in ('', 'relative', '/work/left/..', '/work/left/', '//work/left'):
+            with self.subTest(key=key):
+                state.write(self.c, 'retirements', {key: {'launch_id': 'A', 'stage': 'exit-attempted'}})
+                self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+                self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def test_busy_slot_ignores_invalid_holder_diagnostics(self):
+        with state.slot_lock(self.c, self.a):
+            state.write(self.c, state.slot_key(self.a) + '-holder', ['bad sidecar'])
+            result = lane_import.import_legacy(self.c)
+        self.assertEqual(result[self.a], {'phase': 'UNAVAILABLE', 'reason': 'LauncherBusy'})
+        self.assertEqual(result[self.b], {'phase': 'FREE', 'seq': 1})
+
+    def test_malformed_slot_lock_does_not_stop_other_slots(self):
+        (self.root / (state.slot_key(self.a) + '.lock')).mkdir()
+        result = lane_import.import_legacy(self.c)
+        self.assertEqual(result[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(result[self.b], {'phase': 'FREE', 'seq': 1})
+
     def reserve_and_cancel(self, seq):
         with lanelog.locked(self.c, self.a) as log:
             log.append('reserve', {'launch_id': 'core', 'ref': 'TASK-1', 'session_id': 'uuid',

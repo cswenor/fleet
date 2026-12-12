@@ -69,10 +69,10 @@ def read_slot_lock(c, slot):
         yield
 
 
-def _busy(c, name, display_name=None):
+def _busy(c, name, display_name=None, *, track_holder=True):
     if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
         return ValueError(f'fleet {name} already running')
-    holder = read(c, name + '-holder', {}) or {}
+    holder = (read(c, name + '-holder', {}) or {}) if track_holder else {}
     if name.startswith('slot-'):
         return LauncherBusy(
             f"{display_name or name} busy: held by pid {holder.get('pid', 'unknown')} "
@@ -108,10 +108,10 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
                 break
             except BlockingIOError as e:
                 if deadline is None:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 time.sleep(min(0.1, remaining))
         if not track_holder:
             yield

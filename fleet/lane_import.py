@@ -1,6 +1,7 @@
 """One-time import from an isolated, quiesced copy of the legacy state."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 
 from . import lanelog, state
@@ -41,9 +42,17 @@ def _read(c, name):
         if not isinstance(row, dict):
             raise ValueError(f'{name} contains a malformed receipt')
         declared = _declared_slot(row)
-        if name in _SLOT_FILES and declared is not None and declared != key:
-            raise ValueError(f'{name} contains a conflicting slot assignment')
+        if name in _SLOT_FILES:
+            if not _slot_path(key):
+                raise ValueError(f'{name} contains an invalid slot key')
+            if declared is not None and declared != key:
+                raise ValueError(f'{name} contains a conflicting slot assignment')
     return value
+
+
+def _slot_path(value):
+    return (_text(value) and value.startswith('/') and not value.startswith('//')
+            and '\0' not in value and os.path.normpath(value) == value)
 
 
 def _declared_slot(row):
@@ -51,7 +60,7 @@ def _declared_slot(row):
     if tree is not None and not isinstance(tree, dict):
         raise ValueError('invalid legacy worktree')
     path = tree.get('path') if tree else None
-    if any(value is not None and not _text(value) for value in (slot, path)):
+    if any(value is not None and not _slot_path(value) for value in (slot, path)):
         raise ValueError('invalid legacy slot assignment')
     if slot is not None and path is not None and slot != path:
         raise ValueError('conflicting legacy slot assignment')
