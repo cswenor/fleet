@@ -37,7 +37,8 @@ class LaneThreadTests(unittest.TestCase):
             log.append('started', {**lanelog._launch_observation(lane),
                                    'proof': {'source': 'journal'}}, expected_seq=4)
         self.base = self.fold()
-        self.enterContext(patch('fleet.lane_threads.threads.identity', return_value='pane'))
+        self.enterContext(patch.dict('os.environ', ORCA_TERMINAL_HANDLE='pane'))
+        self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
         self.enterContext(patch('fleet.lane_threads.orca', return_value={'terminal': self.row}))
         self.enterContext(patch('fleet.lane_threads.run', return_value='task-1\n'))
         self.enterContext(patch('fleet.lane_threads.resolve_model', return_value={
@@ -106,6 +107,22 @@ class LaneThreadTests(unittest.TestCase):
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
 
+    def test_run_bound_before_lease_cannot_open(self):
+        actual_lock = lanelog.locked
+        bound = {}
+
+        @contextmanager
+        def bind(*args, **kwargs):
+            bound['run'] = {'id': 'wrong-run'}
+            with actual_lock(*args, **kwargs) as log:
+                yield log
+
+        with patch.object(lane_threads.threads, 'request', side_effect=lambda *a: {'run': bound.get('run')}), \
+                patch.object(lanelog, 'locked', side_effect=bind):
+            with self.assertRaisesRegex(ValueError, 'must not be Run-bound'):
+                self.command('open')
+        self.pad.assert_not_called()
+
     def test_relinked_slot_while_waiting_for_lease_cannot_park(self):
         self.command('open')
         actual_lock = lanelog.locked
@@ -137,6 +154,55 @@ class LaneThreadTests(unittest.TestCase):
                 self.settle(result)
         self.verify_after(at + 2)
         self.pad.side_effect = None
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 3)):
+            self.settle(result)
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.verify_after(at + 4)
+        self.assertTrue(self.command('ready')['recorded'])
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_no_pr_handoff_during_settlement_save_is_stale(self):
+        opened = self.command('open')
+        write = state.write
+        clock = self.base.accepted_at + 1
+
+        def overlap(c, key, value):
+            nonlocal clock
+            if key == 'threads-TASK-1':
+                attempt = value['TASK-1']['attempts'][opened['attempt']]
+                if attempt['settled'] and not self.comments:
+                    self.verify_after(clock + 1)
+                    clock += 2
+            write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=overlap), \
+                patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: clock)):
+            self.settle('Finished\nNo-PR: investigated the log')
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.verify_after(clock + 1)
+        self.assertTrue(self.command('ready')['recorded'])
+
+    def test_interrupted_no_pr_boundary_requires_result_retry_and_fresh_handoff(self):
+        opened = self.command('open')
+        write = state.write
+        result = 'Finished\nNo-PR: investigated the log'
+        at = self.base.accepted_at
+
+        def interrupt(c, key, value):
+            write(c, key, value)
+            if key == 'threads-TASK-1' and value['TASK-1']['attempts'][opened['attempt']]['settled']:
+                raise OSError('stopped after settlement')
+
+        with patch.object(state, 'write', side_effect=interrupt), \
+                patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 1)):
+            with self.assertRaisesRegex(OSError, 'stopped after settlement'):
+                self.settle(result)
+        self.verify_after(at + 2)
+        for command in ('ready', 'needs-next'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'handoff boundary'):
+                self.command(command)
         with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 3)):
             self.settle(result)
         with self.assertRaisesRegex(ValueError, 'later handoff'):
@@ -236,7 +302,7 @@ class LaneThreadTests(unittest.TestCase):
     def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
-        self.verify_after(result['settled_at'] + 1)
+        self.verify_after(result['handoff_boundary'] + 1)
         self.pad_status = 'in-progress'
         with self.assertRaisesRegex(ValueError, 'Pad done'):
             self.command('ready')

@@ -63,15 +63,24 @@ def _name(ref):
     return 'threads-' + ref
 
 
-def identity(c):
+def _caller():
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller:
         raise ValueError('thread commands require ORCA_TERMINAL_HANDLE')
+    return caller
+
+
+def _require_unbound(c, caller):
     bound = request(c, 'run-current', '--from', caller)
     if 'run' not in bound:
         raise ValueError('builder terminal Run binding is unknown')
     if bound['run'] is not None:
         raise ValueError('builder terminal must not be Run-bound')
+
+
+def identity(c):
+    caller = _caller()
+    _require_unbound(c, caller)
     return caller
 
 

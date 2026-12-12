@@ -269,20 +269,17 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
-        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
-                  if isinstance(result, str) else None)
-        if marker:
-            evidence = marker[1]
-        elif journal_attempt is not None:
+        evidence = _no_pr_reason(result)
+    if evidence is None:
+        if journal_attempt is not None:
             return None
-        else:
-            receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
-            recorded = receipt.get('completion', {})
-            if not (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
-                    and recorded.get('actor') == c['coordinator']['terminal']
-                    and recorded.get('result') == result and recorded.get('evidence')):
-                return None
-            evidence = recorded['evidence']
+        receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
+        recorded = receipt.get('completion', {})
+        if not (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
+                and recorded.get('actor') == c['coordinator']['terminal']
+                and recorded.get('result') == result and recorded.get('evidence')):
+            return None
+        evidence = recorded['evidence']
     if (not task.get('id') or attempt.get('settled') is not True
             or not result or attempt.get('terminal') != record['terminal']
             or attempt.get('slot') != record['worktree']['path']):
@@ -299,6 +296,12 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
             'actor': c['coordinator']['terminal'] if explicit_main else record['terminal'],
             'at': attempt.get('settled_at'), 'attempt': attempt.get('attempt_id', record['id']),
             'result': result}
+
+
+def _no_pr_reason(result):
+    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
+              if isinstance(result, str) else None)
+    return marker[1] if marker else None
 
 
 def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,

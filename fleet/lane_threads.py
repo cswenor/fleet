@@ -130,7 +130,11 @@ def _completion(c, ref, next_ref, launch, task, attempt, lane):
         return {'finished_ref': ref, 'park': park}
     investigated = restart._investigation_completion(c, ref, launch, journal_attempt=(task, attempt))
     if investigated:
-        boundaries = [(restart._launch_time({'at': investigated['at']}), investigated)]
+        report = attempt.get('result_report', {})
+        at = report.get('handoff_boundary')
+        if at is None or report.get('scope') != _scope(lane):
+            raise ValueError('no-PR handoff boundary is missing; retry the same thread result')
+        boundaries = [(restart._launch_time({'at': at}), investigated)]
     else:
         boundaries = restart._new_merge_boundaries(c, ref, restart._launch_time(launch),
                                                    branch=launch['branch'])
@@ -185,7 +189,7 @@ def execute(c, args):
     next_ref = args.ref if command == 'ready' else None
     if next_ref is not None:
         threads._name(next_ref)
-    caller = threads.identity(c)
+    caller = threads._caller()
     # Native membership is only a way to find the lease, not authority to act.
     row = orca(c, 'terminal', 'show', '--terminal', caller)['terminal']
     slot = row.get('worktreePath')
@@ -206,6 +210,7 @@ def execute(c, args):
         if lane.phase == 'PARKED' and command in ('open', 'result'):
             raise ValueError('parked launch cannot open or settle another attempt')
         _check_terminal(orca(c, 'terminal', 'show', '--terminal', caller)['terminal'], caller, slot, lane)
+        threads._require_unbound(c, caller)
         binding = {'slot': slot, 'terminal': caller, 'session_id': lane.session_id, 'incarnation': lane.incarnation}
         launch = {'id': lane.launch_id, 'at': lane.accepted_at, 'terminal': caller,
                   'worktree': {'path': slot}, 'branch': lane.request['branch']}
@@ -235,6 +240,11 @@ def execute(c, args):
                 _deliver(c, save, ref, task['id'], attempt, report, _scope(lane), kind='status',
                          subject=f'{ref}: result', label='Result report')
                 _settle(attempt, report, save)
+                if restart._no_pr_reason(report['body']) and 'handoff_boundary' not in report:
+                    # Sample only after canonical settlement is durable; Pad writers
+                    # do not take the slot lease. A retry may stamp a later boundary.
+                    report['handoff_boundary'] = time.time()
+                    save()
             else:
                 report = _next(c, ref, next_ref, getattr(args, 'body', ''), slot, launch,
                                lane, task, attempt, save)
