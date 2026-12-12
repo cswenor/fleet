@@ -376,10 +376,13 @@ must report the task done. Ineligible investigation proof does not veto an
 independently qualifying merge. Unavailable source reads do not count as proof.
 
 With NEXT specified, the selector requires a Pad comment on NEXT whose first
-line gives an actual action, for example `TASK-123 handoff: verify PARK refuses
-submodules`. Bare angle-bracket placeholders and `TBD` do not qualify. Its
-timestamp must be at least 60 seconds after the merge or the investigation
-handoff boundary. Without NEXT, no handoff is needed.
+line explicitly attests to selected work, for example
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. An unstructured
+comment, empty action, bare angle-bracket placeholder, or exact `TBD` does
+not qualify. The selector checks the declaration, not its meaning; Main
+judges the proposed work when deciding whether to restart. The comment
+must be at least 60 seconds after the merge or investigation handoff boundary.
+Without NEXT, no handoff is needed.
 
 Do not flip a live project before task-thread delivery, PARK, reconcile and
 supervisor all support `log`. Main owns the project flip: quiesce writers,

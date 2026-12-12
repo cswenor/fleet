@@ -50,6 +50,13 @@ An ambiguous send lacking an ID refuses duplicates and requires reconciliation
 with Main/native history, never a raw-send workaround. Enqueue proves neither
 wake nor approval.
 
+The disposable log-mode selector does not enable task-thread commands. Its
+[readiness proof](../design/lane-event-log.md#readiness-proof-selection) uses
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules` on NEXT, at least
+60 seconds after completion. The declaration attests to selected work; Main
+judges scope before restart. The future log-mode PARK note uses
+`TASK-123 resume: Next-Action: rerun the focused checks`. Legacy notes are unchanged.
+
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding
 as unknown. Launch bypasses bound/unknown ready shells for a fresh terminal in

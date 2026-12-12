@@ -50,9 +50,11 @@ def _investigation(c, lane, settlement):
 def _publications(c, lane):
     earliest = datetime.fromtimestamp(lane.accepted_at, timezone.utc) - timedelta(days=1)
     pattern = re.compile(r'(?<![\w-])' + re.escape(lane.ref) + r'(?![\w-])')
+    repo = c['repo'].casefold()
     for pr in _merged_prs(c, lane.ref, '>=' + earliest.date().isoformat(), with_head=True):
+        source = (pr.get('headRepository') or {}).get('nameWithOwner')
         if (pr.get('headRefName') != lane.request['branch']
-                or (pr.get('headRepository') or {}).get('nameWithOwner') != c['repo']
+                or not source or source.casefold() != repo
                 or not pattern.search(pr['title'] + '\n' + pr['body'])):
             continue
         at = _timestamp(pr['mergedAt']).timestamp()
@@ -61,7 +63,7 @@ def _publications(c, lane):
 
 
 def _handoff_after(comments, ref, boundary):
-    prefix = f'{ref} handoff:'
+    prefix = f'{ref} handoff: Next-Action:'
     for comment in comments:
         first = comment['body'].partition('\n')[0]
         if not first.startswith(prefix):

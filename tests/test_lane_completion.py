@@ -51,7 +51,8 @@ class LaneCompletionTests(unittest.TestCase):
             with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, 'no qualifying'):
                 self.merges.return_value = [pr]
                 self.select()
-        self.merges.return_value = [self.merge(title='Ship this', body='Pad-Ref: TASK-12')]
+        self.merges.return_value = [self.merge(title='Ship this', body='Pad-Ref: TASK-12',
+                                              headRepository={'nameWithOwner': 'Owner/Project'})]
         self.assertEqual(self.select()['pr'], 'https://example.test/pr')
         self.pad_reads.assert_not_called()
 
@@ -75,14 +76,17 @@ class LaneCompletionTests(unittest.TestCase):
             self.select(settlement=self.settlement)
         self.merges.return_value = [self.merge()]
         self.assertEqual(self.select(settlement=self.settlement)['pr'], 'https://example.test/pr')
-        self.comments = [self.handoff('TASK-12 handoff: verify the disposable boundary')]
+        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
         self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
 
     def test_ready_rejects_stale_non_first_line_and_placeholder_handoffs(self):
-        action = 'TASK-12 handoff: verify the disposable boundary'
+        action = 'TASK-12 handoff: Next-Action: verify the disposable boundary'
         for comment in (self.handoff(action, 59), self.handoff('intro\n' + action),
-                        self.handoff('TASK-123 handoff: verify the disposable boundary'),
-                        self.handoff('TASK-12 handoff: <next piece>'), self.handoff('TASK-12 handoff: TBD')):
+                        self.handoff('TASK-123 handoff: Next-Action: verify the disposable boundary'),
+                        self.handoff('TASK-12 handoff: no next piece selected yet'),
+                        self.handoff('TASK-12 handoff: Next-Action:'),
+                        self.handoff('TASK-12 handoff: Next-Action: <next piece>'),
+                        self.handoff('TASK-12 handoff: Next-Action: TBD')):
             with self.subTest(comment=comment), self.assertRaisesRegex(ValueError, 'no concrete handoff'):
                 self.comments = [comment]
                 self.select(settlement=self.settlement, next_ref='TASK-13')
@@ -92,7 +96,7 @@ class LaneCompletionTests(unittest.TestCase):
         self.assertEqual(proof['kind'], 'investigation')
 
     def test_ready_can_use_merge_when_handoff_precedes_investigation_boundary(self):
-        self.comments = [self.handoff('TASK-12 handoff: verify the disposable boundary', 55)]
+        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary', 55)]
         self.merges.return_value = [self.merge()]
         self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['pr'],
                          'https://example.test/pr')
