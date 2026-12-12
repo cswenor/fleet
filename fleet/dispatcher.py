@@ -113,7 +113,7 @@ def unresolved(c, inventory):
     for receipt in receipts:
         path = receipt['worktree']['path']
         incarnation = receipt.get('terminal_incarnation_id')
-        exited = receipt.get('startup') not in ('pending', 'launch_unconfirmed') and bool(incarnation) and any(
+        exited = state.launch_startup(c, receipt) not in ('pending', 'launch_unconfirmed') and bool(incarnation) and any(
             b['path'] == path and b['terminal'] == receipt['terminal']
             and b.get('incarnation_id') == incarnation and not health.active(b)
             for b in inventory.get('builders', []))

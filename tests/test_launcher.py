@@ -139,7 +139,8 @@ class RestartTests(unittest.TestCase):
                         self.launch()
                 receipt = state.read(self.c, 'launches')[self.slot]
                 self.assertEqual(receipt, state.read(self.c, 'last-launch'))
-                self.assertEqual(receipt['startup'], 'launch_unconfirmed')
+                self.assertEqual(receipt['startup'], 'pending')
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
                 self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
                                  'launch-attempted')
                 self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
@@ -154,29 +155,22 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual((self.sent, self.created), ([], 0))
                     self.assertIsNone(state.read(self.c, 'launches'))
 
-    def test_startup_finalization_contention_keeps_accepted_receipt(self):
-        real_lock = state.lock
+    def test_startup_finalizes_while_another_lane_holds_launch_ledger(self):
+        real_wait = launcher._wait_for_session_start
         with ExitStack() as contender:
-            def observe(*_):
-                contender.enter_context(real_lock(self.c, 'launch-publication'))
-                return True
+            def observe(*args):
+                contender.enter_context(state.lock(self.c, 'launch-publication'))
+                return real_wait(*args)
 
-            def lock(c, name, **kwargs):
-                if name == 'launch-publication':
-                    kwargs['wait_seconds'] = 0
-                return real_lock(c, name, **kwargs)
-
-            with patch.object(launcher, '_wait_for_session_start', side_effect=observe), \
-                    patch.object(state, 'lock', side_effect=lock):
-                with self.assertRaisesRegex(ValueError, 'launch publishing; retry.*do not retry blindly') as failure:
-                    self.launch()
-                self.assertNotIsInstance(failure.exception, state.LauncherBusy)
+            with patch.object(launcher, '_wait_for_session_start', side_effect=observe):
+                result = self.launch()
 
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(receipt, state.read(self.c, 'last-launch'))
         self.assertEqual(receipt['startup'], 'pending')
-        self.assertEqual(receipt['terminal'], self.sent[0])
-        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+        self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+        self.assertEqual(result['startup'], 'session_started')
+        self.assertIn(('worktree', 'set'), [call[:2] for call in self.calls])
 
     def test_delayed_startup_publishes_ownership_before_wait_and_reports_success(self):
         self.startup_log = 'absent'
@@ -191,7 +185,7 @@ class RestartTests(unittest.TestCase):
                         with state.slot_lock(self.c, self.slot):
                             self.fail('startup wait released the active slot lease')
                 with state.lock(self.c, 'launch-publication'):
-                    launcher._publish_launch(self.c, other, accepted=True)
+                    launcher._publish_launch(self.c, other)
                 launcher._record_slot(self.c, 'launch-preparations', '/other-slot', {'stage': 'launch-attempted'})
             self.startup_log = 'valid'
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
@@ -201,7 +195,8 @@ class RestartTests(unittest.TestCase):
             receipt = self.launch()
         self.assertEqual(receipt['startup'], 'session_started')
         launches = state.read(self.c, 'launches')
-        self.assertEqual(launches[self.slot], receipt)
+        self.assertEqual({**launches[self.slot], 'startup': state.launch_startup(self.c, launches[self.slot])},
+                         receipt)
         self.assertEqual(state.read(self.c, 'last-launch'), launches['/other-slot'])
         self.assertEqual(state.read(self.c, 'launch-preparations')['/other-slot']['stage'], 'launch-attempted')
 

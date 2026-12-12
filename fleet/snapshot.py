@@ -79,12 +79,14 @@ def shared(c):
 def _pending_starts(c):
     launches = state.read(c, 'launches', {})
     pending = {slot: receipt for slot, receipt in launches.items()
-               if receipt.get('startup') in ('pending', 'launch_unconfirmed')}
+               if state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')}
     if not pending:
         return {}
     retirements = state.read(c, 'retirements', {})
     reconciliations = state.read(c, 'reconciliations', {})
-    return {slot: receipt['id'] for slot, receipt in pending.items()
+    return {slot: {'launch_id': receipt['id'], 'terminal': receipt['terminal'],
+                   'incarnation_id': receipt.get('terminal_incarnation_id')}
+            for slot, receipt in pending.items()
             if not state.launch_retired(receipt, retirements.get(slot, {}))
             and reconciliations.get(receipt['id'], {}).get('slot') != slot}
 
@@ -189,9 +191,13 @@ def may_start(c, s, *, retiring=None):
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
     active = [b for b in inventory.get('builders', []) if health.active(b)]
-    active_slots = {b.get('path') for b in active}
-    reservations = sum(1 for slot, launch_id in s.get('pending_starts', {}).items()
-                       if slot not in active_slots and (slot, launch_id) != retiring)
+    active_launches = {(b.get('path'), b.get('launch_id'), b.get('terminal'), b.get('incarnation_id'))
+                       for b in active if b.get('incarnation_id')}
+    reservations = sum(
+        1 for slot, reservation in s.get('pending_starts', {}).items()
+        if (slot, reservation['launch_id']) != retiring
+        and (slot, reservation['launch_id'], reservation['terminal'],
+             reservation['incarnation_id']) not in active_launches)
     if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')
     return {'may_start': not reasons, 'reasons': reasons}

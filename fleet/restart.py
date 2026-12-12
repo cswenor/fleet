@@ -795,6 +795,11 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                published.get('worktree', {}).get('path') == slot)
                 if receipt['stage'] == 'launched' or replacement:
                     receipt['launch_outcome'] = 'replacement-receipt-present'
+                    if replacement:
+                        receipt['next_launch_id'] = published['id']
+                        startup = state.launch_startup(c, published)
+                        if startup is not None:
+                            receipt['startup'] = startup
                     receipt['error'] = (
                         f"restart retired {record['id']} but launch {ref} completion failed: "
                         f"{receipt['failure_reason']}; replacement may already be running; "

@@ -1165,9 +1165,11 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
+            launch = {'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot},
+                      'startup': 'pending'}
             with state.lock(self.c, 'launch-publication'):
-                restart.launcher._publish_launch(self.c, {
-                    'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}, accepted=True)
+                restart.launcher._publish_launch(self.c, launch)
+            state.record_launch_startup(self.c, launch, 'session_started')
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()
@@ -1177,6 +1179,7 @@ class RetirementTests(unittest.TestCase):
             self.assertNotEqual(cli.main(), 0)
         receipt = state.read(self.c, 'retirements')[self.slot]
         self.assertEqual(receipt['launch_outcome'], 'replacement-receipt-present')
+        self.assertEqual((receipt['next_launch_id'], receipt['startup']), ('replacement', 'session_started'))
         self.assertIn('replacement may already be running', stderr.getvalue())
         self.assertIn('do not retry launch without reconciliation', stderr.getvalue())
         self.assertNotIn('did not launch TASK-2', stderr.getvalue())

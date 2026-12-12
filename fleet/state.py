@@ -48,6 +48,25 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
+def _startup_name(launch):
+    slot = launch['worktree']['path']
+    return 'launch-startup-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
+def record_launch_startup(c, launch, outcome):
+    """The slot lease serializes writers; the accepted launch record is immutable."""
+    write(c, _startup_name(launch), {'launch_id': launch['id'], 'startup': outcome})
+
+
+def launch_startup(c, launch):
+    startup = launch.get('startup')
+    if startup == 'pending':
+        observed = read(c, _startup_name(launch), {})
+        if observed.get('launch_id') == launch['id']:
+            return observed['startup']
+    return startup
+
+
 def launch_retired(launch, retirement):
     incarnation = launch.get('terminal_incarnation_id')
     return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']

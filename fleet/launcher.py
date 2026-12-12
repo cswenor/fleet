@@ -46,10 +46,9 @@ def _wait_for_session_start(directory, session_id, slot):
         time.sleep(min(0.25, remaining))
 
 
-def _publish_launch(c, receipt, *, accepted=False):
-    """Write receipt files with the launch ledger lock already held."""
-    if accepted or state.read(c, 'last-launch', {}).get('id') == receipt['id']:
-        state.write(c, 'last-launch', receipt)
+def _publish_launch(c, receipt):
+    """Write the accepted receipt with the launch ledger lock already held."""
+    state.write(c, 'last-launch', receipt)
     launches = state.read(c, 'launches', {})
     launches[receipt['worktree']['path']] = receipt
     state.write(c, 'launches', launches)
@@ -578,12 +577,11 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'untracked_files': untracked_files, 'untracked_count': untracked_count,
                        'preserved_tracked_files': tracked_files,
                        'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-            _publish_launch(c, receipt, accepted=True)
+            _publish_launch(c, receipt)
         (own_project_lock if _project_lock is None else _project_lock).close()
         started = _wait_for_session_start(session_dir, session_id, w['path'])
-        receipt['startup'] = 'session_started' if started else 'launch_unconfirmed'
-        with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch startup receipt'):
-            _publish_launch(c, receipt)
+        startup = 'session_started' if started else 'launch_unconfirmed'
+        state.record_launch_startup(c, receipt, startup)
         if not started:
             raise ValueError(f'launch_unconfirmed: no startup evidence for omp session {session_id} '
                              f'after {SESSION_START_TIMEOUT:g}s; verify the pane uses omp 19.4.2+')
@@ -592,4 +590,4 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
-        return receipt
+        return {**receipt, 'startup': startup}

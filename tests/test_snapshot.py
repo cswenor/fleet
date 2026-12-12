@@ -123,9 +123,12 @@ class PublicationAdmissionTests(unittest.TestCase):
     def test_pending_and_unconfirmed_receipts_reserve_capacity_until_reconciled(self):
         self.c['publication']['mode'] = 'manual'
         self.c['builder']['max'] = 1
-        self.healthy['inventory']['builders'] = [
-            {'path': '/lane', 'connected': True, 'shell_ready': True}]
-        receipt = {'id': 'launch', 'startup': 'pending'}
+        builder = {'path': '/lane', 'connected': True, 'shell_ready': True,
+                   'terminal': 'term', 'incarnation_id': 'inc', 'launch_id': 'launch'}
+        self.healthy['inventory']['builders'] = [builder]
+        receipt = {'id': 'launch', 'startup': 'pending', 'terminal': 'term',
+                   'terminal_incarnation_id': 'inc', 'worktree': {'path': '/lane'}}
+
         def admission():
             return snapshot.may_start(self.c, {**self.healthy,
                                                'pending_starts': snapshot._pending_starts(self.c)})
@@ -134,13 +137,16 @@ class PublicationAdmissionTests(unittest.TestCase):
         self.assertIn('builder cap reached', admission()['reasons'])
 
         self.c['builder']['max'] = 2
-        self.healthy['inventory']['builders'][0]['shell_ready'] = False
+        for field in ('terminal', 'incarnation_id', 'launch_id'):
+            with self.subTest(different=field):
+                self.healthy['inventory']['builders'] = [{**builder, 'connected': False, field: 'old'}]
+                self.assertIn('builder cap reached', admission()['reasons'])
+        self.healthy['inventory']['builders'] = [{**builder, 'shell_ready': False}]
         self.assertTrue(admission()['may_start'])
 
         self.c['builder']['max'] = 1
-        self.healthy['inventory']['builders'][0]['shell_ready'] = True
-        receipt['startup'] = 'launch_unconfirmed'
-        state.write(self.c, 'launches', {'/lane': receipt})
+        self.healthy['inventory']['builders'] = [builder]
+        state.record_launch_startup(self.c, receipt, 'launch_unconfirmed')
         self.assertIn('builder cap reached', admission()['reasons'])
         state.write(self.c, 'reconciliations', {'launch': {'slot': '/lane', 'launch_id': 'launch'}})
         self.assertTrue(admission()['may_start'])
@@ -148,12 +154,12 @@ class PublicationAdmissionTests(unittest.TestCase):
     def test_startup_completing_during_inventory_keeps_earlier_reservation(self):
         self.c['publication']['mode'] = 'manual'
         self.c['builder']['max'] = 1
-        receipt = {'id': 'launch', 'startup': 'pending'}
+        receipt = {'id': 'launch', 'startup': 'pending', 'terminal': 'term',
+                   'worktree': {'path': '/lane'}}
         state.write(self.c, 'launches', {'/lane': receipt})
 
         def stale_shell(*args):
-            receipt['startup'] = 'session_started'
-            state.write(self.c, 'launches', {'/lane': receipt})
+            state.record_launch_startup(self.c, receipt, 'session_started')
             return {'builders': [{'path': '/lane', 'connected': True, 'shell_ready': True}]}
 
         with patch.object(snapshot.health, 'collect', side_effect=stale_shell), \
@@ -162,6 +168,9 @@ class PublicationAdmissionTests(unittest.TestCase):
                 patch.object(snapshot, '_github', return_value={}):
             observed = snapshot.collect(self.c)
         self.assertEqual(snapshot.may_start(self.c, observed)['reasons'], ['builder cap reached'])
+        self.assertEqual(snapshot._pending_starts(self.c), {})
+        state.write(self.c, 'launches', {'/lane': {**receipt, 'id': 'next-launch'}})
+        self.assertEqual(snapshot._pending_starts(self.c)['/lane']['launch_id'], 'next-launch')
 
     def test_unavailable_live_protection_is_visible_in_snapshot_and_render(self):
         with patch.object(snapshot.health, 'collect', return_value={'builders': []}), patch.object(
