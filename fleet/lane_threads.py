@@ -69,7 +69,9 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
 
 def _settle(attempt, report, save):
     if not attempt['settled']:
-        attempt.update(settled=True, settled_at=report['at'], result=report['body'])
+        settled_at = time.time()
+        report['settled_at'] = settled_at
+        attempt.update(settled=True, settled_at=settled_at, result=report['body'])
         save()
 
 
@@ -123,18 +125,24 @@ def _completion(c, ref, next_ref, launch, task, attempt, lane):
         park = attempt.get('park', {})
         if (park.get('scope') != _scope(lane) or not park.get('message_id') or not park.get('recorded')
                 or park.get('resume_note') != lane.park['resume_note']
-                or park.get('at') != attempt['settled_at'] or park.get('body') != attempt['result']):
+                or park.get('settled_at') != attempt['settled_at'] or park.get('body') != attempt['result']):
             raise ValueError('finish the exact PARK report before requesting a next ref')
         return {'finished_ref': ref, 'park': park}
     investigated = restart._investigation_completion(c, ref, launch, journal_attempt=(task, attempt))
     if investigated:
         boundaries = [(restart._launch_time({'at': investigated['at']}), investigated)]
     else:
-        boundaries = restart._new_merge_boundaries(c, ref, restart._launch_time(launch))
+        boundaries = restart._new_merge_boundaries(c, ref, restart._launch_time(launch),
+                                                   branch=launch['branch'])
     if next_ref:
-        handoff = restart._handoff_after(c, next_ref, ref, list(boundaries), concrete=True)
+        boundaries = list(boundaries)
+        if not boundaries:
+            raise ValueError('ready requires a new merge of the launch branch or a no-PR settlement')
+        handoff = restart._handoff_after(c, next_ref, ref, boundaries, concrete=True,
+                                         require_declaration=True)
         if not handoff:
-            raise ValueError(f'ready requires a new merge or no-PR settlement and a later handoff on {next_ref}')
+            raise ValueError(f'ready requires a later handoff on {next_ref} starting with '
+                             f'"{ref} handoff: <next step>"')
         return handoff
     for _, proof in boundaries:
         return proof
@@ -186,6 +194,8 @@ def execute(c, args):
             or (requested_slot is not None and str(Path(requested_slot).resolve()) != slot)):
         raise ValueError('thread requires the exact configured slot')
     with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
+        if Path(slot).resolve() != Path(slot):
+            raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()
         ref = lane.ref
         if (not lane.imported or lane.phase not in ('STARTED', 'PARKED') or lane.terminal != caller

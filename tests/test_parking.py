@@ -122,6 +122,15 @@ class ParkingTests(unittest.TestCase):
                 self.park()
         self.assertEqual(self.sent, [])
 
+    def test_log_mode_resume_note_requires_explicit_declaration(self):
+        c = dict(self.c, lane_log='log')
+        self.comments[0]['body'] = 'Pad-Ref: TASK-1\nFleet task thread: a generic audit note'
+        with self.assertRaisesRegex(ValueError, 'TASK-1 resume:'):
+            parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
+        self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
+        branch, head, _, _ = parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
+        self.assertEqual((branch, head), (self.branch, self.head))
+
     def test_bound_or_changed_identity_refuses(self):
         with patch.object(threads, 'request', return_value={'run': {'id': 'main'}}):
             with self.assertRaisesRegex(ValueError, 'Run-bound'):

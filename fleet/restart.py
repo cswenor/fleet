@@ -156,16 +156,16 @@ def _timestamp(value):
     raise ValueError('publication/handoff timestamp is missing, malformed, or lacks timezone')
 
 
-def _merged_prs(c, finished, date_filter):
+def _merged_prs(c, finished, date_filter, *, with_head=False):
     """Search is only a prefilter; prove every page arrived before using it."""
     query = '''
     query($search: String!, $cursor: String) {
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url } }
+        nodes { ... on PullRequest { number title body mergedAt url%s } }
       }
-    }'''
+    }''' % (' headRefName headRepository { nameWithOwner }' if with_head else '')
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
     prs, numbers, cursors = [], set(), set()
     cursor, total = None, None
@@ -241,10 +241,15 @@ def _finished_completion(c, ref, record):
     raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
 
 
-def _new_merge_boundaries(c, ref, launched):
+def _new_merge_boundaries(c, ref, launched, *, branch=None):
     boundary = (launched - timedelta(days=1)).date().isoformat()
     pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
-    for pr in _merged_prs(c, ref, '>=' + boundary):
+    search_flags = {'with_head': True} if branch is not None else {}
+    for pr in _merged_prs(c, ref, '>=' + boundary, **search_flags):
+        if branch is not None and (pr.get('headRefName') != branch
+                                   or (pr.get('headRepository') or {}).get('nameWithOwner', '').casefold()
+                                   != c['repo'].casefold()):
+            continue
         if pattern.search(pr['title'] + '\n' + (pr['body'] or '')):
             merged = _timestamp(pr['mergedAt'])
             if merged > launched:
@@ -296,7 +301,8 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
             'result': result}
 
 
-def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False):
+def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,
+                   require_declaration=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
     brief = (re.compile(r'[ \t]*(?:Pad-Ref:[ \t]*)?([A-Z]+-\d+)'
@@ -307,7 +313,10 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False)
     for comment in comments:
         body = comment.get('body', '')
         declaration = brief.fullmatch(next(iter(body.splitlines()), '')) if brief else None
-        if declaration:
+        if require_declaration:
+            if not threads._declares_step(body, finished, 'handoff'):
+                continue
+        elif declaration:
             if declaration[1] != finished or not declaration[2].strip():
                 continue
         else:

@@ -124,14 +124,21 @@ def main():
     t = commands.add_parser('result')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
-    t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
+    t = commands.add_parser(
+        'ready', help='report the next handoff after settling the current attempt',
+        description='Log mode: the later Pad comment on NEXT must start with '
+                    '"FINISHED-REF handoff: <next step>".')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
-    t = commands.add_parser('needs-next', help='request a next ref after completed task settlement')
+    t = commands.add_parser(
+        'needs-next', help='request a next ref after completed task settlement',
+        description='No handoff required. Log mode accepts a merge of the exact launch branch, '
+                    'a validated no-PR result, or completion via thread parked.')
     t.add_argument('ref')
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
-    t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
+    t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task. '
+                   'Log mode: the first line must be "REF resume: <next step>".')
     t = commands.add_parser('send', help='Main sends durable steering without terminal input')
     t.add_argument('ref')
     t.add_argument('--body', required=True)

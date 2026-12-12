@@ -79,6 +79,14 @@ def pad(c, ref, body):
     run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'])
 
 
+def _declares_step(body, ref, kind):
+    if not isinstance(body, str):
+        return False
+    first = body.partition('\n')[0]
+    prefix = f'{ref} {kind}:'
+    return first.startswith(prefix) and bool(re.search(r'\w', first[len(prefix):]))
+
+
 def _record_question(c, ref, task, key, q):
     if not q.get('question_recorded'):
         typed = '\nFleet typed report: ' + json.dumps(q['payload']) if 'payload' in q else ''

@@ -79,6 +79,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or not re.search(r'\w', notes[0]['body'])
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
+    if c.get('lane_log') == 'log' and not threads._declares_step(notes[0]['body'], ref, 'resume'):
+        raise ValueError(f'log-mode resume note must start with "{ref} resume: <next step>"')
     return branch, head, tolerated, untracked_count
 
 

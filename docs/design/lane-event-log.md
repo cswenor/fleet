@@ -359,7 +359,8 @@ From the exact unbound exec-only probe terminal, `thread open` and `thread
 result` provide the canonical attempt required by `thread parked`, `thread
 ready`, and `thread needs-next`. These commands verify the exact slot, launch,
 session, terminal and incarnation under the slot lease, then lock only that
-task ledger. They do not read or write legacy lifecycle state. Accepted dispatch
+task ledger. The slot path is rechecked after taking the lease. They do not
+read or write legacy lifecycle state. Accepted dispatch
 time is the launch boundary for merged PRs, no-PR results and PARK notes.
 Questions, reopen, carry, and supervisor-driven notices are not enabled.
 
@@ -370,10 +371,14 @@ Questions, reopen, carry, and supervisor-driven notices are not enabled.
 | Before sending a result, PARK status or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
 | Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
 
-`ready` requires a merge after accepted dispatch or Pad done and an exact
-settled `No-PR:` result; the next handoff must be strictly later than that
-completion. `needs-next` omits the handoff requirement and also accepts a
-`PARKED` fold with a fully recorded, settled report. The two next reports share
+`ready` requires a PR carrying the ref and merging the launch's exact branch
+in the configured repository after accepted dispatch, or Pad done and an exact
+settled `No-PR:` result. A PR from an earlier parked attempt may qualify if it
+merges from the same branch after resume. The next Pad comment must start with
+`FINISHED-REF handoff: <next step>` and follow the merge or canonical
+settlement, not merely the result's native send. A PARK resume note starts with
+`REF resume: <next step>`. `needs-next` omits the handoff requirement and also
+accepts a `PARKED` fold with a fully recorded, settled report. The two next reports share
 one delivery intent per launch, even if the first delivery is ambiguous.
 PARK cannot authorize FRESH-READY, release, or replacement. Retiring a parked
 probe awaits reconciliation; do not activate log mode on live lanes.

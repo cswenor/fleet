@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -11,9 +12,11 @@ from fleet import lane_threads, lanelog, state
 class LaneThreadTests(unittest.TestCase):
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
-        self.slot = str(Path(temp).resolve())
+        slot_path = Path(temp, 'slot')
+        slot_path.mkdir()
+        self.slot = str(slot_path.resolve())
         self.c = {'_state': temp, 'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'},
-                  'root': temp, 'pad_workspace': 'test', 'lane_log': 'log'}
+                  'root': temp, 'pad_workspace': 'test', 'lane_log': 'log', 'repo': 'repo/project'}
         slot = state.slot_key(self.slot)
         self.journal = Path(temp, slot + '.jsonl')
         self.row = {'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'tree',
@@ -103,6 +106,45 @@ class LaneThreadTests(unittest.TestCase):
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
 
+    def test_relinked_slot_while_waiting_for_lease_cannot_park(self):
+        self.command('open')
+        actual_lock = lanelog.locked
+
+        @contextmanager
+        def relink(*args, **kwargs):
+            path = Path(self.slot)
+            moved = path.with_name('moved')
+            if not path.is_symlink():
+                path.rename(moved)
+                path.symlink_to(moved, target_is_directory=True)
+            with actual_lock(*args, **kwargs) as log:
+                yield log
+
+        with patch.object(lanelog, 'locked', side_effect=relink):
+            with self.assertRaisesRegex(ValueError, 'slot path changed'):
+                self.park()
+        self.wip.assert_not_called()
+        self.send.assert_not_called()
+        self.assertEqual(self.fold(), self.base)
+
+    def test_no_pr_handoff_after_send_but_before_settlement_is_stale(self):
+        self.command('open')
+        result = 'Finished\nNo-PR: investigated the log'
+        at = self.base.accepted_at
+        self.pad.side_effect = OSError('Pad offline')
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 1)):
+            with self.assertRaisesRegex(OSError, 'Pad offline'):
+                self.settle(result)
+        self.verify_after(at + 2)
+        self.pad.side_effect = None
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 3)):
+            self.settle(result)
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.verify_after(at + 4)
+        self.assertTrue(self.command('ready')['recorded'])
+        self.assertEqual(self.send.call_count, 2)
+
     def test_park_before_send_and_next_only_after_settlement(self):
         self.command('open')
         self.pad.side_effect = OSError('Pad offline')
@@ -151,7 +193,8 @@ class LaneThreadTests(unittest.TestCase):
         self.command('open')
         self.settle()
         at = self.base.accepted_at
-        pr = {'title': 'TASK-1 result', 'body': None, 'url': 'https://example.test/1'}
+        pr = {'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
+              'headRefName': 'task-1', 'headRepository': {'nameWithOwner': self.c['repo']}}
         self.verify_after(at + 3)
         self.merges.return_value = [pr | {'mergedAt': self.when(at)}]
         with self.assertRaisesRegex(ValueError, 'new merge'):
@@ -168,10 +211,32 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.send.call_count, 2)
         self.assertEqual(self.fold(), self.base)
 
+    def test_unrelated_branch_merge_and_informal_comment_cannot_send_ready(self):
+        self.command('open')
+        self.settle()
+        at = self.base.accepted_at
+        pr = {'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
+              'mergedAt': self.when(at + 1), 'headRepository': {'nameWithOwner': self.c['repo']},
+              'headRefName': 'earlier-branch'}
+        self.verify_after(at + 2)
+        self.merges.return_value = [pr]
+        with self.assertRaisesRegex(ValueError, 'new merge'):
+            self.command('ready')
+        pr['headRefName'] = 'task-1'
+        pr['headRepository'] = {'nameWithOwner': 'fork/project'}
+        with self.assertRaisesRegex(ValueError, 'new merge'):
+            self.command('ready')
+        pr['headRepository'] = {'nameWithOwner': self.c['repo']}
+        self.comments[0]['body'] = 'TASK-1 handoff pending; waiting for Main'
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.verify_after(at + 2)
+        self.assertEqual(self.command('ready')['pr'], pr['url'])
+
     def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
-        self.verify_after(result['at'] + 1)
+        self.verify_after(result['settled_at'] + 1)
         self.pad_status = 'in-progress'
         with self.assertRaisesRegex(ValueError, 'Pad done'):
             self.command('ready')

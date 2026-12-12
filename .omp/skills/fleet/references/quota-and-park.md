@@ -8,7 +8,10 @@ commit/push WIP, write a concrete Pad resume comment, then make
 action. It verifies clean tracked files and HEAD equal to the actual origin branch
 head. Non-ignored untracked files are preserved regardless of age and listed
 (up to 50 relative paths plus total count); launch still refuses tracked dirt.
-It records park completion and settles the attempt without a merged PR.
+It records park completion and settles the attempt without a merged PR. For disposable
+`lane_log: log` projects, start the resume comment with
+`REF resume: <concrete next step>`, substituting the current Pad ref. Use that
+comment's ID, not an audit or ordinary progress comment.
 Main may use guarded different-ref restart to reassign the slot, or same-ref
 restart to confirm a fresh resume on the parked branch. PARKED attempts cannot
 send FRESH-READY.

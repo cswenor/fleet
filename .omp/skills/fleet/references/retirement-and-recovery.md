@@ -44,8 +44,10 @@ replace NEXT with the proposed next ref. The caller must be the unbound terminal
 of the current authoritative primary launch, with a settled canonical attempt.
 For either ref choice, post a Pad comment on NEXT such as
 `TASK-123 handoff: document the findings`, using the finished ref and a
-non-empty next-piece description. It must follow the new merge or, for a
-validated no-PR result, settlement. Pad done
+non-empty next-piece description. In disposable `lane_log: log` projects this
+must be the comment's first line, and merge evidence must be from the launch's
+exact branch in the configured repo. The handoff must follow that merge or,
+for a validated no-PR result, canonical settlement (not the native send). Pad done
 alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still
 raw-send native `status`, never keystrokes.
