@@ -190,6 +190,10 @@ and final-head CI is green. Never record `BASELINE-ONLY` as `PASS`; it cannot
 authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
 qualifying finding or missing required evidence cannot be treated as FOLLOW-UP.
 
+Before accepting either eligible verdict, Main compares the pinned `Review-Scope`
+with the latest Main-approved Pad brief and records `scope matches brief <comment-id>`
+in the exact-head GO receipt; if they differ, correct the tip and review the new head.
+
 Before accepting either eligible verdict, confirm the live PR still belongs to
 that base repository, targets `REVIEW_TARGET`, and has the same head. Freshly
 fetch that target from the same repository. Verify that the merge base with
