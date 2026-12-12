@@ -32,8 +32,9 @@ fleet --config CONFIG thread check REF --ack TOKEN
 It exposes only sent, unacknowledged Fleet-managed steering for the current
 launch/attempt. Reading leaves messages pending; acknowledgment records processing,
 not receipt. Unknown tokens refuse. Main's `pending` reflects outstanding records.
-Read-only `check` does not acquire a launch lock; it can wait behind a concurrent
-acknowledgment holding the task lock.
+Read-only `check` revalidates the launch and attempt after native ownership
+proof. It never acquires a launch lock; if either identity changed, run a fresh
+check before acting.
 Acknowledgment proves ownership outside locks, then takes the task lock and the
 authority guard for that slot to revalidate and write the task files. It does not
 take the shared launch ledger lock. Replacement takes the same slot authority
@@ -65,7 +66,7 @@ PID, operation and UTC start, removed on release.
 | Launch | Explicit slot → launcher; auto-selection tries the slot without waiting under launcher. Reserve exact-slot authority → launch ledger before input; release both and launcher after recording acceptance. Startup observation and outcome recording keep only the slot lease. |
 | Restart | Slot → launcher across retirement and replacement send/create; replacement reuses both leases and releases launcher before startup observation. |
 | Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
-| Read-only check | Task for file snapshots only; native ownership proof after release. |
+| Read-only check | Task for file snapshots before and after native ownership proof; no native I/O under the lock. |
 | Ack commit | Native proof outside locks; task → exact-slot authority for file revalidation/write only. Never takes launch, preparation or retirement ledger locks. |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
 | Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |
