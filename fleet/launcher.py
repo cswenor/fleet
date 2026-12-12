@@ -187,7 +187,7 @@ class _LaunchHandoff(ExitStack):
     """Own the project lock until the exact pre-send reservation is written."""
     def __init__(self):
         super().__init__()
-        self.reserved = False
+        self.dispatch = None
         self.warnings = []
 
     def acquire(self, c, operation):
@@ -198,14 +198,14 @@ class _LaunchHandoff(ExitStack):
         # Never wait on a shared lock after the final shell observation.
         with state.lock(c, 'launch-preparations', cleanup_failed=self._holder_cleanup_failed):
             _record_slot_locked(c, 'launch-preparations', slot, attempt)
-            self.reserved = True
+            self.dispatch = (attempt['launch_id'], attempt['terminal'])
 
     def warn_cleanup(self, name, error):
         self.warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
 
     def _holder_cleanup_failed(self, name, error):
         # Holder sidecars are diagnostics; reservation records are ownership.
-        if not self.reserved:
+        if self.dispatch is None:
             raise error
         self.warn_cleanup(name, error)
 
@@ -765,6 +765,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
             preparation.update(terminal=receipt['terminal'],
                                terminal_incarnation_id=receipt['terminal_incarnation_id'])
+            handoff.dispatch = (nonce, receipt['terminal'])
             with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch',
                             cleanup_failed=lock_cleanup_failed):
                 if warning := _publish_launch(c, receipt, preparation):

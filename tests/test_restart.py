@@ -1287,6 +1287,47 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
         self.assertEqual(len(self.sent), 1)
 
+    def test_restart_journals_persistent_canonical_read_failure_after_native_acceptance(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+        read_text = Path.read_text
+        accepted = []
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                accepted.append(state.read(c, 'launch-preparations')[self.slot])
+                return {'terminal': {'handle': 'term_replacement', 'incarnationId': 'new-inc'}}
+            return self.orca(c, *args)
+
+        def read(path, *args, **kwargs):
+            if path.name == 'launches.json' and accepted:
+                raise OSError(errno.EIO, 'fixture canonical read failed')
+            return read_text(path, *args, **kwargs)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(Path, 'read_text', read), \
+                patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(ValueError, 'fixture canonical read failed.*'
+                                        'do not retry launch') as failure:
+                self.run_restart()
+        attempt, = accepted
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], attempt)
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['launch_outcome'], 'unconfirmed')
+        self.assertEqual(retirement['next_launch_id'], attempt['launch_id'])
+        self.assertEqual(retirement['next_terminal'], 'term_replacement')
+        self.assertIn('fixture canonical read failed', retirement['launch_lookup_failure'])
+        self.assertIn(attempt['launch_id'], str(failure.exception))
+        self.assertIn('term_replacement', str(failure.exception))
+
     def test_restart_preserves_holder_cleanup_warning_when_native_create_reply_is_lost(self):
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10

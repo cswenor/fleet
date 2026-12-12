@@ -338,7 +338,7 @@ class PublicationAdmissionTests(unittest.TestCase):
         # different terminal disconnected, unattributed active, different launch active.
         cases = {
             'canonical': (1, 1, 1, 1, 2, 2, 2),
-            'pre-send': (1, 1, 1, 1, 2, 2, 2),
+            'pre-send': (2, 1, 1, 2, 2, 2, 2),
             'pointer-only': (1, 1, 1, 1, 2, 2, 2),
             'retired': (1, 0, 0, 1, 1, 1, 1),
         }

@@ -833,10 +833,16 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         'normal launch refuses it, never discard or stash it')
                 receipt['recovery_command'] = recovery
                 replacement = startup_failure is not None or receipt['stage'] == 'launched'
+                if project_lock.dispatch is not None:
+                    receipt['next_launch_id'], receipt['next_terminal'] = project_lock.dispatch
                 if not replacement:
-                    published = state.read(c, 'launches', {}).get(slot, {})
-                    replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
-                                   published.get('worktree', {}).get('path') == slot)
+                    try:
+                        published = state.read(c, 'launches', {}).get(slot, {})
+                    except (OSError, ValueError) as error:
+                        receipt['launch_lookup_failure'] = snapshot._collection_reason(error)
+                    else:
+                        replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
+                                       published.get('worktree', {}).get('path') == slot)
                 if replacement:
                     receipt['launch_outcome'] = 'replacement-receipt-present'
                     receipt['error'] = (
@@ -851,6 +857,11 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         receipt['launch_outcome'] = 'unconfirmed'
                         receipt['error'] += (
                             '; replacement may already be running; do not retry launch without reconciliation')
+                if 'launch_lookup_failure' in receipt:
+                    receipt['error'] += '; canonical launch lookup failed: ' + receipt['launch_lookup_failure']
+                    if project_lock.dispatch is not None:
+                        launch_id, terminal = project_lock.dispatch
+                        receipt['error'] += f"; launch {launch_id}; terminal {terminal or 'not returned'}"
                 for key in ('command', 'stderr'):
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"

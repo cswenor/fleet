@@ -248,14 +248,17 @@ def may_start(c, s, *, retiring=None):
     active = [b for b in inventory.get('builders', []) if health.active(b)]
     active_launches = {(b.get('path'), b.get('terminal'), b.get('incarnation_id'), b.get('launch_id'))
                        for b in active if b.get('incarnation_id')}
+    holds = s.get('pending_starts', ())
+    # Health's canonical ID can describe OLD until an in-flight NEW is published.
+    dispatch_slots = {hold['slot'] for hold in holds if hold['startup'] == 'launch-attempted'}
     reservations = 0
-    for reservation in s.get('pending_starts', ()):
+    for reservation in holds:
         slot, launch_id = reservation['slot'], reservation['launch_id']
         if (slot, launch_id) == retiring or _released_legacy(c, reservation, inventory):
             continue
         # A pane attributed to another launch cannot discharge this hold.
         owner = (slot, reservation['terminal'], reservation['incarnation_id'], launch_id)
-        if owner not in active_launches:
+        if slot in dispatch_slots or owner not in active_launches:
             reservations += 1
     if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')
