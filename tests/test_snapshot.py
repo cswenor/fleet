@@ -4,10 +4,38 @@ import json
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import cli, launcher, snapshot, state
+from fleet import cli, github_usage, launcher, snapshot, state
 
 
 class MainStatusTests(unittest.TestCase):
+    def test_plain_status_renders_unconfirmed_and_only_held_legacy_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            slots = ('/legacy-held', '/legacy-released', '/startup-failed')
+            c = {'_state': directory, 'builder': {'slots': slots}}
+            launches = {slot: {'id': 'launch-' + slot[1:], 'ref': 'TASK-1', 'terminal': 'pane-' + slot[1:],
+                               'worktree': {'path': slot}, 'terminal_incarnation_id': 'inc'}
+                        for slot in slots}
+            launches[slots[2]]['startup'] = 'launch_unconfirmed'
+            state.write(c, 'launches', launches)
+            state.write(c, 'retirements', {slots[0]: {
+                'launch_id': 'launch-legacy-held', 'terminal': 'pane-legacy-held',
+                'terminal_incarnation_id': 'inc', 'stage': 'shell-verified-with-residue',
+                'residue_cleanup': {'stage': 'input-attempted'}}})
+            builders = [{'path': slot, 'terminal': launches[slot]['terminal'], 'incarnation_id': 'inc',
+                         'connected': True, 'shell_ready': True, 'task': None, 'model': None,
+                         'flags': [], 'state': 'idle'} for slot in slots[:2]]
+            data = {'repo': 'owner/project', 'errors': [], 'inventory': {'builders': builders},
+                    'pending_starts': snapshot._pending_starts(c)}
+            with patch.object(cli, 'load', return_value=c), patch('sys.argv', ['fleet', 'status']), \
+                    patch.object(github_usage, 'consumers', return_value=None), \
+                    patch.object(snapshot, 'collect', return_value=data), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(), 0)
+            rows = [line.strip() for line in out.getvalue().splitlines() if line.startswith('  Launch ')]
+            self.assertCountEqual(rows, [
+                'Launch TASK-1 launch-legacy-held /legacy-held: legacy startup unknown',
+                'Launch TASK-1 launch-startup-failed /startup-failed: launch_unconfirmed',
+            ])
+
     def test_expected_scratch_and_unmatched_stray_are_distinct(self):
         result = snapshot.render({
             'repo': 'owner/project', 'errors': [],

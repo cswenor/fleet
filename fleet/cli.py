@@ -326,7 +326,10 @@ def main():
             result = snapshot.may_start(c, s)
             print(json.dumps(result))
             return 0 if result['may_start'] else 1
-        print(json.dumps(s, indent=2) if args.json else snapshot.render(s))
+        if args.json:
+            print(json.dumps(s, indent=2))
+        else:
+            print(snapshot.render({**s, 'pending_starts': snapshot.visible_launch_holds(c, s)}))
         return 0 if not s['errors'] else 1
     except (ValueError, OSError, CommandError) as e:
         if args.command == 'watch-pr':

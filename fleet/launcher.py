@@ -101,8 +101,8 @@ def _wait_for_session_start(c, receipt):
     return None
 
 
-def _publish_launch(c, receipt):
-    """Publish canonical ownership and return any nonfatal pointer-write warning."""
+def _publish_launch(c, receipt, preparation):
+    """Publish canonical ownership and mark acceptance before updating the pointer."""
     launches = state.read(c, 'launches', {})
     last = state.read(c, 'last-launch', {})
     orphan = state.last_launch_orphan(c, launches, last)
@@ -112,6 +112,7 @@ def _publish_launch(c, receipt):
         receipt['superseded_last_launch_id'] = last['id']
     launches[slot] = receipt
     state.write(c, 'launches', launches)
+    preparation['stage'] = 'accepted'
     if orphan is None:
         try:
             state.write(c, 'last-launch', receipt)
@@ -396,14 +397,22 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with ExitStack() as lease, ExitStack() as own_project_lock, _preparation_receipt(c, ref) as preparation:
+    with _preparation_receipt(c, ref) as preparation, ExitStack() as lease, ExitStack() as own_project_lock:
         preparation_started_at = time.time()
+        warnings = []
+
+        def lock_cleanup_failed(name, error):
+            if preparation.get('stage') != 'accepted':
+                raise error
+            warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
+
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
             if _project_lock is None:
-                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch',
+                                                     cleanup_failed=lock_cleanup_failed))
         if _project_lock is None:
             own_project_lock.enter_context(state.lock(c, 'launcher', operation='launch'))
         c = resolve_model(c, ref, model=model, thinking=thinking)
@@ -436,7 +445,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
             if chosen is None:
                 raise ValueError('no free configured slot')
         if not slot:
-            lease.enter_context(state.slot_lock(c, chosen, operation='launch'))
+            lease.enter_context(state.slot_lock(c, chosen, operation='launch',
+                                                 cleanup_failed=lock_cleanup_failed))
             # A prior launch can finish startup and release this lease after
             # inventory captured its old shell. Do not prepare from that frame.
             inventory = health.collect(c)
@@ -637,7 +647,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         authority = state.launch_authority_name(w['path'])
         # Shared ledger locks protect only local I/O. Exact-slot authority stays
         # held across final proof, dispatch and canonical ownership publication.
-        with state.lock(c, authority, operation='launch'):
+        with state.lock(c, authority, operation='launch', cleanup_failed=lock_cleanup_failed):
             if shells:
                 candidate = shells[0]['terminal']
                 terminal = orca(c, 'terminal', 'show', '--terminal', candidate)['terminal']
@@ -684,9 +694,10 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
             preparation.update(terminal=receipt['terminal'],
                                terminal_incarnation_id=receipt['terminal_incarnation_id'])
-            with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
-                pointer_warning = _publish_launch(c, receipt)
-            preparation['stage'] = 'accepted'
+            with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch',
+                            cleanup_failed=lock_cleanup_failed):
+                if warning := _publish_launch(c, receipt, preparation):
+                    warnings.append(warning)
         try:
             failure = _wait_for_session_start(c, receipt)
         except OSError as exc:
@@ -704,8 +715,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                      '--workspace-status', 'todo', '--comment', ref + ': builder startup unconfirmed')
             except CommandError as exc:
                 details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
-            if pointer_warning:
-                details.append(pointer_warning)
+            lease.close()
+            details.extend(warnings)
             details.append(f"do not retry blindly; inspect launches.json receipt {nonce}, "
                            f"terminal {receipt['terminal']} and per-slot startup outcome")
             raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details))
@@ -713,4 +724,5 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
-        return {**receipt, 'startup': startup, **({'warnings': [pointer_warning]} if pointer_warning else {})}
+        lease.close()
+        return {**receipt, 'startup': startup, **({'warnings': warnings} if warnings else {})}

@@ -122,10 +122,11 @@ def legacy_ready_shell(inventory, slot, launch_id, terminal, incarnation, retire
     return not cleanup_pending and exact_ready_shell(inventory, slot, terminal, incarnation)
 
 
-def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
+def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', cleanup_failed=None):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
     return lock(c, 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest(),
-                wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}')
+                wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}',
+                cleanup_failed=cleanup_failed)
 
 
 def launch_authority_name(slot):
@@ -155,7 +156,8 @@ def _busy(c, name, display_name=None):
 
 
 @contextmanager
-def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True):
+def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True,
+         cleanup_failed=None):
     with (directory(c) / (name + '.lock')).open('a') as f:
         if wait_seconds is None:
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
@@ -186,4 +188,9 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
         try:
             yield
         finally:
-            (directory(c) / (name + '-holder.json')).unlink(missing_ok=True)
+            try:
+                (directory(c) / (name + '-holder.json')).unlink(missing_ok=True)
+            except OSError as error:
+                if cleanup_failed is None:
+                    raise
+                cleanup_failed(name, error)

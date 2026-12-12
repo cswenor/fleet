@@ -171,10 +171,13 @@ def carry(c, slot, launch_id, ref, evidence):
         raise ValueError('carry requires a configured slot and non-empty approval evidence')
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference')
-    with state.lock(c, 'launcher', operation='carry'):
+    with state.slot_lock(c, slot, operation='carry'), state.lock(c, 'launcher', operation='carry'):
         launch = state.read(c, 'launches', {}).get(slot, {})
         if not launch_id or launch.get('id') != launch_id:
             raise ValueError('carry requires an exact current launch ID and slot')
+        prep = state.read(c, 'launch-preparations', {}).get(slot, {})
+        if state.unresolved_launch_attempt(prep, launch, state.read(c, 'reconciliations', {})):
+            raise ValueError('carry withheld: slot has unresolved launch input')
         if launch['ref'] == ref:
             raise ValueError('cannot carry the primary ref')
         primary = state.read(c, 'threads-' + launch['ref'], {}).get(launch['ref'], {})

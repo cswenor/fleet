@@ -352,6 +352,26 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
         self.assertEqual(state.read(self.c, 'launch-preparations')[missing], attempt)
 
+    def test_postaccept_lock_teardown_failure_still_finalizes_startup_and_card(self):
+        self.startup_log = 'absent'
+        unlink = Path.unlink
+        failed_holders = {'launch-publication-holder.json',
+                          state.launch_authority_name(self.slot) + '-holder.json'}
+
+        def fail(path, *args, **kwargs):
+            if path.name in failed_holders:
+                raise OSError('fixture launch lock teardown')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*launch-publication lock cleanup failed'
+                                        '.*fixture launch lock teardown.*launch-authority-.*lock cleanup failed'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
     def test_journal_enumeration_error_finalizes_unconfirmed_and_resets_card(self):
         glob = Path.glob
 
@@ -490,7 +510,7 @@ class RestartTests(unittest.TestCase):
                         with state.slot_lock(self.c, self.slot):
                             self.fail('startup wait released the active slot lease')
                 with state.lock(self.c, 'launch-publication'):
-                    launcher._publish_launch(self.c, other)
+                    launcher._publish_launch(self.c, other, {})
                 launcher._record_slot(self.c, 'launch-preparations', '/other-slot', {'stage': 'launch-attempted'})
             self.startup_log = 'valid'
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))

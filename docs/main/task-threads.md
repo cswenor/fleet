@@ -84,7 +84,8 @@ fleet --config ~/.config/fleet/fleet.yml carry --slot /path/to/lane --launch EXA
 ```
 
 The exact current launch must be live with matching terminal/incarnation and an
-unsettled primary thread. Unknown/settled launch, primary ref, competing ownership,
+unsettled primary thread. Carry requires the slot lease and refuses unresolved
+replacement input. Unknown/settled launch, primary ref, competing ownership,
 non-Main caller or empty evidence refuse. The builder opens the carried ref as a
 separate thread on the same attempt; questions and result are ref-local.
 Previously approved carried threads remain independent after primary settlement:

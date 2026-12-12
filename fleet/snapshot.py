@@ -264,6 +264,11 @@ def may_start(c, s, *, retiring=None):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
+def visible_launch_holds(c, s):
+    inventory = s.get('inventory', {})
+    return (row for row in s.get('pending_starts', ()) if not _released_legacy(c, row, inventory))
+
+
 def render(s):
     lines = [f"Fleet {s['repo']}"]
     auth = s.get('github_auth', {})
@@ -297,9 +302,8 @@ def render(s):
     for b in s.get('inventory', {}).get('builders', []):
         lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for row in s.get('pending_starts', ()):
-        if not _released_legacy(row, s.get('inventory', {})):
-            lines.append(f"  Launch {row['task'] or '-'} {row['launch_id']} {row['slot']}: "
-                         f"{row['startup'] or 'legacy startup unknown'}")
+        lines.append(f"  Launch {row['task'] or '-'} {row['launch_id']} {row['slot']}: "
+                     f"{row['startup'] or 'legacy startup unknown'}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)
