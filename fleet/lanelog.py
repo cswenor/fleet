@@ -113,6 +113,9 @@ def _validate_exact_evidence(current, evidence, disposition, allowed_shell_state
             or not isinstance(receipt.get('proof'), dict) or not receipt['proof']):
         raise LaneLogError(f'exact {disposition} receipt required')
     if not allowed_shell_states:
+        intent_seq = receipt.get('intent_seq')
+        if type(intent_seq) is not int or intent_seq != current.seq:
+            raise LaneLogError('abort receipt must name the pending exit intent sequence')
         return
 
     shell = evidence['shell']
@@ -190,6 +193,8 @@ def _apply(current, event):
     )
     if 'proof' in payload:
         changes['reason'] = None
+    if destination == 'RETIRING':
+        changes['evidence'] = None
     return replace(current, **changes)
 
 

@@ -114,7 +114,7 @@ a non-empty `proof` object, and the specified `disposition`:
 | Disposition | Positive proof required | Allowed shell observations |
 |---|---|---|
 | `EXITED` | The exact session exited; no exit input remains pending | `RESIDUE` to record residue, `CLEAN` for direct completion, `CLEAN` or `WITNESSED-CLOSED` for reconciliation |
-| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply | None |
+| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply; `receipt.intent_seq` names its `retire_intent` event | None |
 | `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending | `CLEAN` or `WITNESSED-CLOSED` |
 
 When allowed, `evidence.shell` is required with the folded `terminal` and
@@ -141,7 +141,10 @@ state machine checks identity on continuation, not historical ID uniqueness.
 `DISPATCHING` retains the reservation and dispatch intent. `DISPATCHED` names the
 accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed
 startup check. Neither is permission to target a builder or send a guarded exit.
-`RETIRING` keeps the exit intent and the prior phase for an exact abort.
+`RETIRING` keeps the exit intent and the prior phase for an exact abort. A new
+exit intent drops prior outcome evidence from the snapshot; the log retains it.
+An abort receipt must name the pending intent's sequence, not merely the same
+builder or the sequence of the caller's latest read.
 `RESIDUE` records a proved exit with an occupied pane. Main ruling
 `msg_10131e4e9c16` intentionally removes automatic post-exit Ctrl-U: no edge
 authorizes Fleet to type into the pane after exit. Once migrated, restart and

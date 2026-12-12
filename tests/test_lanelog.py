@@ -93,6 +93,12 @@ CASES = {
 }
 
 
+def abort_receipt(intent_seq):
+    return {'launch_id': ABORTED['launch_id'], 'evidence': {
+        'receipt': ABORTED['evidence']['receipt'] | {'intent_seq': intent_seq},
+    }}
+
+
 def record(seq, kind, payload=None, **fields):
     return (json.dumps({'seq': seq, 'timestamp': '2026-12-12T00:00:00+00:00', 'type': kind,
                         'payload': CASES[kind][0] if payload is None else payload} | fields)
@@ -122,6 +128,8 @@ class LaneLogTests(unittest.TestCase):
             for kind, (payload, allowed) in CASES.items():
                 with self.subTest(origin=origin, event=kind):
                     seq = len(prefix)
+                    if kind == 'reconcile_retirement_aborted':
+                        payload = abort_receipt(seq)
                     line = record(seq + 1, kind, payload)
                     self.path.write_bytes(data)
                     with lanelog.locked(self.config, self.slot) as lane:
@@ -214,7 +222,7 @@ class LaneLogTests(unittest.TestCase):
             ('RESIDUE', 'reconcile_retired', EXITED),
             ('DISPATCHED', 'reconcile_never_started', NEVER_STARTED),
             ('UNCONFIRMED', 'reconcile_never_started', NEVER_STARTED),
-            ('RETIRING', 'reconcile_retirement_aborted', ABORTED),
+            ('RETIRING', 'reconcile_retirement_aborted', abort_receipt(5)),
         ):
             evidence = good['evidence']
             receipt = evidence['receipt']
@@ -240,6 +248,20 @@ class LaneLogTests(unittest.TestCase):
                         lane.append(kind, CASES[kind][0] | {'evidence': payload},
                                     expected_seq=len(PREFIXES[origin]))
             self.assertEqual(self.path.read_bytes(), data)
+
+    def test_abort_receipt_for_prior_intent_cannot_abort_a_later_exit(self):
+        self.path.write_bytes(log_bytes(PREFIXES['parked-retiring']))
+        with lanelog.locked(self.config, self.slot) as lane:
+            old = abort_receipt(6)
+            lane.append('reconcile_retirement_aborted', old, expected_seq=6)
+            result = lane.append('retire_intent', CASES['retire_intent'][0], expected_seq=7)
+            self.assertIsNone(result.evidence)
+            for stale in (old, ABORTED, abort_receipt('8')):
+                with self.assertRaisesRegex(lanelog.LaneLogError, 'pending exit intent sequence'):
+                    lane.append('reconcile_retirement_aborted', stale, expected_seq=8)
+            self.assertEqual(lane.snapshot().phase, 'RETIRING')
+            result = lane.append('reconcile_retirement_aborted', abort_receipt(8), expected_seq=8)
+            self.assertEqual((result.phase, result.park), ('PARKED', PARK))
 
     def test_never_started_can_release_without_an_exit_receipt(self):
         for origin, state in (('DISPATCHED', 'WITNESSED-CLOSED'), ('UNCONFIRMED', 'CLEAN')):
