@@ -586,6 +586,7 @@ On a durable PARK request: finish your current step, commit and push WIP to this
         if verdicts is not None and not logged:
             prompt += f'''
 INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
+This list is set at launch. Honor any narrower verdict policy communicated by Main.
 Before publishing, requesting RELEASE or arming, require a verdict allowed both by this list and by the pinned target review policy for that action. If either disallows it, do not proceed. Post the accepted verdict with the full exact head SHA on the PR.
 '''
             if baseline_allowed:

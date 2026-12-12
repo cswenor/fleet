@@ -121,6 +121,7 @@ class RestartTests(unittest.TestCase):
                 self.assertIn('accepted exact-head verdicts: PASS.', explicit_pass)
                 self.assertNotIn('BASELINE-ONLY', explicit_pass)
                 for prompt in (explicit_pass, baseline_allowed):
+                    self.assertIn('This list is set at launch. Honor any narrower verdict policy communicated by Main.', prompt)
                     self.assertIn('require a verdict allowed both by this list and by the pinned target review policy for that action', prompt)
                     self.assertIn('If either disallows it, do not proceed.', prompt)
                 for clause in ('accepted exact-head verdicts: PASS, BASELINE-ONLY',

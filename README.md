@@ -62,7 +62,11 @@ only with no INTRODUCED findings and every remaining finding confirmed
 PRE-EXISTING on the pinned base, filed on Pad and listed with its ref in the PR
 body. This setting changes builder instructions, not verdict production,
 GitHub enforcement, or `watch-pr` events. Required exact-head CI and, where
-used, Review App approval remain merge gates.
+used, Review App approval remain merge gates. Fleet reads the list at launch;
+edits take effect in new prompts, not in running builders. Main tells in-flight
+builders when narrowing the list and checks the current project setting before
+each exact-head GO or RELEASE. For immediate suspension of native auto-merge,
+use hold and verified disarm/dequeue; a config edit does not revoke arming.
 
 Opt-in auto-merge:
 
