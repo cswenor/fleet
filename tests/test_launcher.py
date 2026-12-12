@@ -352,6 +352,22 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
         self.assertEqual(state.read(self.c, 'launch-preparations')[missing], attempt)
 
+    def test_journal_enumeration_error_finalizes_unconfirmed_and_resets_card(self):
+        glob = Path.glob
+
+        def fail(directory, pattern, *args, **kwargs):
+            if pattern == '*.jsonl':
+                raise OSError('fixture journal enumeration')
+            return glob(directory, pattern, *args, **kwargs)
+
+        with patch.object(Path, 'glob', fail):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture journal enumeration'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
     def test_pointer_write_failure_does_not_skip_startup_verdict_or_card_update(self):
         real_write = state.write
 

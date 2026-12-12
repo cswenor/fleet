@@ -687,7 +687,10 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
                 pointer_warning = _publish_launch(c, receipt)
             preparation['stage'] = 'accepted'
-        failure = _wait_for_session_start(c, receipt)
+        try:
+            failure = _wait_for_session_start(c, receipt)
+        except OSError as exc:
+            failure = 'startup proof I/O failed: ' + snapshot._collection_reason(exc)
         startup = 'launch_unconfirmed' if failure else 'session_started'
         if failure:
             # An unwritable outcome must not hide the failure or skip resetting the card.

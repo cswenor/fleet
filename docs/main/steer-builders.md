@@ -13,7 +13,10 @@ fleet --config CONFIG thread pending
 `send` returns JSON and journals a unique token before native status delivery in
 the attempt thread. A known message ID records `sent`; an ambiguous send remains
 `sending`, visible to Main in `pending`. Never automatically resend an ambiguous
-attempt. `pending` returns JSON lanes for configured current launches only, with
+attempt. `send` refuses while exact-slot launch input is in flight or an
+unresolved launch request may have replaced the current attempt. Reconcile
+ambiguous launch input before steering the slot.
+`pending` returns JSON lanes for configured current launches only, with
 unacknowledged records (including ambiguous `sending`) and `age_seconds`; it is
 read-only.
 Sender IDs are advisory, not authentication; configured caller/launch ownership
@@ -64,6 +67,7 @@ PID, operation and UTC start, removed on release.
 | Restart | Slot across retirement and nested launch; nested launch reuses both leases until reservation releases launcher |
 | Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
 | Read-only check | Task lock only for file snapshots/revalidation; never launcher, slot or shared ledgers |
+| Steering send | Launcher → slot authority → task; revalidate before native delivery; busy slot authority refuses immediately |
 | Ack commit | Slot authority → task for final file revalidation/write only |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
 | Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |

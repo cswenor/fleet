@@ -113,9 +113,13 @@ def _reservation(slot, receipt, *, startup, canonical=True):
             'startup': startup, 'task': receipt.get('ref')}
 
 
-def _released_legacy(reservation, inventory):
-    return (reservation['canonical'] and reservation['startup'] is None and state.exact_ready_shell(
-        inventory, reservation['slot'], reservation['terminal'], reservation['incarnation_id']))
+def _released_legacy(c, reservation, inventory):
+    if not reservation['canonical'] or reservation['startup'] is not None:
+        return False
+    slot = reservation['slot']
+    retirement = state.read(c, 'retirements', {}).get(slot, {})
+    return state.legacy_ready_shell(inventory, slot, reservation['launch_id'],
+                                    reservation['terminal'], reservation['incarnation_id'], retirement)
 
 
 def collect(c, *, shared_github=False, github_scheduler=None, resample_pending=False):
@@ -249,7 +253,7 @@ def may_start(c, s, *, retiring=None):
     reservations = 0
     for reservation in s.get('pending_starts', ()):
         slot, launch_id = reservation['slot'], reservation['launch_id']
-        if (slot, launch_id) == retiring or _released_legacy(reservation, inventory):
+        if (slot, launch_id) == retiring or _released_legacy(c, reservation, inventory):
             continue
         terminal = (slot, reservation['terminal'], reservation['incarnation_id'])
         if ((*terminal, launch_id) not in active_launches if reservation['canonical']

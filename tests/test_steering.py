@@ -114,6 +114,18 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
                 process.stdin.close()
                 process.wait(timeout=5)
 
+    def test_send_refuses_old_attempt_during_or_after_ambiguous_dispatch(self):
+        with self.launcher_holder(state.launch_authority_name(self.slot)):
+            with self.assertRaisesRegex(ValueError, 'launch publishing'):
+                self.send()
+        state.write(self.c, 'launch-preparations', {self.slot: {
+            'launch_id': 'replacement', 'ref': 'TASK-2', 'stage': 'launch-attempted', 'slot': self.slot,
+            'worktree': self.launch['worktree'], 'terminal': self.launch['terminal'],
+            'terminal_incarnation_id': self.launch['terminal_incarnation_id']}})
+        with self.assertRaisesRegex(ValueError, 'unresolved launch'):
+            self.send()
+        self.assertEqual(self.sent, [])
+
     def test_check_and_ack_do_not_wait_for_launcher_process(self):
         receipt = self.send('Preserve this instruction through contention.')
         with self.launcher_holder():

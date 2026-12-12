@@ -252,6 +252,27 @@ class DispatcherTests(unittest.TestCase):
         retirement['stage'] = 'shell-verified'
         self.assertEqual(propose(), {'ref': 'TASK-2', 'slot': self.path})
 
+    def test_exact_legacy_ready_shell_keeps_unresolved_reply_cleanup_reserved(self):
+        launch = {'id': 'launch', 'ref': 'TASK-1', 'worktree': {'path': self.path},
+                  'terminal': self.builder['terminal'], 'terminal_incarnation_id': self.builder['incarnation_id']}
+        retirement = {'launch_id': launch['id'], 'terminal': launch['terminal'],
+                      'terminal_incarnation_id': launch['terminal_incarnation_id'], 'retired': True,
+                      'stage': 'shell-verified-with-residue', 'residue_cleanup': {'stage': 'input-attempted'}}
+        state.write(self.c, 'launches', {self.path: launch})
+        self.c['builder']['max'] = 1
+
+        def withheld():
+            state.write(self.c, 'retirements', {self.path: retirement})
+            self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+            blocked = 'builder cap reached' in dispatcher.snapshot.may_start(self.c, self.s)['reasons']
+            return blocked, bool(dispatcher.receipt_reasons(self.c, self.inventory, self.path))
+
+        self.assertEqual(withheld(), (True, True))
+        retirement['launch_id'] = 'another-launch'
+        self.assertEqual(withheld(), (False, False))
+        retirement.update(launch_id='launch', stage='shell-verified')
+        self.assertEqual(withheld(), (False, False))
+
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
         self.c['coordinator'] = {'terminal': 'main'}
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path},

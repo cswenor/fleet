@@ -103,12 +103,23 @@ def exact_ready_shell(inventory, slot, terminal, incarnation):
         and b.get('connected') and b.get('shell_ready') for b in inventory.get('builders', ()))
 
 
+def _same_retirement(retirement, launch_id, terminal, incarnation):
+    return (bool(launch_id) and retirement.get('launch_id') == launch_id
+            and retirement.get('terminal') == terminal
+            and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation)
+
+
 def launch_retired(launch, retirement):
-    incarnation = launch.get('terminal_incarnation_id')
-    return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']
-            and retirement.get('terminal') == launch['terminal']
-            and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation
-            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
+    return (retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
+            and _same_retirement(retirement, launch.get('id'), launch['terminal'],
+                                 launch.get('terminal_incarnation_id')))
+
+
+def legacy_ready_shell(inventory, slot, launch_id, terminal, incarnation, retirement):
+    cleanup_pending = (retirement.get('stage') == 'shell-verified-with-residue'
+                       and _same_retirement(retirement, launch_id, terminal, incarnation)
+                       and retirement.get('residue_cleanup', {}).get('stage') == 'input-attempted')
+    return not cleanup_pending and exact_ready_shell(inventory, slot, terminal, incarnation)
 
 
 def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):

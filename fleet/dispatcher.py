@@ -117,9 +117,11 @@ def unresolved(c, inventory):
         pending.append(orphan)
     for receipt in launches.values():
         path = receipt['worktree']['path']
-        exited = receipt.get('startup') is None and state.exact_ready_shell(
-            inventory, path, receipt['terminal'], receipt.get('terminal_incarnation_id'))
-        retired = state.launch_retired(receipt, retirements.get(path, {}))
+        retirement = retirements.get(path, {})
+        exited = receipt.get('startup') is None and state.legacy_ready_shell(
+            inventory, path, receipt.get('id'), receipt['terminal'],
+            receipt.get('terminal_incarnation_id'), retirement)
+        retired = state.launch_retired(receipt, retirement)
         reconciliation = reconciled.get(receipt.get('id'), {})
         acknowledged = (bool(receipt.get('id')) and reconciliation.get('slot') == path
                         and reconciliation.get('launch_id') == receipt['id'])
