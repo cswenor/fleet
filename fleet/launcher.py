@@ -16,6 +16,45 @@ from .config import model_allowed
 from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
 
 
+SESSION_START_TIMEOUT = 90
+
+
+def _session_started(events, session_id, slot):
+    """Recognize OMP startup, not prompt submission or completed model work."""
+    for event in events:
+        if event.get('type') == 'session':
+            if event.get('id') != session_id or event.get('cwd') != slot:
+                return False
+            return any(row.get('type') == 'model_change' for row in events)
+    return False
+
+
+def _wait_for_session_start(directory, session_id, slot):
+    deadline = time.monotonic() + SESSION_START_TIMEOUT
+    while True:
+        logs = list(directory.glob(f'*_{session_id}.jsonl'))
+        if len(logs) == 1:
+            try:
+                with logs[0].open('rb') as stream:
+                    if _session_started(map(json.loads, stream), session_id, slot):
+                        return True
+            except (OSError, ValueError, AttributeError):
+                pass  # The journal may be appearing or being rewritten.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.25, remaining))
+
+
+def _publish_launch(c, receipt):
+    state.write(c, 'last-launch', receipt)
+    # Acknowledgments serialize against publication, not against native I/O.
+    with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
+        launches = state.read(c, 'launches', {})
+        launches[receipt['worktree']['path']] = receipt
+        state.write(c, 'launches', launches)
+
+
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
     """Resolve one launch without changing project defaults or persisting a choice."""
     if (model is None) != (thinking is None):
@@ -523,19 +562,20 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
                    'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
                                           'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir), 'session_id': session_id,
+                   'session_dir': str(session_dir), 'session_id': session_id, 'startup': 'pending',
                    'argv': argv, **c['_model_selection'],
                    'orca_status_extension': b.get('orca_status_extension'),
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-        state.write(c, 'last-launch', receipt)
-        # No native I/O in this commit section: acknowledgments serialize only
-        # against publication, never against the slow launcher operation.
-        with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
-            launches = state.read(c, 'launches', {})
-            launches[w['path']] = receipt
-            state.write(c, 'launches', launches)
+        # Publish ownership before waiting: a fast builder may open its thread now.
+        _publish_launch(c, receipt)
+        started = _wait_for_session_start(session_dir, session_id, w['path'])
+        receipt['startup'] = 'session_started' if started else 'launch_unconfirmed'
+        _publish_launch(c, receipt)
+        if not started:
+            raise ValueError(f'launch_unconfirmed: no startup evidence for omp session {session_id} '
+                             f'after {SESSION_START_TIMEOUT:g}s; verify the pane uses omp 19.4.2+')
         preparation['stage'] = 'launched'
         state.write(c, 'launch-preparations', preparations)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')

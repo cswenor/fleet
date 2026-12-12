@@ -5,7 +5,7 @@ import shlex
 import time
 import uuid
 
-from . import health, restart, state, steering, threads
+from . import health, launcher, restart, state, steering, threads
 from .commands import json_run, orca
 
 
@@ -35,8 +35,11 @@ def _proof(c, launch, previous=None):
     if len(headers) != 1 or headers[0].get('cwd') != slot or not headers[0].get('id'):
         raise ValueError('stop session does not belong to this slot')
     session = headers[0]['id']
-    if 'session_id' in launch and session != launch['session_id']:
-        raise ValueError('stop session log header does not match the recorded session ID')
+    if 'session_id' in launch:
+        if session != launch['session_id']:
+            raise ValueError('stop session log header does not match the recorded session ID')
+        if not launcher._session_started(iter(events), launch['session_id'], slot):
+            raise ValueError('stop recorded session log has no model startup event')
     lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
     if lease.get('held') != [session] or lease.get('unknown') != []:
         raise ValueError('stop session lease unproven')

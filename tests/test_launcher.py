@@ -42,6 +42,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.startup_log = 'valid'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -66,14 +67,31 @@ class RestartTests(unittest.TestCase):
         if args[:2] == ('terminal', 'read'):
             return {'terminal': {'tail': ['old omp footer', self.prompt]}}
         if args[:2] == ('terminal', 'create'):
+            self.write_startup_log(args[args.index('--command') + 1])
             self.created += 1
             return {'terminal': {'handle': 'new-terminal'}}
         if args[:2] == ('terminal', 'send'):
             handle = args[args.index('--terminal') + 1]
             self.sent.append(handle)
+            self.write_startup_log(args[args.index('--text') + 1])
             self.prompt = '◑ model >'
             return {'send': {'handle': handle, 'accepted': True}}
         return {}
+
+    def write_startup_log(self, command):
+        if self.startup_log == 'absent':
+            return
+        args = shlex.split(command)
+        session_id = args[args.index('--session-id') + 1]
+        directory = Path(args[args.index('--session-dir') + 1])
+        header = {'type': 'session', 'id': session_id, 'cwd': self.slot}
+        if self.startup_log == 'wrong-id':
+            header['id'] = 'another-session'
+        events = [{'type': 'title'}, header]
+        if self.startup_log != 'no-model':
+            events.append({'type': 'model_change', 'model': 'provider/model'})
+        (directory / f'2026-01-01_{session_id}.jsonl').write_text(
+            ''.join(json.dumps(event) + '\n' for event in events))
 
     def command(self, argv, cwd, **kwargs):
         if argv[:2] == ['git', 'ls-files']:
@@ -105,6 +123,40 @@ class RestartTests(unittest.TestCase):
         send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
         command = send[send.index('--text') + 1]
         self.assertEqual(shlex.split(command.removesuffix(')'))[-len(receipt['argv']):], receipt['argv'])
+
+    def test_accepted_command_without_matching_startup_stays_unconfirmed(self):
+        for kind in ('absent', 'wrong-id', 'no-model'):
+            with self.subTest(kind=kind):
+                self.startup_log = kind
+                self.prompt = 'user@host:~/slot$ '
+                self.calls.clear()
+                state.write(self.c, 'last-launch', {})
+                state.write(self.c, 'launches', {})
+                state.write(self.c, 'launch-preparations', {})
+                with patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*do not retry blindly'):
+                        self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(receipt, state.read(self.c, 'last-launch'))
+                self.assertEqual(receipt['startup'], 'launch_unconfirmed')
+                self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
+                                 'launch-attempted')
+                self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_delayed_startup_publishes_ownership_before_wait_and_reports_success(self):
+        self.startup_log = 'absent'
+
+        def start(_):
+            pending = state.read(self.c, 'launches')[self.slot]
+            self.assertEqual(pending['startup'], 'pending')
+            self.startup_log = 'valid'
+            send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+            self.write_startup_log(send[send.index('--text') + 1])
+
+        with patch.object(launcher.time, 'sleep', side_effect=start):
+            receipt = self.launch()
+        self.assertEqual(receipt['startup'], 'session_started')
+        self.assertEqual(state.read(self.c, 'launches')[self.slot], receipt)
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:

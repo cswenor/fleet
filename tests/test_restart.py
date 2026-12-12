@@ -1376,6 +1376,7 @@ class RetirementTests(unittest.TestCase):
         state.write(self.c, 'launches', {self.slot: self.record})
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.record['argv']) + b'\0')
         self.log = Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
+        self.events.insert(1, {'type': 'model_change', 'model': 'provider/model'})
         return session_id
 
     def test_pinned_session_retires_only_with_one_matching_log(self):
@@ -1395,6 +1396,13 @@ class RetirementTests(unittest.TestCase):
         self.refused('filename does not match')
         old_log.rename(self.log)  # The filename matches, but the header is from another session.
         self.refused('header does not match')
+
+    def test_pinned_session_without_model_startup_refuses_retirement(self):
+        self.log.unlink()
+        self.events[0]['id'] = self.pin_session()
+        self.events.pop(1)
+        self.write_log()
+        self.refused('no model startup event')
 
     def test_pinned_session_refuses_foreground_with_different_session_arg(self):
         self.log.unlink()

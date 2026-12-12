@@ -206,7 +206,11 @@ only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New launches pass and record a unique `--session-id`; stop and retirement require
-the sole session journal's filename and header to match it.
+the sole session journal's filename and header to match it. Launch waits up to
+90 seconds for that session's first model event in its journal. The receipt
+records `session_started` or `launch_unconfirmed` in `startup`; an unconfirmed
+launch exits nonzero and keeps the receipt for reconciliation, not blind retry.
+Startup evidence is not proof of prompt submission or a completed turn.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
 status extension. Retirement checks OLD receipt argv even after configuration
 changes; the NEW launch uses current config. Legacy identity requires the exact

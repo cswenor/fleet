@@ -406,8 +406,11 @@ def _session(record, slot, previous=None, *, stopped=None):
     headers = [e for e in events if e.get('type') == 'session']
     if len(headers) != 1 or headers[0].get('cwd') != slot:
         raise ValueError('session log does not belong to this slot')
-    if 'session_id' in record and headers[0].get('id') != record['session_id']:
-        raise ValueError('session log header does not match the recorded session ID')
+    if 'session_id' in record:
+        if headers[0].get('id') != record['session_id']:
+            raise ValueError('session log header does not match the recorded session ID')
+        if not launcher._session_started(iter(events), record['session_id'], slot):
+            raise ValueError('recorded session log has no model startup event')
     if stopped is None:
         _final_stop(events)
     elif stopped.get('session') != headers[0].get('id'):

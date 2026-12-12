@@ -127,17 +127,29 @@ class StopTests(unittest.TestCase):
         self.lease['held'] = [session_id]
         return session_id, Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
 
+    def write_pinned_log(self, session_id, log):
+        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n' +
+                       json.dumps({'type': 'model_change', 'model': 'provider/model'}) + '\n')
+
     def test_pinned_session_stops_with_one_matching_log(self):
         session_id, log = self.pin_session()
         self.log.unlink()
-        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        self.write_pinned_log(session_id, log)
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
 
     def test_pinned_session_refuses_ambiguous_logs_even_with_matching_lease(self):
         session_id, log = self.pin_session()
-        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        self.write_pinned_log(session_id, log)
         with self.assertRaisesRegex(ValueError, 'session log absent or ambiguous'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
+
+    def test_pinned_session_without_model_startup_never_receives_stop(self):
+        session_id, log = self.pin_session()
+        self.log.unlink()
+        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        with self.assertRaisesRegex(ValueError, 'no model startup event'):
             self.run_stop()
         self.assertEqual(self.inputs, [])
 
