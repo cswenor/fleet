@@ -46,8 +46,17 @@ def completion(c, ref, launch):
     return {'finished_ref': ref, 'park': receipt}
 
 
-def _require_clean_tracked(slot):
-    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+def _require_clean_tracked(slot, *, log_mode=False):
+    git = ['git']
+    status = ['status', '--porcelain', '--untracked-files=no']
+    if log_mode:
+        # `-v` marks assume-unchanged with lowercase tags and skip-worktree with S/s.
+        flags = run(['git', 'ls-files', '-v', '-z'], slot, text=False)
+        if re.search(rb'(?:^|\x00)[a-zS] ', flags):
+            raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+        git += ['-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false']
+        status.append('--ignore-submodules=none')
+    if run(git + status, slot).strip():
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
 
 
@@ -64,6 +73,14 @@ def _untracked_inventory(slot):
     return tolerated, untracked_count
 
 
+def _require_pushed(slot, branch, head):
+    remote_ref = 'refs/heads/' + branch
+    remote = run(['git', 'ls-remote', '--exit-code', '--heads', 'origin', remote_ref], slot).splitlines()
+    if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
+            or remote[0].split() != [head, remote_ref]):
+        raise ValueError('park requires HEAD pushed to the actual origin branch head')
+
+
 def _evidence(c, ref, launch, slot, resume_note, attempt):
     from .restart import _after_completion_boundary, _launch_time, _timestamp
     launched = _launch_time(launch)
@@ -78,11 +95,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     if not branch or branch != attempt.get('branch'):
         raise ValueError('park requires the local current task branch opened by this attempt')
     head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
-    remote_ref = 'refs/heads/' + branch
-    remote = run(['git', 'ls-remote', '--exit-code', '--heads', 'origin', remote_ref], slot).splitlines()
-    if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
-            or remote[0].split() != [head, remote_ref]):
-        raise ValueError('park requires HEAD pushed to the actual origin branch head')
+    if not log_mode:
+        _require_pushed(slot, branch, head)
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments', ref,
                          '--format', 'json'], c['root'])
     notes = [row for row in comments if row.get('id') == resume_note]
@@ -95,13 +109,14 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             raise ValueError(f'log-mode resume note must start with "{ref} resume: <next step>"')
         if not _after_completion_boundary(_timestamp(notes[0]['created_at']), launched, log_mode=True):
             raise ValueError('log-mode resume note must be written at least 60 seconds after launch')
-        # Snapshot locally after remote and Pad I/O, under the journal lease.
-        # The operator keeps the checkout quiescent through the PARK append.
+        # Pad first; sample origin and then the checkout under the slot lease.
+        # The builder is the branch's sole writer and keeps the checkout quiescent.
+        _require_pushed(slot, branch, head)
         if (run(['git', 'branch', '--show-current'], slot).strip() != branch
                 or run(['git', 'rev-parse', 'HEAD'], slot).strip() != head):
             raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
         tolerated, untracked_count = _untracked_inventory(slot)
-        _require_clean_tracked(slot)
+        _require_clean_tracked(slot, log_mode=True)
     return branch, head, tolerated, untracked_count
 
 

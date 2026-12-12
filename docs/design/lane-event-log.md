@@ -313,7 +313,8 @@ conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. No editor or Git activity in the lane
-worktree during a PARK or ready command. Keep the Fleet host NTP-synchronized
+worktree during a PARK or ready command. The lane builder is the task branch's
+sole writer through PARK; no concurrent pushes. Keep the Fleet host NTP-synchronized
 throughout disposable probes; check `timedatectl show -p NTPSynchronized --value`
 reports `yes` before launch. The thread commands also check it. Violations of
 this contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
@@ -378,7 +379,7 @@ This margin covers clock uncertainty under the synchronized-host contract.
 
 | Boundary | Durable record | After interruption |
 |---|---|---|
-| Pushed WIP and post-launch resume note verified, then final local Git snapshot | Prepared PARK receipt in the exact task attempt | If still `STARTED`, recheck the evidence before appending |
+| Post-launch resume note, then origin head and final local Git snapshot (no assume-unchanged or skip-worktree files) | Prepared PARK receipt in the exact task attempt | If still `STARTED`, recheck the evidence before appending |
 | Observed PARK committed | `PARKED` (still occupied), before native report | Resume the same report; do not revalidate or replace durably committed WIP evidence |
 | Before sending a result, PARK status or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
 | Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
