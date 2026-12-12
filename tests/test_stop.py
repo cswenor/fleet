@@ -59,6 +59,7 @@ class StopTests(unittest.TestCase):
         p = patch.object(threads, 'request', side_effect=self.request)
         p.start()
         self.addCleanup(p.stop)
+        self.foreground = emergency.restart._foreground
         p = patch.object(emergency.restart, '_foreground', side_effect=lambda *a: dict(self.process))
         p.start()
         self.addCleanup(p.stop)
@@ -136,6 +137,38 @@ class StopTests(unittest.TestCase):
         self.log.unlink()
         self.write_pinned_log(session_id, log)
         receipt = self.run_stop()
+        self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
+
+    def test_updated_absolute_alias_allows_exact_stop(self):
+        session_id, log = self.pin_session()
+        self.log.unlink()
+        self.write_pinned_log(session_id, log)
+        root = Path(self.slot)
+        executable = root / 'omp'
+        executable.touch()
+        alias = root / 'omp-alias'
+        alias.symlink_to(executable)
+        self.launch.update(overlay=str(root / 'overlay'), prompt=str(root / 'prompt'))
+        argv = [str(alias), '--model', 'provider/model', '--thinking', 'medium',
+                '--config', self.launch['overlay'], '--session-dir', self.slot,
+                '--session-id', session_id, '@' + self.launch['prompt']]
+        self.launch['argv'] = argv
+        state.write(self.c, 'launches', {self.slot: self.launch})
+        proc = root / 'proc'
+        process = proc / '123'
+        process.mkdir(parents=True)
+        (process / 'cwd').symlink_to(root)
+        (process / 'exe').symlink_to(root / 'omp.1793967975370.308783.0.bak (deleted)')
+        (process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+        (process / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=builder\0')
+        (process / 'stat').write_text('123 (omp) ' + ' '.join(
+            ['S', '1', '123', '1', '456', '123'] + ['0'] * 13 + ['1000']))
+        boot = proc / 'sys/kernel/random/boot_id'
+        boot.parent.mkdir(parents=True)
+        boot.write_text('test-boot')
+        with patch.object(emergency.restart, '_foreground', self.foreground), \
+                patch.object(emergency.restart, 'PROC', proc), patch.object(sys, 'platform', 'linux'):
+            receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
 
     def test_pinned_session_refuses_ambiguous_logs_even_with_matching_lease(self):

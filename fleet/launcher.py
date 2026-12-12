@@ -358,12 +358,22 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
             raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
         orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
         orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-        if chosen in occupied:
+        if chosen is None:
+            chosen = next((p for p in slots if not Path(p).exists()
+                           and not dispatcher.receipt_reasons(c, inventory, p)), None)
+            if chosen is None:
+                raise ValueError('no free configured slot')
+        if not slot:
+            lease.enter_context(state.slot_lock(c, chosen, operation='launch'))
+            # A prior launch can finish startup and release this lease after
+            # inventory captured its old shell. Do not prepare from that frame.
+            inventory = health.collect(c)
+            if inventory.get('errors'):
+                raise ValueError('slot inventory unavailable after acquiring launch lease')
+        if any(b['path'] == chosen and health.active(b) for b in inventory['builders']):
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
-        existing = chosen is not None and Path(chosen).is_dir()
-        if _project_lock is None and chosen and not slot:
-            lease.enter_context(state.slot_lock(c, chosen, operation='launch'))
+        existing = Path(chosen).is_dir()
         shells = []
         skipped = []
         if existing:
@@ -381,21 +391,15 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
             if len(shells) > 1:
                 raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
-            # Creation only when an explicitly configured slot path is absent. Name must match.
-            missing = chosen or next((p for p in slots if not Path(p).exists()
-                                      and not dispatcher.receipt_reasons(c, inventory, p)), None)
-            if not missing:
-                raise ValueError('no free configured slot')
-            if _project_lock is None and not chosen:
-                lease.enter_context(state.slot_lock(c, missing, operation='launch'))
-            preparation.update(slot=missing, stage='preparation-attempted', action='worktree-create')
+            # Creation only when the configured slot path is absent. Name must match.
+            preparation.update(slot=chosen, stage='preparation-attempted', action='worktree-create')
             if c['hooks'].get('before_launch'):
                 run(c['hooks']['before_launch'], c['root'])
-            created = orca(c, 'worktree', 'create', '--repo', 'id:' + c['orca_repo_id'], '--name', Path(missing).name,
+            created = orca(c, 'worktree', 'create', '--repo', 'id:' + c['orca_repo_id'], '--name', Path(chosen).name,
                            '--no-parent', '--setup', 'run')['worktree']
             w = {'id': created['id'], 'path': created['path']}
             preparation['worktree'] = w
-            if w['path'] != missing:
+            if w['path'] != chosen:
                 raise ValueError('Orca created a different slot path; inspect it before retrying')
         if existing and c['hooks'].get('before_launch'):
             preparation.update(slot=w['path'], worktree=w, stage='preparation-attempted', action='before-launch-hook')

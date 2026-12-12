@@ -618,9 +618,48 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_automatic_slot_selection_accepts_its_prepared_task_branch(self):
-        receipt = self.launch(automatic=True)
+        with patch.object(health, 'collect', return_value=self.s['inventory']):
+            receipt = self.launch(automatic=True)
         self.assertEqual(receipt['worktree']['path'], self.slot)
         self.assertEqual(self.sent, ['old-shell'])
+
+    def test_automatic_launch_cannot_prepare_a_slot_whose_startup_just_completed(self):
+        def set_branch(branch):
+            subprocess.run(['git', 'symbolic-ref', 'HEAD', 'refs/heads/' + branch],
+                           cwd=self.slot, check=True)
+
+        branch = 'task-999-already-starting'
+        set_branch(branch)
+        self.s['inventory']['builders'].pop()  # One pending start still fits the cap.
+        prior = {'id': 'earlier', 'ref': 'TASK-999', 'terminal': 'old-shell',
+                 'startup': 'pending', 'terminal_incarnation_id': 'inc',
+                 'worktree': {'path': self.slot}, 'branch': branch}
+        state.write(self.c, 'launches', {self.slot: prior})
+        stale = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        live = deepcopy(self.s)
+        live['inventory']['builders'][0]['shell_ready'] = False
+        self.c['hooks']['before_launch'] = ['before-launch']
+
+        def snapshot_frames():
+            # The captured screen still says shell, but A finishes startup
+            # before B's auto-selection and releases the slot lease.
+            with state.slot_lock(self.c, self.slot):
+                state.record_launch_startup(self.c, prior, 'session_started')
+            yield stale
+            yield live
+
+        def checkout(*args):
+            set_branch('task-123-test')
+            return 'task-123-test'
+
+        with patch.object(health, 'collect', return_value=live['inventory']), \
+                patch.object(self, 'command', wraps=self.command) as command:
+            with self.assertRaisesRegex(ValueError, 'live or unconfirmed'):
+                self.launch(snapshot_frames(), automatic=True, preparation=checkout)
+        current = subprocess.check_output(['git', 'branch', '--show-current'], cwd=self.slot, text=True)
+        self.assertEqual(current.strip(), branch)
+        self.assertNotIn(['before-launch'], [call.args[0] for call in command.call_args_list])
+        self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_full_live_cap_and_live_target_are_still_withheld(self):
         self.s['inventory']['builders'][0]['shell_ready'] = False

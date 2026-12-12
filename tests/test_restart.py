@@ -1385,6 +1385,32 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.launch.assert_called_once()
 
+    def record_updated_alias(self, kernel_name='omp.1793967975370.308783.0.bak (deleted)'):
+        alias = Path(self.slot) / 'omp-alias'
+        alias.symlink_to(self.replacement)
+        self.record['argv'] = [str(alias), *self.argv[1:]]
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(
+            b'\0'.join(a.encode() for a in self.record['argv']) + b'\0')
+        link = self.process / 'exe'
+        link.unlink()
+        link.symlink_to(self.replacement.with_name(kernel_name))
+
+    def test_updated_absolute_alias_allows_exact_restart(self):
+        self.record_updated_alias()
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+
+    def test_updated_absolute_alias_allows_exact_relaunch(self):
+        self.relaunch_repo()
+        self.record_updated_alias()
+        self.assertEqual(self.run_relaunch()['retirement']['stage'], 'launched')
+        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+
+    def test_exact_absolute_alias_does_not_accept_an_unrelated_deleted_executable(self):
+        self.record_updated_alias('different.1793967975370.308783.0.bak (deleted)')
+        self.refused('no unique matching foreground')
+
     def test_backup_near_misses_and_wrong_argv_never_receive_exit(self):
         for executable, argv0 in (
                 ('omp.1.2.3.bak', 'omp'),

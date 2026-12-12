@@ -133,6 +133,17 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-226 — Identify builder sessions and prove prompt submission
+
+Piece 1 gives each launch a recorded OMP session ID and confirms startup from
+that session's journal. Guarded restart and STOP require the recorded journal
+for new launches; legacy receipts keep their existing checks. Shared rollout
+remains Main-owned.
+
+Piece 2 must prove prompt submission separately from process startup using
+Orca's `--wait-submit` and `--retry-request`, without double-sending on an
+ambiguous response.
+
 ### TASK-229 — Deliver Orca restart notices across Runs
 
 Blocked preflights notify only the initiating Main's Run. Completion notices
