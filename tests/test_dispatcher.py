@@ -228,6 +228,26 @@ class DispatcherTests(unittest.TestCase):
         state.write(self.c, 'retirements', {self.path: retirement})
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_confirmed_residue_retirement_releases_only_after_clean_shell(self):
+        receipt = {'id': 'launch', 'ref': 'TASK-1', 'worktree': {'path': self.path},
+                   'terminal': 'term', 'terminal_incarnation_id': 'inc', 'startup': 'pending'}
+        state.write(self.c, 'launches', {self.path: receipt})
+        self.c['builder']['max'] = 1
+        retirement = {'launch_id': 'launch', 'terminal': 'term', 'terminal_incarnation_id': 'inc',
+                      'stage': 'shell-verified-with-residue'}
+
+        def propose():
+            state.write(self.c, 'retirements', {self.path: retirement})
+            self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+            return self.propose()['proposal']
+
+        self.assertIsNone(propose())  # A residue screen alone is not exit evidence.
+        retirement['retired'] = True
+        self.builder['shell_ready'] = False
+        self.assertIsNone(propose())
+        self.builder['shell_ready'] = True
+        self.assertEqual(propose(), {'ref': 'TASK-2', 'slot': self.path})
+
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
         self.c['coordinator'] = {'terminal': 'main'}
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path},

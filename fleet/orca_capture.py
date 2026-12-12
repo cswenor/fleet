@@ -9,6 +9,7 @@ import re
 import stat
 import time
 import sys
+from .state import unresolved_launch_attempt
 from .commands import CommandError, orca, run
 from .config import load
 from .process_identity import omp_executable
@@ -152,17 +153,27 @@ def _argv_session(proc, expected_id=None, *, recorded=None):
 
 
 
+def _read_launch_ledger(c, name):
+    """Read an atomic ledger without creating or chmod-ing state."""
+    try:
+        ledger = json.loads((Path(c['_state']) / (name + '.json')).read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(ledger, dict):
+        raise ValueError('invalid launch ledger')
+    return ledger
+
+
 def _launch_commands(c, slots):
-    """Read the atomic launch ledger without creating or chmod-ing state."""
     commands = {}
     if not slots:
-        return commands
-    try:
-        launches = json.loads((Path(c['_state']) / 'launches.json').read_text())
-    except FileNotFoundError:
-        return commands
-    if not isinstance(launches, dict):
-        raise ValueError('invalid launch ledger')
+        return commands, False
+    launches = _read_launch_ledger(c, 'launches')
+    preparations = _read_launch_ledger(c, 'launch-preparations')
+    relevant = slots & preparations.keys()
+    reconciliations = _read_launch_ledger(c, 'reconciliations') if relevant else {}
+    unresolved = any(unresolved_launch_attempt(preparations[slot], launches.get(slot, {}), reconciliations)
+                     for slot in relevant)
     for slot in slots & launches.keys():
         receipt = launches[slot]
         if not isinstance(receipt, dict):
@@ -179,7 +190,7 @@ def _launch_commands(c, slots):
         if extension := receipt.get('orca_status_extension'):
             extended = [argv[0], '--extension', extension, *argv[1:]]
             commands[b'\0'.join(map(os.fsencode, extended)) + b'\0'] = slot
-    return commands
+    return commands, unresolved
 
 
 def _processes(paths, launch_commands=None):
@@ -367,14 +378,18 @@ def collect(c, services, *, run_ids=()):
     if any(not mailbox['complete'] for mailbox in mailboxes.values()):
         errors.append('inbox_inventory_incomplete')
     slots = set(c['builder']['slots'])
+    ledger_gap = None
     try:
-        launch_commands = _launch_commands(c, slots)
-    except (OSError, ValueError, TypeError):
+        launch_commands, unresolved = _launch_commands(c, slots)
+        if unresolved:
+            ledger_gap = 'unresolved_launch_attempt'
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         launch_commands = None
+        ledger_gap = 'unavailable'
     paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
     processes, proc_errors, proc_diagnostics = _processes(paths, launch_commands)
-    if launch_commands is None:
-        proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unavailable'})
+    if ledger_gap:
+        proc_diagnostics.append({'field': 'launch_ledger', 'reason': ledger_gap})
         proc_errors.append('proc_scan_incomplete')
     errors.extend(proc_errors)
     states = []
