@@ -63,11 +63,13 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
     if report['scope'] != scope:
         raise ValueError('report belongs to a different lane observation; inspect the journal')
     if report['status'] == 'prepared':
-        report['status'] = 'sending'
-        save()
+        def before_submit():
+            report['status'] = 'sending'
+            save()
+
         message = request(c, 'send', '--from', attempt['terminal'], '--to', 'run:' + attempt['delivery']['run'],
                           '--type', kind, '--thread-id', task_id, '--subject', subject,
-                          '--body', report['body']).get('message')
+                          '--body', report['body'], before_submit=before_submit).get('message')
         message_id = message.get('id') if isinstance(message, dict) else None
         if not isinstance(message_id, str) or not message_id:
             raise ValueError('native send outcome unknown; never resend')

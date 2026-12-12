@@ -380,7 +380,7 @@ This margin covers clock uncertainty under the synchronized-host contract.
 
 | Boundary | Durable record | After interruption |
 |---|---|---|
-| Before sending a result or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
+| After Orca capability discovery, immediately before submitting a result or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
 | Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
 
 `ready` requires a PR carrying the ref and merging the launch's exact branch

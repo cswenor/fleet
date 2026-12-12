@@ -94,7 +94,7 @@ class _Recovery:
         self.recovered = True
 
 
-def request(c, *args, timeout=60):
+def request(c, *args, timeout=60, before_submit=None):
     deadline = time.monotonic() + timeout
     try:
         args = orchestration_args(c['orca'], args, timeout=min(30, timeout))
@@ -104,6 +104,8 @@ def request(c, *args, timeout=60):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise MailboxError('orca_unavailable')
+    if before_submit is not None:
+        before_submit()
     try:
         p = subprocess.run([c['orca'], 'orchestration', *args, '--json'],
                            cwd=c['root'], stdout=subprocess.PIPE,

@@ -4,9 +4,10 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from fleet import lane_threads, lanelog, state
+from fleet import lane_threads, lanelog, mailbox, state
+from fleet.commands import CommandError
 
 
 class LaneThreadTests(unittest.TestCase):
@@ -58,7 +59,8 @@ class LaneThreadTests(unittest.TestCase):
             '_model_selection': {'model_description': 'Sol medium'},
         }))
         self.pad = self.enterContext(patch('fleet.lane_threads.threads.pad'))
-        self.send = self.enterContext(patch('fleet.lane_threads.request', side_effect=self.deliver))
+        self.send = Mock(side_effect=self.deliver)
+        self.enterContext(patch('fleet.lane_threads.request', side_effect=self.submit))
         self.merges = self.enterContext(patch('fleet.restart._merged_prs', return_value=[]))
         self.comments = []
         self.pad_status = 'done'
@@ -78,6 +80,10 @@ class LaneThreadTests(unittest.TestCase):
     def fold(self):
         with self.journal.open('rb') as lines:
             return lanelog.fold(lines)
+
+    def submit(self, c, *args, before_submit):
+        before_submit()
+        return self.send(c, *args)
 
     def deliver(self, c, *args):
         with self.assertRaises(state.LauncherBusy):
@@ -271,6 +277,25 @@ class LaneThreadTests(unittest.TestCase):
             self.command('ready')
         self.verify_after(at + 213)
         self.assertTrue(self.command('ready')['recorded'])
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_capability_failure_does_not_consume_result_or_next_intent(self):
+        self.command('open')
+        self.c['orca'] = 'test-orca'
+        error = CommandError('capability lookup timed out', code='orca_capability_timeout')
+        self.merges.return_value = [{
+            'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
+            'headRefName': 'task-1', 'headRepository': {'nameWithOwner': self.c['repo']},
+            'mergedAt': self.when(self.base.accepted_at + 90),
+        }]
+        for action in (self.settle, lambda: self.command('needs-next')):
+            with patch.object(lane_threads, 'request', mailbox.request), \
+                    patch.object(mailbox, 'orchestration_args', side_effect=error), \
+                    patch.object(mailbox.subprocess, 'run') as native:
+                with self.assertRaisesRegex(mailbox.MailboxError, 'orca_unavailable'):
+                    action()
+                native.assert_not_called()
+            self.assertTrue(action()['recorded'])
         self.assertEqual(self.send.call_count, 2)
 
     def test_lost_result_reply_never_resends_or_unlocks_next(self):
