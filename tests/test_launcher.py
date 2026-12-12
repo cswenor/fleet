@@ -29,7 +29,7 @@ class RestartTests(unittest.TestCase):
                   'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
                   'coordinator': {'terminal': 'main', 'run': 'run'}, 'hooks': {},
                   'quota': {'reserve_percent': 10},
-                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model',
+                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model', 'omp': '/bin/sh',
                               'resolved_model': 'provider/model', 'thinking': 'medium',
                               'rules_file': 'RULES.md', 'footer': '', 'idle_seconds': 2700}}
         self.s = {'errors': [], 'quota': {'may_start': True}, 'disk': {'low': False},
@@ -117,7 +117,7 @@ class RestartTests(unittest.TestCase):
         session_id = receipt['session_id']
         self.assertEqual(str(UUID(session_id, version=4)), session_id)
         self.assertEqual(receipt['argv'], [
-            'omp', '--model', 'provider/model', '--thinking', 'medium',
+            self.c['builder']['omp'], '--model', 'provider/model', '--thinking', 'medium',
             '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
             '--session-id', session_id, '@' + receipt['prompt']])
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], session_id)
@@ -321,6 +321,7 @@ class RestartTests(unittest.TestCase):
                 '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
+            self.c['builder']['omp'] = str(omp)
             first = str(root / "loader's path")
             second = str(root / 'other loader path')
             separator = ';' if sys.platform == 'linux' else ':'
@@ -340,12 +341,13 @@ class RestartTests(unittest.TestCase):
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
+            # The pane must launch the configured binary even when it is absent from PATH.
+            paths = f'{mount}:{root / "missing"}:.:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
+                             ['/usr/bin:/bin', '--model', expected_library_path])
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)

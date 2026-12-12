@@ -543,13 +543,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
                 probe_env[key] = absolute
                 loader.append(f'{key}={shlex.quote(absolute)} ')
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=b['omp'])
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         session_id = str(uuid4())
-        argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+        argv = [b['omp'], '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),

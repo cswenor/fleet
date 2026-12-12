@@ -27,6 +27,10 @@ class RetirementTests(unittest.TestCase):
                                                         'thinking': 'medium'}, 'quota': {}}
         self.c['coordinator'] = {'terminal': 'main', 'run': 'run'}
         self.c['builder']['rules_file'] = 'RULES.md'
+        self.replacement = root / 'replacement-omp'
+        self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        self.replacement.chmod(0o755)
+        self.c['builder']['omp'] = str(self.replacement)
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
         self.tree = {'id': 'tree', 'path': self.slot}
@@ -204,6 +208,31 @@ class RetirementTests(unittest.TestCase):
                 (shell / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=target\0')
             return {'accepted': True}
         self.fail(args)
+
+    def test_incompatible_replacement_keeps_old_session(self):
+        for command in ('printf "omp/19.4.1\\n"', 'printf "omp/19.4.2-rc.1\\n"',
+                        'printf "unknown\\n"', 'exit 1', None):
+            with self.subTest(command=command):
+                if command is not None:
+                    self.replacement.write_text(f'#!/bin/sh\n{command}\n')
+                else:
+                    self.replacement.unlink()
+                with self.assertRaisesRegex(ValueError, 'requires omp 19.4.2 or newer'):
+                    self.run_restart()
+                self.assertEqual(self.sent, [])
+                self.assertIsNone(state.read(self.c, 'retirements'))
+                self.launch.assert_not_called()
+
+    def test_absolute_recorded_executable_proves_foreground_identity(self):
+        argv = [str(self.replacement), *self.argv[1:]]
+        self.record['argv'] = argv
+        (self.process / 'exe').unlink()
+        (self.process / 'exe').symlink_to(self.replacement)
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+        self.assertEqual(restart._foreground(self.c, self.record, self.slot, 'target')['pid'], 123)
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        with self.assertRaisesRegex(ValueError, 'foreground'):
+            restart._foreground(self.c, self.record, self.slot, 'target')
 
     def run_restart(self):
         return restart.restart(self.c, 'TASK-2', self.slot, 'TASK-1')

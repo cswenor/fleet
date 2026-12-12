@@ -401,7 +401,7 @@ class StopTests(unittest.TestCase):
             'version': 1, 'repo': 'test/stop', 'root': self.slot,
             'orca_repo_id': 'tree', 'pad_workspace': 'test', 'orca': '/bin/true',
             'builder': {'model': 'test/model', 'resolved_model': 'test/model',
-                        'rules_file': 'rules', 'slots': [self.slot]},
+                        'rules_file': 'rules', 'slots': [self.slot], 'omp': '/bin/sh'},
             'coordinator': self.c['coordinator']}))
         ledgers = {name: state.read(self.c, name)
                    for name in ('launches', 'threads-TASK-1')}

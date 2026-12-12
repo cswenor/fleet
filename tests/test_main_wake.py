@@ -249,6 +249,7 @@ class WakeConfigTests(unittest.TestCase):
             with self.subTest(key=key, bad=bad), tempfile.TemporaryDirectory() as directory:
                 candidate = copy.deepcopy(raw)
                 candidate['root'] = directory
+                candidate['builder']['omp'] = '/bin/sh'
                 candidate['coordinator'][key] = bad
                 path = Path(directory) / 'config.yml'
                 path.write_text(yaml.safe_dump(candidate))

@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 from subprocess import SubprocessError, run
 import sys
@@ -22,7 +21,7 @@ def service_path():
     ) or '/usr/local/bin:/usr/bin:/bin'
 
 
-def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
+def check_saved_resets(overlay, *, cwd=None, env, executable):
     """Require read-only evidence that automatic saved-reset spending is off."""
     prefix = 'launch withheld: saved-reset guard: '
     try:
@@ -53,6 +52,21 @@ def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
     salvage = 'codexResets.expirySalvage'
     if salvage in settings:
         require(salvage, settings[salvage], False)
+
+
+def require_session_id_support(executable, *, cwd):
+    """Check the executable that will replace the old builder, not Main's PATH."""
+    try:
+        version = run([executable, '--version'], cwd=cwd,
+                      env={**os.environ, 'PATH': service_path()}, capture_output=True,
+                      check=True, timeout=5).stdout.decode('ascii').strip()
+    except (OSError, SubprocessError, UnicodeError):
+        raise ValueError('cannot read builder.omp version; requires omp 19.4.2 or newer') from None
+    match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
+    minimum = (19, 4, 2)
+    if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
+            or (actual == minimum and match[4])):
+        raise ValueError('builder.omp requires omp 19.4.2 or newer')
 
 
 def read_environment(path):
@@ -95,11 +109,10 @@ def main():
     if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
         argv = sys.argv[2:]
         env = {**os.environ, 'PATH': service_path()}
-        executable = shutil.which(argv[0], path=env['PATH'])
+        executable = argv[0]
         try:
-            if not executable:
+            if not os.path.isabs(executable):
                 raise OSError
-            executable = os.path.realpath(executable)
             identity = _executable_identity(executable)
             check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=executable)
             if _executable_identity(executable) != identity:

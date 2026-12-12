@@ -82,7 +82,7 @@ class ReviewBotTests(unittest.TestCase):
             'version': 1, 'repo': 'owner/project', 'root': str(self.root), 'orca': '/orca',
             'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
-                        'rules_file': 'RULES.md', 'slots': [str(self.root)]},
+                        'rules_file': 'RULES.md', 'slots': [str(self.root)], 'omp': '/bin/sh'},
             'coordinator': {'run': 'run', 'terminal': 'main'},
             'review_bot': {
                 'apps': {'owner': 'owner', 'owner_type': 'organization',

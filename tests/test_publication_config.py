@@ -2,6 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -17,7 +18,7 @@ class PublicationConfigTests(unittest.TestCase):
             'version': 1, 'repo': 'owner/project', 'root': directory.name,
             'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
-                        'rules_file': 'RULES.md', 'slots': [directory.name]},
+                        'rules_file': 'RULES.md', 'slots': [directory.name], 'omp': '/bin/sh'},
             'coordinator': {'run': 'run', 'terminal': 'main'},
         }
 
@@ -27,6 +28,25 @@ class PublicationConfigTests(unittest.TestCase):
             raw['publication'] = publication
         self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path)['publication']
+
+    def test_builder_omp_must_be_an_absolute_executable(self):
+        home = self.path.parent
+        executable = home / '.local/bin/omp'
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+        self.raw['builder'].pop('omp')
+        self.path.write_text(yaml.safe_dump(self.raw))
+        with patch.object(config.Path, 'home', return_value=home):
+            with self.assertRaisesRegex(ValueError, 'builder.omp must name an absolute executable'):
+                config.load(self.path)
+            executable.chmod(0o700)
+            self.assertEqual(config.load(self.path)['builder']['omp'], str(executable))
+        for invalid in ('omp', str(home / 'missing'), str(home), 123):
+            with self.subTest(invalid=invalid):
+                self.raw['builder']['omp'] = invalid
+                self.path.write_text(yaml.safe_dump(self.raw))
+                with self.assertRaisesRegex(ValueError, 'builder.omp must name an absolute executable'):
+                    config.load(self.path)
 
     def test_omitted_and_empty_policy_default_to_manual(self):
         expected = {'mode': 'manual', 'release': 'main', 'review_app': '',

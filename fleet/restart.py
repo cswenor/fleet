@@ -11,6 +11,7 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
+from .service_env import require_session_id_support
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -73,6 +74,7 @@ def _foreground(c, record, slot, handle):
     if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
         raise ValueError('launch lacks foreground process binding')
     argv = record.get('argv')
+    executable = None
     if argv is None:
         nonce = record.get('id')
         if (not isinstance(nonce, str) or not nonce.isdecimal()
@@ -87,11 +89,14 @@ def _foreground(c, record, slot, handle):
             legacy_suffix += ['--session-id', record['session_id']]
         legacy_suffix.append('@' + record['prompt'])
         extension = c['builder'].get('orca_status_extension')
-    elif (not isinstance(argv, list) or len(argv) < 2 or argv[0] != 'omp'
-          or not all(isinstance(arg, str) and arg for arg in argv)):
+    elif (not isinstance(argv, list) or len(argv) < 2
+          or not all(isinstance(arg, str) and arg for arg in argv)
+          or (argv[0] != 'omp' and not Path(argv[0]).is_absolute())):
         raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
     else:
         expected = argv[1:]
+        if argv[0] != 'omp':
+            executable = Path(argv[0])
         extension = record.get('orca_status_extension')
     permitted = [expected]
     if extension and expected is not None:
@@ -100,7 +105,7 @@ def _foreground(c, record, slot, handle):
     for proc in PROC.glob('[0-9]*'):
         try:
             argv = [part.decode() for part in (proc / 'cmdline').read_bytes().split(b'\0') if part]
-            if not argv or Path(argv[0]).name != 'omp':
+            if not argv or (argv[0] != str(executable) if executable else Path(argv[0]).name != 'omp'):
                 continue
             if expected is None:
                 args = argv[1:]
@@ -116,7 +121,10 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
-            if not omp_executable((proc / 'exe').readlink(), argv[0]) or str((proc / 'cwd').resolve()) != slot:
+            kernel_exe = (proc / 'exe').readlink()
+            if (not (omp_executable(kernel_exe, argv[0])
+                     or (executable is not None and kernel_exe == executable.resolve()))
+                    or str((proc / 'cwd').resolve()) != slot):
                 continue
             # Inspect only equality of this routing key; never log environments.
             if ('ORCA_TERMINAL_HANDLE=' + handle).encode() not in (proc / 'environ').read_bytes().split(b'\0'):
@@ -680,6 +688,14 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         def journal_retirement():
             launcher._record_slot(c, 'retirements', slot, receipt)
 
+        try:
+            require_session_id_support(c['builder']['omp'], cwd=slot)
+        except ValueError as exc:
+            raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
+        # The executable check can block; reprove the composer and process before input.
+        if _idle(c, record, tree, target['terminal'], previous=proof, **(
+                {'stopped': stopped} if stopped is not None else {}))['process'] != proof['process']:
+            raise ValueError('retirement evidence changed after executable check; input withheld')
         journal_retirement()
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:

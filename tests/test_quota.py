@@ -316,7 +316,7 @@ class RefreshConfigTests(unittest.TestCase):
             path = Path(tmp) / 'fleet.yml'
             fixture = {'version': 1, 'repo': 'test/project', 'root': tmp, 'orca': '/fake/orca',
                        'orca_repo_id': 'repo', 'pad_workspace': 'test',
-                       'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules',
+                       'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules', 'omp': '/bin/sh',
                                    'slots': [tmp]},
                        'coordinator': {'terminal': 'main', 'run': 'run'}}
             for settings, expected in (({}, 180), ({'max_age_seconds': 30}, 30),

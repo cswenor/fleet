@@ -205,7 +205,8 @@ class PortabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'fleet.yml'
             c = {'version': 1, 'repo': 'owner/repo', 'root': tmp, 'orca_repo_id': 'repo', 'pad_workspace': 'test',
-                 'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules', 'slots': [tmp]},
+                 'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules',
+                             'slots': [tmp], 'omp': '/bin/sh'},
                  'coordinator': {'terminal': 'main', 'run': 'run'}}
             for platform, expected in (('darwin', 'orca'), ('linux', 'orca-ide')):
                 path.write_text(yaml.safe_dump(c))
