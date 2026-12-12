@@ -346,11 +346,12 @@ class RestartTests(unittest.TestCase):
         changed['inventory']['panes'].append({
             'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation', 'path': other,
         })
-        for initial in (changed, self.s):
-            with self.subTest(pane_present_in_initial_inventory=initial is changed):
-                self.collect_native = lambda _c: changed['inventory']
+        for initial, under_lease in ((changed, changed), (self.s, changed), (self.s, self.s)):
+            with self.subTest(initial_pane=initial is changed, leased_pane=under_lease is changed):
+                observed = iter((under_lease['inventory'], changed['inventory']))
+                self.collect_native = lambda _c: next(observed)
                 with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
-                    self.launch([initial, changed])
+                    self.launch([initial, under_lease])
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
@@ -401,10 +402,12 @@ class RestartTests(unittest.TestCase):
                 self.fail('log mode must not read screens for the membership veto')
             return original_orca(c, *args)
 
+        prepared = []
         with patch.object(self, 'orca', side_effect=native):
             self.collect_native = collect
             with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
-                self.launch()
+                self.launch(preparation=lambda *args: prepared.append(args))
+        self.assertEqual(prepared, [])
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 

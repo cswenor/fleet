@@ -439,7 +439,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         skipped = []
         if existing:
             if logged:
-                w = _exact_tree(inventory, chosen)
+                native = health.collect(c)
+                folds[chosen] = current
+                _veto_unowned_panes(native, folds)
+                w = _exact_tree(native, chosen)
+                if w['id'] != _exact_tree(inventory, chosen)['id']:
+                    raise ValueError('slot worktree identity changed before preparation; launch withheld')
             else:
                 matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
                 if len(matches) != 1:
