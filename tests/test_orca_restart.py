@@ -46,8 +46,10 @@ class ConductorTests(unittest.TestCase):
     def native(self, _c, *args, **kwargs):
         if args[:2] == ('terminal', 'show'):
             return {'terminal': self.snapshot()['terminals'][0]}
-        if args[:2] == ('orchestration', 'run-current'):
-            return {'run': {'id': 'main-run'}}
+        if args == ('orchestration', 'run-current', '--from', 'main'):
+            return {'run': {'id': 'main-run', 'coordinator_handle': 'main'}}
+        if args == ('orchestration', 'run-current', '--from', 'owner'):
+            return {'run': {'id': 'project-run', 'coordinator_handle': 'owner'}}
         if args[:2] == ('orchestration', 'send'):
             return {'message': {'id': 'question-receipt'}}
         if args[:2] == ('orchestration', 'check'):
@@ -259,10 +261,35 @@ class ConductorTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['pending_mail']['project-run']['lost'], ['new-pending'])
 
-    def test_ambiguous_question_never_duplicates(self):
+    def test_wrong_recipient_is_pending_without_a_send(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = restart.Journal(self.plan(Path(tmp)))
             with patch.object(restart, '_caller'), \
+                    patch.object(restart, 'orca', side_effect=self.native) as native:
+                project = {**self.project(), 'run': 'main-run'}
+                pending = restart._notify(self.config(), [project], journal, 'blocked')
+            self.assertEqual(pending, ['notify-blocked-project'])
+            self.assertFalse(journal.step('notify-blocked-project'))
+            self.assertFalse(any(c.args[1:3] == ('orchestration', 'send') for c in native.call_args_list))
+
+    def test_recovery_does_not_send_new_notice_after_consumption_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = restart.Journal(self.plan(Path(tmp)))
+            with patch.object(restart, '_caller', side_effect=CommandError('caller check unavailable')):
+                pending = restart._notify(self.config(), [self.project()], journal, 'complete')
+            self.assertEqual(pending, ['notify-complete-project'])
+            self.assertFalse(journal.step('notify-complete-project'))
+            journal.event('consumption-complete-started', 'started', {'started_at': 900})
+            with patch.object(restart, '_caller'), \
+                    patch.object(restart, 'orca', side_effect=self.native) as native:
+                pending = restart._notify(self.config(), [self.project()], journal, 'complete')
+            self.assertEqual(pending, ['notify-complete-project'])
+            native.assert_not_called()
+
+    def test_ambiguous_question_never_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = restart.Journal(self.plan(Path(tmp)))
+            with patch.object(restart, '_caller'), patch.object(restart, '_check_notice_recipient'), \
                     patch.object(restart, 'orca', side_effect=CommandError('ambiguous enqueue')) as native:
                 self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project'])
                 self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project'])
@@ -272,7 +299,8 @@ class ConductorTests(unittest.TestCase):
     def test_missing_receipt_is_ambiguous_not_delivered(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = restart.Journal(self.plan(Path(tmp)))
-            with patch.object(restart, '_caller'), patch.object(restart, 'orca', return_value={}):
+            with patch.object(restart, '_caller'), patch.object(restart, '_check_notice_recipient'), \
+                    patch.object(restart, 'orca', return_value={}):
                 pending = restart._notify(self.config(), [self.project()], journal, 'complete')
             self.assertEqual(pending, ['notify-complete-project'])
             self.assertFalse(journal.done('notify-complete-project'))
@@ -281,7 +309,7 @@ class ConductorTests(unittest.TestCase):
         for previous in ('blocked', 'failed'):
             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as tmp:
                 journal = restart.Journal(self.plan(Path(tmp)))
-                with patch.object(restart, '_caller'), \
+                with patch.object(restart, '_caller'), patch.object(restart, '_check_notice_recipient'), \
                         patch.object(restart, 'orca', side_effect=[
                             {'message': {'id': 'earlier'}},
                             {'message': {'id': 'final'}}]) as native:

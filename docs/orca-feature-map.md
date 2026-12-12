@@ -411,11 +411,11 @@ capture interval. A missing ID is conservatively flagged as loss requiring
 reconciliation, not proof that Orca lost it. Keep waits running; retain native
 Delivery receipts separately and reconcile them before ack.
 
-Each project Run receives a native `question` outcome notification from the
-initiating caller identity, with a durable message-ID receipt. This wakes
-decision-filtered waits; enqueue alone still does not prove wake/read/approval.
-Missing or ambiguous notification receipts require reconciliation, never a
-false complete result or blind duplicate send.
+The conductor sends native `question` outcome notifications from the initiating
+caller to verified project Run bindings and retains message-ID receipts.
+Enqueue does not prove wake/read/approval. After verified preservation, missing
+or ambiguous receipts appear in `notifications_pending`; exit 0 does not clear
+them. Reconcile them manually; no blind duplicate or new send after observation starts.
 After enqueuing results, the conductor observes each Run with read-only peek
 for up to `consumption_timeout_seconds` (default 120). The report names the
 project/Main terminal, Run and result message ID, confirms a complete pending
