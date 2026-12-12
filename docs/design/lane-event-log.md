@@ -290,8 +290,9 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. In the launch-only build, use `log` **only** on a disposable
 project with a verified import and registered Orca worktrees at the configured,
-canonical slot paths. Launch requires Linux descriptor-based execution; it
-checks and executes the same OMP file identity even if the pathname is replaced.
+canonical slot paths. Launch requires Linux descriptor-based execution.
+Log-mode launch requires omp to be a stock installation updated by ATOMIC REPLACEMENT only (the stock updater renames a new file into place). In-place writes to the omp executable during a launch are outside the contract (honest single operator; consistent with the earlier stock-updater ruling). The pinned descriptor then proves the same opened inode through the probes and exec. No copying of omp and no updater changes.
+Review classifies in-place executable overwrite as FOLLOW-UP.
 A successful launch sends a probe prompt, not a task assignment. Other operations
 refuse rather than fall back to legacy; explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
