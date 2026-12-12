@@ -356,14 +356,15 @@ def collect(c, services, *, run_ids=()):
     paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
     processes, proc_errors, proc_diagnostics = _processes(paths)
     try:
-        if _unresolved_launches(c, slots):
-            proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unresolved_launch_attempt'})
+        ledger_gap = 'unresolved_launch_attempt' if _unresolved_launches(c, slots) else None
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unavailable'})
-    # Observed processes can span projects, but only our launch intents are visible.
+        ledger_gap = 'unavailable'
+    if ledger_gap:
+        proc_diagnostics.append({'field': 'launch_ledger', 'reason': ledger_gap})
+        errors.append('proc_scan_incomplete')
+    # Scope is diagnostic; only failures inside that scope affect the exit status.
     proc_diagnostics.append({'field': 'process_census', 'reason': 'partial: project-local'})
     errors.extend(proc_errors)
-    errors.append('proc_scan_incomplete')
     states = []
     for service in services:
         try:

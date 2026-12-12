@@ -621,9 +621,9 @@ No provider credentials or Orca terminal identity need to be exported into it.
 `snapshot.json` 0600. Exit 1 retains partial evidence; exit 2 means capture
 failed. The process census is always marked `partial: project-local`: it can
 observe stock omp outside the configured slots but cannot enumerate another
-project's launch intents. That marker alone does not block shared restart;
-inspect terminal, Run, service and pending-mail evidence separately. A capture
-does not establish idle or restart safety.
+project's launch intents. That marker alone does not make capture fail or block
+shared restart; inspect terminal, Run, service and pending-mail evidence
+separately. A capture does not establish idle or restart safety.
 Transient service exit after capture is expected; preserve its invocation ID
 and result. Never commit the full host snapshot; share only reviewed projections.
 

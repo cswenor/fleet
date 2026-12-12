@@ -142,7 +142,7 @@ class CaptureTests(unittest.TestCase):
                 result = capture.collect(c, [], run_ids=['second'])
             self.assertEqual(set(result['mailboxes']), {'run', 'second'})
             self.assertEqual('inbox_inventory_incomplete' in result['errors'], second_count == 100)
-            self.assertIn('proc_scan_incomplete', result['errors'])
+            self.assertNotIn('proc_scan_incomplete', result['errors'])
             self.assertIn({'field': 'process_census', 'reason': 'partial: project-local'},
                           result['proc_diagnostics'])
             self.assertEqual(result['mailboxes']['second']['complete'], second_count < 100)
@@ -331,7 +331,14 @@ class ArgvSessionTests(unittest.TestCase):
                 {'field': 'launch_ledger', 'reason': 'unresolved_launch_attempt'}, scope])
             state.write(c, 'reconciliations', {'lost-create': {'slot': str(self.cwd),
                                                                'launch_id': 'lost-create'}})
-            self.assertEqual(capture.collect(c, [])['proc_diagnostics'], [scope])
+            directory = self.root / 'capture'
+            argv = ['capture', '--config', 'config', '--out', str(directory)]
+            with patch('sys.argv', argv), patch.object(capture, 'load', return_value={**c, 'repo': 'a/b'}), \
+                    patch.object(capture, 'run', return_value='ActiveState=active'):
+                self.assertEqual(capture.main(), 0)
+            clean = json.loads((directory / 'snapshot.json').read_text())
+            self.assertEqual(clean['proc_diagnostics'], [scope])
+            self.assertEqual(clean['errors'], [])
             (Path(c['_state']) / 'launches.json').write_text('not JSON')
             incomplete = capture.collect(c, [])
             self.assertEqual(incomplete['runtime']['runtimeId'], 'stable')
