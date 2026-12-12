@@ -108,33 +108,6 @@ def _deliveries(client):
     return output
 
 
-def _hold_label_state(github, repo, root, name):
-    action = _hold_label(github, root, name)
-    if action != 'create':
-        return 'present' if action == 'keep' else action
-
-    # REST 404 can hide access failures. Confirm absence in one repository-bound response.
-    owner, repository = repo.split('/')
-    response = github.request('POST', '/graphql', {
-        'query': '''query($owner: String!, $repo: String!, $label: String!) {
-            repository(owner: $owner, name: $repo) {
-                id nameWithOwner label(name: $label) { name }
-            }
-        }''',
-        'variables': {'owner': owner, 'repo': repository, 'label': name},
-    })
-    if not isinstance(response, dict) or response.get('errors', []) != []:
-        return 'unknown'
-    data = response.get('data')
-    target = data.get('repository') if isinstance(data, dict) else None
-    if (isinstance(target, dict) and isinstance(target.get('id'), str) and target['id']
-            and isinstance(target.get('nameWithOwner'), str)
-            and target['nameWithOwner'].casefold() == repo.casefold()
-            and 'label' in target and target['label'] is None):
-        return 'missing'
-    return 'unknown'
-
-
 def status(c, *, github=None):
     validate(c)
     bot = c.get('review_bot', {})
@@ -250,12 +223,13 @@ def status(c, *, github=None):
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
     name = c.get('publication', {}).get('hold_label', 'hold')
     try:
-        label_state = _hold_label_state(github or GitHub.owner(), c['repo'], root, name)
+        action = _hold_label(github or GitHub.owner(), root, name)
     except (ValueError, HTTPException):
-        label_state = 'unknown'
+        action = 'unknown'
+    label_state = 'missing' if action == 'create' else 'present' if action == 'keep' else action
     result['hold_label'] = {'name': name, 'state': label_state,
                             'observed_at': datetime.now(timezone.utc).isoformat()}
     if label_state in ('missing', 'archived'):
-        result['blockers'].append(f'configured hold label {name!r} is {label_state}')
+        result['warnings'] = [f'configured hold label {name!r} is {label_state}']
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result

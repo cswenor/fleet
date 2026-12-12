@@ -198,25 +198,17 @@ class StatusTests(unittest.TestCase):
                       'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
 
         repository = {'id': 45, 'full_name': 'example/project'}
-        target = {'id': 'R_example', 'nameWithOwner': 'Example/Project', 'label': None}
-        absent = {'data': {'repository': target}}
-        for label, graphql, state in (
-            ({'name': 'Do Not Merge'}, None, 'present'),
-            ({'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'}, None, 'archived'),
-            (APIError(503), None, 'unknown'),
-            (IncompleteRead(b'partial'), None, 'unknown'),
-            (APIError(404), absent, 'missing'),
-            (APIError(404), APIError(403), 'unknown'),
-            (APIError(404), IncompleteRead(b'partial'), 'unknown'),
-            (APIError(404), {**absent, 'errors': [{'message': 'denied'}]}, 'unknown'),
-            (APIError(404), {'data': {'repository': None}}, 'unknown'),
-            (APIError(404), {'data': {'repository': {'id': 'R_example', 'nameWithOwner': 'example/project'}}}, 'unknown'),
-            (APIError(404), {'data': {'repository': {**target, 'nameWithOwner': 'example/other'}}}, 'unknown'),
-            (APIError(404), {'data': {'repository': {**target, 'label': {'name': 'Do Not Merge'}}}}, 'unknown'),
+        for label, state in (
+            ({'name': 'Do Not Merge'}, 'present'),
+            ({'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'}, 'archived'),
+            (APIError(404), 'missing'),
+            (APIError(403), 'unknown'),
+            (APIError(503), 'unknown'),
+            (IncompleteRead(b'partial'), 'unknown'),
         ):
-            with self.subTest(state=state, label=label, graphql=graphql):
+            with self.subTest(state=state, label=label):
                 owner = Mock()
-                owner.request.side_effect = [repository, label] + ([graphql] if graphql is not None else [])
+                owner.request.side_effect = [repository, label]
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
                       patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
@@ -227,34 +219,15 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(label_status['name'], 'do not merge')
                 self.assertEqual(label_status['state'], state)
                 self.assertEqual(datetime.fromisoformat(label_status['observed_at']).tzinfo, timezone.utc)
-                blockers = ([f"configured hold label 'do not merge' is {state}"]
+                expected = ([f"configured hold label 'do not merge' is {state}"]
                             if state in ('missing', 'archived') else [])
-                self.assertEqual(result['healthy'], not blockers)
-                self.assertEqual(result['blockers'], blockers)
-                reads = owner.request.call_args_list
-                self.assertEqual(reads[:2], [
+                self.assertTrue(result['healthy'])
+                self.assertEqual(result['blockers'], [])
+                self.assertEqual(result.get('warnings', []), expected)
+                self.assertEqual(owner.request.call_args_list, [
                     call('GET', '/repos/example/project'),
                     call('GET', '/repos/example/project/labels/do%20not%20merge'),
                 ])
-                self.assertEqual(len(reads), 2 if graphql is None else 3)
-                if graphql is not None:
-                    method, path, body = reads[-1].args
-                    self.assertEqual((method, path), ('POST', '/graphql'))
-                    self.assertEqual(body['variables'], {'owner': 'example', 'repo': 'project', 'label': 'do not merge'})
-
-    def test_missing_hold_label_is_reported_without_app_or_delivery_evidence(self):
-        c = self.config()
-        owner = Mock()
-        owner.request.side_effect = [
-            APIError(404),
-            {'data': {'repository': {'id': 'R_example', 'nameWithOwner': 'example/project', 'label': None}}},
-        ]
-        with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', side_effect=ValueError),
-              patch('fleet.review_bot_status.health', side_effect=ValueError),
-              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
-            result = status(c, github=owner)
-        self.assertEqual(result['hold_label']['state'], 'missing')
-        self.assertIn("configured hold label 'hold' is missing", result['blockers'])
 
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):

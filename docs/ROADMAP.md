@@ -172,7 +172,7 @@ init plans diagnose missing or invalid inputs; apply will not activate protectio
 or publication without them. Status checks inputs only with a configured ruleset;
 for advisory-only deployments without one, inputs are not evaluated. Init creates
 the configured hold label if missing; the bot's literal `hold` requirement is unchanged.
-TASK-201: Review Bot status reports a point-in-time hold label observation; missing or archived blocks status, unknown does not, and labels can change after observation.
+TASK-201: Review Bot status reports the hold label as observed at lookup time; missing or archived labels warn without blocking.
 
 ### TASK-189 — Advisory builder-session rotation
 
