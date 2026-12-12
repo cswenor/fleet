@@ -167,11 +167,11 @@ authorizes Fleet to type into the pane after exit. Once migrated, restart and
 retire must refuse in `RESIDUE`, telling the operator to clear the pane and run
 reconcile. A later positive `CLEAN` or `WITNESSED-CLOSED` observation can complete
 retirement by committing `release`.
-An exact ready shell can suppress stale notices without releasing capacity. A PARK receipt remains in
-the fold after retirement and release until a later launch is durably accepted.
-Reservations, failed dispatches and shell observations do not clear it. An
-accepted successor clears it even if startup or the hook fails, without waiting
-for a supervisor to see that particular successor.
+An exact ready shell can suppress stale notices without releasing capacity.
+A successor reservation starts a fresh attempt projection: preceding outcome
+and shell receipts stay in the log, not in the successor snapshot. An outstanding
+PARK receipt remains in the fold until a later launch is durably accepted, even
+if its startup or hook fails. The supervisor need not see that successor first.
 
 ## Legacy import and cutover
 

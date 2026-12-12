@@ -207,6 +207,8 @@ def _apply(current, event):
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park)
 
+    if kind == 'reserve':
+        return Snapshot(seq, slot=slot, phase=destination, park=park, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(

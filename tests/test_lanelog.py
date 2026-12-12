@@ -469,6 +469,8 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                     self.assertEqual(lane.snapshot().phase, 'SETTLED')  # Still occupies capacity.
                     result = append_fixture(lane, 'release', CLEAN, expected_seq=7)
                     self.assertEqual((result.phase, result.park), ('FREE', PARK))
+                    self.assertEqual((result.evidence, result.shell),
+                                     (EXITED['evidence'], observed(CLEAN, 7)['shell']))
                     seq = 8
                     for launch in ('B', 'C'):
                         request = IDENTITY['request'] | {'argv': ['omp', '--session-id', f'uuid-{launch}']}
@@ -477,6 +479,9 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                         }, expected_seq=seq)
                         expected_park = None if launch == 'C' and accepted_b else PARK
                         self.assertEqual(result.park, expected_park)
+                        self.assertEqual((result.evidence, result.shell, result.input_resolution),
+                                         (None, None, None))
+                        self.assertEqual(lane.snapshot(), result)
                         result = lane.append('dispatch_intent',
                                              CASES['dispatch_intent'][0] | {'launch_id': launch},
                                              expected_seq=seq + 1)
