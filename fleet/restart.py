@@ -701,14 +701,14 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             require_session_id_support(cwd=slot)
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
-        # Wait for the shared ledger before the final proof, then record intent
-        # under that lock. Never hold it across terminal input or shell recovery.
-        with state.lock(c, 'retirements', wait_seconds=5):
-            latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
-                {'stopped': stopped} if stopped is not None else {}))
-            if latest['process'] != proof['process']:
-                raise ValueError('retirement evidence changed before exit; input withheld')
-            receipt['session'] = proof = latest
+        latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
+            {'stopped': stopped} if stopped is not None else {}))
+        if latest['process'] != proof['process']:
+            raise ValueError('retirement evidence changed before exit; input withheld')
+        receipt['session'] = proof = latest
+        # Refuse on contention rather than waiting with stale proof or
+        # blocking another lane's completion across native checks.
+        with state.lock(c, 'retirements', wait_seconds=0):
             launcher._record_slot_locked(c, 'retirements', slot, receipt)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:

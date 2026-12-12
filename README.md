@@ -1408,10 +1408,12 @@ Under the launcher lock, restart rechecks evidence and admission. A changed log
 is accepted only when its previously checked bytes are unchanged and all appended
 events are allowlisted post-turn metadata; the fresh idle/pane/lease/process checks
 must still pass. Rewrites, truncation, new turns and unknown events withhold input.
-The rechecked proof is journaled as `exit-attempted` in the slot-keyed
-`retirements.json` **before** sending `/exit`
-once, then waits up to 15 seconds between bounded Orca calls for a standard
-POSIX shell prompt in the same terminal incarnation. Only then does it invoke
+Fleet journals the rechecked proof as `exit-attempted` in the slot-keyed
+`retirements.json` **before** sending `/exit` once. If the retirement ledger is
+busy, Fleet refuses without writing intent or sending input. Rerun the whole
+guarded command after contention clears. After sending `/exit`, Fleet waits up
+to 15 seconds between bounded Orca calls for a standard POSIX shell prompt in
+the same terminal incarnation. Only then does it invoke
 normal guarded launch, including fresh quota/disk/cap/occupancy checks.
 Receipts record exit acceptance, shell verification and the next launch ID.
 No Esc, interrupt, force mode or automatic retries exist. Unknown/disconnected,

@@ -327,8 +327,9 @@ class RestartTests(unittest.TestCase):
 
     def test_linux_startup_retries_transient_foreground_loss(self):
         with patch.object(launcher.sys, 'platform', 'linux'), \
-                patch.object(launcher.time, 'sleep'), \
+                patch.object(launcher, 'time', wraps=launcher.time) as clock, \
                 patch.object(restart, '_foreground', side_effect=[ValueError('process not ready'), {}]):
+            clock.sleep.return_value = None
             self.assertEqual(self.launch()['startup'], 'session_started')
 
     def test_macos_keeps_journal_only_startup(self):
@@ -355,7 +356,8 @@ class RestartTests(unittest.TestCase):
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             self.write_startup_log(send[send.index('--text') + 1])
 
-        with patch.object(launcher.time, 'sleep', side_effect=start):
+        with patch.object(launcher, 'time', wraps=launcher.time) as clock:
+            clock.sleep.side_effect = start
             receipt = self.launch()
         self.assertEqual(receipt['startup'], 'session_started')
         launches = state.read(self.c, 'launches')

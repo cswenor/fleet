@@ -1,5 +1,5 @@
 import copy
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -1211,19 +1211,44 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(state.read(self.c, 'retirements')[self.slot], result['retirement'])
 
-    def test_draft_arriving_while_waiting_for_retirement_ledger_prevents_exit(self):
-        lock = state.lock
-
-        @contextmanager
-        def contested(c, name, **kwargs):
-            if name == 'retirements':
-                self.screen[-1] = '╰─ unsent operator draft'
-            with lock(c, name, **kwargs):
-                yield
-
-        with patch.object(state, 'lock', side_effect=contested):
-            self.refused('contains a draft')
+    def test_busy_retirement_intent_refuses_without_waiting_or_sending_exit(self):
+        with state.lock(self.c, 'retirements'), patch.object(state, 'time', wraps=state.time) as clock:
+            clock.sleep.side_effect = AssertionError('waited for ledger')
+            self.refused('fleet retirements already running')
         self.assertIsNone(state.read(self.c, 'retirements'))
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual([args[-3:] for args in self.sent], [('--text', '/exit', '--enter')])
+
+    def test_other_lane_can_record_completion_during_final_idle_probe(self):
+        other_slot = str(Path(self.slot) / 'other')
+        other = {'launch_id': 'other-old', 'stage': 'launch-attempted'}
+        completed = {**other, 'stage': 'launched', 'next_launch_id': 'other-new'}
+        state.write(self.c, 'retirements', {other_slot: other})
+        preflight = restart.require_session_id_support
+        final_probe_pending = False
+
+        def arm_after_preflight(**kwargs):
+            nonlocal final_probe_pending
+            result = preflight(**kwargs)
+            final_probe_pending = True
+            return result
+
+        def orca(c, *args):
+            nonlocal final_probe_pending
+            if final_probe_pending:
+                final_probe_pending = False
+                self.assertEqual(args[:2], ('terminal', 'show'))
+                with patch.object(state, 'time', wraps=state.time) as clock:
+                    clock.sleep.side_effect = AssertionError('blocked other lane')
+                    restart.launcher._record_slot(c, 'retirements', other_slot, completed)
+            return self.orca(c, *args)
+
+        with patch.object(restart, 'require_session_id_support', side_effect=arm_after_preflight), \
+                patch.object(restart, 'orca', side_effect=orca):
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['stage'], 'launched')
+        self.assertEqual(state.read(self.c, 'retirements'),
+                         {other_slot: completed, self.slot: result['retirement']})
 
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
