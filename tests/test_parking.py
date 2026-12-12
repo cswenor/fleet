@@ -74,6 +74,32 @@ class ParkingTests(unittest.TestCase):
     def park(self):
         return parking.parked(self.c, 'TASK-1', 'resume')
 
+    def test_replacement_reservation_blocks_park_and_known_id_recording(self):
+        def reserve():
+            state.write(self.c, 'launch-preparations', {self.slot: {
+                'slot': self.slot, 'stage': 'launch-attempted', 'launch_id': 'replacement',
+                'ref': self.launch['ref'], 'terminal': self.launch['terminal'],
+                'terminal_incarnation_id': self.launch['terminal_incarnation_id'],
+                'worktree': self.launch['worktree']}})
+
+        reserve()
+        with self.assertRaisesRegex(ValueError, 'unresolved launch input'):
+            self.park()
+        self.assertIsNone(state.read(self.c, 'parks'))
+        self.assertEqual((self.sent, self.pads), ([], []))
+
+        state.write(self.c, 'launch-preparations', {})
+        with patch.object(threads, 'pad', side_effect=ValueError('Pad unavailable')):
+            with self.assertRaisesRegex(ValueError, 'Pad unavailable'):
+                self.park()
+        pending = state.read(self.c, 'parks')
+        self.assertEqual(pending['launch']['message_id'], 'park-message')
+        reserve()
+        with self.assertRaisesRegex(ValueError, 'unresolved launch input'):
+            self.park()
+        self.assertEqual(state.read(self.c, 'parks'), pending)
+        self.assertEqual((len(self.sent), self.pads), (1, []))
+
     def test_pushed_wip_settles_without_merge_and_is_idempotent(self):
         receipt = self.park()
         self.assertEqual(self.park(), receipt)

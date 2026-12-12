@@ -133,6 +133,19 @@ def launch_authority_name(slot):
     return 'launch-authority-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
 
 
+def require_launch_authority(c, slot, expected, *, operation):
+    """Check current ownership under the caller's held launcher lock."""
+    # The launcher lock excludes new reservations. An in-flight launch must
+    # either still have its reservation or already have published a new owner.
+    with lock(c, launch_authority_name(slot), operation=operation):
+        launch = read(c, 'launches', {}).get(slot, {})
+        if launch != expected:
+            raise ValueError(f'{operation} withheld: slot launch changed')
+        preparation = read(c, 'launch-preparations', {}).get(slot, {})
+        if unresolved_launch_attempt(preparation, launch, read(c, 'reconciliations', {})):
+            raise ValueError(f'{operation} withheld: slot has unresolved launch input')
+
+
 def _busy(c, name, display_name=None):
     if name not in ('launcher', 'launch-publication') and not name.startswith(
             ('threads-', 'thread-wait-', 'slot-', 'launch-authority-')):

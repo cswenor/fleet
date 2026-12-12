@@ -1,5 +1,5 @@
 """Attempt-scoped Main steering, surfaced explicitly without terminal input."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import os
 import time
 import uuid
@@ -42,6 +42,20 @@ def _prove_target(c, slot, launch):
         raise ValueError('steering target must be positively unbound from every Run')
 
 
+@contextmanager
+def _mutation_target(c, ref, operation):
+    name = threads._name(ref)
+    with state.lock(c, 'launcher', operation=operation):
+        _, _, slot, expected, initial = _target(c, ref)
+        state.require_launch_authority(c, slot, expected, operation=operation)
+        with state.lock(c, name):
+            ledger, task, current_slot, launch, attempt = _target(c, ref)
+            if (current_slot != slot or launch != expected or
+                    attempt.get('thread_id') != initial.get('thread_id')):
+                raise ValueError(f'launch or task attempt changed; re-run {operation}')
+            yield ledger, task, slot, launch, attempt
+
+
 def send(c, ref, body, priority=False):
     threads._name(ref)
     if priority:
@@ -49,35 +63,24 @@ def send(c, ref, body, priority=False):
     if not isinstance(body, str) or not body.strip():
         raise ValueError('steering body must be non-empty')
     caller = _main(c)
-    with state.lock(c, 'launcher', operation='thread send'):
-        _, _, slot, expected, initial = _target(c, ref)
-        with state.lock(c, state.launch_authority_name(slot), operation='thread send'), \
-                state.lock(c, threads._name(ref)):
-            ledger, task, current_slot, launch, attempt = _target(c, ref)
-            if (current_slot != slot or attempt.get('thread_id') != initial.get('thread_id')
-                    or any(launch.get(field) != expected.get(field) for field in
-                           ('id', 'terminal', 'terminal_incarnation_id'))):
-                raise ValueError('launch or task attempt changed; re-run thread send')
-            prep = state.read(c, 'launch-preparations', {}).get(slot, {})
-            if state.unresolved_launch_attempt(prep, launch, state.read(c, 'reconciliations', {})):
-                raise ValueError('steering withheld: slot has unresolved launch input')
-            _prove_target(c, slot, launch)
-            if any(row.get('status') == 'sending' for row in attempt.get('steering', {}).values()):
-                raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
-            token = str(uuid.uuid4())
-            receipt = {'token': token, 'body': body, 'at': time.time(), 'status': 'sending'}
-            attempt.setdefault('steering', {})[token] = receipt
-            state.write(c, threads._name(ref), ledger)
-            # Journal intent first. An exception leaves an ambiguous send visible;
-            # never automatically repeat it or inject a wake into the terminal.
-            message = request(c, 'send', '--from', caller, '--to', launch['terminal'],
-                              '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
-                              '--subject', ref + ': steering', '--body', body)['message']
-            if not isinstance(message.get('id'), str) or not message['id']:
-                raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
-            receipt.update(message_id=message['id'], status='sent')
-            state.write(c, threads._name(ref), ledger)
-            return dict(receipt)
+    with _mutation_target(c, ref, 'thread send') as (ledger, task, slot, launch, attempt):
+        _prove_target(c, slot, launch)
+        if any(row.get('status') == 'sending' for row in attempt.get('steering', {}).values()):
+            raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
+        token = str(uuid.uuid4())
+        receipt = {'token': token, 'body': body, 'at': time.time(), 'status': 'sending'}
+        attempt.setdefault('steering', {})[token] = receipt
+        state.write(c, threads._name(ref), ledger)
+        # Journal intent first. An exception leaves an ambiguous send visible;
+        # never automatically repeat it or inject a wake into the terminal.
+        message = request(c, 'send', '--from', caller, '--to', launch['terminal'],
+                          '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
+                          '--subject', ref + ': steering', '--body', body)['message']
+        if not isinstance(message.get('id'), str) or not message['id']:
+            raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
+        receipt.update(message_id=message['id'], status='sent')
+        state.write(c, threads._name(ref), ledger)
+        return dict(receipt)
 
 
 def check(c, ref, acknowledge=None):

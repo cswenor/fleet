@@ -93,6 +93,7 @@ def parked(c, ref, resume_note):
         if len(matches) != 1 or matches[0][1].get('ref') != ref or not matches[0][1].get('id'):
             raise ValueError('park requires a unique authoritative primary launch')
         slot, launch = matches[0]
+        state.require_launch_authority(c, slot, launch, operation='thread parked')
         threads._ownership(c, launch, slot, caller)
         with state.lock(c, name):
             ledger = state.read(c, name, {})

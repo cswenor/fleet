@@ -107,6 +107,19 @@ class StopTests(unittest.TestCase):
         records = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['launch']['steering']
         return next(iter(records.values()))
 
+    def test_replacement_reservation_refuses_stop_before_its_journal(self):
+        state.write(self.c, 'launch-preparations', {self.slot: {
+            'slot': self.slot, 'stage': 'launch-attempted', 'launch_id': 'replacement',
+            'ref': self.launch['ref'], 'terminal': self.launch['terminal'],
+            'terminal_incarnation_id': self.launch['terminal_incarnation_id'],
+            'worktree': self.launch['worktree']}})
+        previous = state.read(self.c, 'threads-TASK-1')
+        with self.assertRaisesRegex(ValueError, 'unresolved launch input'):
+            self.run_stop()
+        self.assertEqual(state.read(self.c, 'threads-TASK-1'), previous)
+        self.assertIsNone(state.read(self.c, 'stops'))
+        self.assertEqual((self.inputs, self.native), ([], []))
+
     def test_stop_refuses_sole_journal_with_wrong_filename(self):
         self.launch['session_id'] = 'session'
         state.write(self.c, 'launches', {self.slot: self.launch})

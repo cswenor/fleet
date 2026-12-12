@@ -440,6 +440,30 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.pads, [])
 
+    def test_same_pane_replacement_cannot_mutate_the_old_thread(self):
+        slot = self.temp.name
+        # The replacement has reused the pane but not published canonical ownership.
+        # The old settled attempt, terminal/incarnation and ready evidence still match.
+        state.write(self.c, 'launch-preparations', {slot: {
+            'slot': slot, 'stage': 'launch-attempted', 'launch_id': 'replacement',
+            'ref': 'TASK-1', 'terminal': self.launch['terminal'],
+            'terminal_incarnation_id': self.launch['terminal_incarnation_id'],
+            'worktree': self.launch['worktree']}})
+        previous = state.read(self.c, 'threads-TASK-1')
+        for action, args in (
+                (threads.reopen, ('TASK-1', 'msg_approval')),
+                (threads.ready, ('TASK-2',)),
+                (threads.needs_next, ('TASK-1',))):
+            with self.subTest(operation=action.__name__):
+                state.write(self.c, 'threads-TASK-1', previous)
+                self.sent.clear()
+                self.pads.clear()
+                with self.assertRaisesRegex(ValueError, 'unresolved launch input'):
+                    action(self.c, *args)
+                self.assertEqual(state.read(self.c, 'threads-TASK-1'), previous)
+                self.assertIsNone(state.read(self.c, 'needs-next'))
+                self.assertEqual((self.sent, self.pads), ([], []))
+
     def test_reopen_continuation_is_idempotent_and_isolates_old_decisions(self):
         first = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
         reopened = threads.reopen(self.c, 'TASK-1', 'msg_approval', 'Continue implementation')
