@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, lane_import, lanelog, state
+from fleet import cli, health, lane_import, lanelog, state
 from fleet.commands import CommandError
 
 
@@ -78,6 +78,57 @@ class LaneImportTests(unittest.TestCase):
         self.assertIn('would allow', self.preview('may-start')[1])
         self.assertIn('/work/left: FREE', self.preview('status')[1])
         self.assertEqual(self.preview('status', '--json')[1]['lane_log']['occupied'], 0)
+
+    def native_inventory(self, screen, *, incarnation='inc-left'):
+        self.c.update(orca_repo_id='repo', coordinator={'terminal': 'main'})
+        trees = [{**tree, 'repoId': 'repo'} for tree in self.inventory['worktrees']]
+        terminal = {'handle': 'term-left', 'worktreeId': 'left', 'incarnationId': 'inc-left',
+                    'connected': True, 'writable': True}
+
+        def reply(_config, group, operation, *_):
+            return {('worktree', 'list'): {'worktrees': trees},
+                    ('terminal', 'list'): {'terminals': [terminal]},
+                    ('terminal', 'read'): {'terminal': {**screen, 'handle': 'term-left'}},
+                    ('terminal', 'show'): {'terminal': {**terminal, 'incarnationId': incarnation}}
+                    }[group, operation]
+        with patch.object(health, 'orca', side_effect=reply):
+            return health.collect(self.c, observe_only=True)
+
+    def test_reused_handle_between_list_and_screen_cannot_adopt_old_incarnation(self):
+        self.configure_launch()
+        result = self.run_import(lambda _: self.native_inventory(
+            {'source': 'screen', 'tail': ['Working...']}, incarnation='inc-replacement'))
+        self.assertEqual(result[self.a]['phase'], 'LEGACY_UNRESOLVED')
+
+    def test_stock_unavailable_screen_withholds_even_when_occupied_lane_counts(self):
+        self.configure_launch()
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+        captured = json.loads(Path(__file__).with_name('fixtures').joinpath(
+            'orca-screen-unavailable.json').read_text())
+        right_shell = self.inventory['builders'][1]
+        self.inventory = self.native_inventory(captured['screen'])
+        self.inventory['builders'].append(right_shell)
+        code, result = self.preview('may-start', '--json')
+        self.assertEqual(result['lane_log']['occupied'], 1)
+        self.assertEqual(code, 1)
+        self.assertIn('terminal inventory incomplete', result['reasons'])
+
+    def test_historical_reconciliation_does_not_veto_exact_successor(self):
+        self.configure_launch(self.receipt(launch_id='successor'))
+        state.write(self.c, 'reconciliations', {'old': {
+            'slot': self.a, 'launch_id': 'old', 'at': 2, 'evidence': 'positive exit proof'}})
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+
+    def test_duplicate_configured_path_only_counts_once_without_deduping_ids(self):
+        self.configure_launch()
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.c['builder']['slots'] = [self.a, self.a, self.b]
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+        code, result = self.preview('may-start', '--json')
+        self.assertEqual(result['lane_log']['occupied'], 1)
+        self.assertEqual(code, 0)
 
     def test_exact_acceptance_is_not_startup_and_uses_a_later_observation(self):
         self.configure_launch(pointer=False)
@@ -163,9 +214,13 @@ class LaneImportTests(unittest.TestCase):
 
     def test_queued_ctrl_u_at_ready_shell_occupies_slot(self):
         self.configure_launch()
-        self.retirement(stage='shell-verified-with-residue', residue_cleanup={'stage': 'input-attempted'})
+        self.retirement(stage='shell-verified-with-residue', residue_cleanup={'stage': 'input-attempted'},
+                        session={'id': 'original-uuid', 'process': {'private': 'do not copy'}})
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
         self.assertEqual(self.preview('may-start', '--json')[1]['lane_log']['occupied'], 1)
+        claim = lanelog.read_snapshot(self.c, self.a).evidence['claims']['retirements']
+        self.assertEqual(claim.get('session_id'), 'original-uuid')
+        self.assertEqual(claim.get('cleanup_stage'), 'input-attempted')
 
     def test_retirement_only_releases_on_exact_completed_legacy_release(self):
         self.configure_launch()

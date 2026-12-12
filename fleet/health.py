@@ -454,19 +454,24 @@ def collect(c, now=None, *, observe_only=False):
         ready = (t.get('connected', False) and not t.get('orphaned') and
                  t.get('writable', False) and shell_ready(detail))
         if observe_only:
-            if ready:
+            exact = connected = False
+            if (not detail or detail.get('source') == 'screen-unavailable'
+                    or detail.get('handle') != t['handle']):
+                errors.append('terminal screen unavailable: ' + t['handle'])
+            else:
                 try:
                     current = orca(c, 'terminal', 'show', '--terminal', t['handle'])['terminal']
-                    ready = (current.get('handle') == t['handle'] and current.get('worktreeId') == w['id']
-                             and bool(t.get('incarnationId')) and current.get('incarnationId') == t['incarnationId']
-                             and current.get('connected') and current.get('writable') and not current.get('orphaned'))
+                    exact = (current.get('handle') == t['handle'] and current.get('worktreeId') == w['id']
+                             and bool(t.get('incarnationId')) and current.get('incarnationId') == t['incarnationId'])
+                    connected = exact and bool(current.get('connected')) and not current.get('orphaned')
+                    ready = ready and connected and bool(current.get('writable'))
                 except RuntimeError:
-                    ready = False
-                if not ready:
-                    errors.append('terminal shell identity unconfirmed: ' + t['handle'])
+                    pass
+                if not exact:
+                    errors.append('terminal observation identity unconfirmed: ' + t['handle'])
             builders.append({'terminal': t['handle'], 'worktree': w['id'], 'path': w['path'],
-                             'shell_ready': ready, 'incarnation_id': t.get('incarnationId'),
-                             'connected': t.get('connected', False) and not t.get('orphaned')})
+                             'shell_ready': ready and exact, 'incarnation_id': t.get('incarnationId'),
+                             'connected': connected})
             continue
         ui = omp_ui(text)
         launch = _launch(c, t, w['path'])

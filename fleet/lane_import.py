@@ -88,8 +88,13 @@ def _summary(row):
     # commands, raw PTY data, prompts, arbitrary evidence prose or environments.
     fields = ('id', 'launch_id', 'next_launch_id', 'session_id', 'ref', 'terminal',
               'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note')
-    return {**{key: row[key] for key in fields if _text(row.get(key))},
-            'digest': sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()}
+    summary = {key: row[key] for key in fields if _text(row.get(key))}
+    if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
+        summary.setdefault('session_id', session['id'])
+    if isinstance(cleanup := row.get('residue_cleanup'), dict) and _text(cleanup.get('stage')):
+        summary['cleanup_stage'] = cleanup['stage']
+    summary['digest'] = sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()
+    return summary
 
 
 def _evidence(rows, reasons):
@@ -117,10 +122,12 @@ def _pending(slot, rows):
     if retirement:
         stage = retirement.get('stage')
         cleanup = retirement.get('residue_cleanup', {})
-        if (not isinstance(cleanup, dict) or (cleanup and cleanup.get('stage') != 'clean-prompt-verified')
-                or stage not in ('shell-verified', 'launch-attempted', 'launched')
-                or retirement.get('retired') is not True):
-            reasons.append('unsettled or unclassified exit or residue cleanup')
+        if isinstance(cleanup, dict) and cleanup.get('stage') == 'input-attempted':
+            reasons.append('legacy Ctrl-U input was journaled without a clean outcome')
+        elif (not isinstance(cleanup, dict) or (cleanup and cleanup.get('stage') != 'clean-prompt-verified')
+              or stage not in ('shell-verified', 'launch-attempted', 'launched')
+              or retirement.get('retired') is not True):
+            reasons.append('legacy exit or residue is unresolved')
         elif stage in ('launch-attempted', 'launched') and not (
             launch and _launch_path(launch) == slot and launch.get('id') != retirement.get('launch_id')
             and launch.get('ref') == retirement.get('next_ref')
@@ -234,6 +241,12 @@ def _classify(c, slot, rows, inventory):
     return 'import_unresolved', _evidence(rows, ['legacy ownership requires classification']), park
 
 
+def _historical_reconciliation(key, row, slot, launch):
+    return (_text(key) and key == row.get('launch_id') and key != launch['id']
+            and row.get('slot') == slot and _text(row.get('evidence'))
+            and _time(row.get('at')) and _time(launch.get('at')) and row['at'] < launch['at'])
+
+
 def _adoption(c, slot, claims, observe):
     # Recollect after import commits; proof read before the import cannot resolve it.
     rows = _collect(c, slot)
@@ -244,7 +257,9 @@ def _adoption(c, slot, claims, observe):
     if (not _accepted(launch) or _launch_path(launch) != slot
             or (pointer and launch != pointer and not _released(retired, pointer))
             or _released(retired, launch) or (retired and retired.get('launch_id') == launch['id'])
-            or rows['reconciliations'] or not (request := _request(launch))):
+            or any(not _historical_reconciliation(key, row, slot, launch)
+                   for key, row in rows['reconciliations'].items())
+            or not (request := _request(launch))):
         return None
     inventory = _observe(c, observe)
     worktree = launch['worktree'].get('id')
@@ -274,7 +289,7 @@ def import_legacy(c, *, observe=None):
     """
     observe = observe or (lambda config: health.collect(config, observe_only=True))
     result = {}
-    for slot in c['builder']['slots']:
+    for slot in dict.fromkeys(c['builder']['slots']):
         try:
             with lanelog.locked(c, slot) as log:
                 current = log.snapshot()

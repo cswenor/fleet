@@ -6,7 +6,7 @@ _UNCLASSIFIED = {'LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING'}
 
 
 def collect(c, inventory):
-    slots = c['builder']['slots']
+    slots = dict.fromkeys(c['builder']['slots'])
     rows = []
     errors = []
     trees = {}
