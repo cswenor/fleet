@@ -14,7 +14,7 @@ def collect(c):
     for path in dict.fromkeys(c['builder']['slots']):
         try:
             lane = lanelog.read_snapshot(c, path)
-            if not lane.seq:
+            if not lane.imported:
                 raise FileNotFoundError
         except FileNotFoundError:
             reason = 'no readable committed lane import'

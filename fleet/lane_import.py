@@ -36,26 +36,37 @@ def _read(c, name):
         return {}
     if not isinstance(value, dict):
         raise ValueError(f'{name} is not an object')
-    if name != 'last-launch' and any(not isinstance(row, dict) for row in value.values()):
-        raise ValueError(f'{name} contains a malformed receipt')
+    rows = (('', value),) if name == 'last-launch' else value.items()
+    for key, row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f'{name} contains a malformed receipt')
+        declared = _declared_slot(row)
+        if name in _SLOT_FILES and declared is not None and declared != key:
+            raise ValueError(f'{name} contains a conflicting slot assignment')
     return value
 
 
-def _worktree_path(row):
-    tree = row.get('worktree')
-    return tree.get('path') if isinstance(tree, dict) else None
+def _declared_slot(row):
+    slot, tree = row.get('slot'), row.get('worktree')
+    if tree is not None and not isinstance(tree, dict):
+        raise ValueError('invalid legacy worktree')
+    path = tree.get('path') if tree else None
+    if any(value is not None and not _text(value) for value in (slot, path)):
+        raise ValueError('invalid legacy slot assignment')
+    if slot is not None and path is not None and slot != path:
+        raise ValueError('conflicting legacy slot assignment')
+    return slot if slot is not None else path
 
 
 def _collect(c, slot):
     rows = {name: _read(c, name).get(slot, {}) for name in _SLOT_FILES}
     pointer = _read(c, 'last-launch')
-    pointer_slot = _worktree_path(pointer)
-    rows['last-launch'] = pointer if not _text(pointer_slot) or pointer_slot == slot else {}
+    rows['last-launch'] = pointer if _declared_slot(pointer) in (None, slot) else {}
     for name in _RECEIPT_FILES:
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
         rows[name] = {key: row for key, row in _read(c, name).items()
-                      if not _text(row.get('slot')) or row['slot'] == slot}
+                      if _declared_slot(row) in (None, slot)}
     return rows
 
 
@@ -103,8 +114,14 @@ def _event(rows):
 
 def import_legacy(c):
     """Append one import event per slot in a scratch copy; legacy writers must be quiesced."""
+    slots = dict.fromkeys(c['builder']['slots'])
+    try:
+        if not Path(c['_state']).is_dir():
+            raise FileNotFoundError('legacy source directory is absent')
+    except OSError as exc:
+        return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     result = {}
-    for slot in dict.fromkeys(c['builder']['slots']):
+    for slot in slots:
         try:
             with lanelog.locked(c, slot) as log:
                 current = log.snapshot()
@@ -112,6 +129,8 @@ def import_legacy(c):
                     kind, evidence = _event(_collect(c, slot))
                     current = log.append(kind, {'evidence': evidence, 'observed_slot': state.slot_key(slot),
                                                 'observed_seq': current.seq}, expected_seq=0)
+                if not current.imported:
+                    raise lanelog.LaneLogError('log does not originate from a legacy import')
                 result[slot] = {'phase': current.phase, 'seq': current.seq}
         except (OSError, ValueError, RecursionError) as exc:
             result[slot] = {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__}

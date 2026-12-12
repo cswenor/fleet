@@ -34,6 +34,11 @@ class Snapshot:
     shell: dict | None = None
     park: dict | None = None
     last_event: str | None = None
+    origin: str | None = None
+
+    @property
+    def imported(self):
+        return self.origin is not None and self.origin.startswith('import_')
 
 
 # Sources, destination (None restores retiring_from), required payload keys.
@@ -264,17 +269,18 @@ def _apply(current, event):
         park = None  # A newly reserved successor has been accepted.
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
+    origin = current.origin or kind
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
-                        shell=payload.get('shell'), park=park, last_event=kind)
+                        shell=payload.get('shell'), park=park, last_event=kind, origin=origin)
 
     if kind == 'reserve':
-        return Snapshot(seq, slot=slot, phase=destination, park=park, last_event=kind, **payload)
+        return Snapshot(seq, slot=slot, phase=destination, park=park, last_event=kind, origin=origin, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
-        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind,
+        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if 'proof' in payload:

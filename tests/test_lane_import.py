@@ -196,6 +196,44 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
+    def test_missing_source_is_not_created_or_imported_free(self):
+        missing = self.root / 'not-copied'
+        self.c['_state'] = missing
+        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertFalse(missing.exists())
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def test_miskeyed_launch_cannot_disappear_from_declared_slot(self):
+        for key in (self.b, '/work/former'):
+            with self.subTest(key=key):
+                state.write(self.c, 'launches', {key: self.launch()})
+                self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+                self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def reserve_and_cancel(self, seq):
+        with lanelog.locked(self.c, self.a) as log:
+            log.append('reserve', {'launch_id': 'core', 'ref': 'TASK-1', 'session_id': 'uuid',
+                                   'request': {'argv': ['omp', '--session-id', 'uuid'],
+                                               'journal_dir': '/s', 'authority': {'proof': 1}}}, expected_seq=seq)
+            log.append('cancel_reservation', {'launch_id': 'core', 'reason': 'cancelled'}, expected_seq=seq + 1)
+
+    def test_core_reserve_then_cancel_is_not_a_completed_import(self):
+        self.reserve_and_cancel(0)
+        self.launch_records()
+        path = self.root / (state.slot_key(self.a) + '.jsonl')
+        unchanged = path.read_bytes()
+        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+        self.assertEqual(path.read_bytes(), unchanged)
+
+    def test_later_events_do_not_erase_import_origin(self):
+        lane_import.import_legacy(self.c)
+        self.reserve_and_cancel(1)
+        self.assertEqual(lane_import.import_legacy(self.c)[self.a], {'phase': 'FREE', 'seq': 3})
+        code, result = self.preview('may-start', '--json')
+        self.assertEqual(code, 0)
+        self.assertEqual(result['lane_log']['lanes'][0]['last_event'], 'cancel_reservation')
+
     def test_busy_or_corrupt_log_withholds_without_repair(self):
         lane_import.import_legacy(self.c)
         with state.slot_lock(self.c, self.a):
@@ -212,7 +250,8 @@ class LaneImportTests(unittest.TestCase):
 
     def test_distinct_occupied_slots_count_even_with_duplicate_path_and_launch_id(self):
         self.c['builder']['slots'] = [self.a, self.a, self.b]
-        state.write(self.c, 'launches', {self.a: self.launch(), self.b: self.launch()})
+        state.write(self.c, 'launches', {self.a: self.launch(), self.b: {
+            **self.launch(), 'worktree': {'path': self.b, 'id': 'right'}}})
         self.assertEqual(list(lane_import.import_legacy(self.c)), [self.a, self.b])
         result = self.preview('may-start', '--json')[1]
         self.assertEqual(result['lane_log']['occupied'], 2)
