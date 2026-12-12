@@ -154,8 +154,10 @@ reducer checks shape, identity and ordering; callers validate the native proof.
 
 Legacy input resolution requires `evidence.disposition` of `not_applied` or
 `applied_and_settled`, plus a non-empty `proof` object covering all pending input.
-The receipt independently carries the exact `slot`, `import_seq`, and `claims`
-(the original import's evidence object), not just the current lookup scope.
+Legacy input resolution, adoption and no-occupancy reconciliation receipts
+independently carry the exact `slot`, `import_seq`, and complete `claims` (the
+original import's evidence object). Proof for a subset cannot resolve the hold,
+even when those claims share a slot and sequence.
 It keeps the imported claims in the fold for subsequent classification. Live
 ownership or a visible shell alone is not proof: queued input can still arrive.
 No adoption or release is allowed before this separate event.

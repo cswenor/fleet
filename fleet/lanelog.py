@@ -115,6 +115,13 @@ def _validate_exact(current, observation):
         raise LaneLogError('exact observation proof required')
 
 
+def _validate_import_resolution(current, evidence, slot):
+    # Every import is the first event; pending-input resolution retains its evidence.
+    if (evidence.get('slot') != slot or type(evidence.get('import_seq')) is not int
+            or evidence['import_seq'] != 1 or evidence.get('claims') != current.evidence):
+        raise LaneLogError('legacy resolution must name the exact pending import and claims')
+
+
 def _apply(current, event):
     if not isinstance(event, dict) or event.keys() != {'slot', 'seq', 'timestamp', 'type', 'payload'}:
         raise LaneLogError('invalid event fields')
@@ -161,6 +168,7 @@ def _apply(current, event):
     _validate_action(current, slot, kind, payload)
     if kind in ('reconcile_legacy_accepted', 'reconcile_legacy_parked'):
         evidence = payload['evidence']
+        _validate_import_resolution(current, evidence, slot)
         identity = ('launch_id', 'ref', 'session_id', 'terminal', 'incarnation')
         if (any(evidence.get(key) != payload[key] for key in identity)
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
@@ -189,17 +197,20 @@ def _apply(current, event):
             'import_free': ('NO-LEGACY-OCCUPANCY', 'LEGACY-RELEASED'),
         }[kind]
         evidence = payload['evidence']
-        if (evidence.keys() != {'disposition', 'proof'} or evidence['disposition'] not in dispositions
+        fields = {'disposition', 'proof'}
+        if kind == 'reconcile_legacy_free':
+            fields.update(('slot', 'import_seq', 'claims'))
+        if (evidence.keys() != fields or evidence['disposition'] not in dispositions
                 or not isinstance(evidence['proof'], dict) or not evidence['proof']):
             raise LaneLogError(f'{kind} requires {" or ".join(dispositions)} with proof')
+        if kind == 'reconcile_legacy_free':
+            _validate_import_resolution(current, evidence, slot)
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
-        if (evidence.get('slot') != slot or type(evidence.get('import_seq')) is not int
-                or evidence['import_seq'] != current.seq or evidence.get('claims') != current.evidence):
-            raise LaneLogError('legacy input resolution must name the exact pending import and claims')
+        _validate_import_resolution(current, evidence, slot)
         return replace(current, seq=seq, phase=destination, input_resolution=evidence)
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']

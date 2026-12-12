@@ -22,6 +22,14 @@ SLOT_A = state.slot_key('/lane-a')
 LEGACY_FREE = {'evidence': {
     'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'all_claims': 'stale pointers'},
 }}
+LEGACY_CLAIMS = {'legacy': {'session_id': 'no-known-launch-id'}}
+PENDING_CLAIMS = {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}}
+
+
+def resolves_import(payload, claims=LEGACY_CLAIMS):
+    return payload | {'evidence': payload['evidence'] | {
+        'slot': SLOT_A, 'import_seq': 1, 'claims': claims,
+    }}
 
 
 def acceptance(launch='A', terminal='pane', incarnation='incarnation'):
@@ -61,7 +69,9 @@ NEVER_STARTED = outcome('NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
 ADOPTED = {key: value for key, value in (IDENTITY | acceptance()).items() if key != 'request'}
-ADOPTION = IDENTITY | acceptance() | {'evidence': ADOPTED | {'proof': {'ownership': 'exact'}}}
+ADOPTION = resolves_import(IDENTITY | acceptance() | {
+    'evidence': ADOPTED | {'proof': {'ownership': 'exact'}},
+})
 ADOPTION_PARKED = ADOPTION | PARK | {
     'evidence': ADOPTION['evidence'] | PARK,
     'proof': ADOPTED | PROVEN['proof'],
@@ -89,13 +99,13 @@ PREFIXES = {
 }
 CASES = {
     'import_free': (LEGACY_FREE, {'empty': 'FREE'}),
-    'import_unresolved': ({'evidence': {'legacy': {'session_id': 'no-known-launch-id'}}},
+    'import_unresolved': ({'evidence': LEGACY_CLAIMS},
                           {'empty': 'LEGACY_UNRESOLVED'}),
-    'import_pending_input': ({'evidence': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}}},
+    'import_pending_input': ({'evidence': PENDING_CLAIMS},
                              {'empty': 'LEGACY_INPUT_PENDING'}),
     'resolve_legacy_input': ({'evidence': {'disposition': 'not_applied',
                                           'slot': SLOT_A, 'import_seq': 1,
-                                          'claims': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}},
+                                          'claims': PENDING_CLAIMS,
                                           'proof': {'request': 'cannot still apply'}}},
                              {'LEGACY_INPUT_PENDING': 'LEGACY_UNRESOLVED'}),
     'reserve': (IDENTITY, {'empty': 'RESERVED', 'FREE': 'RESERVED'}),
@@ -120,7 +130,7 @@ CASES = {
     'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE'}),
     'reconcile_legacy_accepted': (ADOPTION, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
     'reconcile_legacy_parked': (ADOPTION_PARKED, {'LEGACY_UNRESOLVED': 'PARKED'}),
-    'reconcile_legacy_free': (LEGACY_FREE, {'LEGACY_UNRESOLVED': 'FREE'}),
+    'reconcile_legacy_free': (resolves_import(LEGACY_FREE), {'LEGACY_UNRESOLVED': 'FREE'}),
 }
 
 
@@ -628,7 +638,8 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                                  expected_seq=1)
             self.assertEqual(result.evidence['legacy']['exit'], 'attempted')
             self.assertEqual(result.input_resolution['disposition'], 'not_applied')
-            append_fixture(lane, 'reconcile_legacy_parked', CASES['reconcile_legacy_parked'][0], expected_seq=2)
+            append_fixture(lane, 'reconcile_legacy_parked', resolves_import(ADOPTION_PARKED, PENDING_CLAIMS),
+                           expected_seq=2)
             result = append_fixture(lane, 'retire_intent', CASES['retire_intent'][0], expected_seq=3)
             self.assertEqual((result.phase, result.park), ('RETIRING', PARK))
 
@@ -638,11 +649,27 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
         with lanelog.locked(self.config, self.slot) as lane:
             self.assertEqual(lane.snapshot().park, PARK)
             append_fixture(lane, 'resolve_legacy_input', CASES['resolve_legacy_input'][0], expected_seq=1)
-            result = append_fixture(lane, 'reconcile_legacy_accepted', ADOPTION, expected_seq=2)
+            result = append_fixture(lane, 'reconcile_legacy_accepted',
+                                    resolves_import(ADOPTION, PENDING_CLAIMS), expected_seq=2)
             self.assertEqual((result.phase, result.park), ('DISPATCHED', PARK))
             append_fixture(lane, 'settled_outcome', EXITED, expected_seq=3)
             append_fixture(lane, 'release', CLEAN, expected_seq=4)
             self.assertEqual((lane.snapshot().phase, lane.snapshot().park), ('FREE', PARK))
+
+    def test_legacy_free_requires_proof_for_the_complete_claim_set(self):
+        claims = {'aliases': ['stale-A'], 'possibly_occupied': ['B']}
+        prefix = record(1, 'import_unresolved', {'evidence': claims})
+        self.path.write_bytes(prefix)
+        incomplete = resolves_import(LEGACY_FREE, {'aliases': ['stale-A']})
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
+            fold(prefix + record(2, 'reconcile_legacy_free', incomplete))
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
+                append_fixture(lane, 'reconcile_legacy_free', incomplete, expected_seq=1)
+            self.assertEqual(lane.snapshot().phase, 'LEGACY_UNRESOLVED')
+            resolved = resolves_import(LEGACY_FREE, claims)
+            self.assertEqual(append_fixture(lane, 'reconcile_legacy_free', resolved,
+                                            expected_seq=1).phase, 'FREE')
 
     def test_legacy_adoption_rejects_proof_or_park_note_for_another_attempt(self):
         prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
@@ -672,6 +699,6 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                          ('PARKED', PARK, ADOPTION_PARKED['proof']))
         imported = record(1, 'import_unresolved', CASES['import_unresolved'][0] | {'park': PARK})
         for data in (record(1, 'import_free', LEGACY_FREE | {'park': PARK}),
-                     imported + record(2, 'reconcile_legacy_free', LEGACY_FREE)):
+                     imported + record(2, 'reconcile_legacy_free', resolves_import(LEGACY_FREE))):
             result = fold(data)
             self.assertEqual((result.phase, result.park, result.launch_id), ('FREE', PARK, None))
