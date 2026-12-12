@@ -23,9 +23,10 @@ writer; it does not change any running command, install, or existing state file.
   handle/incarnation does not make an old builder eligible for delivery.
 
 The dispatcher holds the slot lease from intent through native input and its
-outcome, so reconcile cannot resolve an intent while the original command can
-still act on it. Do not hold a project admission or shared ledger lock over native
-I/O. Readers take the same slot lease for a consistent prefix. A busy read is
+outcome. This excludes reconcile while the command owns the lease; acquiring it
+after a crash does not prove that a subprocess or an enqueued native request
+cannot still take effect. Do not hold a project admission or shared ledger lock
+over native I/O. Readers take the same slot lease for a consistent prefix. A busy read is
 unavailable, not `FREE`. If spanning several observations to make an actionable
 claim, revalidate the relevant sequence and attempt before acting. Reconciliation
 must acquire the lease, establish exact evidence, and append the resolution; it
@@ -42,9 +43,11 @@ JSON is complete. A subsequent valid append under the lease truncates only that
 uncommitted suffix before appending. A malformed complete record, unknown event,
 sequence gap or illegal transition fails closed; none is silently skipped.
 
-`fold` consumes binary JSONL and returns a snapshot; `locked` supplies a scoped
-reader/writer for the thread holding the slot lease. Do not share it between threads.
-Duplicate JSON object members are rejected, including in payloads. Append requires
+`fold` consumes a binary file or iterable framed strictly on LF and returns a
+snapshot. An unterminated item before the end or an item containing multiple
+records is an error. `locked` supplies a reader/writer scoped to the thread
+holding the slot lease. Duplicate JSON object members are rejected, including
+in payloads. Append requires
 the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
 change the log. A missing or empty log folds
 to `FREE` at sequence zero: before cutover that is **not** evidence of successful

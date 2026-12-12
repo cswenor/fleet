@@ -144,6 +144,14 @@ class LaneLogTests(unittest.TestCase):
                     self.assertTrue(self.path.read_bytes().startswith(committed))
             committed += line
 
+    def test_iterable_framing_cannot_hide_complete_records(self):
+        data = record(1, 'import_free') + record(2, 'reserve').replace(b'{', b'{\r', 1)
+        self.assertEqual(fold(data).phase, 'RESERVED')
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'before end of input'):
+            lanelog.fold(data.splitlines(keepends=True))
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'one LF-framed line'):
+            lanelog.fold([data + b'uncommitted'])
+
     def test_complete_corruption_is_not_a_crash_tail(self):
         prefix = record(1, 'reserve')
         bad = {

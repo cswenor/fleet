@@ -206,9 +206,17 @@ def _decode(line):
 
 def _scan(lines):
     current, committed = Snapshot(), 0
+    lines = iter(lines)
     for line in lines:
-        if not line.endswith(b'\n'):
-            break
+        lf = line.find(b'\n')
+        if lf < 0:
+            try:
+                next(lines)
+            except StopIteration:
+                break  # Only an unterminated final item is an uncommitted tail.
+            raise LaneLogError('unterminated lane record before end of input')
+        if lf != len(line) - 1:
+            raise LaneLogError('each lane record must be one LF-framed line')
         try:
             current = _apply(current, _decode(line))
         except (ValueError, RecursionError) as exc:
@@ -218,7 +226,7 @@ def _scan(lines):
 
 
 def fold(lines):
-    """Fold a binary file or iterable of byte lines, ignoring an unfinished tail."""
+    """Fold LF-framed byte lines from a binary file or iterable, ignoring a partial tail."""
     return _scan(lines)[0]
 
 
