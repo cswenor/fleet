@@ -319,7 +319,7 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.a).park,
                          {'launch_id': 'launch-left', 'resume_note': 'pad-note'})
 
-    def test_relaunch_settlement_rewrite_preserves_exact_park(self):
+    def test_relaunch_settlement_rewrite_keeps_park_claim_unresolved(self):
         launch = self.configure_launch()
         relaunch = {'at': 5, 'reason': 'change model', 'old_launch_id': launch['id'],
                     'old_session_id': launch['session_id']}
@@ -329,8 +329,34 @@ class LaneImportTests(unittest.TestCase):
                         completion={'kind': 'relaunch', 'reason': 'change model'},
                         session={'id': launch['session_id']}, relaunch=relaunch)
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
-        self.assertEqual(lanelog.read_snapshot(self.c, self.a).park,
-                         {'launch_id': 'launch-left', 'resume_note': 'pad-note'})
+        self.assert_park_claim_without_completion()
+
+    def test_park_crash_before_settlement_holds_even_at_proven_shell(self):
+        self.record_park(self.configure_launch(), settled=False, settled_at=None, result=None)
+        self.retirement()
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+        self.assert_park_claim_without_completion()
+
+    def test_exact_current_acceptance_does_not_clear_its_own_unsettled_park(self):
+        self.record_park(self.configure_launch(), settled=False, settled_at=None, result=None)
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
+        self.assert_park_claim_without_completion()
+
+    def test_exact_later_acceptance_clears_older_unsettled_park(self):
+        self.record_park(self.receipt(), settled=False, settled_at=None, result=None)
+        self.configure_launch({**self.receipt(launch_id='successor', session='uuid-next'), 'at': 5})
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+        self.assertIsNone(lanelog.read_snapshot(self.c, self.a).park)
+
+    def assert_park_claim_without_completion(self):
+        lane = lanelog.read_snapshot(self.c, self.a)
+        self.assertIsNone(lane.park)
+        self.assertEqual(lane.evidence['claims']['parks']['launch-left']['resume_note'], 'pad-note')
+        code, result = self.preview('may-start', '--json')
+        self.assertEqual(code, 1)
+        self.assertEqual(result['lane_log']['occupied'], 1)
 
     def test_relaunch_of_different_incarnation_does_not_prove_park(self):
         launch = self.configure_launch()

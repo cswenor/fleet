@@ -165,43 +165,20 @@ def _identity(launch):
             'incarnation': launch.get('terminal_incarnation_id')}
 
 
-def _relaunch_rewrote_park(attempt, receipt, retired, launch):
-    relaunch = retired.get('relaunch')
-    session = retired.get('session')
-    completion = retired.get('completion')
-    if not all(isinstance(row, dict) for row in (relaunch, session, completion)):
-        return False
-    reason, prior_session = relaunch.get('reason'), relaunch.get('old_session_id')
-    return (
-        _text(reason) and _text(prior_session) and session.get('id') == prior_session
-        and (receipt['launch_id'] != launch.get('id') or (
-            launch.get('ref') == receipt['ref'] and launch.get('session_id') == prior_session
-            and launch.get('terminal') == receipt['terminal']
-            and launch.get('terminal_incarnation_id') == receipt['terminal_incarnation_id']
-            and _time(launch.get('at')) and launch['at'] < receipt['at']))
-        and retired.get('launch_id') == relaunch.get('old_launch_id') == receipt['launch_id']
-        and retired.get('terminal') == receipt['terminal']
-        and retired.get('terminal_incarnation_id') == receipt['terminal_incarnation_id']
-        and retired.get('finished_ref') == retired.get('next_ref') == receipt['ref']
-        and retired.get('retired') is True
-        and retired.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
-        and completion.get('kind') == 'relaunch' and completion.get('reason') == reason
-        and attempt.get('relaunch') == relaunch
-        and attempt.get('result') == 'Main authorized same-task relaunch: ' + reason
-        and _time(retired.get('at')) and _time(attempt.get('settled_at'))
-        and receipt['at'] < retired['at'] == relaunch.get('at') <= attempt['settled_at']
-    )
-
-
-def _park(c, slot, launch, parks, retired):
+def _park(c, slot, launch, parks):
     # Only a recorded, settled pushed-WIP completion qualifies. A newer exact
     # accepted successor clears it; a preparation or pointer alone does not.
     candidates = []
+    unresolved = False
+    successor = (bool(parks) and _launch_path(launch) == slot and _accepted(launch)
+                 and _request(launch) and _time(launch.get('at')))
     for key, receipt in parks.items():
-        if receipt.get('slot') != slot or receipt.get('launch_id') != key:
-            continue
         ref = receipt.get('ref')
-        if not isinstance(ref, str) or not health.REF.fullmatch(ref):
+        if (receipt.get('slot') != slot or receipt.get('launch_id') != key or not _text(key)
+                or not isinstance(ref, str) or not health.REF.fullmatch(ref)):
+            unresolved = True
+            continue
+        if successor and launch['id'] != key and _time(receipt.get('at')) and launch['at'] > receipt['at']:
             continue
         try:
             if key == launch.get('id'):
@@ -209,6 +186,8 @@ def _park(c, slot, launch, parks, retired):
                 if done:
                     candidates.append(receipt)
                     continue
+                unresolved = True
+                continue
             task = _object(c, 'threads-' + ref).get(ref, {})
             attempt = task.get('attempts', {}).get(key, {})
             if (receipt.get('recorded') is True and _text(receipt.get('message_id'))
@@ -220,30 +199,27 @@ def _park(c, slot, launch, parks, retired):
                     and attempt.get('terminal') == receipt.get('terminal') and attempt.get('slot') == slot
                     and attempt.get('attempt_id', key) == receipt.get('attempt')
                     and attempt.get('branch') == receipt.get('branch')
-                    and ((key != launch.get('id') and attempt.get('settled_at') == receipt['at']
-                          and attempt.get('result') == receipt['body'])
-                         or _relaunch_rewrote_park(attempt, receipt, retired, launch))):
+                    and attempt.get('settled_at') == receipt['at']
+                    and attempt.get('result') == receipt['body']):
                 candidates.append(receipt)
+            else:
+                unresolved = True
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ValueError('invalid PARK evidence') from exc
     if not candidates:
-        return None
+        return None, unresolved
     receipt = max(candidates, key=lambda row: row['at'])
-    if (_launch_path(launch) == slot and _accepted(launch)
-            and _request(launch) and launch['id'] != receipt['launch_id']
-            and _time(launch.get('at')) and _time(receipt.get('at')) and launch['at'] > receipt['at']):
-        return None
-    return {key: receipt[key] for key in ('launch_id', 'resume_note')}
+    return {key: receipt[key] for key in ('launch_id', 'resume_note')}, unresolved
 
 
 def _classify(c, slot, rows, inventory):
     launch, pointer, retired = rows['launches'], rows['last-launch'], rows['retirements']
-    park = _park(c, slot, launch, rows['parks'], retired)
+    park, park_unresolved = _park(c, slot, launch, rows['parks'])
+    reasons = ['legacy PARK lacks its original matching settlement'] if park_unresolved else []
     if pending := _pending(slot, rows):
-        return 'import_pending_input', _evidence(rows, pending), park
+        return 'import_pending_input', _evidence(rows, pending + reasons), park
     trees = [w for w in inventory['worktrees'] if w['path'] == slot]
     builders = [b for b in inventory['builders'] if b['path'] == slot]
-    reasons = []
     if (inventory['errors'] or len(trees) != 1
             or any(not _text(builder.get('incarnation_id')) for builder in builders)):
         reasons.append('terminal inventory incomplete')
@@ -297,6 +273,8 @@ def _adoption(c, slot, claims, observe):
             or any(not _historical_reconciliation(key, row, slot, launch)
                    for key, row in rows['reconciliations'].items())
             or not (request := _request(launch))):
+        return None
+    if _park(c, slot, launch, rows['parks'])[1]:
         return None
     inventory = _observe(c, observe)
     worktree = launch['worktree'].get('id')
