@@ -183,18 +183,18 @@ FOLLOW-UP notes, including out-of-model concerns, neither affect the verdict
 nor require a Pad follow-up.
 
 Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
-For Fleet's manual publication, `PASS` with or without FOLLOW-UP satisfies gate
-one. Only Main may accept `BASELINE-ONLY` for manual exact-head GO, after every
+For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
+satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head GO, after every
 PRE-EXISTING finding has a Pad follow-up ref recorded with the review evidence
 and final-head CI is green. Never record `BASELINE-ONLY` as `PASS`; it cannot
 authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
 qualifying finding or missing required evidence cannot be treated as FOLLOW-UP.
 
-When issuing exact-head GO, Main compares the pinned `Review-Scope` with the
-latest Main-approved Pad brief as its final check and records
-`scope matches brief <comment-id>` in the GO receipt. If Main approves a new
-brief before GO, the earlier comparison is stale; compare again. If scope and
-brief differ, correct the tip and review the new head.
+Before accepting either eligible verdict, Main compares the pinned `Review-Scope`
+with the latest Main-approved Pad brief. If scope and brief differ, correct the
+tip and review the new head; the verdict does not satisfy gate one.
+At GO, Main confirms the comparison still uses the latest approved brief and
+records `scope matches brief <comment-id>` in the exact-head receipt.
 Once Main issues GO, the brief stays fixed until merge or closure is observed.
 A revised brief is for a replacement PR after closure or subsequent work after merge.
 
