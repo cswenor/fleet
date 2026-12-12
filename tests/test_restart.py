@@ -1378,39 +1378,26 @@ class RetirementTests(unittest.TestCase):
         self.log = Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
         return session_id
 
-    def open_journal_fd(self, journal, flags='02102001'):
-        (self.process / 'fd').mkdir(exist_ok=True)
-        (self.process / 'fdinfo').mkdir(exist_ok=True)
-        fd = self.process / 'fd/7'
-        fd.unlink(missing_ok=True)
-        fd.symlink_to(journal)
-        (self.process / 'fdinfo/7').write_text(f'flags:\t{flags}\n')
-
-    def test_pinned_session_retires_with_unrelated_log_in_same_directory(self):
+    def test_pinned_session_retires_only_with_one_matching_log(self):
+        old_log = self.log
         session_id = self.pin_session()
         self.events[0]['id'] = session_id
         self.write_log()
-        self.open_journal_fd(self.log)
+        self.refused('session log absent or ambiguous')
+        old_log.unlink()
         result = self.run_restart()
         self.assertEqual(result['retirement']['session']['id'], session_id)
         self.assertEqual(len(self.sent), 1)
 
     def test_pinned_session_refuses_unrelated_or_mislabeled_log(self):
+        old_log = self.log
         self.pin_session()
-        self.refused('session log absent or ambiguous')
-        self.write_log()  # The filename matches, but the header is from another session.
+        self.refused('filename does not match')
+        old_log.rename(self.log)  # The filename matches, but the header is from another session.
         self.refused('header does not match')
 
-    def test_pinned_session_refuses_fork_even_if_original_lease_is_held(self):
-        session_id = self.pin_session()
-        self.events[0]['id'] = session_id
-        self.write_log()
-        self.open_journal_fd(Path(self.slot) / 'probe.jsonl')
-        self.refused('not proven to be appending')
-        self.open_journal_fd(self.log, flags='02100000')  # A reader is not the writer.
-        self.refused('not proven to be appending')
-
     def test_pinned_session_refuses_foreground_with_different_session_arg(self):
+        self.log.unlink()
         session_id = self.pin_session()
         self.events[0]['id'] = session_id
         self.write_log()

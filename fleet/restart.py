@@ -133,29 +133,6 @@ def _foreground(c, record, slot, handle):
     return owners[0]
 
 
-def _session_process(c, record, slot, handle, log):
-    process = _foreground(c, record, slot, handle)
-    if 'session_id' not in record:
-        return process
-    # An OMP lease is host-wide, and the foreground argv keeps its original
-    # ID after /fork. OMP closes the old journal's append writer on switch.
-    proc = PROC / str(process['pid'])
-    journal = Path(log).resolve()
-    for fd in (proc / 'fd').glob('[0-9]*'):
-        try:
-            if fd.readlink() != journal:
-                continue
-            flags = next(
-                (int(line.split()[1], 8) for line in (proc / 'fdinfo' / fd.name).read_text().splitlines()
-                 if line.startswith('flags:')), 0)
-            # fdinfo is a Linux format even when the fixture runs on another OS.
-            if flags & 0o2000 and flags & 0o3 and fd.readlink() == journal:
-                return process
-        except FileNotFoundError:
-            continue
-    raise ValueError('foreground OMP is not proven to be appending to the recorded session journal')
-
-
 def _timestamp(value):
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
@@ -406,12 +383,15 @@ def _target(c, slot):
 
 def _session_log(record, *, purpose):
     directory = record.get('session_dir')
-    # Only receipts predating --session-id may use an arbitrary sole log.
-    pattern = f"*_{record['session_id']}.jsonl" if 'session_id' in record else '*.jsonl'
-    logs = list(Path(directory).glob(pattern)) if directory else []
+    # OMP can switch sessions without changing argv, so do not select one
+    # journal over another for terminal input, even with a known startup ID.
+    logs = list(Path(directory).glob('*.jsonl')) if directory else []
     if len(logs) != 1:
         raise ValueError(f'{purpose} session log absent or ambiguous')
-    return logs[0]
+    log = logs[0]
+    if 'session_id' in record and not log.name.endswith(f"_{record['session_id']}.jsonl"):
+        raise ValueError(f'{purpose} session log filename does not match the recorded session ID')
+    return log
 
 
 def _session(record, slot, previous=None, *, stopped=None):
@@ -521,7 +501,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
     lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
-    proof['process'] = _session_process(c, record, tree['path'], handle, proof['path'])
+    proof['process'] = _foreground(c, record, tree['path'], handle)
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')
     return proof

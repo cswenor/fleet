@@ -205,8 +205,8 @@ Ties park the most recently launched lane; missing matching timestamps withhold
 only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
-New launches pass and record a unique `--session-id`; stop and
-retirement require the foreground omp to have that journal open for append.
+New launches pass and record a unique `--session-id`; stop and retirement require
+the sole session journal's filename and header to match it.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
 status extension. Retirement checks OLD receipt argv even after configuration
 changes; the NEW launch uses current config. Legacy identity requires the exact
