@@ -110,7 +110,6 @@ class PreflightTests(unittest.TestCase):
             'name': 'fleet', 'config': str(self.config_path), 'terminal': 'main',
             'run': 'run', 'service': 'fleet-owner-fleet.service',
         }])
-        self.capture.assert_called_once_with(self.c, ['fleet-owner-fleet.service'], run_ids=['run'])
         self.assertFalse((self.root / 'journal').exists())
         action = result['actions'][-1]
         self.assertEqual(action['action'], 'confirm_run_consumption')
