@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 
@@ -58,10 +59,30 @@ def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track
                 display_name=f'slot {slot}', track_holder=track_holder)
 
 
-def _busy(c, name, display_name=None):
+@contextmanager
+def open_regular_read(path):
+    """Open existing data without waiting on a nonregular entry such as a FIFO."""
+    with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f'{path.name} is not a regular file')
+        yield file
+
+
+@contextmanager
+def read_slot_lock(c, slot):
+    """Share an existing slot lease without creating a lock or writing diagnostics."""
+    with open_regular_read(Path(c['_state']) / (slot_key(slot) + '.lock')) as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LauncherBusy(f'slot {slot} busy') from exc
+        yield
+
+
+def _busy(c, name, display_name=None, *, track_holder=True):
     if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
         return ValueError(f'fleet {name} already running')
-    holder = read(c, name + '-holder', {}) or {}
+    holder = (read(c, name + '-holder', {}) or {}) if track_holder else {}
     if name.startswith('slot-'):
         return LauncherBusy(
             f"{display_name or name} busy: held by pid {holder.get('pid', 'unknown')} "
@@ -97,10 +118,10 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
                 break
             except BlockingIOError as e:
                 if deadline is None:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 time.sleep(min(0.1, remaining))
         if not track_holder:
             yield

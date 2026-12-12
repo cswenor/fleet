@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 from threading import current_thread
 
 from . import state
@@ -32,6 +33,12 @@ class Snapshot:
     input_resolution: dict | None = None
     shell: dict | None = None
     park: dict | None = None
+    last_event: str | None = None
+    origin: str | None = None
+
+    @property
+    def imported(self):
+        return self.origin is not None and self.origin.startswith('import_')
 
 
 # Sources, destination (None restores retiring_from), required payload keys.
@@ -226,7 +233,7 @@ def _apply(current, event):
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         _validate_import_resolution(current, evidence, slot)
-        return replace(current, seq=seq, phase=destination, input_resolution=evidence)
+        return replace(current, seq=seq, phase=destination, input_resolution=evidence, last_event=kind)
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
         _validate_exact(current, evidence)
@@ -262,17 +269,18 @@ def _apply(current, event):
         park = None  # A newly reserved successor has been accepted.
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
+    origin = current.origin or kind
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
-                        shell=payload.get('shell'), park=park)
+                        shell=payload.get('shell'), park=park, last_event=kind, origin=origin)
 
     if kind == 'reserve':
-        return Snapshot(seq, slot=slot, phase=destination, park=park, **payload)
+        return Snapshot(seq, slot=slot, phase=destination, park=park, last_event=kind, origin=origin, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
-        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park,
+        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if 'proof' in payload:
@@ -327,6 +335,14 @@ def _scan(lines, slot=None):
 def fold(lines):
     """Fold LF-framed byte lines from a binary file or iterable, ignoring a partial tail."""
     return _scan(lines)[0]
+
+
+def read_snapshot(c, slot):
+    """Read an existing log under its slot lease without creating or repairing it."""
+    key = state.slot_key(slot)
+    with state.read_slot_lock(c, slot):
+        with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
+            return _scan(file, key)[0]
 
 
 class _LockedLog:

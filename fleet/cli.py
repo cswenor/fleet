@@ -13,6 +13,7 @@ def main():
     for cmd in ('status', 'may-start'):
         p = sub.add_parser(cmd)
         p.add_argument('--json', action='store_true')
+        p.add_argument('--lane-log', action='store_true', help='preview lane-log state; never authorizes launch')
         p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
         p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts')
     p = sub.add_parser('serve')
@@ -177,6 +178,13 @@ def main():
                 from .service import install_central
                 print(json.dumps(install_central(c, args.environment_file)))
             return 0
+        if getattr(args, 'lane_log', False):
+            from . import lane_preview
+            result = lane_preview.collect(load(args.config, require_orca=False))
+            print(json.dumps(result, indent=2) if args.json else lane_preview.render(result, args.command))
+            if args.command == 'may-start':
+                return 0 if result['lane_capacity_available'] else 1
+            return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else

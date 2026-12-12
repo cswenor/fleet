@@ -62,7 +62,7 @@ def validate_statuses(statuses, *, allow_no_progress=False):
     return statuses
 
 
-def load(path):
+def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     c = yaml.safe_load(path.read_text())
     if not isinstance(c, dict) or c.get('version') != 1:
@@ -257,10 +257,11 @@ def load(path):
     if 'review_bot' in c:
         from .review_bot_config import validate
         validate(c)
-    c['orca'] = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
-                 shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
-    if not c['orca']:
-        raise ValueError('set orca to the absolute Orca CLI path')
+    if require_orca:
+        c['orca'] = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
+                     shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
+        if not c['orca']:
+            raise ValueError('set orca to the absolute Orca CLI path')
     c['_path'] = str(path)
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     c['_state'] = str(base / 'fleet' / c['repo'].replace('/', '--'))

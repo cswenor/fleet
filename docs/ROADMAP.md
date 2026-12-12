@@ -138,8 +138,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot
 state machine. The [design and reducer](design/lane-event-log.md) define
 lock-held transitions, pending native intents, process-crash recovery, and
-capacity by non-free slot. Piece 1 changes no callers. Next: import and
-read-only status/admission; then launch writers; then restart, retirement,
+capacity by non-free slot. Piece 1 adds the core without changing callers.
+Piece 2 ([PR #83](https://github.com/cswenor/fleet/pull/83)) adds a file-only
+one-shot scratch import. A partial failure requires a fresh scratch copy.
+Legacy claims hold their lanes until explicit reconcile;
+unattributed STOP guards hold all candidates. `status --lane-log` and
+`may-start --lane-log` preview only the fold, not full admission; a pending
+dispatch or retirement withholds even partial capacity availability.
+Next: launch writers; then restart, retirement,
 PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
 records. No live cutover until the log owns both reads and writes. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.

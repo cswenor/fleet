@@ -100,6 +100,7 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
+
     for key, fn in (('inventory', lambda: health.collect(c, now)),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
@@ -172,7 +173,7 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if len([b for b in inventory.get('builders', []) if health.active(b)]) >= c['builder']['max']:
+    if sum(health.active(b) for b in inventory.get('builders', [])) >= c['builder']['max']:
         reasons.append('builder cap reached')
     return {'may_start': not reasons, 'reasons': reasons}
 

@@ -209,27 +209,46 @@ if its startup or hook fails. The supervisor need not see that successor first.
 
 ## Legacy import and cutover
 
-Under the existing authority, collect each configured slot's records together;
-do not promote rows one by one in timestamp order. Persist one `import_free` for
-a proven free slot, `import_pending_input` if native input is unsettled or its
-disposition is unknown, or `import_unresolved` for other unresolved claims. Exact accepted
-ownership can then be recorded with `reconcile_legacy_accepted`, and exact startup
-as a separate event; an interruption between them stays conservative. Never mint
-missing launch IDs or UUIDs, invent successful startup, or pick one conflicting
-record because current inventory carries its handle. If exact evidence cannot be
-established, leave the claim unresolved for Main. Existing builders with no exact
-identity should reach a known release boundary before cutover.
+The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
+of quiesced legacy state. Under the slot lease it appends exactly one import
+event: `import_free` only for a slot with no legacy claims, `import_pending_input`
+for recorded pending native input, or `import_unresolved` for all other claims.
+Both legacy claim states occupy the slot. There is no automatic adoption,
+release, or PARK verification. Explicit reconcile must classify the whole claim
+set before cutover; import does not consult Orca or infer a result by joining
+legacy files.
 
 | Legacy source | Import / replacement |
 |---|---|
-| `launches.json` | Evidence of canonical acceptance; validate exact attempt before recording `reconcile_legacy_accepted`. Keep startup proof separate. |
-| `last-launch.json` | Alias only when it is demonstrably the same or a released/superseded claim. A conflicting or unclassifiable pointer goes into `import_unresolved`; no pointer in the new design. |
-| `launch-preparations.json` and pre-send reservation records (including unmerged #81 receipts) | No-input preparations are not accepted launches. Pending input intent, including legacy `launch-attempted` with UUID but no launch ID, goes into `import_pending_input`. New writers use `reserve` and `dispatch_intent`; incomplete identity is not retry permission. |
-| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit or Ctrl-U goes into `import_pending_input`; an uncorrelated retirement remains unresolved. New events distinguish each input and outcome; successor IDs are not release evidence. |
-| `parks.json`, `park-reconciliations.json` | Pushed-WIP and settlement receipts are evidence for `parked`, not independent occupation. Preserve outstanding PARK evidence in an unresolved import until disposition is proven. The importer must not drop a valid resume note when adopting a parked lane. |
+| `launches.json`, `last-launch.json` | Preserve both claims independently, even if they agree. Neither establishes current ownership. |
+| `launch-preparations.json` | Preserve original worktree and session identities. `launch-attempted` gets a pending-input label, not a launch ID or retry permission. |
+| `retirements.json`, `reconciliations.json` | Preserve recorded identities and stage. Pending exit, replacement, or Ctrl-U gets a pending-input label; a claimed release stays occupied until reconcile. |
+| `parks.json`, `park-reconciliations.json` | Preserve claims and resume notes without verifying settlement. A receipt with no slot stays a claim on all slots it cannot be excluded from. |
+| `stops.json` | Preserve each non-empty launch-wide guard as unclassified input for every slot. No slot attribution or settlement is inferred from task journals or other files. |
 | `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
+| `supervisor.json` governor `active` | Retain a durable PARK request for its exact slot as unresolved. Cached inventory is not imported. |
 | Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
+
+The scratch importer requires an explicit absolute path to an existing copy,
+outside both configured and default live state trees and not an alias of either root.
+Fixed-copy contract: piece 2 reads a fixed, quiescent copy: a fresh scratch per input, no concurrent writers during import or preview, no mount aliases; coherent live reads are deferred to cutover.
+Input precondition: the scratch dir is a COMPLETE copy of the named legacy receipt files. FREE describes the supplied files only, never the live source; the preview never authorizes a launch.
+The import is one-shot: if a lane log exists, use a fresh scratch copy, even
+after a partial failure. Linked scratch output locks or logs are out of scope.
+The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
+noncanonical slot paths, and conflicting or unconfigured slot assignments.
+It writes sanitized identities and digests, not commands or screen contents.
+Only a fold with an import as its first event counts as a completed import.
+The previews do not require Orca installed or accept nonregular lock or log files.
+A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.
+`fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
+per-slot phase, last committed event and sequence, and the known non-free count
+(add `--json` for structured output). Unresolved imports, pending native intents
+(`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
+partial capacity result. The preview does not contact Orca,
+check quota or protection, update caches, or repair logs. Live comparison belongs
+to reconcile. Default status/admission and all lifecycle writers use legacy state.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,
