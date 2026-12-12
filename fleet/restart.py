@@ -506,7 +506,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run([_recorded_executable(record), 'session', 'lease', '--json', '--', proof['id']], c['root'])
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
     proof['process'] = _foreground(c, record, tree['path'], handle)

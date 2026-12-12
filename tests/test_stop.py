@@ -124,6 +124,24 @@ class StopTests(unittest.TestCase):
             self.run_stop()
         self.assertEqual(self.inputs, [])
 
+    def test_stop_checks_current_lease_when_recorded_omp_alias_is_gone(self):
+        alias = str(Path(self.slot) / 'removed-alias' / 'omp')
+        self.launch.update(session_id='session', argv=[alias, '--session-id', 'session'])
+        state.write(self.c, 'launches', {self.slot: self.launch})
+        self.log.rename(self.log.with_name('probe_session.jsonl'))
+
+        def lease(argv, cwd):
+            self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
+            return dict(self.lease)
+
+        with patch.object(emergency, 'json_run', side_effect=lease):
+            self.lease['held'] = []
+            with self.assertRaisesRegex(ValueError, 'stop session lease unproven'):
+                emergency._proof(self.c, self.launch)
+            self.assertEqual(self.inputs, [])
+            self.lease['held'] = ['session']
+            self.assertEqual(self.run_stop()['stop_phase'], 'submitted')
+
     def test_stop_clears_multiline_draft_and_persists_unacked_instruction(self):
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])

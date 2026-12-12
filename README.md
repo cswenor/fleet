@@ -7,7 +7,9 @@ require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version o
 its filtered `PATH` before dispatch or retirement and passes the checked
 absolute path to the pane. The lane's `PATH` still serves other tools but cannot
 select a different omp. The path does not bind file identity or fence updates;
-update omp outside active launch or retirement operations.
+update omp outside active launch or retirement operations. Later STOP and
+retirement verify the recorded process arguments but query the session lease
+using `omp` on the operator's current `PATH`.
 
 ## Fleet's own project
 

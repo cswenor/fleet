@@ -27,6 +27,7 @@ class RetirementTests(unittest.TestCase):
         omp.chmod(0o755)
         self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.version = b'omp/19.4.2\n'
+        self.held_sessions = ['session']
         version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
         version.start()
         self.addCleanup(version.stop)
@@ -173,8 +174,9 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] in ('omp', '/checked-tools/omp'):
-            return {'held': ['session'], 'unknown': []}
+        if argv[1:3] == ['session', 'lease']:
+            self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
+            return {'held': self.held_sessions, 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
     def orca(self, c, *args):
@@ -637,11 +639,14 @@ class RetirementTests(unittest.TestCase):
         other.touch()
         self.refused('session log absent or ambiguous')
         other.unlink()
-        self.argv[0] = '/checked-tools/omp'
+        self.argv[0] = str(Path(self.slot) / 'removed-alias' / 'omp')
         self.argv[-1:-1] = ['--session-id', 'session']
         self.record['argv'] = self.argv
         state.write(self.c, 'launches', {self.slot: self.record})
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        self.held_sessions = []
+        self.refused('recorded session is no longer positively owned')
+        self.held_sessions = ['session']
         self.assertEqual(self.run_restart()['retirement']['session']['id'], 'session')
 
     def test_reply_residue_is_cleared_once_before_launch(self):
