@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -487,6 +488,7 @@ class LaneLogTests(unittest.TestCase):
                 ['omp', '--session-id', 'uuid-A', '--session-id', 'uuid-B'],
                 ['omp', '--session-id', 'uuid-A', '--session-id=uuid-B'],
                 ['omp', '--', '--session-id', 'uuid-A'],
+                ['--session-id', 'uuid-A'],
                 ['omp'],
             ):
                 with self.subTest(kind=kind, argv=argv):
@@ -699,6 +701,17 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             append_fixture(lane, 'settled_outcome', EXITED, expected_seq=3)
             append_fixture(lane, 'release', CLEAN, expected_seq=4)
             self.assertEqual((lane.snapshot().phase, lane.snapshot().park), ('FREE', PARK))
+
+    def test_legacy_import_preserves_non_utf8_filename_bytes(self):
+        claims = {'park': {'untracked': [os.fsdecode(b'invalid-\xff')]}}
+        with lanelog.locked(self.config, self.slot) as lane:
+            append_fixture(lane, 'import_unresolved', {'evidence': claims}, expected_seq=0)
+        imported = fold(self.path.read_bytes())
+        self.assertEqual(os.fsencode(imported.evidence['park']['untracked'][0]), b'invalid-\xff')
+        with lanelog.locked(self.config, self.slot) as lane:
+            result = append_fixture(lane, 'reconcile_legacy_free',
+                                    resolves_import(LEGACY_FREE, imported.evidence), expected_seq=1)
+        self.assertEqual(result.phase, 'FREE')
 
     def test_legacy_free_requires_proof_for_the_complete_claim_set(self):
         claims = {'aliases': ['stale-A'], 'possibly_occupied': [{'launch_id': 'B', 'retired': True}]}

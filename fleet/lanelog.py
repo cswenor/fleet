@@ -83,7 +83,8 @@ def _validate_action(current, slot, kind, payload):
                 or not isinstance(authority, dict) or not authority):
             raise LaneLogError('request requires argv, journal_dir and authority')
         session_option = False
-        for index, arg in enumerate(argv):
+        for index in range(1, len(argv)):
+            arg = argv[index]
             if arg == '--':
                 break
             if arg == '--session-id':
@@ -357,7 +358,7 @@ class _LockedLog:
             'timestamp': datetime.now(timezone.utc).isoformat(),
             'type': kind,
             'payload': payload,
-        }, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode('utf-8')
+        }, allow_nan=False, separators=(',', ':')) + '\n').encode('ascii')
         updated = _apply(current, _decode(line))
         if self._file.tell() != committed:
             self._file.truncate(committed)

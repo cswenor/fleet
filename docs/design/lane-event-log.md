@@ -43,7 +43,8 @@ directory, next to the corresponding `.lock`. Each record is one UTF-8 JSON obje
 with `slot` (the hashed lock-file stem), `seq` (integer, starts at 1, contiguous),
 `timestamp` (UTC ISO 8601), `type` (event name below) and `payload` (object).
 The slot key must be constant, and a locked read checks it against the lease
-using that file. Sequence, not wall time, orders events.
+using that file. Sequence, not wall time, orders events. The writer emits ASCII
+JSON escapes, preserving legacy filenames represented by surrogate escapes.
 The line feed commits the record. An unterminated final line is ignored, even if its
 JSON is complete. A subsequent valid append under the lease truncates only that
 uncommitted suffix before appending. A malformed complete record, unknown event,
@@ -82,7 +83,7 @@ non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JS
 objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
 startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
 (string) and `authority` (object identifying the approved executable). The exact
-invocation includes one `--session-id SESSION` option before any `--`, with
+invocation includes one `--session-id SESSION` option after the executable and before any `--`, with
 `SESSION` matching the reserved or adopted `session_id`. Live callers validate
 the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
 Both dispatch and retirement intents carry the exact `slot` key and `session_id`.
