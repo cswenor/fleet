@@ -8,19 +8,16 @@ commit/push WIP, write a concrete Pad resume comment, then make
 action. It verifies clean tracked files and HEAD equal to the actual origin branch
 head. Non-ignored untracked files are preserved regardless of age and listed
 (up to 50 relative paths plus total count); launch still refuses tracked dirt.
-It records park completion and settles the attempt without a merged PR. In
-disposable `lane_log: log` projects, post `REF resume: <concrete next step>` on
-the current Pad task at least 60 seconds after launch. Use that comment's ID.
-The lane builder is the task branch's sole writer through PARK. Do not edit
-the checkout or run Git during PARK. A parked probe stays occupied pending
-log-mode reconciliation; do not use the legacy recovery commands.
-
+It records park completion and settles the attempt without a merged PR.
+Main may use guarded different-ref restart to reassign the slot, or same-ref
+restart to confirm a fresh resume on the parked branch. PARKED attempts cannot
+send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
 no background jobs, and never a job that waits on your own terminal/idle state or
-sends input to your own terminal. No next task or FRESH-READY.
-In **legacy** mode, Main (or the owner) can use guarded `fleet restart` for a
-fresh same-ref resume or different-ref reassignment, or manual idle-proof
-`/exit` + `fleet reconcile`. Main verifies exit and confirms a **fresh** resume.
+sends input to your own terminal. Main (or the owner) retires the idle session via
+the documented retirement path (`fleet restart` for eligible finished work, or
+manual idle-proof `/exit` + `fleet reconcile`). No next task or FRESH-READY.
+Main reconciles positive exit and confirms a **fresh** resume session.
 Timeout is escalation, not stop permission. Saved resets are never auto-spent;
 owner approval must be durably recorded **before** a separate manual spend.
 Main's cost authority is not budget or reset permission. Do not invoke a reset

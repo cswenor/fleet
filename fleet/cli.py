@@ -132,13 +132,12 @@ def main():
     t.add_argument('--body', default='')
     t = commands.add_parser(
         'needs-next', help='request a next ref after completed task settlement',
-        description='No handoff required. Log mode accepts a merge of the exact launch branch, '
-                    'a validated no-PR result, or completion via thread parked.')
+        description='No handoff required. Log mode accepts a merge of the exact launch branch '
+                    'or a validated no-PR result.')
     t.add_argument('ref')
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
-    t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task. '
-                   'Log mode: post at least 60 seconds after launch, starting with "REF resume: <next step>".')
+    t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
     t = commands.add_parser('send', help='Main sends durable steering without terminal input')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
@@ -198,9 +197,9 @@ def main():
         c = load(args.config)
         logged = c.get('lane_log') == 'log'
         log_thread = logged and args.command == 'thread' and args.thread_command in (
-            'open', 'result', 'parked', 'ready', 'needs-next')
+            'open', 'result', 'ready', 'needs-next')
         if logged and not log_thread and args.command not in ('launch', 'retire'):
-            raise ValueError('log mode supports launch, retire, thread open/result/parked/ready/needs-next '
+            raise ValueError('log mode supports launch, retire, thread open/result/ready/needs-next '
                              'and explicit --lane-log previews; use a disposable project')
         if args.command == 'retire':
             from .lane_retirement import retire

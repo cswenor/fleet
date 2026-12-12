@@ -45,10 +45,13 @@ of the current authoritative primary launch, with a settled canonical attempt.
 For either ref choice, post a Pad comment on NEXT such as
 `TASK-123 handoff: document the findings`, using the finished ref and a
 non-empty next-piece description. In disposable `lane_log: log` projects this
-must be the comment's first line, and merge evidence must be from the launch's
-exact branch in the configured repo. The handoff must follow that merge or,
-for a validated no-PR result, canonical settlement (not the native send). Pad done
-alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
+must be the comment's first line. Only a merge of the launch's exact branch
+in the configured repo, or a confirmed no-PR result with Pad done, qualifies
+in log mode. The event must follow launch by at least 60 seconds; wait at
+least another 60 seconds after the merge or no-PR handoff boundary before
+posting the handoff. Disposable probes use `fleet retire`, not the legacy
+`restart` and `reconcile` commands below; log-mode PARK is not supported.
+Pad done alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still
 raw-send native `status`, never keystrokes.
 
@@ -74,9 +77,9 @@ merge alone. Verify actual deployed CLI/service/browser and report receipts.
 
 For a completed investigation, the no-PR proof is Pad OLD done plus OLD's
 exact launch/slot/terminal canonical result settled after launch, with a
-standalone `No-PR: reason` line. `thread ready`, `thread needs-next` and the
-supervisor's lane-free request also recognize a matching exact-launch Main
-no-PR retirement receipt. Ordinary restart refuses an already recorded
+standalone `No-PR: reason` line. In legacy mode, `thread ready`, `thread
+needs-next` and the supervisor's lane-free request also recognize a matching
+exact-launch Main no-PR retirement receipt. Ordinary restart refuses an already recorded
 retirement attempt for the current launch before checking completion.
 No PR is reported; publication gates are unchanged.
 

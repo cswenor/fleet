@@ -1,10 +1,9 @@
 """Disposable log-mode task receipts; the slot fold alone authorizes actions."""
 from pathlib import Path
-import json
 import time
 import uuid
 
-from . import lanelog, parking, restart, state, threads
+from . import lanelog, restart, state, threads
 from .commands import orca, run
 from .launcher import resolve_model
 from .mailbox import request
@@ -40,7 +39,7 @@ def _open(c, ref, slot, launch, ledger, name, binding):
     attempt = task['attempts'].setdefault(key, {
         **binding, 'attempt_id': key, 'branch': branch, 'questions': {}, 'settled': False})
     _check_attempt(attempt, binding, launch)
-    if attempt['settled'] or 'park' in attempt or 'result_report' in attempt:
+    if attempt['settled'] or 'result_report' in attempt:
         raise ValueError('this attempt is completing or settled')
     if not attempt.get('recorded'):
         state.write(c, name, ledger)
@@ -86,97 +85,67 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
 def _settle(attempt, report, save):
     if not attempt['settled']:
         settled_at = time.time()
-        report['settled_at'] = settled_at
         attempt.update(settled=True, settled_at=settled_at, result=report['body'])
         save()
 
 
-def _park(c, ref, slot, launch, log, lane, attempt, task_id, save, note):
-    if not note.strip():
-        raise ValueError('park requires a resume-note comment ID')
-    if 'result_report' in attempt:
-        raise ValueError('cannot park an attempt completing through thread result')
-    report = attempt.get('park')
-    if report is not None and report['resume_note'] != note:
-        raise ValueError('park already prepared for a different resume note')
-    if lane.phase == 'STARTED':
-        if (attempt['settled'] or (report is not None and
-                (report['status'] != 'prepared' or report['observation'] != _scope(lane)))):
-            raise ValueError('park requires the current unsettled canonical launch')
-        # After a crash before the append, recheck pushed WIP and the note.
-        branch, head, tolerated, count = parking._evidence(c, ref, launch, slot, note, attempt)
-        body = (f'Pad-Ref: {ref}\nPARKED\nLaunch: {launch["id"]}\nAttempt: {attempt["attempt_id"]}\n'
-                f'Branch: {branch}\nHEAD: {head}\nResume note: {note}\n'
-                'Committed WIP is pushed; fresh session required for resume.')
-        if count:
-            body += (f'\nUntracked files preserved ({count} total; listing {len(tolerated)}):\n'
-                     + '\n'.join(json.dumps(path, ensure_ascii=True) for path in tolerated))
-        report = attempt['park'] = {
-            'status': 'prepared', 'body': body, 'resume_note': note, 'branch': branch, 'head': head,
-            'untracked_count': count, 'untracked_files': tolerated, 'observation': _scope(lane),
-        }
-        save()
-        lane = log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': note},
-                          expected_seq=lane.seq)
-    if (report is None or lane.park != {'launch_id': lane.launch_id, 'resume_note': note}
-            or report['observation'] != _scope(lane, seq=lane.seq - 1)):
-        raise ValueError('park receipt does not match the lane journal')
-    scope = _scope(lane)
-    report.setdefault('scope', scope)
-    _deliver(c, save, ref, task_id, attempt, report, scope, kind='status',
-             subject=f'{ref}: PARKED', label='Park report')
-    _settle(attempt, report, save)
-    return report
-
-
-def _scope(lane, *, seq=None):
-    return {'slot': lane.slot, 'seq': lane.seq if seq is None else seq, 'launch_id': lane.launch_id,
+def _scope(lane):
+    return {'slot': lane.slot, 'seq': lane.seq, 'launch_id': lane.launch_id,
             'session_id': lane.session_id, 'terminal': lane.terminal, 'incarnation': lane.incarnation}
 
 
+def _no_pr_boundary(c, ref, launch, task, attempt, lane):
+    proof = restart._investigation_completion(c, ref, launch, journal_attempt=(task, attempt))
+    if proof is None:
+        return None
+    report = attempt.get('result_report', {})
+    at = report.get('handoff_boundary')
+    if at is None or report.get('scope') != _scope(lane):
+        raise restart._NoPRWithheld('no-PR handoff boundary is missing; retry the same thread result')
+    if not restart._after_completion_boundary(restart._launch_time({'at': proof['at']}),
+                                               restart._launch_time(launch), log_mode=True):
+        raise restart._NoPRWithheld('no-PR settlement must be at least 60 seconds after launch')
+    return restart._launch_time({'at': at}), proof
+
+
 def _completion(c, ref, next_ref, launch, task, attempt, lane):
-    if lane.phase == 'PARKED':
-        if next_ref:
-            raise ValueError('parked attempts cannot send FRESH-READY')
-        park = attempt.get('park', {})
-        if (park.get('scope') != _scope(lane) or not park.get('message_id') or not park.get('recorded')
-                or park.get('resume_note') != lane.park['resume_note']
-                or park.get('settled_at') != attempt['settled_at'] or park.get('body') != attempt['result']):
-            raise ValueError('finish the exact PARK report before requesting a next ref')
-        return {'finished_ref': ref, 'park': park}
-    investigated = restart._investigation_completion(c, ref, launch, journal_attempt=(task, attempt))
-    if investigated:
-        report = attempt.get('result_report', {})
-        at = report.get('handoff_boundary')
-        if at is None or report.get('scope') != _scope(lane):
-            raise ValueError('no-PR handoff boundary is missing; retry the same thread result')
-        if not restart._after_completion_boundary(restart._launch_time({'at': investigated['at']}),
-                                                   restart._launch_time(launch), log_mode=True):
-            raise ValueError('no-PR settlement must be at least 60 seconds after launch')
-        boundaries = [(restart._launch_time({'at': at}), investigated)]
-    else:
-        boundaries = restart._new_merge_boundaries(c, ref, restart._launch_time(launch),
-                                                   branch=launch['branch'])
-    if next_ref:
-        boundaries = list(boundaries)
-        if not boundaries:
-            raise ValueError('ready requires a new merge of the launch branch or a no-PR settlement')
-        handoff = restart._handoff_after(c, next_ref, ref, boundaries, concrete=True,
+    no_pr = withheld = None
+    try:
+        no_pr = _no_pr_boundary(c, ref, launch, task, attempt, lane)
+    except restart._NoPRWithheld as exc:
+        # An ineligible no-PR result is not evidence against a real publication.
+        withheld = exc
+    if no_pr:
+        if not next_ref:
+            return no_pr[1]
+        handoff = restart._handoff_after(c, next_ref, ref, [no_pr], concrete=True,
                                          require_declaration=True)
-        if not handoff:
+        if handoff:
+            return handoff
+
+    merges = restart._new_merge_boundaries(c, ref, restart._launch_time(launch),
+                                           branch=launch['branch'])
+    if next_ref:
+        merges = list(merges)
+        if merges:
+            handoff = restart._handoff_after(c, next_ref, ref, merges, concrete=True,
+                                             require_declaration=True)
+            if handoff:
+                return handoff
+        if merges or no_pr:
             raise ValueError(f'ready requires a later handoff on {next_ref} starting with '
                              f'"{ref} handoff: <next step>", at least 60 seconds after completion')
-        return handoff
-    for _, proof in boundaries:
-        return proof
-    raise ValueError('needs-next requires a new merge, no-PR settlement, or a completed PARK')
+    else:
+        for _, proof in merges:
+            return proof
+    if withheld:
+        raise withheld
+    raise ValueError('requires a new merge of the launch branch or a no-PR settlement')
 
 
 def _next(c, ref, next_ref, body, slot, launch, lane, task, attempt, save):
     if attempt['settled'] is not True:
         raise ValueError('readiness requires the exact canonical attempt to be settled')
-    if next_ref and lane.phase == 'PARKED':
-        raise ValueError('parked attempts cannot send FRESH-READY')
     report = attempt.get('next_report')
     if report:
         if report.get('next_ref') != next_ref:
@@ -221,13 +190,11 @@ def execute(c, args):
             raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()
         ref = lane.ref
-        if (not lane.imported or lane.phase not in ('STARTED', 'PARKED') or lane.terminal != caller
+        if (not lane.imported or lane.phase != 'STARTED' or lane.terminal != caller
                 or lane.accepted_at is None or lane.request.get('pty_process') != 'exec-omp'
                 or not lane.request.get('worktree') or not lane.request.get('branch')
                 or (command != 'ready' and args.ref != ref)):
             raise ValueError('thread requires the exact current primary journal launch')
-        if lane.phase == 'PARKED' and command in ('open', 'result'):
-            raise ValueError('parked launch cannot open or settle another attempt')
         _check_terminal(orca(c, 'terminal', 'show', '--terminal', caller)['terminal'], caller, slot, lane)
         threads._require_unbound(c, caller)
         _current_session(c, lane, slot, caller)
@@ -251,11 +218,7 @@ def execute(c, args):
             def save():
                 state.write(c, name, ledger)
 
-            if command == 'parked':
-                report = _park(c, ref, slot, launch, log, lane, attempt, task['id'], save, args.resume_note)
-            elif command == 'result':
-                if 'park' in attempt:
-                    raise ValueError('finish the prepared PARK report with thread parked')
+            if command == 'result':
                 no_pr = restart._no_pr_reason(args.body)
                 if no_pr and time.time() < lane.accepted_at + restart._AUTHORITY_MARGIN.total_seconds():
                     raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')

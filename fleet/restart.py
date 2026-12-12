@@ -295,7 +295,7 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
                      finished, '--format', 'json'], c['root'])
     if dispatcher.fields(item).get('status') != 'done':
-        raise ValueError('no-PR completion requires Pad done; finish the investigation on Pad first')
+        raise _NoPRWithheld('no-PR completion requires Pad done; finish the investigation on Pad first')
     if not explicit_main and _launch_time({'at': attempt.get('settled_at')}) <= _launch_time(record):
         raise ValueError('no-PR completion requires settlement after this launch')
     return {'kind': 'investigation', 'finished_ref': finished, 'pad_status': 'done',
@@ -303,6 +303,10 @@ def _investigation_completion(c, finished, record, evidence=None, *, journal_att
             'actor': c['coordinator']['terminal'] if explicit_main else record['terminal'],
             'at': attempt.get('settled_at'), 'attempt': attempt.get('attempt_id', record['id']),
             'result': result}
+
+
+class _NoPRWithheld(ValueError):
+    """Known ineligibility of this proof, not an I/O failure."""
 
 
 def _no_pr_reason(result):

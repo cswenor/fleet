@@ -28,7 +28,6 @@ class ParkingTests(unittest.TestCase):
         self.branch = 'task-1-wip'
         self.dirty = ''
         self.untracked = ''
-        self.index_flags = b'H tracked.py\0'
         self.remote_head = self.head
         self.sent = []
         self.pads = []
@@ -60,11 +59,8 @@ class ParkingTests(unittest.TestCase):
         self.commands.append(argv)
         if argv[1:] == ['rev-parse', '--show-toplevel']:
             return self.slot
-        if argv[1:3] == ['status', '--porcelain'] or argv[1:6] == [
-                '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false', 'status']:
+        if argv[1:3] == ['status', '--porcelain']:
             return self.dirty
-        if argv[1:] == ['ls-files', '-v', '-z']:
-            return self.index_flags
         if argv[1:] == ['ls-files', '--others', '--exclude-standard', '-z']:
             return os.fsencode(self.untracked)
         if argv[1:] == ['branch', '--show-current']:
@@ -125,54 +121,6 @@ class ParkingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'resume-note'):
                 self.park()
         self.assertEqual(self.sent, [])
-
-    def test_log_mode_resume_note_requires_explicit_declaration(self):
-        c = dict(self.c, lane_log='log')
-        self.comments[0]['body'] = 'Pad-Ref: TASK-1\nFleet task thread: a generic audit note'
-        with self.assertRaisesRegex(ValueError, 'TASK-1 resume:'):
-            parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
-        self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
-        with self.assertRaisesRegex(ValueError, '60 seconds'):
-            parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
-        self.comments[0]['created_at'] = '2026-01-01T00:01:00Z'
-        branch, head, _, _ = parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
-        self.assertEqual((branch, head), (self.branch, self.head))
-
-    def test_log_mode_observes_origin_after_pad_lookup(self):
-        c = dict(self.c, lane_log='log')
-        self.comments[0].update(body='TASK-1 resume: continue validating WIP',
-                                created_at='2026-01-01T00:01:00Z')
-
-        def lookup(*args):
-            self.remote_head = 'b' * 40
-            return self.comments
-
-        with patch.object(parking, 'json_run', side_effect=lookup):
-            with self.assertRaisesRegex(ValueError, 'actual origin branch head'):
-                parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
-
-    def test_log_mode_refuses_index_flags_hiding_tracked_edits(self):
-        c = dict(self.c, lane_log='log')
-        self.comments[0].update(body='TASK-1 resume: inspect tracked work',
-                                created_at='2026-01-01T00:01:00Z')
-        for flag in (b'h', b'S', b's'):
-            with self.subTest(flag=flag):
-                self.index_flags = flag + b' tracked file\nwith newline.py\0'
-                with self.assertRaisesRegex(ValueError, 'assume-unchanged or skip-worktree'):
-                    parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
-
-    def test_log_mode_tracked_edit_during_pad_lookup_refuses_park(self):
-        c = dict(self.c, lane_log='log')
-        self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
-        self.comments[0]['created_at'] = '2026-01-01T00:01:00Z'
-
-        def lookup(*args):
-            self.dirty = ' M tracked.py'
-            return self.comments
-
-        with patch.object(parking, 'json_run', side_effect=lookup):
-            with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
-                parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
 
     def test_bound_or_changed_identity_refuses(self):
         with patch.object(threads, 'request', return_value={'run': {'id': 'main'}}):

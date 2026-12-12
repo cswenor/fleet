@@ -58,8 +58,6 @@ class LaneThreadTests(unittest.TestCase):
         }))
         self.pad = self.enterContext(patch('fleet.lane_threads.threads.pad'))
         self.send = self.enterContext(patch('fleet.lane_threads.request', side_effect=self.deliver))
-        self.wip = self.enterContext(patch('fleet.lane_threads.parking._evidence',
-                                           return_value=('task-1', 'a' * 40, ['untouched'], 1)))
         self.merges = self.enterContext(patch('fleet.restart._merged_prs', return_value=[]))
         self.comments = []
         self.pad_status = 'done'
@@ -84,8 +82,6 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaises(state.LauncherBusy):
             with lanelog.locked(c, self.slot, existing=True):
                 self.fail('send must hold the slot lease')
-        if 'TASK-1: PARKED' in args:
-            self.assertEqual(self.fold().phase, 'PARKED')
         return {'message': {'id': f'msg_{self.send.call_count}'}}
 
     def local_command(self, argv, cwd):
@@ -98,9 +94,6 @@ class LaneThreadTests(unittest.TestCase):
 
     def command(self, command, ref='TASK-1', **kwargs):
         return lane_threads.execute(self.c, SimpleNamespace(thread_command=command, ref=ref, **kwargs))
-
-    def park(self):
-        return self.command('parked', resume_note='resume')
 
     def settle(self, body='done'):
         return self.command('result', body=body)
@@ -115,13 +108,13 @@ class LaneThreadTests(unittest.TestCase):
 
     def test_exact_attempt_and_live_incarnation_required(self):
         with self.assertRaisesRegex(ValueError, 'exact canonical attempt'):
-            self.park()
+            self.settle()
         with self.assertRaisesRegex(ValueError, 'primary journal launch'):
             self.command('open', 'TASK-2')
         self.command('open')
         self.row['incarnationId'] = 'another'
         with self.assertRaisesRegex(ValueError, 'ownership'):
-            self.park()
+            self.settle()
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
 
@@ -184,7 +177,7 @@ class LaneThreadTests(unittest.TestCase):
                 self.command('open')
         self.pad.assert_not_called()
 
-    def test_relinked_slot_while_waiting_for_lease_cannot_park(self):
+    def test_relinked_slot_while_waiting_for_lease_cannot_settle(self):
         self.command('open')
         actual_lock = lanelog.locked
 
@@ -200,8 +193,7 @@ class LaneThreadTests(unittest.TestCase):
 
         with patch.object(lanelog, 'locked', side_effect=relink):
             with self.assertRaisesRegex(ValueError, 'slot path changed'):
-                self.park()
-        self.wip.assert_not_called()
+                self.settle()
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
 
@@ -272,48 +264,27 @@ class LaneThreadTests(unittest.TestCase):
         self.assertTrue(self.command('ready')['recorded'])
         self.assertEqual(self.send.call_count, 2)
 
-    def test_park_before_send_and_next_only_after_settlement(self):
-        self.command('open')
-        self.pad.side_effect = OSError('Pad offline')
-        with self.assertRaisesRegex(OSError, 'Pad offline'):
-            self.park()
-        with self.assertRaisesRegex(ValueError, 'to be settled'):
-            self.command('needs-next')
-        self.pad.side_effect = None
-        parked = self.park()
-        self.assertEqual(parked['message_id'], 'msg_1')
-        self.assertEqual(parked['scope']['seq'], self.base.seq + 1)
-        self.assertEqual(parked['untracked_files'], ['untouched'])
-        self.wip.assert_called_once()
-        with self.assertRaisesRegex(ValueError, 'cannot send FRESH-READY'):
-            self.command('ready')
-        report = self.command('needs-next')
-        self.assertEqual(report['completion']['park']['message_id'], 'msg_1')
-        self.assertEqual(self.command('needs-next')['message_id'], 'msg_2')
-        self.assertEqual(self.send.call_count, 2)
-        self.assertEqual(self.fold().phase, 'PARKED')
-
-    def test_before_park_append_rechecks_wip(self):
-        self.command('open')
-        with patch.object(lanelog._LockedLog, 'append', side_effect=OSError('before append')):
-            with self.assertRaisesRegex(OSError, 'before append'):
-                self.park()
-        self.assertEqual(self.fold(), self.base)
-        self.send.assert_not_called()
-        self.wip.side_effect = ValueError('no longer pushed')
-        with self.assertRaisesRegex(ValueError, 'no longer pushed'):
-            self.park()
-        self.wip.side_effect = None
-        self.assertTrue(self.park()['settled'])
-
-    def test_lost_park_reply_holds_and_never_resends(self):
+    def test_lost_result_reply_never_resends_or_unlocks_next(self):
         self.command('open')
         self.send.side_effect = OSError('lost reply')
         with self.assertRaisesRegex(OSError, 'lost reply'):
-            self.park()
-        self.assertEqual(self.fold().phase, 'PARKED')
+            self.settle()
         with self.assertRaisesRegex(ValueError, 'never resend'):
-            self.park()
+            self.settle()
+        with self.assertRaisesRegex(ValueError, 'to be settled'):
+            self.command('needs-next')
+        self.send.assert_called_once()
+        self.assertEqual(self.fold(), self.base)
+
+    def test_parked_fold_cannot_report_next(self):
+        self.command('open')
+        self.settle()
+        with lanelog.locked(self.c, self.slot) as log:
+            log.append('parked', {**lanelog._launch_observation(self.base), 'resume_note': 'note'},
+                       expected_seq=self.base.seq)
+        for command in ('ready', 'needs-next'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'primary journal launch'):
+                self.command(command)
         self.send.assert_called_once()
 
     def test_ready_requires_new_merge_and_later_handoff(self):
@@ -364,6 +335,26 @@ class LaneThreadTests(unittest.TestCase):
         self.verify_after(at + 152)
         self.assertEqual(self.command('ready')['pr'], pr['url'])
 
+    def _settle_no_pr_with_independent_merge(self):
+        self.command('open')
+        self.settle('Finished\nNo-PR: investigated the log')
+        self.pad_status = 'in-progress'
+        at = self.base.accepted_at
+        self.merges.return_value = [{
+            'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
+            'headRefName': 'task-1', 'headRepository': {'nameWithOwner': self.c['repo']},
+            'mergedAt': self.when(at + 90),
+        }]
+        self.verify_after(at + 150)
+
+    def test_ready_can_use_merge_when_no_pr_is_ineligible(self):
+        self._settle_no_pr_with_independent_merge()
+        self.assertEqual(self.command('ready')['pr'], 'https://example.test/1')
+
+    def test_needs_next_can_use_merge_when_no_pr_is_ineligible(self):
+        self._settle_no_pr_with_independent_merge()
+        self.assertEqual(self.command('needs-next')['completion']['pr'], 'https://example.test/1')
+
     def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
@@ -380,4 +371,4 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'different next report'):
             self.command('needs-next')
         self.assertEqual(self.send.call_count, 2)
-        self.merges.assert_not_called()
+        self.merges.assert_called_once()
