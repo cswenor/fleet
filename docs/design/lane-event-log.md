@@ -233,6 +233,7 @@ legacy files.
 The scratch importer requires an explicit absolute path to an existing copy,
 outside both configured and default live state trees and not an alias of either root.
 Fixed-copy contract: piece 2 reads a fixed, quiescent copy: a fresh scratch per input, no concurrent writers during import or preview, no mount aliases; coherent live reads are deferred to cutover.
+Input precondition: the scratch dir is a COMPLETE copy of the named legacy receipt files. FREE describes the supplied files only, never the live source; the preview never authorizes a launch.
 The import is one-shot: if a lane log exists, use a fresh scratch copy, even
 after a partial failure. Linked scratch output locks or logs are out of scope.
 The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
