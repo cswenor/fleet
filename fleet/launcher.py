@@ -66,7 +66,8 @@ def _wait_for_session_start(c, receipt):
         if sole_match:
             try:
                 with (directory / journal).open('rb') as stream:
-                    started = _session_started(map(json.loads, stream), session_id, slot)
+                    events = (json.loads(line.decode('utf-8')) for line in stream)
+                    started = _session_started(events, session_id, slot)
             except OSError as exc:
                 journal_error = exc
             except (ValueError, AttributeError):
@@ -142,12 +143,16 @@ def _publish_launch(c, receipt, preparation):
     warning = None
     try:
         last = state.read(c, 'last-launch', {})
+        if not isinstance(last, dict) or (last and not all(
+                isinstance(value, str) and value
+                for value in (last['id'], last['terminal'], last['worktree']['path']))):
+            raise ValueError('invalid last-launch receipt identity')
         orphan = state.last_launch_orphan(c, launches, last)
         if last and orphan is None and last['worktree']['path'] == slot:
             # A crash before updating last-launch must not resurrect the replaced receipt.
             receipt['superseded_last_launch_id'] = last['id']
-    except (OSError, ValueError) as exc:
-        # Auxiliary I/O must not block ownership after native acceptance.
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        # Auxiliary read or classification failure must not block canonical ownership.
         # Without the old pointer's identity, leave it untouched and release no hold.
         warning = 'last-launch.json pointer not classified: ' + snapshot._collection_reason(exc)
     launches[slot] = receipt

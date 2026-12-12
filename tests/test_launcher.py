@@ -56,6 +56,7 @@ class RestartTests(unittest.TestCase):
         self.incarnation = 'inc'
         self.create_incarnation = 'new-incarnation'
         self.startup_log = 'valid'
+        self.startup_encoding = 'utf-8'
         self.current_branch = 'task-123'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
@@ -114,7 +115,7 @@ class RestartTests(unittest.TestCase):
         if self.startup_log != 'no-model':
             events.append({'type': 'model_change', 'model': 'provider/model'})
         (directory / f'2026-01-01_{session_id}.jsonl').write_text(
-            ''.join(json.dumps(event) + '\n' for event in events))
+            ''.join(json.dumps(event) + '\n' for event in events), encoding=self.startup_encoding)
 
     def command(self, argv, cwd, **kwargs):
         if argv[:2] == ['git', 'ls-files']:
@@ -393,6 +394,19 @@ class RestartTests(unittest.TestCase):
         self.assertIsNone(state.read(self.c, 'launches'))
         self.assertEqual(snapshot._pending_starts(self.c), [])
 
+    def test_non_utf8_journal_is_not_startup_evidence(self):
+        self.startup_encoding = 'utf-16-be'
+        self.c['hooks']['after_launch'] = ['after-launch']
+        with patch.object(launcher, 'SESSION_START_TIMEOUT', 0), \
+                patch.object(self, 'command', wraps=self.command) as command:
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no startup evidence'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+        self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
     def test_native_startup_proof_decodes_strict_utf8_independently_of_locale(self):
         child = Path(self.directory.name) / 'orca-fixture'
         self.c['orca'] = str(child)
@@ -566,6 +580,32 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(pointer.read_bytes(), original)
                 self.assertEqual({row['id'] for row in dispatcher.unresolved(self.c, self.s['inventory'])},
                                  {receipt['id'], orphan['id']})
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', 'in-progress')])
+
+    def test_late_malformed_pointer_does_not_block_canonical_publication(self):
+        native = self.orca
+        for index, malformed in enumerate((
+                b'{"id":"old"}', b'{"id":"old","terminal":"old-pane","worktree":[]}',
+                b'{"id":42,"terminal":"old-pane","worktree":{"path":"/other"}}', b'null')):
+            with self.subTest(pointer=malformed):
+                self.c['_state'] = str(Path(self.directory.name) / str(index))
+                self.prompt = 'user@host:~/slot$ '
+                self.calls.clear()
+                pointer = state.directory(self.c) / 'last-launch.json'
+
+                def accept(c, *args, **kwargs):
+                    result = native(c, *args, **kwargs)
+                    if args[:2] == ('terminal', 'send'):
+                        pointer.write_bytes(malformed)
+                    return result
+
+                with patch.object(self, 'orca', side_effect=accept):
+                    receipt = self.launch()
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], receipt['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn('last-launch.json pointer not classified', receipt['warnings'][0])
+                self.assertEqual(pointer.read_bytes(), malformed)
                 self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
                                  [('--workspace-status', 'in-progress')])
 
