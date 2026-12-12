@@ -116,10 +116,13 @@ class RestartTests(unittest.TestCase):
                     self.prompt = 'user@host:~/slot$ '
                     with patch.object(launcher.publication_guard, 'guard', return_value=self.s['publication']):
                         prompts.append(Path(self.launch()['prompt']).read_bytes())
-                self.assertEqual(prompts[0], prompts[1])
-                legacy = prompts[0].decode()
-                baseline_allowed = prompts[2].decode()
+                legacy, explicit_pass, baseline_allowed = (prompt.decode() for prompt in prompts)
                 self.assertNotIn('INDEPENDENT REVIEW GATE', legacy)
+                self.assertIn('accepted exact-head verdicts: PASS.', explicit_pass)
+                self.assertNotIn('BASELINE-ONLY', explicit_pass)
+                for prompt in (explicit_pass, baseline_allowed):
+                    self.assertIn('require a verdict allowed both by this list and by the pinned target review policy for that action', prompt)
+                    self.assertIn('If either disallows it, do not proceed.', prompt)
                 for clause in ('accepted exact-head verdicts: PASS, BASELINE-ONLY',
                                'no INTRODUCED findings', 'PRE-EXISTING on the pinned base',
                                'filed on Pad and listed with its Pad ref in the PR body',
@@ -129,6 +132,8 @@ class RestartTests(unittest.TestCase):
                     self.assertNotIn('review-bot arm', baseline_allowed)
                 else:
                     self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
+                    for prompt in (explicit_pass, baseline_allowed):
+                        self.assertIn('does not override the pinned target review policy on verdict eligibility', prompt)
                     self.assertIn('post its accepted verdict with the full head SHA on the PR, then',
                                   baseline_allowed)
                     if release == 'main':

@@ -187,7 +187,7 @@ def load(path, *, require_orca=True):
     review = c.setdefault('review', {})
     if not isinstance(review, dict) or set(review) - {'accepted_verdicts'}:
         raise ValueError('review must map accepted_verdicts')
-    verdicts = review.setdefault('accepted_verdicts', ['PASS'])
+    verdicts = review.get('accepted_verdicts', ['PASS'])
     if (not isinstance(verdicts, list) or not verdicts
             or any(v not in ('PASS', 'BASELINE-ONLY') for v in verdicts)
             or len(set(verdicts)) != len(verdicts)):

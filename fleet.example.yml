@@ -130,9 +130,9 @@ github:
   # read_auth:
   #   app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
   #   installation_id: 12345  # active installation selecting ONLY this repo
-# Optional launcher instruction override; must agree with the pinned target policy.
+# Optional launcher verdict list; cannot override the pinned target review policy.
 # review:
-#   accepted_verdicts: [PASS, BASELINE-ONLY] # default [PASS]; see README for conditions
+#   accepted_verdicts: [PASS, BASELINE-ONLY] # omit to retain existing prompts
 publication:
   # manual self-publishes under project rules; release is ignored.
   mode: manual

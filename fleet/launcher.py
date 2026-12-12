@@ -581,13 +581,17 @@ If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, p
 On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 ''')
-        verdicts = c.get('review', {}).get('accepted_verdicts', ['PASS'])
-        baseline_allowed = 'BASELINE-ONLY' in verdicts
-        if baseline_allowed and not logged:
+        verdicts = c.get('review', {}).get('accepted_verdicts')
+        baseline_allowed = verdicts is not None and 'BASELINE-ONLY' in verdicts
+        if verdicts is not None and not logged:
             prompt += f'''
 INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
-Use the pinned target's review policy. Post the accepted verdict with the full exact head SHA on the PR. BASELINE-ONLY is not PASS: there must be no INTRODUCED findings, and every remaining finding must be confirmed PRE-EXISTING on the pinned base, filed on Pad and listed with its Pad ref in the PR body.
-Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
+Before publishing, requesting RELEASE or arming, require a verdict allowed both by this list and by the pinned target review policy for that action. If either disallows it, do not proceed. Post the accepted verdict with the full exact head SHA on the PR.
+'''
+            if baseline_allowed:
+                prompt += '''BASELINE-ONLY is not PASS: there must be no INTRODUCED findings, and every remaining finding must be confirmed PRE-EXISTING on the pinned base, filed on Pad and listed with its Pad ref in the PR body.
+'''
+            prompt += '''Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
 '''
         if auto_merge and not logged:
             verdict = 'accepted verdict' if baseline_allowed else 'PASS'
@@ -602,8 +606,9 @@ Record the actual actor who armed auto-merge on Pad with the PR/full head SHA an
 Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
 Only after that exact-head Main RELEASE, the builder or Main may arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
 Any push invalidates the release; obtain fresh independent review{accepted}, green CI and Main RELEASE for the new head before arming again.'''
+            review_exception = '; does not override the pinned target review policy on verdict eligibility' if verdicts is not None else ''
             prompt += f'''
-PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions):
+PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions{review_exception}):
 Configured review GitHub App slug: {json.dumps(publication['review_app'])}; hold label: {json.dumps(publication.get('hold_label', 'hold'))}; merge method: {publication.get('merge_method', 'squash')}; effective publication.release: {release}.
 {release_policy}
 Arming MUST use the guarded Fleet command above; it revalidates live operator-visible protection and uses only the separate Builder App token. Never substitute raw GitHub auto-merge commands, direct-merge, --admin, project footer bypasses, or add/remove/change the hold label.

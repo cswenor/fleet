@@ -52,9 +52,12 @@ with tracked pre-existing findings. It is not PASS. Green CI and exact-head
 Main GO are still required.
 
 `review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
-`BASELINE-ONLY` verdicts (default `[PASS]`, preserving existing prompt text).
-Set `review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only when the pinned
-target's review policy permits it. The generated prompt accepts `BASELINE-ONLY`
+`BASELINE-ONLY` verdicts. Omit it to preserve the existing builder prompt:
+`PASS` for auto-merge and project policy for manual publication. An explicit
+list narrows eligibility to verdicts also permitted by the pinned target's
+review policy for that publication action. For example, set
+`review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only if the target permits
+both. The generated prompt accepts `BASELINE-ONLY`
 only with no INTRODUCED findings and every remaining finding confirmed
 PRE-EXISTING on the pinned base, filed on Pad and listed with its ref in the PR
 body. This setting changes builder instructions, not verdict production,

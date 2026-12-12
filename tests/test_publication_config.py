@@ -36,14 +36,15 @@ class PublicationConfigTests(unittest.TestCase):
         self.assertEqual(self.load({'mode': 'manual'}), expected)
 
     def test_review_verdict_configuration(self):
-        for review, expected in ((None, ['PASS']), ({}, ['PASS']),
+        for review, expected in ((None, None), ({}, None),
+                                 ({'accepted_verdicts': ['PASS']}, ['PASS']),
                                  ({'accepted_verdicts': ['PASS', 'BASELINE-ONLY']},
                                   ['PASS', 'BASELINE-ONLY']),
                                  ({'accepted_verdicts': ['BASELINE-ONLY']}, ['BASELINE-ONLY'])):
             with self.subTest(review=review):
                 raw = self.raw if review is None else dict(self.raw, review=review)
                 self.path.write_text(yaml.safe_dump(raw))
-                self.assertEqual(config.load(self.path)['review']['accepted_verdicts'], expected)
+                self.assertEqual(config.load(self.path)['review'].get('accepted_verdicts'), expected)
 
     def test_review_verdict_configuration_rejects_malformed_input(self):
         for review in (None, [], {'accepted_verdict': ['PASS']},
