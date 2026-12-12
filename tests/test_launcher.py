@@ -411,7 +411,8 @@ class RestartTests(unittest.TestCase):
                                        'branch': 'task-456-stale'}]}
             if args[:2] == ('terminal', 'list'):
                 return {'terminals': [{'handle': 'main', 'incarnationId': 'main-inc',
-                                       'worktreeId': 'tree', 'connected': True, 'writable': True}]}
+                                       'worktreeId': 'tree', 'worktreePath': self.slot,
+                                       'connected': True, 'writable': True}]}
             if args[:2] == ('terminal', 'read'):
                 self.fail('log mode must not read screens for the membership veto')
             return original_orca(c, *args)
@@ -424,6 +425,44 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(prepared, [])
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_resolves_both_native_membership_fields_before_preparation(self):
+        self._log_mode()
+        self.collect_native = health.collect
+        original_orca = self.orca
+        pane = {'handle': 'existing', 'incarnationId': 'existing-inc'}
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo'}]}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': [pane]}
+            return original_orca(c, *args)
+
+        for fields, reason in (
+                ({'worktreePath': self.slot}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'tree'}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'another', 'worktreePath': self.slot}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled pane'),
+                ({}, 'membership is unknown')):
+            with self.subTest(fields=fields):
+                pane = {'handle': 'existing', 'incarnationId': 'existing-inc', **fields}
+                prepared = []
+                with patch.object(self, 'orca', side_effect=native):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.launch(preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+        pane.update(worktreeId=None, worktreePath=None)
+
+        def start(c, *args):
+            if args[:2] in (('worktree', 'list'), ('terminal', 'list')):
+                return native(c, *args)
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=start):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
 
     def test_log_launch_refuses_host_partial_native_inventory_before_preparation(self):
         self._log_mode()

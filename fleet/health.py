@@ -426,6 +426,25 @@ def add_pr_stalls(c, inventory, github, now):
             builder['flags'].append('stalled')
 
 
+def _log_pane(terminal, by_id, slots):
+    """Use both native membership fields; only positive non-slot evidence can be skipped."""
+    tree = by_id.get(terminal.get('worktreeId'))
+    registered = tree['path'] if tree is not None else None
+    path = terminal.get('worktreePath')
+    absolute = isinstance(path, str) and Path(path).is_absolute()
+    if registered in slots or (absolute and (path in slots or str(Path(path).resolve()) in slots)):
+        if registered not in slots or path != registered:
+            raise ValueError('Orca pane has inconsistent configured worktree identity')
+        return {'terminal': terminal['handle'], 'path': registered,
+                'incarnation_id': terminal.get('incarnationId')}
+    # Native unscoped panes explicitly carry null for both membership fields.
+    if (registered is not None or absolute or
+            ('worktreeId' in terminal and terminal['worktreeId'] is None and
+             'worktreePath' in terminal and terminal['worktreePath'] is None)):
+        return None
+    raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
+
+
 def collect(c, now=None):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
@@ -440,15 +459,19 @@ def collect(c, now=None):
     builders = []
     panes = []
     errors = []
+    slots = set(c['builder']['slots'])
+    if logged and any(sum(other['id'] == w['id'] or other['path'] == w['path'] for other in trees) != 1
+                      for w in trees if w['path'] in slots):
+        raise ValueError('Orca configured worktree registration is ambiguous')
     for t in terminals['terminals']:
-        if (t.get('worktreeId') not in by_id or
-                (not logged and t['handle'] == c['coordinator']['terminal'])):
+        if logged:
+            if pane := _log_pane(t, by_id, slots):
+                panes.append(pane)
+            continue
+        if t.get('worktreeId') not in by_id or t['handle'] == c['coordinator']['terminal']:
             continue
         w = by_id[t['worktreeId']]
-        if w['path'] not in c['builder']['slots']:
-            continue
-        if logged:
-            panes.append({'terminal': t['handle'], 'path': w['path'], 'incarnation_id': t.get('incarnationId')})
+        if w['path'] not in slots:
             continue
         text = ''
         detail = {}
@@ -494,7 +517,6 @@ def collect(c, now=None):
                          'ui_state': ui, 'progress': progress,
                          'launch_id': launch['id'] if launch else None, 'launch_at': launch_at,
                          'connected': t.get('connected', False) and not t.get('orphaned')})
-    slots = set(c['builder']['slots'])
     stray = [w['path'] for w in trees if w['path'] not in slots and w['path'] != c['root'] and not w.get('isMainWorktree')]
     expected = [path for path in stray if any(
         fnmatchcase(path, pattern)
