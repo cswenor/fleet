@@ -101,6 +101,7 @@ review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relati
       fi
     done
   fi
+  status=0
   omp --config "$REVIEW_DIR/review.yml" --model @review --thinking medium \
     --no-prewalk --no-extensions --no-skills --no-context-files \
     --no-tools --tools read,grep,glob --session-dir "$REVIEW_DIR/session" \
@@ -110,7 +111,9 @@ Apply the review rules in $REVIEW_DIR/target-policy.md within this scope. Read $
 Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
 Read and apply code-review if listed; consult only its listed references as needed. Follow the target policy's Threat model. Check agreements across boundaries; explicitly probe authority reconciliation (requested versus effective values) and identity correlation (results versus the originating entity under overlap or reuse). Each finding needs a supported obligation, feasible trigger, concrete contradiction, observable consequence, and strongest checked counterargument. Label supported findings INTRODUCED, PRE-EXISTING, or OUT-OF-THREAT-MODEL. Cite baseline evidence that a PRE-EXISTING defect was already present and that the PR neither introduced nor worsened it. Explain why any OUT-OF-THREAT-MODEL concern requires an adversarial trigger. If classification is uncertain, count the finding as INTRODUCED and explain why.
 When docs, policy, or contracts change, read and apply intended-vs-implemented if listed: compare documented claims with actual enforcement and cite both sides of consequential mismatches. For an unlisted skill, apply its method from this prompt alone. Do not look for other skills.
-Before yielding, give coverage, any evidence gaps, and any OUT-OF-THREAT-MODEL concerns under 'Out of threat model' in session text, not in the verdict. Yield the structured verdict with all in-scope findings, each with class, P0–P3 severity, file, line, and a summary with supporting evidence. Use PASS for complete evidence and no in-scope findings; BASELINE-ONLY for complete evidence and only confirmed PRE-EXISTING in-scope findings; WITHHOLD if evidence is missing or any finding is INTRODUCED, including uncertain classification. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish." > "$REVIEW_DIR/verdict.json"
+Before yielding, give coverage, any evidence gaps, and any OUT-OF-THREAT-MODEL concerns under 'Out of threat model' in session text, not in the verdict. Yield the structured verdict with all in-scope findings, each with class, P0–P3 severity, file, line, and a summary with supporting evidence. Use PASS for complete evidence and no in-scope findings; BASELINE-ONLY for complete evidence and only confirmed PRE-EXISTING in-scope findings; WITHHOLD if evidence is missing or any finding is INTRODUCED, including uncertain classification. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish." > "$REVIEW_DIR/verdict.json" || status=$?
+  printf 'omp exit=%s; review directory=%s\n' "$status" "$REVIEW_DIR" >&2
+  exit "$status"
 )
 ```
 
@@ -156,14 +159,17 @@ consecutive review rounds find faults in the same mechanism, stop patching.
 Cut it, redesign to remove machinery, or pause behind a flag. Main decides
 changes to scope or contracts; neither triage nor a pause waives review.
 
-Use omp 19.5.1 or later. Accept `verdict.json` only after a zero exit and
-validation against the pinned `verdict.schema.json`. Exit 4 (no schema-valid
-result), other nonzero exits, or missing or invalid JSON mean WITHHOLD/unknown,
-never PASS. Require no findings for `PASS` and at least one, all PRE-EXISTING,
-for `BASELINE-ONLY`; a schema-valid but inconsistent result blocks.
-Read the session text for evidence gaps and record any OUT-OF-THREAT-MODEL
-concerns separately with the adversarial-only trigger. They neither affect the
-verdict nor require a Pad follow-up.
+Use omp 19.5.1 or later. Use the directory and omp exit status printed together
+by the same completed review job. Accept only exit 0 and validate that directory's
+`verdict.json` against its pinned `verdict.schema.json`. Missing completion
+output, exit 4 (no schema-valid result), any other nonzero exit, or missing or
+invalid JSON means WITHHOLD/unknown, never PASS. Require no findings for `PASS`
+and at least one, all PRE-EXISTING, for `BASELINE-ONLY`.
+Read the reviewer’s visible session text in that directory. Withhold if it
+disagrees with the JSON, reports an omitted in-scope finding or evidence gap,
+or leaves classification uncertain. Record OUT-OF-THREAT-MODEL concerns
+separately with the adversarial-only trigger. They neither affect the verdict
+nor require a Pad follow-up.
 
 Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
 For Fleet's manual publication, a clean `PASS` satisfies gate one. Only Main
