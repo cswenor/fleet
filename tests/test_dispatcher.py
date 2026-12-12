@@ -104,10 +104,27 @@ class DispatcherTests(unittest.TestCase):
         self.s['quota'] = {'may_start': False, 'reason': 'reserve'}
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_next_keeps_started_lane_reserved_until_reconciled(self):
+        other = str(Path(self.path) / 'free')
+        Path(other).mkdir()
+        self.c['builder']['slots'].append(other)
+        self.inventory['worktrees'].append({'path': other, 'id': 'other-tree', 'branch': 'main'})
+        self.inventory['builders'].append(dict(self.builder, path=other, terminal='other'))
+        receipt = {'id': 'launch', 'ref': 'TASK-1', 'worktree': {'path': self.path},
+                   'terminal': 'term', 'terminal_incarnation_id': 'inc', 'startup': 'pending'}
+        state.write(self.c, 'launches', {self.path: receipt})
+        self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+        state.record_launch_startup(self.c, receipt, 'session_started')
+        self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-2', 'slot': other})
+        with self.assertRaisesRegex(ValueError, 'unresolved launch receipt launch'):
+            dispatcher.check_launch(self.c, 'TASK-2', self.inventory, self.path)
+        state.write(self.c, 'reconciliations', {'launch': {'slot': self.path, 'launch_id': 'launch'}})
+        self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-2', 'slot': self.path})
+
     def test_receipt_survives_absence_but_matching_shell_releases_it(self):
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path}, 'terminal': 'term',
                    'terminal_incarnation_id': 'inc'}
-        state.write(self.c, 'last-launch', receipt)
+        state.write(self.c, 'launches', {self.path: receipt})
         self.builder['incarnation_id'] = 'replacement'
         self.assertIsNone(self.propose()['proposal'])
         with self.assertRaisesRegex(ValueError, 'slot has unresolved'):
@@ -211,6 +228,26 @@ class DispatcherTests(unittest.TestCase):
         state.write(self.c, 'retirements', {self.path: retirement})
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_confirmed_residue_retirement_releases_only_after_clean_shell(self):
+        receipt = {'id': 'launch', 'ref': 'TASK-1', 'worktree': {'path': self.path},
+                   'terminal': 'term', 'terminal_incarnation_id': 'inc', 'startup': 'pending'}
+        state.write(self.c, 'launches', {self.path: receipt})
+        self.c['builder']['max'] = 1
+        retirement = {'launch_id': 'launch', 'terminal': 'term', 'terminal_incarnation_id': 'inc',
+                      'stage': 'shell-verified-with-residue'}
+
+        def propose():
+            state.write(self.c, 'retirements', {self.path: retirement})
+            self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+            return self.propose()['proposal']
+
+        self.assertIsNone(propose())  # A residue screen alone is not exit evidence.
+        retirement['retired'] = True
+        self.builder['shell_ready'] = False
+        self.assertIsNone(propose())
+        self.builder['shell_ready'] = True
+        self.assertEqual(propose(), {'ref': 'TASK-2', 'slot': self.path})
+
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
         self.c['coordinator'] = {'terminal': 'main'}
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path},
@@ -230,6 +267,46 @@ class DispatcherTests(unittest.TestCase):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             with self.assertRaisesRegex(ValueError, 'Main terminal'):
                 dispatcher.reconcile(self.c, self.path, 'launch', 'proof')
+
+    def test_reconcile_cannot_clear_pre_send_capacity_when_orca_omits_a_host(self):
+        self.c.update(coordinator={'terminal': 'main'}, orca_repo_id='repo')
+        self.c['builder']['max'] = 1
+        state.write(self.c, 'launch-preparations', {self.path: {
+            'launch_id': 'launch', 'stage': 'launch-attempted', 'ref': 'TASK-2',
+            'slot': self.path, 'worktree': {'path': self.path}}})
+
+        def native(_, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': self.path}]}
+            if args == ('terminal', 'list'):
+                return {'terminals': [], 'hostScope': {'omittedHostIds': ['offline-host']}}
+            self.fail(args)
+
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), \
+                patch.object(dispatcher.health, 'orca', side_effect=native):
+            with self.assertRaisesRegex(ValueError, 'health is live, unknown or incomplete'):
+                dispatcher.reconcile(self.c, self.path, 'launch', 'claimed exit')
+        self.assertIsNone(state.read(self.c, 'reconciliations'))
+        self.s['inventory'] = {'builders': []}  # Capacity still held after the failed reconcile.
+        self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+        self.assertIn('builder cap reached', dispatcher.snapshot.may_start(self.c, self.s)['reasons'])
+
+    def test_exact_main_reconciliation_can_release_a_pre_send_attempt(self):
+        self.c['coordinator'] = {'terminal': 'main'}
+        state.write(self.c, 'launch-preparations', {self.path: {
+            'launch_id': 'launch', 'stage': 'launch-attempted', 'ref': 'TASK-2',
+            'slot': self.path, 'worktree': {'path': self.path}}})
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), \
+                patch.object(dispatcher.health, 'collect', return_value=self.inventory):
+            self.builder['shell_ready'] = False
+            with self.assertRaisesRegex(ValueError, 'live, unknown'):
+                dispatcher.reconcile(self.c, self.path, 'launch', 'proof')
+            self.builder['shell_ready'] = True
+            with self.assertRaisesRegex(ValueError, 'exact recorded'):
+                dispatcher.reconcile(self.c, self.path, 'wrong', 'proof')
+            self.assertTrue(dispatcher.receipt_reasons(self.c, self.inventory, self.path))
+            dispatcher.reconcile(self.c, self.path, 'launch', 'confirmed attempt did not start')
+            self.assertFalse(dispatcher.receipt_reasons(self.c, self.inventory, self.path))
 
     def test_nearest_plan_and_broken_ancestry(self):
         task = self.tasks[0]

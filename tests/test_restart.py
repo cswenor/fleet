@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import shlex
+import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -25,7 +26,11 @@ class RetirementTests(unittest.TestCase):
         omp = root / 'omp'
         omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
         omp.chmod(0o755)
-        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
+        self.stock = root / '.local/bin/omp'
+        self.stock.parent.mkdir(parents=True)
+        shutil.copyfile('/bin/echo', self.stock)
+        self.stock.chmod(0o700)
+        self.enterContext(patch.object(service_env.Path, 'home', return_value=root))
         self.version = b'omp/19.4.2\n'
         self.held_sessions = ['session']
         version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
@@ -575,13 +580,16 @@ class RetirementTests(unittest.TestCase):
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
 
-    def test_restart_passes_the_path_checked_by_version_preflight(self):
-        compatible = '/main-tools/omp'
-        with patch.object(service_env.shutil, 'which', return_value=compatible), \
-                patch.object(service_env, 'run', wraps=service_env.run) as probe:
+    def test_restart_passes_the_image_checked_by_version_preflight(self):
+        with patch.object(service_env, 'run', wraps=service_env.run) as probe:
             self.run_restart()
-        self.assertEqual(probe.call_args.args[0], [compatible, '--version'])
-        self.assertEqual(self.launch.call_args.kwargs['_replacement_omp'], compatible)
+        self.assertEqual(probe.call_args.args[0], [str(self.stock), '--version'])
+        path, identity = self.launch.call_args.kwargs['_replacement_omp']
+        self.assertEqual(path, str(self.stock))
+        shutil.copyfile('/bin/echo', self.stock.with_name('replacement'))
+        self.stock.with_name('replacement').replace(self.stock)
+        with self.assertRaisesRegex(ValueError, 'changed since preflight'):
+            service_env.check_builder_image(path, identity)
 
     def test_incompatible_replacement_withholds_exit(self):
         self.version = b'omp/19.4.1\n'
@@ -727,8 +735,9 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.residue = text
                 # Exercise one post-exit observation, then expire the bounded wait.
-                with patch.object(restart.time, 'monotonic', side_effect=[0, 1, 16]), \
-                        patch.object(restart.time, 'sleep'):
+                with patch.object(restart, 'time', wraps=restart.time) as clock:
+                    clock.monotonic.side_effect = [0, 1, 16]
+                    clock.sleep.return_value = None
                     with self.assertRaisesRegex(ValueError, 'timed out'):
                         self.run_restart()
                 self.assertEqual(len(self.sent), 1)
@@ -1234,8 +1243,10 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
+            state.write(self.c, 'launches', {self.slot: {
+                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}})
             state.write(self.c, 'last-launch', {
-                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}})
+                'id': 'elsewhere', 'ref': 'TASK-3', 'worktree': {'path': '/other-slot'}})
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()

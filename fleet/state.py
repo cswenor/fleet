@@ -48,14 +48,84 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
+def _startup_name(launch):
+    slot = launch['worktree']['path']
+    return 'launch-startup-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
+def record_launch_startup(c, launch, outcome):
+    """The slot lease serializes writers; the accepted launch record is immutable."""
+    write(c, _startup_name(launch), {'launch_id': launch['id'], 'startup': outcome})
+
+
+def launch_startup(c, launch):
+    startup = launch.get('startup')
+    if startup == 'pending':
+        observed = read(c, _startup_name(launch), {})
+        if observed.get('launch_id') == launch['id']:
+            return observed['startup']
+    return startup
+
+
+def unresolved_launch_attempt(attempt, canonical, reconciliations):
+    """Return a pre-send reservation only while no exact receipt resolves it."""
+    launch_id = attempt.get('launch_id')
+    if not launch_id or attempt.get('stage') != 'launch-attempted' or canonical.get('id') == launch_id:
+        return None
+    slot = attempt['slot']
+    reconciled = reconciliations.get(launch_id, {})
+    if reconciled.get('slot') == slot and reconciled.get('launch_id') == launch_id:
+        return None
+    return {'id': launch_id, 'ref': attempt['ref'], 'worktree': attempt['worktree'],
+            'terminal': attempt.get('terminal'), 'terminal_incarnation_id': attempt.get('terminal_incarnation_id')}
+
+
+def last_launch_orphan(c, launches, last):
+    """Keep the former write order's pointer-only receipt until it is resolved."""
+    if not last:
+        return None
+    slot = last['worktree']['path']
+    launch_id = last['id']
+    canonical = launches.get(slot, {})
+    if launch_id in (canonical.get('id'), canonical.get('superseded_last_launch_id')):
+        return None
+    if launch_retired(last, read(c, 'retirements', {}).get(slot, {})):
+        return None
+    reconciled = read(c, 'reconciliations', {}).get(launch_id, {})
+    if reconciled.get('slot') == slot and reconciled.get('launch_id') == launch_id:
+        return None
+    return last
+
+
+def exact_ready_shell(inventory, slot, terminal, incarnation):
+    return bool(incarnation) and any(
+        b['path'] == slot and b['terminal'] == terminal and b.get('incarnation_id') == incarnation
+        and b.get('connected') and b.get('shell_ready') for b in inventory.get('builders', ()))
+
+
+def launch_retired(launch, retirement):
+    incarnation = launch.get('terminal_incarnation_id')
+    return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']
+            and retirement.get('terminal') == launch['terminal']
+            and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation
+            and (retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
+                 or (retirement.get('stage') == 'shell-verified-with-residue'
+                     and retirement.get('retired') is True)))
+
+
 def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
     return lock(c, 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest(),
                 wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}')
 
 
+def launch_authority_name(slot):
+    return 'launch-authority-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
 def _busy(c, name, display_name=None):
-    if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
+    if name not in ('launcher', 'launch-publication') and not name.startswith(
+            ('threads-', 'thread-wait-', 'slot-', 'launch-authority-')):
         return ValueError(f'fleet {name} already running')
     holder = read(c, name + '-holder', {}) or {}
     if name.startswith('slot-'):
@@ -66,7 +136,7 @@ def _busy(c, name, display_name=None):
         return LauncherBusy(
             f"thread busy: held by pid {holder.get('pid', 'unknown')} "
             f"({holder.get('op', 'unknown')}) since {holder.get('start', 'unknown')}; retry")
-    if name == 'launch-publication':
+    if name == 'launch-publication' or name.startswith('launch-authority-'):
         return LauncherBusy(
             f"launch publishing; retry (held by pid {holder.get('pid', 'unknown')} "
             f"({holder.get('op', 'unknown')}) since {holder.get('start', 'unknown')})")
@@ -82,7 +152,7 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
         if name == 'launcher':
             wait_seconds = min(wait_seconds, 15)
-        elif name == 'launch-publication':
+        elif name == 'launch-publication' or name.startswith('launch-authority-'):
             wait_seconds = min(wait_seconds, 5)
         elif name.startswith(('threads-', 'thread-wait-', 'slot-')):
             wait_seconds = min(wait_seconds, 15)
