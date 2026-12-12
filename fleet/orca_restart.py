@@ -395,7 +395,16 @@ def conduct(c, path, dry_run=False):
                 proof = inspect(plan, c)
                 projects = proof['projects']
                 if proof['blockers']:
-                    journal.event('preflight', 'blocked', {'blockers': proof['blockers']})
+                    prior = journal.step('preflight')
+                    if (prior.get('status') == 'blocked' and
+                            prior['receipt'].get('notice_scope') != 'initiating-run'):
+                        return {'event': 'blocked', 'journal': str(journal.path),
+                                'blockers': [*proof['blockers'],
+                                             'Legacy blocked journal; reconcile from the original checkout.'],
+                                'notifications_pending': [], 'consumption': [],
+                                'attention_required': []}
+                    journal.event('preflight', 'blocked', {
+                        'blockers': proof['blockers'], 'notice_scope': 'initiating-run'})
                     own_run = [{'name': 'initiating-main', **c['coordinator']}]
                     pending = _notify(c, own_run, journal, 'blocked')
                     consumption = _consumption(c, plan, own_run, journal, 'blocked')

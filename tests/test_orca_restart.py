@@ -162,6 +162,40 @@ class ConductorTests(unittest.TestCase):
             self.assertEqual([args[args.index('--to') + 1] for args in sends], ['run:main-run'])
             command.assert_not_called()
 
+    def test_legacy_blocked_retry_leaves_notice_and_consumption_receipts_untouched(self):
+        for state in ('intent', 'done'):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                plan = self.plan(Path(tmp))
+                own = {**self.project(), 'name': 'fleet', 'run': 'main-run', 'terminal': 'main'}
+                proof = {**self.proof(), 'projects': [own], 'blockers': ['supervisor_inactive']}
+                journal = restart.Journal(plan)
+                journal.event('preflight', 'blocked', {'blockers': proof['blockers']})
+                journal.event('notify-blocked-fleet', state, {
+                    'destination_run': 'main-run',
+                    **({'message_id': 'old-notice'} if state == 'done' else {}),
+                })
+                if state == 'done':
+                    journal.record('consumption-blocked', {
+                        'finished': True, 'attention_required': [], 'projects': [{
+                            'run': 'main-run', 'status': 'consumed', 'result_message_id': 'old-notice',
+                        }],
+                    })
+                old = journal.path.read_bytes()
+                with patch.object(restart, 'load_plan', return_value=plan), \
+                        patch.object(restart, 'inspect', return_value=proof), \
+                        patch.object(restart, '_caller'), \
+                        patch.object(restart, 'orca', return_value={
+                            'message': {'id': 'new-notice'}, 'runId': 'main-run', 'count': 0, 'messages': [],
+                        }) as native, \
+                        patch.object(restart, 'run') as command:
+                    result = restart.conduct(self.config(), 'plan')
+                self.assertEqual(result['event'], 'blocked')
+                self.assertIn('Legacy blocked journal; reconcile from the original checkout.', result['blockers'])
+                self.assertEqual(result['consumption'], [])
+                self.assertEqual(journal.path.read_bytes(), old)
+                native.assert_not_called()
+                command.assert_not_called()
+
     def test_resume_keeps_preservation_after_mail_consumption_but_checks_current_liveness(self):
         for live in (True, False):
             with self.subTest(live=live), tempfile.TemporaryDirectory() as tmp:

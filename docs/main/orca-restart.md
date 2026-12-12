@@ -34,7 +34,8 @@ The initiating Main sends native questions with durable message IDs. A blocked
 preflight notifies only that Main's Run; other outcomes notify the project Runs.
 Enqueue is not proof of wake/read. Missing/ambiguous receipts or an unresolved
 restart intent require manual reconciliation; never reset the journal or
-blindly repeat the mutation.
+blindly repeat the mutation. If preflight remains blocked on a journal created
+by the older conductor, reconcile from the original checkout; no notice is resent.
 The report then observes Run pending counts for up to
 `consumption_timeout_seconds` (default 120, plan range 1..600), confirms complete
 zero-pending sets, and names each undrained/unknown project's Main terminal in
