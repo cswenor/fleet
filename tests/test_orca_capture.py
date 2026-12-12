@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from fleet import orca_capture as capture
+from fleet import state
 
 
 class CaptureTests(unittest.TestCase):
@@ -58,6 +59,7 @@ class CaptureTests(unittest.TestCase):
             self.fail('mutation or unsupported read')
         c = {'root': '/root', 'builder': {'slots': ['/slot']}, 'coordinator': {'run': 'run'}}
         with patch.object(capture, 'orca', side_effect=native), \
+                patch.object(capture.state, 'read', return_value={}), \
                 patch.object(capture, '_processes', return_value=([], [], [])), \
                 patch.object(capture, 'run', return_value='ActiveState=active\nMainPID=9\n') as service_read:
             result = capture.collect(c, ['fleet-test.service'])
@@ -293,6 +295,32 @@ class ArgvSessionTests(unittest.TestCase):
         self.assertEqual(row['argv_session']['session_id'], 'new-session')
         self.assertNotIn('private prompt', json.dumps(row))
         self.assertNotIn('private transcript', json.dumps(row))
+
+    def test_capture_includes_only_recorded_alias_in_its_slot(self):
+        c = {'root': str(self.root), '_state': str(self.root / 'state'),
+             'builder': {'slots': [str(self.cwd), str(self.root)]}, 'coordinator': {'run': 'run'}}
+        argv = [f'{self.root}//./omp-alias', '--session-dir', str(self.logs), 'private prompt']
+        extension = str(self.root / 'extension')
+        (self.proc / 'exe').unlink()
+        (self.proc / 'exe').symlink_to(self.root / 'omp.1793967975370.308783.0.bak (deleted)')
+        (self.proc / 'cmdline').write_bytes(
+            b'\0'.join(map(os.fsencode, [argv[0], '--extension', extension, *argv[1:]])) + b'\0')
+
+        def native(_, *args):
+            if args == ('status',):
+                return {'runtime': {'runtimeId': 'stable'}}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': []}
+            return {}
+
+        receipt = {'argv': argv, 'orca_status_extension': extension}
+        with patch.object(capture, 'orca', side_effect=native):
+            state.write(c, 'launches', {str(self.cwd): receipt})
+            rows = capture.collect(c, [])['processes']
+            self.assertEqual([(row['pid'], row['sessions'][0]['id']) for row in rows], [(200, 'new-session')])
+            self.assertNotIn(argv[0], json.dumps(rows))
+            state.write(c, 'launches', {str(self.root): receipt})
+            self.assertEqual(capture.collect(c, [])['processes'], [])
 
     def test_symlinked_directory_or_parent_refuses_argv_capture(self):
         link = self.root / 'link'

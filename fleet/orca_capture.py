@@ -9,6 +9,7 @@ import re
 import stat
 import time
 import sys
+from . import state
 from .commands import CommandError, orca, run
 from .config import load
 from .process_identity import omp_executable
@@ -59,7 +60,7 @@ def _session(path):
                               and result['thinking'] and result['thinking'].get('thinkingLevel') and not malformed)
     return result
 
-def _argv_session(proc, expected_id=None):
+def _argv_session(proc, expected_id=None, *, recorded=None):
     """Prove a fresh canonical log from one exact live argv, never default paths."""
     command = (proc / 'cmdline').read_bytes()
     arguments = command.split(b'\0')
@@ -84,10 +85,13 @@ def _argv_session(proc, expected_id=None):
         raise ValueError('session directory ambiguous')
     before = _stat(proc)
     executable = (proc / 'exe').readlink()
-    if not argv or not omp_executable(executable, argv[0]):
-        raise ValueError('not the recorded model executable')
     boot = (PROC / 'sys/kernel/random/boot_id').read_text().strip()
     cwd = str((proc / 'cwd').resolve(strict=True))
+    if recorded is not None:
+        if recorded != (command, cwd):
+            raise ValueError('recorded launch argv or slot changed')
+    elif not argv or not omp_executable(executable, argv[0]):
+        raise ValueError('not the recorded model executable')
     uid_rows = [line.split()[1:] for line in (proc / 'status').read_text().splitlines()
                 if line.startswith('Uid:')]
     if len(uid_rows) != 1 or len(uid_rows[0]) != 4:
@@ -149,7 +153,7 @@ def _argv_session(proc, expected_id=None):
 
 
 
-def _processes(paths):
+def _processes(paths, launch_commands=None):
     rows, errors, diagnostics = [], [], []
     if not sys.platform.startswith('linux') or not PROC.is_dir():
         return [], ['local_linux_proc_unavailable'], []
@@ -172,12 +176,18 @@ def _processes(paths):
             before = _stat(proc)
             field = 'exe'
             executable = (proc / 'exe').readlink()
-            if not omp_executable(executable, 'omp'):
+            if not launch_commands and not omp_executable(executable, 'omp'):
                 continue
             field = 'cmdline'
             command = (proc / 'cmdline').read_bytes()
             argv = command.split(b'\0')
-            if not omp_executable(executable, os.fsdecode(argv[0])):
+            recorded_slot = launch_commands.get(command) if launch_commands else None
+            if recorded_slot is None and not omp_executable(executable, os.fsdecode(argv[0])):
+                continue
+            field = 'cwd'
+            cwd = str((proc / 'cwd').resolve(strict=True))
+            if (recorded_slot is not None and cwd != recorded_slot
+                    and not omp_executable(executable, os.fsdecode(argv[0]))):
                 continue
             helper = next((kind for kind in ('daemon_broker', 'text_predict', 'js_eval_process')
                            if argv[1:2] == [('__omp_worker_' + kind).encode()]), None)
@@ -185,8 +195,6 @@ def _processes(paths):
                      '--continue', '--print', '--mode', '--no-session')
             shape = [flag for flag in flags if any(
                 arg == flag.encode() or arg.startswith((flag + '=').encode()) for arg in argv)]
-            field = 'cwd'
-            cwd = str((proc / 'cwd').resolve(strict=True))
             row = {**before, 'exe': str(executable), 'cwd': cwd, 'configured_cwd': cwd in paths,
                    'kind': helper or 'agent', 'argv_shape': shape,
                    'argv_sha256': hashlib.sha256(command).hexdigest(),
@@ -207,7 +215,7 @@ def _processes(paths):
             argv_session = None
             if not helper and not logs:
                 try:
-                    argv_session = _argv_session(proc)
+                    argv_session = _argv_session(proc, recorded=(command, cwd) if cwd == recorded_slot else None)
                     if argv_session:
                         binding, session = argv_session
                         if (binding['start_ticks'] != before['start_ticks'] or
@@ -329,7 +337,19 @@ def collect(c, services, *, run_ids=()):
                  for identifier in dict.fromkeys((run_id, *run_ids))}
     if any(not mailbox['complete'] for mailbox in mailboxes.values()):
         errors.append('inbox_inventory_incomplete')
-    processes, proc_errors, proc_diagnostics = _processes({t.get('worktreePath') for t in terminals} | set(c['builder']['slots']) | {c['root']})
+    slots = set(c['builder']['slots'])
+    launch_commands = {}
+    if slots:
+        for slot, receipt in state.read(c, 'launches', {}).items():
+            argv = receipt.get('argv')
+            if slot not in slots or not argv or not os.path.isabs(argv[0]):
+                continue
+            launch_commands[b'\0'.join(map(os.fsencode, argv)) + b'\0'] = slot
+            if extension := receipt.get('orca_status_extension'):
+                extended = [argv[0], '--extension', extension, *argv[1:]]
+                launch_commands[b'\0'.join(map(os.fsencode, extended)) + b'\0'] = slot
+    paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
+    processes, proc_errors, proc_diagnostics = _processes(paths, launch_commands)
     errors.extend(proc_errors)
     states = []
     for service in services:
