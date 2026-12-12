@@ -5,9 +5,10 @@ calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`,
 omp 19.4.2+ (`--session-id`), and a running Orca runtime with its CLI.
 Set `builder.omp` to the absolute path of the native executable (or a symlink
 to it) on the builder host if it is not at `$HOME/.local/bin/omp`. Forwarding
-shims are not supported. Fleet checks that binary before starting
-a builder or retiring one for replacement. Guarded STOP and retirement query
-the session lease using the executable recorded at launch; legacy receipts keep
+shims are not supported. Fleet checks the ELF or Mach-O header and OMP
+version before starting a builder or retiring one for replacement. Guarded STOP
+and retirement query the session lease using the executable recorded at launch;
+legacy receipts keep
 using `omp` from `PATH`. Monitoring does not require `builder.omp` to be installed.
 
 ## Fleet's own project

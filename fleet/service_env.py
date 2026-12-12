@@ -66,9 +66,24 @@ def check_saved_resets(overlay, *, cwd=None, env, executable):
         require(salvage, settings[salvage], False)
 
 
+def _native_omp(executable):
+    fd = os.open(executable, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        magic = os.read(fd, 4)
+    finally:
+        os.close(fd)
+    return magic in (b'\x7fELF', b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe',
+                     b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe',
+                     b'\xbe\xba\xfe\xca', b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca')
+
+
 def require_session_id_support(executable, *, cwd):
     """Check the executable that will replace the old builder, not Main's PATH."""
     try:
+        if not _native_omp(executable):
+            raise ValueError('builder.omp must name a native ELF or Mach-O omp binary, not a forwarding shim')
         version = run([executable, '--version'], cwd=cwd,
                       env=builder_environment(), capture_output=True,
                       check=True, timeout=5).stdout.decode('ascii').strip()

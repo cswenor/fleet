@@ -29,36 +29,41 @@ def _session_started(events, session_id, slot):
     return False
 
 
-def _startup_failure(c, receipt):
+def _wait_for_session_start(c, receipt):
+    from .restart import _foreground
+
     session_id = receipt['session_id']
     slot = receipt['worktree']['path']
-    if not _wait_for_session_start(Path(receipt['session_dir']), session_id, slot):
-        return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
-                'verify the pane uses omp 19.4.2+')
-    if sys.platform.startswith('linux'):
-        from .restart import _foreground
-        try:
-            _foreground(c, receipt, slot, receipt['terminal'])
-        except ValueError:
-            return (f'cannot verify the recorded foreground process for omp session {session_id}; '
-                    'builder.omp must exec omp directly without a forwarding shim')
-    return None
-
-
-def _wait_for_session_start(directory, session_id, slot):
+    directory = Path(receipt['session_dir'])
+    linux = sys.platform.startswith('linux')
     deadline = time.monotonic() + SESSION_START_TIMEOUT
+    journal_seen = False
     while True:
         logs = list(directory.glob(f'*_{session_id}.jsonl'))
         if len(logs) == 1:
             try:
                 with logs[0].open('rb') as stream:
-                    if _session_started(map(json.loads, stream), session_id, slot):
-                        return True
+                    started = _session_started(map(json.loads, stream), session_id, slot)
             except (OSError, ValueError, AttributeError):
                 pass  # The journal may be appearing or being rewritten.
+            else:
+                if started:
+                    journal_seen = True
+                    if not linux:
+                        return None
+                    try:
+                        _foreground(c, receipt, slot, receipt['terminal'])
+                    except ValueError:
+                        pass  # Foreground process evidence may be transiently unavailable.
+                    else:
+                        return None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return False
+            if journal_seen:
+                return (f'foreground identity unknown for omp session {session_id} after '
+                        f'{SESSION_START_TIMEOUT:g}s; builder.omp must exec omp directly without a forwarding shim')
+            return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
+                    'verify the pane uses omp 19.4.2+')
         time.sleep(min(0.25, remaining))
 
 
@@ -620,7 +625,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                                terminal_incarnation_id=receipt['terminal_incarnation_id'])
             _publish_launch(c, receipt)
         (own_project_lock if _project_lock is None else _project_lock).close()
-        failure = _startup_failure(c, receipt)
+        failure = _wait_for_session_start(c, receipt)
         startup = 'launch_unconfirmed' if failure else 'session_started'
         state.record_launch_startup(c, receipt, startup)
         if failure:

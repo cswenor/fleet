@@ -62,6 +62,9 @@ class RestartTests(unittest.TestCase):
         proof = patch.object(restart, '_foreground')
         proof.start()
         self.addCleanup(proof.stop)
+        native_header = patch.object(service_env, '_native_omp', return_value=True, create=True)
+        native_header.start()
+        self.addCleanup(native_header.stop)
 
     def orca(self, config, *args):
         self.calls.append(args)
@@ -300,12 +303,19 @@ class RestartTests(unittest.TestCase):
 
     def test_linux_journal_without_matching_foreground_is_unconfirmed(self):
         with patch.object(launcher.sys, 'platform', 'linux'), \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0), \
                 patch.object(restart, '_foreground', side_effect=ValueError('argv mismatch')):
-            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*builder.omp must exec omp directly'):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground identity unknown.*must exec omp directly'):
                 self.launch()
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
         self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_linux_startup_retries_transient_foreground_loss(self):
+        with patch.object(launcher.sys, 'platform', 'linux'), \
+                patch.object(launcher.time, 'sleep'), \
+                patch.object(restart, '_foreground', side_effect=[ValueError('process not ready'), {}]):
+            self.assertEqual(self.launch()['startup'], 'session_started')
 
     def test_macos_keeps_journal_only_startup(self):
         with patch.object(launcher.sys, 'platform', 'darwin'), \

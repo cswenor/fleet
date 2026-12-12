@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, state
+from fleet import restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -31,6 +31,9 @@ class RetirementTests(unittest.TestCase):
         self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
         self.replacement.chmod(0o755)
         self.c['builder']['omp'] = str(self.replacement)
+        self.native_header = patch.object(service_env, '_native_omp', return_value=True, create=True)
+        self.native_header.start()
+        self.addCleanup(self.native_header.stop)
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
         self.tree = {'id': 'tree', 'path': self.slot}
@@ -210,6 +213,17 @@ class RetirementTests(unittest.TestCase):
                 (shell / 'environ').write_bytes(b'ORCA_TERMINAL_HANDLE=target\0')
             return {'accepted': True}
         self.fail(args)
+
+    def test_forwarding_script_cannot_retire_old_session(self):
+        self.native_header.stop()
+        alias = self.replacement.with_name('omp-alias')
+        alias.symlink_to(self.replacement)
+        self.c['builder']['omp'] = str(alias)
+        with self.assertRaisesRegex(ValueError, 'native ELF or Mach-O'):
+            self.run_restart()
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(state.read(self.c, 'retirements'))
+        self.launch.assert_not_called()
 
     def test_incompatible_replacement_keeps_old_session(self):
         for command in ('printf "omp/19.4.1\\n"', 'printf "omp/19.4.2-rc.1\\n"',
