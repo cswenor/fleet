@@ -254,11 +254,12 @@ use legacy state.
 ### Launch shadow writes
 
 Piece 3 gives an isolated Python consumer a private launch opt-in for the
-non-authoritative projection. Use disposable state and slots only. Default CLI
-launch, guarded restart and supervised dispatch do not use it, and there is no
-CLI or configuration toggle. In the scratch launch, project admission, native
-calls, legacy receipts, card and hooks retain their existing roles. The global
-launcher lock still spans native I/O; no hook is gated on `STARTED`.
+launch journal. Use disposable state and slots only. Default CLI launch,
+guarded restart and supervised dispatch do not use it, and there is no CLI or
+configuration toggle. Only in scratch, the log must be `FREE` and commit
+reservation plus intent under the slot lease before any native input. An
+unavailable, unwritable, invalid or non-free log withholds scratch dispatch.
+The global launcher lock still spans native I/O; no hook is gated on `STARTED`.
 
 | Boundary | Shadow event | Result if interrupted before the append commits |
 |---|---|---|
@@ -268,11 +269,11 @@ launcher lock still spans native I/O; no hook is gated on `STARTED`.
 | After legacy card/hook and a bounded local journal observation | `started` or `startup_unconfirmed` | `DISPATCHED`; no startup verdict |
 
 A reuse acknowledgement must explicitly name the intended handle and process
-incarnation. The scratch preparation records acceptance pending after sequence
-intent and before native input. An absent, malformed or mismatched reply leaves
-`DISPATCHING` with that reconcile marker. The marker clears only once the
-correlated acceptance commits; neither earlier shell lookup nor later journal
-startup can substitute for acceptance evidence.
+incarnation. An absent, malformed or mismatched reply leaves `DISPATCHING`.
+The journal alone carries the exact pending attempt: a later legacy
+preparation row cannot replace it, and a second scratch launch is refused.
+Neither earlier shell lookup nor later journal startup substitutes for
+correlated acceptance.
 
 `STARTED` requires the exact UUID in the sole journal's filename and complete
 UTF-8 session header (which may follow OMP title metadata), the launch cwd, and
@@ -285,17 +286,13 @@ legacy leases, then takes a nonblocking slot lease to append at the original
 accepted sequence. Linked log files are refused before reading or repairing
 the tail.
 
-An append error stops the shadow chain without writing diagnostics to either
-stream. Failures through dispatch acceptance record `lane_log_reconcile` in
-the scratch preparation receipt. This also covers
-a legacy-admitted successor finding a non-free shadow fold because retirement
-is not logged yet. An uncommitted startup outcome leaves the accepted
-`DISPATCHED` prefix as the reconciliation hold; it does not rewrite legacy
-receipts after releasing their lock. No reset, invented release, or reuse of the
-previous shadow identity. A process crash can interrupt both writes; at cutover reconcile the
-complete legacy claims against the shadow prefixes rather than trusting either
-a missing marker or a `FREE` shadow fold as proof. Existing `--lane-log` scratch
-previews still require an import origin.
+After native input is attempted, an append error leaves the last committed
+prefix and does not change legacy receipt, card or hook behavior. An
+uncommitted startup outcome leaves `DISPATCHED`; no observer rewrites legacy
+receipts after releasing their lock. There is no reset, invented release or
+reuse of the previous identity. At cutover, reconcile complete legacy claims
+against committed journal prefixes. Existing `--lane-log` scratch previews
+still require an import origin.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,

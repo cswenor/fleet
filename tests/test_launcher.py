@@ -140,20 +140,19 @@ class RestartTests(unittest.TestCase):
         folded = lanelog.read_snapshot(self.c, self.slot)
         self.assertEqual(folded.phase, 'DISPATCHING')
         self.assertEqual(folded.session_id, preparation['session_id'])
-        marker = preparation['lane_log_reconcile']
-        self.assertEqual((marker['launch_id'], marker['step']), (folded.launch_id, 'dispatch_accepted'))
+        self.prompt = 'user@host:~/slot$ '
+        with self.assertRaisesRegex(ValueError, 'scratch lane remains DISPATCHING'):
+            self.launch(_scratch_lane_log=True)
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot), folded)
 
     def test_scratch_malformed_create_reply_preserves_pending_acceptance(self):
         self.s['inventory']['builders'] = []
         native = self.shadow_probe('create')
-        observed = []
 
         def malformed(c, *args):
-            if args[:2] == ('terminal', 'create'):
-                observed.append(state.read(c, 'launch-preparations')[self.slot].get('lane_log_reconcile'))
-                native(c, *args)
-                return {'terminal': {}}
-            return native(c, *args)
+            result = native(c, *args)
+            return {'terminal': {}} if args[:2] == ('terminal', 'create') else result
 
         with patch.object(self, 'orca', side_effect=malformed), self.assertRaisesRegex(KeyError, 'handle'):
             self.launch(_scratch_lane_log=True)
@@ -163,9 +162,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(folded.phase, 'DISPATCHING')
         prep = state.read(self.c, 'launch-preparations')[self.slot]
         self.assertEqual(prep['stage'], 'launch-attempted')
-        marker = prep['lane_log_reconcile']
-        self.assertEqual(observed, [marker])
-        self.assertEqual((marker['launch_id'], marker['step']), (folded.launch_id, 'dispatch_accepted'))
+        self.assertEqual(folded.session_id, prep['session_id'])
 
     def shadow_probe(self, transport, journal=None):
         original = self.orca
@@ -207,7 +204,6 @@ class RestartTests(unittest.TestCase):
                                   receipt['terminal_incarnation_id']))
                 self.assertEqual(folded.request['argv'], receipt['argv'])
                 self.assertEqual(folded.proof['session_id'], receipt['session_id'])
-                self.assertNotIn('lane_log_reconcile', state.read(self.c, 'launch-preparations')[self.slot])
 
     def test_scratch_reuse_without_exact_acceptance_keeps_only_intent(self):
         for result in (None, {'send': {'handle': 'old-shell', 'accepted': True}},
@@ -231,9 +227,8 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
                 self.assertEqual(receipt['receipt'], result)
                 hook.assert_any_call(['after'], self.slot)
-                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
-                marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
-                self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], 'dispatch_accepted'))
+                folded = lanelog.read_snapshot(self.c, self.slot)
+                self.assertEqual((folded.phase, folded.launch_id), ('DISPATCHING', receipt['id']))
 
     def test_startup_errors_do_not_change_legacy_receipt_or_hook(self):
         def removal(folded, path):
@@ -269,7 +264,7 @@ class RestartTests(unittest.TestCase):
                 folded = lanelog.read_snapshot(self.c, self.slot)
                 self.assertEqual(folded.phase, 'UNCONFIRMED')
 
-    def test_shadow_append_failure_never_retries_or_blocks_legacy(self):
+    def test_scratch_append_failure_fences_native_dispatch(self):
         append = lanelog._LockedLog.append
 
         def fail_at(log, event, payload, **kw):
@@ -299,15 +294,17 @@ class RestartTests(unittest.TestCase):
                 with (patch.object(lanelog._LockedLog, 'append', fail_at),
                       patch.object(self, 'orca', side_effect=accepted),
                       patch.object(self, 'command', wraps=self.command) as hook):
-                    receipt = self.launch(_scratch_lane_log=True)
-                self.assertEqual(self.sent, ['old-shell'])
+                    if cut in ('reserve', 'dispatch_intent'):
+                        with self.assertRaisesRegex(OSError, 'disk write failed'):
+                            self.launch(_scratch_lane_log=True)
+                        self.assertEqual(self.sent, [])
+                        self.assertEqual(state.read(self.c, 'launches', {}), {})
+                    else:
+                        receipt = self.launch(_scratch_lane_log=True)
+                        self.assertEqual(self.sent, ['old-shell'])
+                        self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
+                        hook.assert_any_call(['after'], self.slot)
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
-                hook.assert_any_call(['after'], self.slot)
-                marker = state.read(self.c, 'launch-preparations')[self.slot].get('lane_log_reconcile')
-                if cut == 'started':
-                    self.assertIsNone(marker)  # Accepted prefix is the durable hold.
-                else:
-                    self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], cut))
 
     def test_crash_at_every_launch_append_leaves_only_the_committed_prefix(self):
         append = lanelog._LockedLog.append
@@ -341,7 +338,7 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual(self.sent, ['old-shell'] if seq >= 2 else [])
                     self.assertEqual(bool(state.read(self.c, 'launches', {})), seq == 3)
 
-    def test_successor_preserves_nonfree_shadow_and_marks_new_attempt(self):
+    def test_scratch_successor_cannot_dispatch_on_nonfree_fold(self):
         with patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)):
             self.launch(_scratch_lane_log=True)
         original = lanelog.read_snapshot(self.c, self.slot)
@@ -349,12 +346,10 @@ class RestartTests(unittest.TestCase):
         state.write(self.c, 'reconciliations',
                     {original.launch_id: {'slot': self.slot, 'launch_id': original.launch_id}})
         self.prompt = 'user@host:~/slot$ '
-        successor = self.launch(_scratch_lane_log=True)
+        with self.assertRaisesRegex(ValueError, 'scratch lane remains STARTED'):
+            self.launch(_scratch_lane_log=True)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot), original)
-        marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
-        self.assertEqual(marker['launch_id'], successor['id'])
-        self.assertNotEqual(successor['session_id'], original.session_id)
-        self.assertEqual(self.sent, ['old-shell', 'old-shell'])
+        self.assertEqual(self.sent, ['old-shell'])
 
     def test_shadow_refuses_linked_legacy_ledger(self):
         for kind in ('symlink', 'hardlink'):
@@ -370,10 +365,10 @@ class RestartTests(unittest.TestCase):
                 else:
                     os.link(ledger, log)
                 self.prompt = 'user@host:~/slot$ '
-                receipt = self.launch(_scratch_lane_log=True)
+                with self.assertRaises(OSError if kind == 'symlink' else ValueError):
+                    self.launch(_scratch_lane_log=True)
                 self.assertEqual(ledger.read_bytes(), original)
-                marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
-                self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], 'reserve'))
+                self.assertEqual(self.sent, [])
 
     def test_default_launch_does_not_create_shadow_artifacts(self):
         with patch.object(launcher, '_shadow_executable', side_effect=AssertionError('unexpected shadow probe')):
@@ -381,7 +376,6 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'launches')[self.slot], receipt)
         self.assertEqual(self.sent, ['old-shell'])
         self.assertFalse((Path(self.c['_state']) / (state.slot_key(self.slot) + '.jsonl')).exists())
-        self.assertNotIn('lane_log_reconcile', state.read(self.c, 'launch-preparations')[self.slot])
 
     def test_startup_observation_does_not_hold_legacy_launcher_lock(self):
         def observe(slot, receipt, authority, *, timeout):

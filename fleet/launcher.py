@@ -297,67 +297,43 @@ def _startup_observation(slot, receipt, authority, *, timeout=8):
 
 
 class _ShadowLaunch:
-    """Best-effort, contiguous projection under the legacy launch's slot lease."""
+    """Scratch-only write-ahead launch journal under the existing slot lease."""
 
-    def __init__(self, preparation, nonce, session_id):
-        self.preparation = preparation
+    def __init__(self, nonce, session_id):
         self.nonce = nonce
         self.session_id = session_id
-        self.current = None
-
-    def _diverged(self, step, reason):
-        self.current = None
-        self.preparation['lane_log_reconcile'] = {'launch_id': self.nonce, 'step': step, 'failure': reason}
 
     def reserve(self, stack, c, slot, ref, argv, session_dir, authority):
         if authority is None or _shadow_executable(argv[0]) != authority:
-            self._diverged('reserve', 'checked OMP executable identity unavailable or changed')
-            return
-        try:
-            self.log = stack.enter_context(lanelog._open_slot_log(c, slot))
-            self.current = self.log.snapshot()
-        except (OSError, lanelog.LaneLogError) as exc:
-            self._diverged('reserve', type(exc).__name__)
-            return
+            raise ValueError('scratch launch withheld: checked OMP executable identity unavailable or changed')
+        self.log = stack.enter_context(lanelog._open_slot_log(c, slot))
+        self.current = self.log.snapshot()
         if self.current.phase != 'FREE':
-            self._diverged('reserve', f'previous shadow attempt remains {self.current.phase}')
-            return
+            raise ValueError(f'scratch lane remains {self.current.phase}; reconcile before dispatch')
         self._append('reserve', ref=ref, session_id=self.session_id, request={
             'argv': argv, 'journal_dir': str(session_dir),
             'authority': dict(zip(('device', 'inode', 'size', 'mtime_ns'), authority)),
         })
 
     def _append(self, event, **payload):
-        try:
-            self.current = self.log.append(event, {'launch_id': self.nonce, **payload},
-                                           expected_seq=self.current.seq)
-        except (OSError, lanelog.LaneLogError) as exc:
-            self._diverged(event, type(exc).__name__)
+        self.current = self.log.append(event, {'launch_id': self.nonce, **payload},
+                                       expected_seq=self.current.seq)
 
     def intent(self, slot, worktree, handle, terminal):
-        if self.current is None:
-            return
         action = {'slot': state.slot_key(slot), 'session_id': self.session_id,
                   'worktree': worktree, 'mode': 'reuse' if handle is not None else 'create'}
         if handle is not None:
             action.update(terminal=handle, incarnation=terminal['incarnationId'])
         self._append('dispatch_intent', intent=action)
-        if self.current is not None:
-            self.preparation['lane_log_reconcile'] = {
-                'launch_id': self.nonce, 'step': 'dispatch_accepted', 'failure': 'acceptance pending',
-            }
 
     def _scope(self):
         return {'observed_slot': self.current.slot, 'observed_seq': self.current.seq,
                 'observed_session_id': self.session_id}
 
     def accepted(self, slot, worktree, receipt, result, handle):
-        if self.current is None:
-            return
         terminal, incarnation = receipt['terminal'], receipt['terminal_incarnation_id']
         native = result.get('send' if handle is not None else 'terminal') if isinstance(result, dict) else None
         if not isinstance(native, dict) or not terminal or not incarnation:
-            self._diverged('dispatch_accepted', 'unconfirmed native receipt')
             return
         if handle is not None:
             prompt = native.get('prompt')
@@ -366,17 +342,19 @@ class _ShadowLaunch:
         else:
             exact = native.get('worktreeId') == worktree
         if not exact:
-            self._diverged('dispatch_accepted', 'unconfirmed native receipt')
             return
-        self._append('dispatch_accepted', terminal=terminal, incarnation=incarnation,
-                     evidence={'disposition': 'DISPATCH-ACCEPTED', 'slot': state.slot_key(slot),
-                               'launch_id': self.nonce, 'session_id': self.session_id,
-                               'intent_seq': self.current.seq, 'terminal': terminal,
-                               'incarnation': incarnation,
-                               'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
-                     **self._scope())
-        if self.current is not None:
-            del self.preparation['lane_log_reconcile']
+        try:
+            self._append('dispatch_accepted', terminal=terminal, incarnation=incarnation,
+                         evidence={'disposition': 'DISPATCH-ACCEPTED', 'slot': state.slot_key(slot),
+                                   'launch_id': self.nonce, 'session_id': self.session_id,
+                                   'intent_seq': self.current.seq, 'terminal': terminal,
+                                   'incarnation': incarnation,
+                                   'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
+                         **self._scope())
+        except (OSError, lanelog.LaneLogError):
+            # Input may already have reached the pane. Preserve legacy publication;
+            # the committed intent is the reconciliation hold, not a retry signal.
+            pass
 
     def observe_startup(self, c, slot, receipt, authority):
         scope = self._scope()
@@ -650,7 +628,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 skipped.append({'terminal': candidate, 'binding': binding})
         shadow = None
         if _scratch_lane_log:
-            shadow = _ShadowLaunch(preparation, nonce, session_id)
+            shadow = _ShadowLaunch(nonce, session_id)
             shadow.reserve(lease, c, w['path'], ref, argv, session_dir, authority)
             shadow.intent(w['path'], w['id'], handle, terminal)
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
@@ -688,7 +666,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             state.write(c, 'launches', launches)
         preparation['stage'] = 'launched'
         state.write(c, 'launch-preparations', preparations)
-        if shadow is not None and shadow.current is not None:
+        if shadow is not None and shadow.current.phase == 'DISPATCHED':
             completion.callback(shadow.observe_startup, c, w['path'], receipt, authority)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
