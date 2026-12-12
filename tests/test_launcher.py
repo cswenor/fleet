@@ -330,6 +330,7 @@ class RestartTests(unittest.TestCase):
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$1" = --version ]; then\n'
+                '  printf "%s\\n" "$LD_LIBRARY_PATH" "$DYLD_LIBRARY_PATH" > "$0.version"\n'
                 '  printf "omp/19.4.2\\n"\n'
                 'elif [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
@@ -361,6 +362,8 @@ class RestartTests(unittest.TestCase):
                                          'PATH': f'{stable}:/usr/bin:/bin'}):
                 receipt = self.launch_with_probe(None, False, None)
             self.assertEqual(receipt['argv'][0], configured_executable)
+            self.assertEqual((stable / 'omp.version').read_text().splitlines(),
+                             [expected_library_path, dyld_path])
             self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))

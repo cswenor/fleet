@@ -229,7 +229,6 @@ class RetirementTests(unittest.TestCase):
         argv = [f'{self.replacement.parent}//./{self.replacement.name}', *self.argv[1:]]
         self.record['argv'] = argv
         (self.process / 'exe').unlink()
-        (self.process / 'exe').symlink_to(self.replacement)
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
         self.assertEqual(restart._foreground(self.c, self.record, self.slot, 'target')['pid'], 123)
         alternate = [str(self.replacement), *argv[1:]]
@@ -1410,9 +1409,12 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.run_relaunch()['retirement']['stage'], 'launched')
         self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 
-    def test_exact_absolute_alias_does_not_accept_an_unrelated_deleted_executable(self):
-        self.record_updated_alias('different.1793967975370.308783.0.bak (deleted)')
-        self.refused('no unique matching foreground')
+    def test_retargeted_alias_does_not_change_live_restart_identity(self):
+        retained = self.replacement.with_name('omp-19.4.2')
+        retained.touch()
+        self.record_updated_alias(retained.name)
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 
     def test_backup_near_misses_and_wrong_argv_never_receive_exit(self):
         for executable, argv0 in (

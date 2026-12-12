@@ -132,10 +132,11 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
-            kernel_exe = (proc / 'exe').readlink()
-            if (not (omp_executable(kernel_exe, argv[0], exact_recorded_argv=executable is not None)
-                     or (executable is not None and kernel_exe == Path(executable).resolve()))
-                    or str((proc / 'cwd').resolve()) != slot):
+            # Legacy argv proved only the basename. For an absolute recorded argv
+            # the current alias target is not evidence about the running process.
+            if (executable is None and not omp_executable((proc / 'exe').readlink(), argv[0])):
+                continue
+            if str((proc / 'cwd').resolve()) != slot:
                 continue
             # Inspect only equality of this routing key; never log environments.
             if ('ORCA_TERMINAL_HANDLE=' + handle).encode() not in (proc / 'environ').read_bytes().split(b'\0'):

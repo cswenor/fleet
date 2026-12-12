@@ -13,7 +13,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, check_saved_resets, require_session_id_support, service_path
+from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
 
 
 SESSION_START_TIMEOUT = 90
@@ -537,17 +537,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                       'fallbackChains': {b['resolved_model']: []}},
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
-        # Both invocations run in the lane, where empty and relative entries are unsafe.
-        probe_env = {**os.environ, 'PATH': service_path()}
-        loader = []
-        for key in LOADER_ENV_KEYS:
-            value = probe_env.pop(key, '')
-            # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
-            entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
-                       else value.split(':'))
-            if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
-                probe_env[key] = absolute
-                loader.append(f'{key}={shlex.quote(absolute)} ')
+        probe_env = builder_environment()
+        loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
+                         for key in LOADER_ENV_KEYS if key in probe_env)
         check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=b['omp'])
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
@@ -561,7 +553,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
              '--exec-builder', *argv])
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
-                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {"".join(loader)}exec {invocation})')
+                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
         handle = None
         terminal = None
         reason = 'no_ready_shell'

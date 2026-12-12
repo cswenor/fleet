@@ -21,6 +21,18 @@ def service_path():
     ) or '/usr/local/bin:/usr/bin:/bin'
 
 
+def builder_environment():
+    env = {**os.environ, 'PATH': service_path()}
+    for key in LOADER_ENV_KEYS:
+        value = env.pop(key, '')
+        # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
+        entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
+                   else value.split(':'))
+        if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
+            env[key] = absolute
+    return env
+
+
 def check_saved_resets(overlay, *, cwd=None, env, executable):
     """Require read-only evidence that automatic saved-reset spending is off."""
     prefix = 'launch withheld: saved-reset guard: '
@@ -58,7 +70,7 @@ def require_session_id_support(executable, *, cwd):
     """Check the executable that will replace the old builder, not Main's PATH."""
     try:
         version = run([executable, '--version'], cwd=cwd,
-                      env={**os.environ, 'PATH': service_path()}, capture_output=True,
+                      env=builder_environment(), capture_output=True,
                       check=True, timeout=5).stdout.decode('ascii').strip()
     except (OSError, SubprocessError, UnicodeError):
         raise ValueError('cannot read builder.omp version; requires omp 19.4.2 or newer') from None
@@ -108,7 +120,7 @@ def _executable_identity(path):
 def main():
     if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
         argv = sys.argv[2:]
-        env = {**os.environ, 'PATH': service_path()}
+        env = builder_environment()
         executable = argv[0]
         try:
             if not os.path.isabs(executable):
