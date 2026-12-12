@@ -157,18 +157,24 @@ class LaneImportTests(unittest.TestCase):
                 try:
                     self.launch_records(self.launch('C', at=4))
                     state.write(self.c, 'parks', {'A': {'launch_id': 'A', 'slot': self.a, 'at': 3,
-                                'resume_note': 'pad-note', 'recorded': True, 'body': 'PARKED'}})
+                                'attempt': 'A/reopened', 'message_id': 'msg_park', 'resume_note': 'pad-note',
+                                'recorded': True, 'body': 'PARKED'}})
                     state.write(self.c, 'threads-TASK-1', {'TASK-1': {'attempts': {'A': {
                         'settled': settled, 'result': result}}}})
-                    self.assertEqual(self.assert_hold()['parks']['A']['resume_note'], 'pad-note')
+                    park = self.assert_hold()['parks']['A']
+                    self.assertEqual(park['resume_note'], 'pad-note')
+                    self.assertEqual(park['attempt'], 'A/reopened')
+                    self.assertEqual(park['message_id'], 'msg_park')
                 finally:
                     self.c = c
 
     def test_unlocated_park_reconciliation_cannot_prove_either_slot_empty(self):
-        state.write(self.c, 'park-reconciliations', {'request': {'id': 'request', 'launch_id': 'A'}})
+        state.write(self.c, 'park-reconciliations', {'request': {
+            'id': 'request', 'launch_id': 'A', 'park_key': 'park-window-A'}})
         result = lane_import.import_legacy(self.c)
         self.assertEqual([row['phase'] for row in result.values()], ['LEGACY_UNRESOLVED'] * 2)
-        self.assertIn('request', lanelog.read_snapshot(self.c, self.b).evidence['claims']['park-reconciliations'])
+        claim = lanelog.read_snapshot(self.c, self.b).evidence['claims']['park-reconciliations']['request']
+        self.assertEqual(claim['park_key'], 'park-window-A')
 
     def test_repeated_import_does_not_replace_committed_evidence(self):
         self.launch_records()
@@ -181,6 +187,12 @@ class LaneImportTests(unittest.TestCase):
 
     def test_corrupt_legacy_json_never_commits_a_free_event(self):
         (self.root / 'last-launch.json').write_text('{')
+        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def test_duplicate_slot_member_cannot_hide_claim_from_import(self):
+        (self.root / 'launches.json').write_text(
+            '{' + json.dumps(self.a) + ':' + json.dumps(self.launch()) + ',' + json.dumps(self.a) + ':{}}')
         self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 

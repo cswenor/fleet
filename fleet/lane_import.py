@@ -1,6 +1,7 @@
 """One-time import from an isolated, quiesced copy of the legacy state."""
 from hashlib import sha256
 import json
+from pathlib import Path
 
 from . import lanelog, state
 
@@ -14,8 +15,25 @@ def _text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _unique_members(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate legacy receipt member')
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError('invalid legacy JSON constant')
+
+
 def _read(c, name):
-    value = state.read(c, name, {})
+    try:
+        with (Path(c['_state']) / (name + '.json')).open(encoding='utf-8') as file:
+            value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
+    except FileNotFoundError:
+        return {}
     if not isinstance(value, dict):
         raise ValueError(f'{name} is not an object')
     if name != 'last-launch' and any(not isinstance(row, dict) for row in value.values()):
@@ -45,7 +63,8 @@ def _summary(row):
     # Retain exact correlation and a digest without copying commands, PTY bytes,
     # prompts, arbitrary evidence prose or environments.
     fields = ('id', 'launch_id', 'next_launch_id', 'session_id', 'ref', 'terminal', 'slot',
-              'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note')
+              'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note',
+              'attempt', 'message_id', 'park_key')
     summary = {key: row[key] for key in fields if _text(row.get(key))}
     if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
         summary.setdefault('session_id', session['id'])
@@ -94,6 +113,6 @@ def import_legacy(c):
                     current = log.append(kind, {'evidence': evidence, 'observed_slot': state.slot_key(slot),
                                                 'observed_seq': current.seq}, expected_seq=0)
                 result[slot] = {'phase': current.phase, 'seq': current.seq}
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             result[slot] = {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__}
     return result
