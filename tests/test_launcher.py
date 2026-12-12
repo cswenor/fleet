@@ -10,7 +10,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -46,6 +46,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.collect_native = lambda _c: self.s['inventory']
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -96,7 +97,7 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
@@ -133,6 +134,367 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(state.read(self.c, 'launches', {}), {})
+
+    def _log_mode(self, slot=None):
+        if sys.platform != 'linux':
+            self.skipTest('descriptor-pinned OMP is Linux-only')
+        self.c['lane_log'] = 'log'
+        self.s['inventory'].setdefault('panes', [])
+        slot = slot or self.slot
+        key = state.slot_key(slot)
+        with lanelog.locked(self.c, slot) as log:
+            log.append('import_free', {
+                'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'scratch'}},
+                'observed_slot': key, 'observed_seq': 0,
+            }, expected_seq=0)
+        return Path(self.c['_state']) / f'{key}.jsonl'
+
+    def _native_logged_start(self, c, *args):
+        stock = type(self).orca(self, c, *args)
+        self.assertNotEqual(args[:2], ('terminal', 'send'))
+        if args[:2] != ('terminal', 'create'):
+            return stock
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot):
+            self.fail('native dispatch did not hold the exact slot lease')
+        with state.lock(c, 'lane-admission', track_holder=False):
+            pass  # The project lock must not be held across the native call.
+        path = Path(c['_state']) / (state.slot_key(self.slot) + '.jsonl')
+        with path.open('rb') as records:
+            pending = lanelog.fold(records)
+        self.assertEqual(pending.phase, 'DISPATCHING')
+        self.assertEqual(pending.intent['worktree'], 'tree')
+        self.assertEqual(pending.intent['mode'], 'create')
+        command = shlex.split(args[args.index('--command') + 1])
+        session = command[command.index('--session-id') + 1]
+        self.assertEqual(session, pending.session_id)
+        journal = Path(pending.request['journal_dir']) / f'log_{session}.jsonl'
+        journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
+        return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
+
+    def test_log_launch_creates_in_empty_slot_without_touching_legacy_receipts(self):
+        path = self._log_mode()
+        # A conflicting legacy file must not even be opened.
+        legacy = Path(self.c['_state']) / 'launches.json'
+        legacy.write_bytes(b'not valid JSON')
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch(automatic=True)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertEqual(receipt['phase'], 'STARTED')
+        records = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual([r['type'] for r in records], [
+            'import_free', 'reserve', 'dispatch_intent', 'dispatch_accepted', 'started'])
+        self.assertEqual(records[3]['payload']['evidence']['intent_seq'], records[2]['seq'])
+        self.assertEqual(legacy.read_bytes(), b'not valid JSON')
+        self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
+        self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_correlates_create_to_the_worktree(self):
+        self._log_mode()
+        self.s['inventory']['builders'] = []
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch()
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertEqual(receipt['terminal_incarnation_id'], 'created')
+
+    def test_log_launch_never_recreates_on_lost_malformed_or_wrong_worktree_reply(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        original = self.orca
+        replies = (CommandError('lost reply'),
+                   {'terminal': {'handle': 'new-terminal', 'worktreeId': 'tree'}},
+                   {'terminal': {'handle': 'new-terminal', 'incarnationId': 'new', 'worktreeId': 'wrong-tree'}})
+        for bad in replies:
+            with self.subTest(reply=bad):
+                path.write_bytes(seed)
+                self.created = 0
+
+                def dispatch(c, *args):
+                    result = original(c, *args)
+                    if args[:2] == ('terminal', 'create'):
+                        if isinstance(bad, Exception):
+                            raise bad
+                        return bad
+                    return result
+
+                with patch.object(self, 'orca', side_effect=dispatch):
+                    with self.assertRaisesRegex(ValueError, 'do not retry'):
+                        self.launch()
+                    with self.assertRaisesRegex(ValueError, 'DISPATCHING'):
+                        self.launch()
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, 1)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
+
+    def test_log_launch_stops_on_each_interrupted_commit(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        append = lanelog._LockedLog.append
+        for interrupted, phase, dispatched in (
+                ('reserve', 'FREE', False), ('dispatch_intent', 'RESERVED', False),
+                ('dispatch_accepted', 'DISPATCHING', True), ('started', 'DISPATCHED', True)):
+            with self.subTest(event=interrupted):
+                path.write_bytes(seed)
+                self.created = 0
+                self.calls.clear()
+
+                def crash(log, kind, payload, *, expected_seq):
+                    if kind == interrupted:
+                        raise OSError('interrupted append')
+                    return append(log, kind, payload, expected_seq=expected_seq)
+
+                with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+                      patch.object(lanelog._LockedLog, 'append', crash)):
+                    with self.assertRaisesRegex(OSError, 'interrupted append'):
+                        self.launch()
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, int(dispatched))
+                self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_log_launch_refuses_linked_wrong_slot_and_torn_imports(self):
+        path = self._log_mode()
+        original = path.read_bytes()
+        # No record committed; a complete-looking tail is not a valid import.
+        path.write_bytes(original[:-1])
+        with self.assertRaisesRegex(ValueError, 'no committed lane import'):
+            self.launch()
+        path.write_bytes(original.replace(state.slot_key(self.slot).encode(), b'slot-other', 1))
+        with self.assertRaisesRegex(ValueError, 'does not belong'):
+            self.launch()
+        path.write_bytes(original)
+        link = path.with_suffix('.copy')
+        os.link(path, link)
+        with self.assertRaisesRegex(ValueError, 'no other links'):
+            self.launch()
+        path.unlink()
+        path.symlink_to(link)
+        with self.assertRaises(OSError):
+            self.launch()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 0)
+
+    def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
+        self._log_mode()
+        changed = deepcopy(self.s)
+        changed['inventory']['worktrees'][0]['id'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'worktree identity changed'):
+            self.launch([self.s, changed])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_unconfirmed_journal_stays_occupied_without_card_update(self):
+        self._log_mode()
+        observe = launcher._observe_startup
+
+        def wrong_cwd(fold, slot, directory):
+            journal, = directory.glob('*.jsonl')
+            header = json.loads(journal.read_text())
+            journal.write_text(json.dumps({**header, 'cwd': '/wrong-cwd'}) + '\n')
+            return observe(fold, slot, directory, wait_seconds=0)
+
+        with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+              patch.object(launcher, '_observe_startup', side_effect=wrong_cwd)):
+            with self.assertRaisesRegex(ValueError, 'startup unconfirmed'):
+                self.launch()
+        self.assertEqual(self.created, 1)
+        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
+
+    def test_launch_refuses_legacy_slot_symlink_substitution_after_leasing(self):
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+        subprocess.run(['git', 'init', str(target)], check=True, capture_output=True)
+        (target / 'RULES.md').write_text('rules')
+
+        def collect(_c):
+            slot = Path(self.slot)
+            if not slot.is_symlink():
+                slot.rename(slot.with_suffix('.original'))
+                slot.symlink_to(target, target_is_directory=True)
+            return self.s
+
+        with self.assertRaisesRegex(ValueError, 'requested slot is not in builder.slots'):
+            self.launch(snapshots=collect)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_refuses_automatic_slot_substitution_before_preparation(self):
+        self._log_mode()
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+
+        def collect(_c):
+            slot = Path(self.slot)
+            slot.rename(slot.with_suffix('.original'))
+            slot.symlink_to(target, target_is_directory=True)
+            return self.s
+
+        with patch.object(launcher, '_prepare_branch') as prepare:
+            with self.assertRaisesRegex(ValueError, 'slot path changed before preparation'):
+                self.launch(snapshots=collect, automatic=True)
+            prepare.assert_not_called()
+        self.assertEqual(self.created, 0)
+
+    def test_log_launch_refuses_unjournaled_pane_even_in_other_free_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        changed = deepcopy(self.s)
+        changed['inventory']['panes'].append({
+            'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation', 'path': other,
+        })
+        for initial, under_lease in ((changed, changed), (self.s, changed), (self.s, self.s)):
+            with self.subTest(initial_pane=initial is changed, leased_pane=under_lease is changed):
+                observed = iter((under_lease['inventory'], changed['inventory']))
+                self.collect_native = lambda _c: next(observed)
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                    self.launch([initial, under_lease])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_matches_both_terminal_and_incarnation_in_occupied_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            reserved = log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'other', 'intent': {
+                'mode': 'create', 'slot': state.slot_key(other), 'session_id': 'other-session',
+                'worktree': 'other-tree',
+            }}, expected_seq=reserved.seq)
+            accepted = lanelog._native_launch_acceptance(pending, {'terminal': {
+                'handle': 'owned', 'incarnationId': 'owned-inc', 'worktreeId': 'other-tree',
+            }})
+            log.append('dispatch_accepted', accepted, expected_seq=pending.seq)
+        panes = self.s['inventory']['panes']
+        for handle, incarnation in (('owned', 'different-inc'), ('different-handle', 'owned-inc')):
+            with self.subTest(handle=handle, incarnation=incarnation):
+                panes[:] = [{'path': other, 'terminal': handle, 'incarnation_id': incarnation}]
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                    self.launch()
+                self.assertEqual(self.created, 0)
+        panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
+
+    def test_log_launch_refuses_existing_coordinator_by_membership_without_screen_reads(self):
+        self._log_mode()
+        collect = health.collect
+        original_orca = self.orca
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo',
+                                       'branch': 'task-456-stale'}]}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': [{'handle': 'main', 'incarnationId': 'main-inc',
+                                       'worktreeId': 'tree', 'connected': True, 'writable': True}]}
+            if args[:2] == ('terminal', 'read'):
+                self.fail('log mode must not read screens for the membership veto')
+            return original_orca(c, *args)
+
+        prepared = []
+        with patch.object(self, 'orca', side_effect=native):
+            self.collect_native = collect
+            with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                self.launch(preparation=lambda *args: prepared.append(args))
+        self.assertEqual(prepared, [])
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
+        self._log_mode()
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                prompt, = Path(c['_state']).glob('prompt-*.txt')
+                text = prompt.read_text()
+                self.assertNotIn('thread open', text)
+                self.assertNotIn('Publish this task', text)
+                self.assertIn('disposable startup probe', text)
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'descriptor-pinned OMP is Linux-only')
+    def test_log_launch_bootstrap_refuses_same_version_executable_replacement(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.executed')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; exit 0; fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+        replacement.chmod(0o755)
+        original = self.orca
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                replacement.replace(self.omp)
+                command = args[args.index('--command') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 2)
+                self.assertIn(b'executable changed', native.stderr)
+                raise CommandError('replacement could not execute')
+            return original(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            with self.assertRaisesRegex(ValueError, 'acceptance unknown'):
+                self.launch()
+        self.assertFalse(marker.exists())
+
+    def test_log_launch_executes_pinned_file_after_update_during_bootstrap_probe(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.approved')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text('#!/bin/sh\nexit 99\n')
+        replacement.chmod(0o755)
+        self.omp.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = config ]; then\n'
+            f'  mv {shlex.quote(str(replacement))} {shlex.quote(str(self.omp))}\n'
+            f'  printf "%s\\n" \'{json.dumps(self.reset_settings)}\'\n'
+            '  exit 0\n'
+            'fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                command = args[args.index('--command') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertTrue(marker.exists())
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
+
+    def test_log_admission_counts_reserved_slots_even_without_native_terminals(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder'].update(max=1, slots=[self.slot, other])
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+        self.s['inventory']['builders'] = []
+        with self.assertRaisesRegex(ValueError, 'builder cap reached in the lane log'):
+            self.launch()
+        self.assertEqual(self.created, 0)
 
     def test_active_pane_during_stock_preflight_withholds_create(self):
         self.s['inventory']['builders'] = []

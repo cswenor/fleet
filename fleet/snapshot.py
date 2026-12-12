@@ -126,10 +126,12 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
-    launches = state.read(c, 'launches', {})
-    providers = {quota.bound_provider(c, b, launches)
-                 for b in (result.get('inventory') or {}).get('builders', [])
-                 if health.active(b)}
+    providers = set()
+    if c.get('lane_log') != 'log':
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -173,7 +175,8 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if sum(health.active(b) for b in inventory.get('builders', [])) >= c['builder']['max']:
+    if (c.get('lane_log') != 'log' and
+            sum(health.active(b) for b in inventory.get('builders', [])) >= c['builder']['max']):
         reasons.append('builder cap reached')
     return {'may_start': not reasons, 'reasons': reasons}
 
