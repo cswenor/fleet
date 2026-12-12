@@ -131,6 +131,10 @@ def observed(payload, seq, kind=None, *, slot=SLOT_A):
     if {'evidence', 'proof', 'terminal', 'resume_note'} & payload.keys() or kind == 'startup_unconfirmed':
         if 'launch_id' in payload and not kind.startswith('reconcile_legacy_'):
             scope['observed_session_id'] = f'uuid-{payload["launch_id"]}'
+        if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted', 'reconcile_no_dispatch'):
+            receipt = {'slot': slot, 'intent_seq': seq, 'session_id': scope['observed_session_id'],
+                       'launch_id': payload['launch_id']}
+            payload = payload | {'evidence': receipt | payload['evidence']}
         return payload | scope
     return payload
 
@@ -295,9 +299,14 @@ class LaneLogTests(unittest.TestCase):
         path_b = self.root / (key_b + '.jsonl')
         path_b.write_bytes(prefix)
         foreign = observed(NO_DISPATCH, 2, 'reconcile_no_dispatch')
-        local = foreign | {'observed_slot': key_b, 'observed_session_id': 'different'}
+        retargeted = foreign | {'observed_slot': key_b, 'observed_session_id': 'different'}
+        local = retargeted | {'evidence': foreign['evidence'] | {
+            'slot': key_b, 'session_id': 'different',
+        }}
         for rejected in (foreign, foreign | {'observed_session_id': 'different'},
-                         foreign | {'observed_slot': key_b}, local | {'evidence': {'proof': {'old': True}}}):
+                         foreign | {'observed_slot': key_b}, retargeted,
+                         local | {'evidence': local['evidence'] | {'intent_seq': 1}},
+                         local | {'evidence': {'proof': {'old': True}}}):
             with self.subTest(rejected=rejected):
                 with self.assertRaises(lanelog.LaneLogError):
                     fold(prefix + encode(3, 'reconcile_no_dispatch', rejected, slot=key_b))
@@ -320,10 +329,10 @@ class LaneLogTests(unittest.TestCase):
                                ('terminal', 'B-pane'), ('incarnation', 'B-incarnation')):
                 mixed = ACCEPTED | {'evidence': ACCEPTED['evidence'] | {key: value}}
                 with self.subTest(kind=kind, key=key):
-                    with self.assertRaisesRegex(lanelog.LaneLogError, 'acceptance evidence'):
+                    with self.assertRaisesRegex(lanelog.LaneLogError, '(dispatch|acceptance) evidence'):
                         fold(prefix + record(3, kind, mixed))
                     with lanelog.locked(self.config, self.slot) as lane:
-                        with self.assertRaisesRegex(lanelog.LaneLogError, 'acceptance evidence'):
+                        with self.assertRaisesRegex(lanelog.LaneLogError, '(dispatch|acceptance) evidence'):
                             append_fixture(lane, kind, mixed, expected_seq=2)
                         self.assertEqual(lane.snapshot().phase, 'DISPATCHING')
 
@@ -608,6 +617,18 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             result = append_fixture(lane, 'retire_intent', CASES['retire_intent'][0], expected_seq=3)
             self.assertEqual((result.phase, result.park), ('RETIRING', PARK))
 
+    def test_legacy_park_note_survives_pending_input_and_ordinary_adoption(self):
+        self.path.write_bytes(record(1, 'import_pending_input',
+                                    CASES['import_pending_input'][0] | {'park': PARK}))
+        with lanelog.locked(self.config, self.slot) as lane:
+            self.assertEqual(lane.snapshot().park, PARK)
+            append_fixture(lane, 'resolve_legacy_input', CASES['resolve_legacy_input'][0], expected_seq=1)
+            result = append_fixture(lane, 'reconcile_legacy_accepted', ADOPTION, expected_seq=2)
+            self.assertEqual((result.phase, result.park), ('DISPATCHED', PARK))
+            append_fixture(lane, 'settled_outcome', EXITED, expected_seq=3)
+            append_fixture(lane, 'release', CLEAN, expected_seq=4)
+            self.assertEqual((lane.snapshot().phase, lane.snapshot().park), ('FREE', PARK))
+
     def test_legacy_adoption_rejects_proof_or_park_note_for_another_attempt(self):
         prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
         self.path.write_bytes(prefix)
@@ -634,8 +655,8 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
         parked = fold(prefix + record(2, 'reconcile_legacy_parked'))
         self.assertEqual((parked.phase, parked.park, parked.proof),
                          ('PARKED', PARK, ADOPTION_PARKED['proof']))
+        imported = record(1, 'import_unresolved', CASES['import_unresolved'][0] | {'park': PARK})
         for data in (record(1, 'import_free', LEGACY_FREE | {'park': PARK}),
-                     prefix + record(2, 'reconcile_legacy_free',
-                                     LEGACY_FREE | {'park': PARK})):
+                     imported + record(2, 'reconcile_legacy_free', LEGACY_FREE)):
             result = fold(data)
             self.assertEqual((result.phase, result.park, result.launch_id), ('FREE', PARK, None))

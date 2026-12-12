@@ -111,7 +111,7 @@ environments.
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
-| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt; optional `park` |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
 
 **Observation ordering:** Import, acceptance, startup (including unconfirmed),
 PARK, settled outcome, abort and reconciliation observations require `observed_slot`
@@ -123,9 +123,10 @@ Zero means observing an empty log. Equal sequences across different slots are
 not interchangeable; `expected_seq` only fences a write. Neither tail bytes
 nor wall-clock timestamps qualify as observation boundaries.
 
-Dispatch acceptance evidence independently names the reserved `launch_id` and
-`session_id`, the accepted `terminal` and `incarnation`, and non-empty `proof`.
-The identity of a receipt is distinct from the scope of the lookup.
+Positive and negative dispatch evidence independently name the pending intent
+with `slot`, `launch_id`, `session_id`, `intent_seq`, and non-empty `proof`.
+Acceptance also names the accepted `terminal` and `incarnation`; refusal requires
+`DISPATCH-NOT-APPLIED`. The receipt's identity is distinct from the lookup scope.
 
 **Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
 require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
@@ -169,9 +170,11 @@ slot stays occupied.
 `LEGACY-RELEASED` applies only at import and requires an already completed
 legacy release, not just legacy exit proof plus a current clean shell.
 
-Only legacy free events accept `park`, an outstanding historical PARK receipt with
-`launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the
-state machine checks identity on continuation, not historical ID uniqueness.
+Every import event accepts an optional verified, still-outstanding historical
+`park` receipt with `launch_id` and `resume_note`. Pending-input resolution and
+ordinary legacy adoption preserve it: adoption is not a new successor dispatch.
+The reservation caller mints a fresh launch ID; the state machine checks
+identity on continuation, not historical ID uniqueness.
 
 `DISPATCHING` retains the reservation and dispatch intent. `DISPATCHED` names the
 accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed

@@ -143,7 +143,7 @@ def _apply(current, event):
         required.update(('observed_slot', 'observed_seq'))
         if current.session_id is not None:
             required.add('observed_session_id')
-    allowed = required | {'park'} if kind in ('import_free', 'reconcile_legacy_free') else required
+    allowed = required | {'park'} if kind.startswith('import_') else required
     if not isinstance(payload, dict) or not required <= payload.keys() <= allowed:
         raise LaneLogError(f'invalid {kind} payload fields')
     for key, value in payload.items():
@@ -169,15 +169,20 @@ def _apply(current, event):
             if (evidence.get('resume_note') != payload['resume_note']
                     or any(payload['proof'].get(key) != payload[key] for key in identity)):
                 raise LaneLogError('legacy startup and PARK evidence must name the adopted attempt')
-    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted', 'reconcile_no_dispatch'):
         evidence = payload['evidence']
-        if (evidence.get('session_id') != current.session_id
-                or any(evidence.get(key) != payload[key] for key in ('launch_id', 'terminal', 'incarnation'))
+        if (evidence.get('slot') != slot or evidence.get('session_id') != current.session_id
+                or evidence.get('launch_id') != current.launch_id
+                or type(evidence.get('intent_seq')) is not int or evidence['intent_seq'] != current.seq
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
-            raise LaneLogError('acceptance evidence must name the reserved session and accepted terminal')
-    if kind in ('reconcile_no_dispatch', 'reconcile_legacy_free', 'import_free'):
+            raise LaneLogError('dispatch evidence must name the exact pending intent and include proof')
+        if kind == 'reconcile_no_dispatch':
+            if evidence.get('disposition') != 'DISPATCH-NOT-APPLIED':
+                raise LaneLogError('no-dispatch evidence requires DISPATCH-NOT-APPLIED')
+        elif any(evidence.get(key) != payload[key] for key in ('terminal', 'incarnation')):
+            raise LaneLogError('acceptance evidence must name the accepted terminal and incarnation')
+    if kind in ('reconcile_legacy_free', 'import_free'):
         dispositions = {
-            'reconcile_no_dispatch': ('DISPATCH-NOT-APPLIED',),
             'reconcile_legacy_free': ('NO-LEGACY-OCCUPANCY',),
             'import_free': ('NO-LEGACY-OCCUPANCY', 'LEGACY-RELEASED'),
         }[kind]
@@ -222,8 +227,8 @@ def _apply(current, event):
         or any(not isinstance(value, str) or not value for value in park.values())
     ):
         raise LaneLogError('invalid imported PARK receipt')
-    if 'terminal' in payload:
-        park = None  # The first later acceptance supersedes an earlier PARK.
+    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+        park = None  # A newly reserved successor has been accepted.
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
     if destination == 'FREE':
