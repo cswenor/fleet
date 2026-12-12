@@ -84,7 +84,9 @@ never store prompts, secrets, or raw environments.
 | From | Event | To | Additional payload / precondition |
 |---|---|---|---|
 | `FREE` at seq 0 | `import_free` | `FREE` | `evidence`: all legacy claims resolved; optional `park` |
-| `FREE` at seq 0 | `import_unresolved` | `LEGACY_UNRESOLVED` | `evidence`: conflicting or incomplete legacy claims, with original identities |
+| `FREE` at seq 0 | `import_unresolved` | `LEGACY_UNRESOLVED` | `evidence`: conflicting or incomplete legacy claims with no potentially pending input |
+| `FREE` at seq 0 | `import_pending_input` | `LEGACY_INPUT_PENDING` | `evidence`: legacy claims including any pending or unclassified native input, with original identities |
+| `LEGACY_INPUT_PENDING` | `resolve_legacy_input` | `LEGACY_UNRESOLVED` | `evidence`: disposition and proof that all imported pending input is settled |
 | `FREE` | `reserve` | `RESERVED` | new `launch_id`, `ref`, `session_id`, `request` (exact argv, journal location and approved launch authority) |
 | `RESERVED` | `cancel_reservation` | `FREE` | `reason`; no input intent yet |
 | `RESERVED` | `dispatch_intent` | `DISPATCHING` | `intent`: create vs. reuse, exact target identity if known |
@@ -122,6 +124,12 @@ The native caller validates proof and the bounded Ctrl-U guard before input.
 Exit alone is insufficient even if the command died before observing or recording
 residue.
 
+Legacy input resolution requires `evidence.disposition` of `not_applied` or
+`applied_and_settled`, plus a non-empty `proof` object covering all pending input.
+It keeps the imported claims in the fold for subsequent classification. Live
+ownership or a visible shell alone is not proof: queued input can still arrive.
+No adoption or release is allowed before this separate event.
+
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the
 state machine checks identity on continuation, not historical ID uniqueness.
@@ -143,7 +151,8 @@ for a supervisor to see that particular successor.
 
 Under the existing authority, collect each configured slot's records together;
 do not promote rows one by one in timestamp order. Persist one `import_free` for
-a proven free slot or one `import_unresolved` capturing its claims. Exact accepted
+a proven free slot, `import_pending_input` if native input is unsettled or its
+disposition is unknown, or `import_unresolved` for other unresolved claims. Exact accepted
 ownership can then be recorded with `reconcile_legacy_accepted`, and exact startup
 as a separate event; an interruption between them stays conservative. Never mint
 missing launch IDs or UUIDs, invent successful startup, or pick one conflicting
@@ -155,8 +164,8 @@ identity should reach a known release boundary before cutover.
 |---|---|
 | `launches.json` | Evidence of canonical acceptance; validate exact attempt before recording `reconcile_legacy_accepted`. Keep startup proof separate. |
 | `last-launch.json` | Alias only when it is demonstrably the same or a released/superseded claim. A conflicting or unclassifiable pointer goes into `import_unresolved`; no pointer in the new design. |
-| `launch-preparations.json` and pre-send reservation records (including unmerged #81 receipts) | No-input preparations are not accepted launches. Pending input intent, including legacy `launch-attempted` with UUID but no launch ID, goes into `import_unresolved`. New writers use `reserve` and `dispatch_intent`; incomplete identity is not retry permission. |
-| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit, pending Ctrl-U or uncorrelated retirement is unresolved. New events distinguish each input and outcome separately; successor IDs are not release evidence. |
+| `launch-preparations.json` and pre-send reservation records (including unmerged #81 receipts) | No-input preparations are not accepted launches. Pending input intent, including legacy `launch-attempted` with UUID but no launch ID, goes into `import_pending_input`. New writers use `reserve` and `dispatch_intent`; incomplete identity is not retry permission. |
+| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit or Ctrl-U goes into `import_pending_input`; an uncorrelated retirement remains unresolved. New events distinguish each input and outcome; successor IDs are not release evidence. |
 | `parks.json`, `park-reconciliations.json` | Pushed-WIP and settlement receipts are evidence for `parked`, not independent occupation. Preserve outstanding PARK evidence in an unresolved import until disposition is proven. The importer must not drop a valid resume note when adopting a parked lane. |
 | `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |

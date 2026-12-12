@@ -29,6 +29,7 @@ class Snapshot:
     proof: dict | None = None
     reason: str | None = None
     evidence: dict | None = None
+    input_resolution: dict | None = None
     park: dict | None = None
 
 
@@ -39,6 +40,8 @@ _LEGACY_ACCEPTANCE = f'{_LAUNCH} {_ACCEPTANCE} evidence'
 _TRANSITIONS = {
     'import_free': (('FREE',), 'FREE', 'evidence'),
     'import_unresolved': (('FREE',), 'LEGACY_UNRESOLVED', 'evidence'),
+    'import_pending_input': (('FREE',), 'LEGACY_INPUT_PENDING', 'evidence'),
+    'resolve_legacy_input': (('LEGACY_INPUT_PENDING',), 'LEGACY_UNRESOLVED', 'evidence'),
     'reserve': (('FREE',), 'RESERVED', _LAUNCH),
     'cancel_reservation': (('RESERVED',), 'FREE', 'launch_id reason'),
     'dispatch_intent': (('RESERVED',), 'DISPATCHING', 'launch_id intent'),
@@ -157,6 +160,12 @@ def _apply(current, event):
             raise LaneLogError('event names a different launch')
 
     _validate_action(kind, payload)
+    if kind == 'resolve_legacy_input':
+        evidence = payload['evidence']
+        if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
+                or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
+            raise LaneLogError('legacy native input requires a settled disposition and proof')
+        return replace(current, seq=seq, phase=destination, input_resolution=evidence)
     if kind in _RETIREMENT_EVIDENCE:
         _validate_retirement(current, payload['evidence'], _RETIREMENT_EVIDENCE[kind])
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':

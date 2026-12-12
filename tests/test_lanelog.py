@@ -49,11 +49,17 @@ PREFIXES = {
     'RETIRED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
                 'retired'),
     'LEGACY_UNRESOLVED': ('import_unresolved',),
+    'LEGACY_INPUT_PENDING': ('import_pending_input',),
 }
 CASES = {
     'import_free': ({'evidence': {'legacy': 'empty'}}, {'empty': 'FREE'}),
     'import_unresolved': ({'evidence': {'legacy': {'session_id': 'no-known-launch-id'}}},
                           {'empty': 'LEGACY_UNRESOLVED'}),
+    'import_pending_input': ({'evidence': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}}},
+                             {'empty': 'LEGACY_INPUT_PENDING'}),
+    'resolve_legacy_input': ({'evidence': {'disposition': 'not_applied',
+                                          'proof': {'request': 'cannot still apply'}}},
+                             {'LEGACY_INPUT_PENDING': 'LEGACY_UNRESOLVED'}),
     'reserve': (IDENTITY, {'empty': 'RESERVED', 'FREE': 'RESERVED'}),
     'cancel_reservation': ({'launch_id': 'A', 'reason': 'no input intent'}, {'RESERVED': 'FREE'}),
     'dispatch_intent': ({'launch_id': 'A', 'intent': {'mode': 'create'}},
@@ -379,6 +385,25 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                             seq += 4
                     self.assertEqual((lane.snapshot().phase, lane.snapshot().launch_id,
                                       lane.snapshot().park), ('UNCONFIRMED', 'C', None))
+
+    def test_imported_exit_preserves_parked_builder_hold_until_distinct_input_resolution(self):
+        self.path.write_bytes(log_bytes(PREFIXES['LEGACY_INPUT_PENDING']))
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'settled disposition'):
+                lane.append('resolve_legacy_input', {'evidence': PROVEN['proof']}, expected_seq=1)
+            for event in ('reconcile_legacy_parked', 'reconcile_legacy_accepted',
+                          'reconcile_legacy_free'):
+                with self.subTest(event=event), self.assertRaisesRegex(
+                    lanelog.LaneLogError, 'LEGACY_INPUT_PENDING'
+                ):
+                    lane.append(event, CASES[event][0], expected_seq=1)
+            result = lane.append('resolve_legacy_input', CASES['resolve_legacy_input'][0],
+                                 expected_seq=1)
+            self.assertEqual(result.evidence['legacy']['exit'], 'attempted')
+            self.assertEqual(result.input_resolution['disposition'], 'not_applied')
+            lane.append('reconcile_legacy_parked', CASES['reconcile_legacy_parked'][0], expected_seq=2)
+            result = lane.append('retire_intent', CASES['retire_intent'][0], expected_seq=3)
+            self.assertEqual((result.phase, result.park), ('RETIRING', PARK))
 
     def test_import_preserves_unknown_and_parked_identity_without_synthesizing_a_launch(self):
         prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
