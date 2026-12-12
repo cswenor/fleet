@@ -1,5 +1,5 @@
 import copy
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -701,6 +701,37 @@ class RetirementTests(unittest.TestCase):
                 self.run_restart()
         self.assertEqual(self.residue, '16;8t echo draft')
         self.assertEqual(len(self.sent), 1)
+        self.launch.assert_not_called()
+
+    def test_ledger_contention_after_residue_proof_preserves_operator_input(self):
+        self.residue = '16;8t'
+        original_lock, original_orca = state.lock, self.orca
+        reads = 0
+
+        def observe(c, *args):
+            nonlocal reads
+            if self.exited and args[:2] == ('terminal', 'read'):
+                reads += 1
+            return original_orca(c, *args)
+
+        @contextmanager
+        def other_lane(c, name, *args, **kwargs):
+            if name == 'retirements' and reads == 2:
+                self.residue = '16;8t echo draft'
+                if kwargs.get('wait_seconds') == 0:
+                    with original_lock(c, name, wait_seconds=0):
+                        with original_lock(c, name, wait_seconds=0):
+                            yield
+                    return
+            with original_lock(c, name, *args, **kwargs):
+                yield
+
+        with patch.object(state, 'lock', other_lane), patch.object(restart, 'orca', side_effect=observe):
+            with self.assertRaisesRegex(ValueError, 'residue remains unconfirmed; launch withheld'):
+                self.run_restart()
+        self.assertEqual(self.residue, '16;8t echo draft')
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn('residue_cleanup', state.read(self.c, 'retirements')[self.slot])
         self.launch.assert_not_called()
 
     def test_live_omp_refuses_residue_cleanup(self):

@@ -746,9 +746,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                 '\n'.join(latest_screen.get('tail', [])) != text or
                                 _exited_shell(proof['process'], target['terminal']) != shell):
                             raise ValueError('residue cleanup evidence changed')
-                        receipt['retired'] = True
-                        receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
-                        journal_retirement()
+                        with state.lock(c, 'retirements', wait_seconds=0):
+                            receipt['retired'] = True
+                            receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
+                            launcher._record_slot_locked(c, 'retirements', slot, receipt)
                         orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '\x15')
                         clean = orca(c, 'terminal', 'read', '--terminal', target['terminal'], '--screen')['terminal']
                         current = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']

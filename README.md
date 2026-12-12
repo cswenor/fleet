@@ -217,14 +217,15 @@ records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New launches pass and record a unique `--session-id`; stop and retirement require
 the sole session journal's filename and header to match it. Launch waits up to
-90 seconds for that session's first model event in its journal. Linux also
-requires the same live foreground process matching the recorded argv before
-and after verifying the Orca terminal incarnation and usable pane. macOS checks
-the journal and Orca identity without foreground-process proof; guarded
-retirement remains unsupported there. Fleet keeps the accepted receipt and
-separately records its `session_started` or `launch_unconfirmed` outcome.
-A confirmed startup is evidence at the final check, not a guarantee of
-continued liveness; the supervisor monitors the builder afterward.
+90 seconds for that session's first model event in its journal. On Linux,
+`session_started` also requires the same live foreground OMP process matching
+the recorded argv before and after the Orca pane check. That process proof ends
+at the final sample. On macOS, `session_started` means the exact journal proves
+OMP started and Orca still reports the matching, usable terminal incarnation.
+It does not establish that OMP is currently running. Guarded retirement remains
+unsupported on macOS. The supervisor monitors ongoing liveness. Fleet keeps the
+accepted receipt and separately records the `session_started` or
+`launch_unconfirmed` outcome.
 An unconfirmed launch exits nonzero and updates
 the worktree comment to name the new task and resets its board state to `todo`.
 Reconcile the receipts instead of retrying blindly.

@@ -14,10 +14,11 @@ chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
 Unresolved receipts withhold the entire slot, including different-task launches.
-Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-A pending or unconfirmed receipt needs durable exit evidence; a shell frame
-alone does not release it. A pointer-only `last-launch` receipt from the older
-write order is retained and reserves capacity until resolved. For positively
+For legacy receipts without a recorded session ID, exact shell/incarnation
+evidence can release the slot. For a receipt with a session ID, any startup
+outcome requires guarded retirement proof or Main's durable reconciliation; a
+shell frame alone does not release it. A pointer-only `last-launch` receipt
+from the older write order reserves capacity until resolved. For positively
 observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live, unknown or incomplete health refuses.
