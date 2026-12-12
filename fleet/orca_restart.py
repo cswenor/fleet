@@ -229,29 +229,16 @@ def _verify(c, plan, projects, before, after, receipt):
     _caller(c)
 
 
-def _check_notice_recipient(c, project):
-    binding = orca(c, 'orchestration', 'run-current', '--from', project['terminal']).get('run')
-    if (not isinstance(binding, dict) or binding.get('id') != project['run'] or
-            binding.get('coordinator_handle') != project['terminal']):
-        raise PreservationError('notification recipient Run binding unproven')
-
-
 def _notify(c, projects, journal, outcome):
     pending = []
-    observing = bool(journal.step('consumption-' + outcome + '-started'))
     for project in projects:
         step = 'notify-' + outcome + '-' + project['name']
         if journal.step(step):
             if not journal.done(step):
                 pending.append(step)
             continue  # Never duplicate an ambiguous enqueue, including during recovery.
-        if observing:
-            # The retained consumption window describes the original sends only.
-            pending.append(step)
-            continue
         try:
             _caller(c)
-            _check_notice_recipient(c, project)
             body = ('Orca restart ' + journal.data['plan_id'] + ': ' + outcome +
                     '. Review the private restart journal and pending-ID comparison; '
                     'can you confirm your surviving terminal and Run inbox? '
@@ -453,12 +440,14 @@ def conduct(c, path, dry_run=False):
             journal.data['stage'] = 'notifications'
             journal.save()
             pending = _notify(c, projects, journal, 'complete')
+            if pending:
+                raise PreservationError('notification enqueue unresolved; never duplicate ambiguous send')
             consumption = _consumption(c, plan, projects, journal, 'complete')
             journal.data['status'] = 'complete'
             journal.save()
             return {'event': 'complete', 'journal': str(journal.path),
                     'runtime_id': receipt['runtime_id'], 'pending_mail': changes,
-                    'notifications_pending': pending, 'consumption': consumption['projects'],
+                    'consumption': consumption['projects'],
                     'attention_required': consumption['attention_required']}
         except (OSError, ValueError, CommandError, KeyError, TypeError) as exc:
             reason = str(exc) if isinstance(exc, PreservationError) else 'restart evidence or command unavailable'
