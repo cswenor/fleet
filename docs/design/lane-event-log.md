@@ -268,9 +268,11 @@ launcher lock still spans native I/O; no hook is gated on `STARTED`.
 | After legacy card/hook and a bounded local journal observation | `started` or `startup_unconfirmed` | `DISPATCHED`; no startup verdict |
 
 A reuse acknowledgement must explicitly name the intended handle and process
-incarnation. An absent, malformed or mismatched native reply leaves
-`DISPATCHING` with a reconcile marker; earlier shell lookup and later journal
-startup cannot substitute for acceptance evidence.
+incarnation. The scratch preparation records acceptance pending after sequence
+intent and before native input. An absent, malformed or mismatched reply leaves
+`DISPATCHING` with that reconcile marker. The marker clears only once the
+correlated acceptance commits; neither earlier shell lookup nor later journal
+startup can substitute for acceptance evidence.
 
 `STARTED` requires the exact UUID in the sole journal's filename and complete
 UTF-8 session header (which may follow OMP title metadata), the launch cwd, and

@@ -342,6 +342,10 @@ class _ShadowLaunch:
         if handle is not None:
             action.update(terminal=handle, incarnation=terminal['incarnationId'])
         self._append('dispatch_intent', intent=action)
+        if self.current is not None:
+            self.preparation['lane_log_reconcile'] = {
+                'launch_id': self.nonce, 'step': 'dispatch_accepted', 'failure': 'acceptance pending',
+            }
 
     def _scope(self):
         return {'observed_slot': self.current.slot, 'observed_seq': self.current.seq,
@@ -371,6 +375,8 @@ class _ShadowLaunch:
                                'incarnation': incarnation,
                                'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
                      **self._scope())
+        if self.current is not None:
+            del self.preparation['lane_log_reconcile']
 
     def observe_startup(self, c, slot, receipt, authority):
         scope = self._scope()

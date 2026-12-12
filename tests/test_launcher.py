@@ -140,6 +140,32 @@ class RestartTests(unittest.TestCase):
         folded = lanelog.read_snapshot(self.c, self.slot)
         self.assertEqual(folded.phase, 'DISPATCHING')
         self.assertEqual(folded.session_id, preparation['session_id'])
+        marker = preparation['lane_log_reconcile']
+        self.assertEqual((marker['launch_id'], marker['step']), (folded.launch_id, 'dispatch_accepted'))
+
+    def test_scratch_malformed_create_reply_preserves_pending_acceptance(self):
+        self.s['inventory']['builders'] = []
+        native = self.shadow_probe('create')
+        observed = []
+
+        def malformed(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                observed.append(state.read(c, 'launch-preparations')[self.slot].get('lane_log_reconcile'))
+                native(c, *args)
+                return {'terminal': {}}
+            return native(c, *args)
+
+        with patch.object(self, 'orca', side_effect=malformed), self.assertRaisesRegex(KeyError, 'handle'):
+            self.launch(_scratch_lane_log=True)
+        self.assertEqual(self.created, 1)
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+        folded = lanelog.read_snapshot(self.c, self.slot)
+        self.assertEqual(folded.phase, 'DISPATCHING')
+        prep = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertEqual(prep['stage'], 'launch-attempted')
+        marker = prep['lane_log_reconcile']
+        self.assertEqual(observed, [marker])
+        self.assertEqual((marker['launch_id'], marker['step']), (folded.launch_id, 'dispatch_accepted'))
 
     def shadow_probe(self, transport, journal=None):
         original = self.orca
@@ -181,6 +207,7 @@ class RestartTests(unittest.TestCase):
                                   receipt['terminal_incarnation_id']))
                 self.assertEqual(folded.request['argv'], receipt['argv'])
                 self.assertEqual(folded.proof['session_id'], receipt['session_id'])
+                self.assertNotIn('lane_log_reconcile', state.read(self.c, 'launch-preparations')[self.slot])
 
     def test_scratch_reuse_without_exact_acceptance_keeps_only_intent(self):
         for result in (None, {'send': {'handle': 'old-shell', 'accepted': True}},
