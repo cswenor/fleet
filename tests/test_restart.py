@@ -1406,8 +1406,8 @@ class RetirementTests(unittest.TestCase):
                 self.screen = ['finished', ' π > ◑ GPT >', *composer]
                 self.refused('draft|ambiguous')
 
-    def write_stat(self, status='S', foreground='123'):
-        fields = [status, '1', '123', '1', '456', foreground] + ['0'] * 13 + ['1000']
+    def write_stat(self, status='S', foreground='123', session='1'):
+        fields = [status, '1', '123', session, '456', foreground] + ['0'] * 13 + ['1000']
         (self.process / 'stat').write_text('123 (omp) ' + ' '.join(fields))
 
     def test_deleted_updater_backup_allows_exact_retirement(self):
@@ -1439,6 +1439,14 @@ class RetirementTests(unittest.TestCase):
                 argv = [argv0, *self.argv[1:]]
                 (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
                 self.refused('no unique matching foreground')
+
+    def test_exec_only_retirement_requires_omp_to_lead_its_own_tty_session(self):
+        record = self.record | {'pty_process': 'exec-omp'}
+        self.write_stat(session='1')
+        with self.assertRaisesRegex(ValueError, 'no unique matching foreground'):
+            restart._foreground(self.c, record, self.slot, 'target')
+        self.write_stat(session='123')
+        self.assertEqual(restart._foreground(self.c, record, self.slot, 'target')['pid'], 123)
 
     def test_held_old_lease_with_different_foreground_process_never_receives_exit(self):
         # Lease, old completed log, and exact pane idle remain positive.

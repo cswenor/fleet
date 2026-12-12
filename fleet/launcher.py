@@ -337,7 +337,8 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
-               'branch': w['branch'], 'authority': {'executable': argv[0], 'file_identity': executable_id}}
+               'branch': w['branch'], 'pty_process': 'exec-omp',
+               'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
@@ -643,9 +644,11 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              *bootstrap, *argv])
-        # Clear old exports for this child only, then supply the filtered values.
-        command = (f'cd -- {shlex.quote(w["path"])} && '
-                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
+        cwd = f'cd -- {shlex.quote(w["path"])} && '
+        clean_exec = f'unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation}'
+        # A log-mode create replaces the PTY's original shell. Legacy reuse
+        # still runs in a subshell so the operator gets their shell back.
+        command = cwd + (clean_exec if logged else f'({clean_exec})')
         if logged:
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:

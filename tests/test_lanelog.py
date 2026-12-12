@@ -65,6 +65,7 @@ def shell_observation(state, launch='A'):
 EXITED = outcome('EXITED')
 RESIDUE = shell_observation('RESIDUE')
 CLEAN = shell_observation('CLEAN')
+CLOSED = shell_observation('WITNESSED-CLOSED')
 ABORTED = outcome('EXIT-NOT-APPLIED')
 NEVER_STARTED = outcome('NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
@@ -298,10 +299,10 @@ class LaneLogTests(unittest.TestCase):
                             self.assertEqual(self.path.read_bytes(), data)
 
     def test_every_byte_cut_keeps_last_complete_event_and_can_append(self):
-        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome', 'record_residue', 'release')
+        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome', 'release')
         committed = b''
         for seq, kind in enumerate(kinds, 1):
-            payload = CASES[kind][0]
+            payload = CLOSED if kind == 'release' else CASES[kind][0]
             line = record(seq, kind, payload)
             before, after = fold(committed), fold(committed + line)
             for cut in range(len(line)):

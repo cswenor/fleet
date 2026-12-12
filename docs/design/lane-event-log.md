@@ -11,7 +11,7 @@ writer; it does not change any running command, install, or existing state file.
 - **L2:** A writer takes the existing exact-slot lease, reads and folds the log,
   validates the next event against the current sequence and attempt, and appends it
   before releasing the lease. Independent slots do not share a publication lock.
-- **L3:** Record intent before dispatch or exit input and the outcome afterward.
+- **L3:** Record intent before dispatch, exit or pane close and the outcome afterward.
   After an interrupted operation, the fold identifies the exact pending step. An
   unresolved intent is not permission to resend, even at an apparently ready shell.
 - **L4:** Each configured slot not `FREE` charges one unit of capacity. Do not
@@ -288,11 +288,11 @@ replacement during send.
 
 `lane_log: legacy` is the default and leaves existing behavior unchanged.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
-legacy lifecycle files. In the launch-only build, use `log` **only** on a disposable
-project with a verified import and registered Orca worktrees at the configured,
-canonical slot paths. Launch requires Linux descriptor-based execution.
-A successful launch sends a probe prompt, not a task assignment. Other operations
-refuse rather than fall back to legacy; explicit `status --lane-log` and
+legacy lifecycle files. Use `log` **only** on a disposable project with a verified
+import and registered Orca worktrees at the configured, canonical slot paths.
+Launch requires Linux descriptor-based execution; it sends a probe prompt, not
+a task assignment. `retire` closes finished probes. Other operations refuse
+rather than fall back to legacy; explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -307,11 +307,50 @@ inventory, including omitted hosts or inconsistent pane worktree ID and path,
 withholds admission.
 The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
-Existing panes are never sent input in log mode. Reuse requires a native
+Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
-Quiescent operator precondition: log-mode launch assumes no manual Orca mutation of configured builder slots between lease and dispatch; reviews classify violations of this precondition as FOLLOW-UP. It also requires no manual replacement, relocation or relinking of configured slot directories between lease and dispatch. Log-mode launch requires omp to be a stock installation updated by ATOMIC REPLACEMENT only (the stock updater renames a new file into place). In-place writes to the omp executable during a launch are outside the contract (honest single operator; consistent with the earlier stock-updater ruling). The pinned descriptor then proves the same opened inode through the probes and exec. No copying of omp and no updater changes. Concurrent manual mutations outside this contract are FOLLOW-UP.
+Quiescent operator precondition: during lease-held log-mode launch and retirement,
+do not manually mutate the configured Orca slots or their panes, or replace,
+relocate or relink slot directories. Concurrent manual mutations outside this
+contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+replacement only (the updater renames a new file into place), never in-place
+writes. The bootstrap reopens the same approved inode; it does not share the
+launcher's descriptor. Each process pins its own descriptor for its probes or
+exec. No copying of OMP or updater changes.
 Only a reply tied to the create intent permits `dispatch_accepted`. The matching
 OMP journal must establish startup before updating the card or invoking `after_launch`.
+Stock Orca submits the create command to the initial shell; log-mode launch
+uses `exec` without a subshell, replacing that shell with the pinned bootstrap
+and then OMP. The launch request records this process model. Retirement also
+verifies via Linux `/proc` that OMP leads the foreground controlling PTY
+session, not a foreground job under a returning shell.
+
+For a finished disposable probe, run `fleet retire --slot SLOT --launch EXACT_ID`
+from outside the lane. The command verifies the recorded worktree, pane,
+incarnation, final OMP turn, empty idle composer, live session lease and exact
+foreground process under the slot lease. An explicit retire request is the
+operator's confirmation that the probe is finished; there is no replacement
+admission, Pad completion or legacy restart in this mode.
+
+| Boundary | Committed state | After interruption |
+|---|---|---|
+| Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
+| Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
+| Same pane witnessed disconnected and worktree empty | `FREE` | A new create-only launch needs no manual cleanup |
+
+The stock send reply names the pane handle and process incarnation, not an
+OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
+instead of returning to a shell. `retire` requires the send receipt plus a
+stock `terminal wait --for exit` witness for the same handle with a normal
+zero exit status, and verifies the recorded OMP process no longer exists on
+the same boot. A crash, lost receipt, or missing witness cannot settle the
+retire. After committing `EXITED`, Fleet verifies the same pane incarnation
+is disconnected and confirms the worktree is empty. Absence alone does not
+release a lane. Fleet never closes the terminal or sends Ctrl-U here.
+The reducer retains shell residue and release transitions for manual recovery
+of legacy-style panes; `retire` does not send input to those panes. Log-mode
+reconcile is not available in this slice. For a held disposable lane, keep the
+log as evidence and do not retry retirement.
 
 Do not flip a live project before retirement/release, PARK/readiness, reconcile
 and supervisor all support `log`. Main owns the project flip: quiesce writers,

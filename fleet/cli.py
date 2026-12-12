@@ -34,6 +34,9 @@ def main():
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
     p.add_argument('--plan', required=True, help='absolute path to private version-2 restart plan')
     p.add_argument('--dry-run', action='store_true', help='read-only preflight, exact actions and BEFORE capture')
+    p = sub.add_parser('retire', help='retire one finished disposable log-mode launch')
+    p.add_argument('--slot', required=True)
+    p.add_argument('--launch', required=True, dest='launch_id')
     p = sub.add_parser('restart')
     p.add_argument('ref')
     p.add_argument('--slot', required=True)
@@ -186,9 +189,13 @@ def main():
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
-        if c.get('lane_log') == 'log' and args.command != 'launch':
-            raise ValueError('only launch and explicit --lane-log previews are available in log mode; '
+        if c.get('lane_log') == 'log' and args.command not in ('launch', 'retire'):
+            raise ValueError('only launch, retire and explicit --lane-log previews are available in log mode; '
                              'use a disposable project until the full cutover')
+        if args.command == 'retire':
+            from .lane_retirement import retire
+            print(json.dumps(retire(c, args.slot, args.launch_id), indent=2))
+            return 0
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)

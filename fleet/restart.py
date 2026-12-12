@@ -10,7 +10,7 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
-from .service_env import require_session_id_support
+from .service_env import _executable_identity, require_session_id_support
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -81,7 +81,8 @@ def _foreground(c, record, slot, handle):
     if not sys.platform.startswith('linux') or not PROC.is_dir():
         raise ValueError('automatic restart unsupported on this platform: requires local Linux /proc '
                          'exact foreground argv/cwd/terminal-routing ownership proof; retirement withheld')
-    if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
+    if not record.get('session_dir') or (
+            'executable_identity' not in record and not (record.get('overlay') and record.get('prompt'))):
         raise ValueError('launch lacks foreground process binding')
     argv = record.get('argv')
     executable = _recorded_executable(record)
@@ -122,7 +123,12 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
+            if record.get('pty_process') == 'exec-omp' and (before[2] != proc.name or before[3] != proc.name):
+                continue  # OMP must own the PTY session, not run under a returning shell.
             if not omp_executable((proc / 'exe').readlink(), argv[0]) or str((proc / 'cwd').resolve()) != slot:
+                continue
+            if ('executable_identity' in record and
+                    _executable_identity(proc / 'exe') != record['executable_identity']):
                 continue
             # Inspect only equality of this routing key; never log environments.
             if ('ORCA_TERMINAL_HANDLE=' + handle).encode() not in (proc / 'environ').read_bytes().split(b'\0'):
@@ -514,16 +520,20 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
         raise ValueError('stop journal belongs to a different process')
     return proof
 
-def _exited_shell(process, handle):
-    """Positive same-boot exit and sole foreground shell on the recorded pts."""
+def _process_exited(process):
     if not process.get('boot_id') or (PROC / 'sys/kernel/random/boot_id').read_text().strip() != process['boot_id']:
         raise ValueError('boot identity changed or unknown')
-    old = PROC / str(process['pid']) / 'stat'
     try:
-        if old.read_text().rsplit(')', 1)[1].split()[19] == process['start']:
-            raise ValueError('bound OMP process is still present')
+        fields = (PROC / str(process['pid']) / 'stat').read_text().rsplit(')', 1)[1].split()
     except FileNotFoundError:
-        pass
+        return True
+    return fields[19] != process['start']
+
+
+def _exited_shell(process, handle):
+    """Positive same-boot exit and sole foreground shell on the recorded pts."""
+    if not _process_exited(process):
+        raise ValueError('bound OMP process is still present')
     occupants = []
     for proc in PROC.glob('[0-9]*'):
         try:
