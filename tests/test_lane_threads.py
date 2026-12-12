@@ -1,10 +1,12 @@
 from contextlib import contextmanager
+import errno
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from fleet import lane_threads, lanelog, mailbox, state
 from fleet.commands import CommandError
@@ -291,12 +293,57 @@ class LaneThreadTests(unittest.TestCase):
         for action in (self.settle, lambda: self.command('needs-next')):
             with patch.object(lane_threads, 'request', mailbox.request), \
                     patch.object(mailbox, 'orchestration_args', side_effect=error), \
-                    patch.object(mailbox.subprocess, 'run') as native:
+                    patch.object(mailbox.subprocess, 'Popen') as native:
                 with self.assertRaisesRegex(mailbox.MailboxError, 'orca_unavailable'):
                     action()
                 native.assert_not_called()
             self.assertTrue(action()['recorded'])
         self.assertEqual(self.send.call_count, 2)
+
+    def test_log_ready_refuses_unfilled_handoff(self):
+        self.command('open')
+        result = self.settle('Finished\nNo-PR: investigated the log')
+        self.verify_after(result['handoff_boundary'] + 61)
+        self.comments[0]['body'] = 'TASK-1 handoff: <next step>\nDetails belong here.'
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.send.assert_called_once()
+        self.verify_after(result['handoff_boundary'] + 61)
+        self.assertTrue(self.command('ready')['recorded'])
+
+    def test_definite_native_spawn_failure_allows_explicit_retry(self):
+        self.command('open')
+        self.c['orca'] = 'test-orca'
+        self.merges.return_value = [{
+            'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
+            'headRefName': 'task-1', 'headRepository': {'nameWithOwner': self.c['repo']},
+            'mergedAt': self.when(self.base.accepted_at + 90),
+        }]
+        for action in (self.settle, lambda: self.command('needs-next')):
+            with patch.object(lane_threads, 'request', mailbox.request), \
+                    patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args), \
+                    patch.object(mailbox.subprocess, 'Popen',
+                                 side_effect=OSError(errno.EAGAIN, 'process limit')) as spawn:
+                with self.assertRaisesRegex(mailbox.NativeProcessNotStarted, 'orca_execution_failed'):
+                    action()
+                spawn.assert_called_once()
+            self.assertTrue(action()['recorded'])
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_post_start_timeout_leaves_result_unknown(self):
+        self.command('open')
+        self.c['orca'] = 'test-orca'
+        process = MagicMock()
+        process.communicate.side_effect = subprocess.TimeoutExpired('orca', 1)
+        with patch.object(lane_threads, 'request', mailbox.request), \
+                patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args), \
+                patch.object(mailbox.subprocess, 'Popen', return_value=process) as spawn:
+            with self.assertRaisesRegex(mailbox.MailboxError, 'orca_unavailable'):
+                self.settle()
+            with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+                self.settle()
+            spawn.assert_called_once()
+        self.send.assert_not_called()
 
     def test_lost_result_reply_never_resends_or_unlocks_next(self):
         self.command('open')

@@ -93,7 +93,10 @@ def _declares_step(body, ref, kind):
         return False
     first = body.partition('\n')[0]
     prefix = f'{ref} {kind}:'
-    return first.startswith(prefix) and bool(re.search(r'\w', first[len(prefix):]))
+    if not first.startswith(prefix):
+        return False
+    step = first[len(prefix):].strip()
+    return step != '<next step>' and bool(re.search(r'\w', step))
 
 
 def _record_question(c, ref, task, key, q):

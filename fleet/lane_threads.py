@@ -6,7 +6,7 @@ import uuid
 from . import lanelog, restart, state, threads
 from .commands import orca, run
 from .launcher import resolve_model
-from .mailbox import request
+from .mailbox import NativeProcessNotStarted, request
 
 
 def _check_terminal(row, caller, slot, lane):
@@ -67,9 +67,14 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
             report['status'] = 'sending'
             save()
 
-        message = request(c, 'send', '--from', attempt['terminal'], '--to', 'run:' + attempt['delivery']['run'],
-                          '--type', kind, '--thread-id', task_id, '--subject', subject,
-                          '--body', report['body'], before_submit=before_submit).get('message')
+        try:
+            message = request(c, 'send', '--from', attempt['terminal'], '--to', 'run:' + attempt['delivery']['run'],
+                              '--type', kind, '--thread-id', task_id, '--subject', subject,
+                              '--body', report['body'], before_submit=before_submit).get('message')
+        except NativeProcessNotStarted:
+            report['status'] = 'prepared'
+            save()
+            raise
         message_id = message.get('id') if isinstance(message, dict) else None
         if not isinstance(message_id, str) or not message_id:
             raise ValueError('native send outcome unknown; never resend')
