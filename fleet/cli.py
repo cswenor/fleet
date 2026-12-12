@@ -186,6 +186,9 @@ def main():
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
+        if c.get('lane_log') == 'log' and args.command != 'launch':
+            raise ValueError('only launch and explicit --lane-log previews are available in log mode; '
+                             'use a disposable project until the full cutover')
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)

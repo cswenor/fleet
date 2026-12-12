@@ -1,4 +1,5 @@
 """Service environment helpers and private literal launchd entry point."""
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -34,12 +35,13 @@ def builder_environment():
     return env
 
 
-def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
+def check_saved_resets(overlay, *, cwd=None, env, executable='omp', executable_fd=None):
     """Require read-only evidence that automatic saved-reset spending is off."""
     prefix = 'launch withheld: saved-reset guard: '
     try:
         response = run([executable, '--config', str(overlay), 'config', 'list', '--json'],
-                       cwd=cwd, env=env, capture_output=True, check=True, timeout=15)
+                       cwd=cwd, env=env, capture_output=True, check=True, timeout=15,
+                       **_probe_executable(executable_fd))
     except (OSError, SubprocessError):
         raise ValueError(prefix + 'omp config list failed or timed out') from None
     try:
@@ -103,15 +105,39 @@ def _executable_identity(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def require_session_id_support(*, cwd):
-    """Return a compatible absolute path, without claiming executable identity."""
+@contextmanager
+def pin_executable(path, expected=None):
+    """Hold the approved inode for probes and final exec across path replacement."""
+    if os.execve not in os.supports_fd or not os.path.isdir('/proc/self/fd'):
+        raise ValueError('log mode requires descriptor-based execution via Linux procfs')
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('launch withheld: omp executable is not a regular file')
+        if expected is not None and _executable_identity(fd) != expected:
+            raise ValueError('launch withheld: omp executable changed since launcher approval')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _probe_executable(fd):
+    return {} if fd is None else {'executable': f'/proc/self/fd/{fd}', 'pass_fds': (fd,)}
+
+
+def require_session_id_support(*, cwd, pin=False):
+    """Return a compatible absolute path, with an approved file identity when pinned."""
     env = builder_environment()
     executable = shutil.which('omp', path=env['PATH'])
     if executable is None:
         raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer')
     try:
-        version = run([executable, '--version'], cwd=cwd, env=env,
-                      capture_output=True, check=True, timeout=5).stdout.decode('ascii').strip()
+        with pin_executable(executable) if pin else nullcontext() as fd:
+            identity = _executable_identity(fd) if pin else None
+            version = run([executable, '--version'], cwd=cwd, env=env, capture_output=True, check=True,
+                          timeout=5, **_probe_executable(fd)).stdout.decode('ascii').strip()
+            if pin and _executable_identity(fd) != identity:
+                raise ValueError('launch withheld: omp executable changed during version check')
     except (OSError, SubprocessError, UnicodeError):
         raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer') from None
     match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
@@ -119,10 +145,29 @@ def require_session_id_support(*, cwd):
     if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
             or (actual == minimum and match[4])):
         raise ValueError('requires omp 19.4.2 or newer')
-    return executable
+    return (executable, identity) if pin else executable
+
+
+def _exec_pinned_builder(expected, argv):
+    env = builder_environment()
+    identity = tuple(json.loads(expected))
+    with pin_executable(argv[0], identity) as fd:
+        check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=argv[0], executable_fd=fd)
+        if _executable_identity(fd) != identity:
+            raise ValueError('launch withheld: omp executable changed during saved-reset check')
+        if os.pread(fd, 2, 0) == b'#!':
+            os.set_inheritable(fd, True)  # The shebang interpreter reopens the descriptor.
+        os.execve(fd, argv, env)
 
 
 def main():
+    if sys.argv[1:2] == ['--exec-pinned-builder']:
+        try:
+            _exec_pinned_builder(sys.argv[2], sys.argv[3:])
+        except (ValueError, OSError) as exc:
+            print(str(exc) if isinstance(exc, ValueError) else 'pinned builder executable unavailable',
+                  file=sys.stderr)
+            return 2
     if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
         argv = sys.argv[2:]
         env = {**os.environ, 'PATH': service_path()}

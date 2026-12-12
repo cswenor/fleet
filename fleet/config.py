@@ -67,6 +67,8 @@ def load(path, *, require_orca=True):
     c = yaml.safe_load(path.read_text())
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
+    if c.get('lane_log', 'legacy') not in ('legacy', 'log'):
+        raise ValueError('lane_log must be legacy or log')
     for key in ('repo', 'root', 'orca_repo_id', 'pad_workspace', 'builder', 'coordinator'):
         if not c.get(key):
             raise ValueError(f'missing config: {key}')
@@ -117,7 +119,11 @@ def load(path, *, require_orca=True):
         raise ValueError('builder.max must be positive')
     if not isinstance(b['slots'], list) or not all(isinstance(s, str) for s in b['slots']):
         raise ValueError('builder.slots must be paths')
-    b['slots'] = [str(Path(s).expanduser().resolve()) for s in b['slots']]
+    slots = [Path(s).expanduser() for s in b['slots']]
+    b['slots'] = [str(s.resolve()) for s in slots]
+    if c.get('lane_log') == 'log':
+        if [str(s) for s in slots] != b['slots'] or len(set(b['slots'])) != len(slots):
+            raise ValueError('log mode requires distinct canonical builder slot paths')
     q = c.setdefault('quota', {})
     q['provider'] = b['resolved_model'].split('/')[0]
     q.setdefault('reserve_percent', 10)
