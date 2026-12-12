@@ -133,6 +133,25 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-256 — One append-only event log per lane
+
+Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot
+state machine. The [design and reducer](design/lane-event-log.md) define
+lock-held transitions, pending native intents, process-crash recovery, and
+capacity by non-free slot. Piece 1 changes no callers. Next: import and
+read-only status/admission; then launch writers; then restart, retirement,
+PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
+records. No live cutover until the log owns both reads and writes. TASK-250 and
+PRs #79/#81 are evidence for replacement, not migration bases.
+
+Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,
+drop automatic post-exit Ctrl-U. Residue keeps the lane occupied; restart and
+retire tell the operator to clear the pane and run reconcile. Only positive
+clean-shell or witnessed-close evidence completes retirement. Piece 1 encodes
+the rule without changing today's commands.
+Main ruling `msg_fec157694ee7`: commit the exact settled outcome before observing
+the shell; observed residue requires a new observation before release.
+
 ### TASK-226 — Mint a session ID for every builder launch
 
 New launches pass and record a fresh OMP session ID. Guarded STOP and retirement
