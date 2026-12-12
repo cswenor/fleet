@@ -16,7 +16,18 @@ IDENTITY = {'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A',
                         'authority': {'executable': '/bin/omp'}}}
 ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
-EXITED = {'launch_id': 'A', 'evidence': {'exit': {'receipt': 'exact'}, 'cleanup': 'clean'}}
+
+
+def retirement(shell_state, launch='A', **shell_fields):
+    return {'launch_id': launch, 'evidence': {
+        'exit': {'session_id': f'uuid-{launch}', 'proof': {'exited_pid': 42}},
+        'shell': {'terminal': 'pane', 'incarnation': 'incarnation',
+                  'state': shell_state, 'proof': {'observation': 'exact'}} | shell_fields,
+    }}
+
+
+EXITED = retirement('CLEAN')
+RESIDUE = retirement('RESIDUE', line_sha256='0' * 64)
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
 
@@ -58,7 +69,7 @@ CASES = {
     'retire_intent': ({'launch_id': 'A', 'intent': {'mode': 'exit'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),
     'retired': (EXITED, {'RETIRING': 'RETIRED', 'parked-retiring': 'RETIRED'}),
-    'retire_cleanup_intent': (EXACT | {'intent': {'mode': 'clear_residue'}},
+    'retire_cleanup_intent': (RESIDUE | {'intent': {'mode': 'clear_residue'}},
                               {'RETIRING': 'CLEANING_RESIDUE', 'parked-retiring': 'CLEANING_RESIDUE'}),
     'residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
     'reconcile_residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
@@ -138,6 +149,7 @@ class LaneLogTests(unittest.TestCase):
         bad = {
             'malformed': b'{\n',
             'wrong_encoding': record(2, 'dispatch_intent').decode().rstrip('\n').encode('utf-16be') + b'\n',
+            'invalid_utf8': record(2, 'dispatch_intent').replace(b'create', b'cre\xffate'),
             'gap': record(3, 'dispatch_intent'),
             'duplicate': record(1, 'dispatch_intent'),
             'boolean_sequence': record(True, 'dispatch_intent'),
@@ -162,21 +174,53 @@ class LaneLogTests(unittest.TestCase):
     def test_exit_without_clean_or_closed_shell_cannot_release_after_crash(self):
         prefix = log_bytes(PREFIXES['RETIRING'])
         cleanup = record(6, 'retire_cleanup_intent')
-        exit_only = {'launch_id': 'A', 'evidence': {'exit': {'receipt': 'exact'}}}
+        exit_only = {'launch_id': 'A', 'evidence': {'exit': EXITED['evidence']['exit']}}
         for data, seq, event in ((prefix + cleanup[:-1], 5, 'reconcile_retired'),
                                  (prefix + cleanup, 6, 'reconcile_residue_cleaned')):
             with self.subTest(event=event):
                 self.path.write_bytes(data)
                 with lanelog.locked(self.config, self.slot) as lane:
-                    with self.assertRaisesRegex(lanelog.LaneLogError, 'resolved shell cleanup'):
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact shell'):
                         lane.append(event, exit_only, expected_seq=seq)
                     with self.assertRaisesRegex(lanelog.LaneLogError, 'is not allowed'):
                         lane.append('release', {'launch_id': 'A'}, expected_seq=seq)
-                    proof = EXITED if seq == 5 else exit_only | {
-                        'evidence': exit_only['evidence'] | {'cleanup': 'closed'},
-                    }
+                    proof = EXITED if seq == 5 else retirement('WITNESSED-CLOSED')
                     lane.append(event, proof, expected_seq=seq)
                     self.assertEqual(lane.snapshot().phase, 'RETIRED')
+
+    def test_retirement_evidence_is_fenced_to_current_session_and_shell(self):
+        for origin, kind, good in (
+            ('RETIRING', 'retire_cleanup_intent', RESIDUE),
+            ('RETIRING', 'retired', EXITED),
+            ('RETIRING', 'reconcile_retired', EXITED),
+            ('CLEANING_RESIDUE', 'residue_cleaned', EXITED),
+            ('CLEANING_RESIDUE', 'reconcile_residue_cleaned', EXITED),
+        ):
+            evidence = good['evidence']
+            receipt, shell = evidence['exit'], evidence['shell']
+            invalid = [
+                {'receipt': 'generic'},
+                evidence | {'exit': receipt | {'session_id': 'prior-session'}},
+                evidence | {'shell': shell | {'incarnation': 'prior-incarnation'}},
+                evidence | {'shell': shell | {'terminal': 'other-pane'}},
+                evidence | {'shell': shell | {'proof': {}}},
+            ]
+            if kind == 'retire_cleanup_intent':
+                invalid.extend((EXITED['evidence'],
+                                evidence | {'shell': shell | {'line_sha256': None}},
+                                evidence | {'shell': shell | {'line_sha256': 'raw screen text'}}))
+            else:
+                invalid.append(RESIDUE['evidence'])
+            if kind in ('retired', 'residue_cleaned'):
+                invalid.append(retirement('WITNESSED-CLOSED')['evidence'])
+            data = log_bytes(PREFIXES[origin])
+            self.path.write_bytes(data)
+            with lanelog.locked(self.config, self.slot) as lane:
+                for payload in invalid:
+                    with self.subTest(event=kind, evidence=payload), self.assertRaises(lanelog.LaneLogError):
+                        lane.append(kind, CASES[kind][0] | {'evidence': payload},
+                                    expected_seq=len(PREFIXES[origin]))
+            self.assertEqual(self.path.read_bytes(), data)
 
     def test_complete_record_with_conflicting_identities_cannot_release(self):
         data = log_bytes(PREFIXES['RETIRED'])
@@ -296,11 +340,17 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                     self.assertEqual((result.phase, result.park), ('FREE', PARK))
                     seq = 8
                     for launch in ('B', 'C'):
-                        for event in ('reserve', 'dispatch_intent'):
-                            result = lane.append(event, CASES[event][0] | {'launch_id': launch},
-                                                 expected_seq=seq)
-                            seq += 1
-                            self.assertEqual(result.park, None if launch == 'C' and accepted_b else PARK)
+                        request = IDENTITY['request'] | {'argv': ['omp', '--session-id', f'uuid-{launch}']}
+                        result = lane.append('reserve', IDENTITY | {
+                            'launch_id': launch, 'session_id': f'uuid-{launch}', 'request': request,
+                        }, expected_seq=seq)
+                        expected_park = None if launch == 'C' and accepted_b else PARK
+                        self.assertEqual(result.park, expected_park)
+                        result = lane.append('dispatch_intent',
+                                             CASES['dispatch_intent'][0] | {'launch_id': launch},
+                                             expected_seq=seq + 1)
+                        self.assertEqual(result.park, expected_park)
+                        seq += 2
                         if launch == 'B' and not accepted_b:
                             result = lane.append('reconcile_no_dispatch', EXACT | {'launch_id': 'B'},
                                                  expected_seq=seq)
@@ -315,7 +365,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                                              expected_seq=seq + 1)
                         self.assertIsNone(result.park)
                         if launch == 'B':
-                            lane.append('reconcile_retired', EXITED | {'launch_id': 'B'},
+                            lane.append('reconcile_retired', retirement('CLEAN', 'B'),
                                         expected_seq=seq + 2)
                             lane.append('release', {'launch_id': 'B'}, expected_seq=seq + 3)
                             seq += 4

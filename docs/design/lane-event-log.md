@@ -93,23 +93,31 @@ never store prompts, secrets, or raw environments.
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
 | `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
-| `RETIRING` | `retired` | `RETIRED` | `evidence`: exact verified exit without unresolved shell cleanup |
-| `RETIRING` | `retire_cleanup_intent` | `CLEANING_RESIDUE` | `intent`, `evidence`: exact exit and guarded shell residue before one Ctrl-U |
-| `CLEANING_RESIDUE` | `residue_cleaned` | `RETIRED` | `evidence`: same clean shell after cleanup |
-| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | `evidence`: exact clean shell or witnessed terminal closure, no pending input; no resend |
+| `RETIRING` | `retired` | `RETIRED` | retirement evidence: `CLEAN` |
+| `RETIRING` | `retire_cleanup_intent` | `CLEANING_RESIDUE` | `intent`, retirement evidence: `RESIDUE`; before one Ctrl-U |
+| `CLEANING_RESIDUE` | `residue_cleaned` | `RETIRED` | retirement evidence: `CLEAN` |
+| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | retirement evidence: `CLEAN` or `WITNESSED-CLOSED`; no resend |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: exact proof no exit occurred or remains pending |
-| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | `evidence`: exact verified exit and no unresolved shell cleanup |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | retirement evidence: `CLEAN` or `WITNESSED-CLOSED` |
 | `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
 
-Every event entering `RETIRED` requires `evidence.exit` (a non-empty exact exit
-receipt) and `evidence.cleanup`: `clean` for an exactly verified clean shell, or
-`closed` for positively verified terminal closure with no pending input.
-`residue_cleaned` requires `clean`. Exit alone is insufficient even if no
-cleanup intent was recorded: a process could die after exit but before seeing
-or recording the residue.
+**Retirement evidence contract:** Every post-exit edge in the table requires
+`evidence.exit` with the exact folded `session_id` and a non-empty `proof` object.
+`evidence.shell` must match the folded `terminal` and `incarnation` and include
+a non-empty `proof` object and the edge's allowed `state`:
+- `RESIDUE`: a verified shell with a supported reply suffix. Record a SHA-256
+  digest of the exact guarded line in `line_sha256`, not the raw line.
+- `CLEAN`: the exact shell is positively clean; no retirement/cleanup input is pending.
+- `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
+  absent from inventory; no retirement/cleanup input is pending.
+
+The reducer checks the receipt shape, matching identities and evidence class.
+The native caller validates proof and the bounded Ctrl-U guard before input.
+Exit alone is insufficient even if the command died before observing or recording
+residue.
 
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the

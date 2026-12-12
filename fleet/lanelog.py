@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from threading import current_thread
 
 from . import state
@@ -65,6 +66,14 @@ _TRANSITIONS = {
     'reconcile_legacy_free': (('LEGACY_UNRESOLVED',), 'FREE', 'evidence'),
 }
 _OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park'}
+_RECONCILED_SHELL = ('CLEAN', 'WITNESSED-CLOSED')
+_RETIREMENT_EVIDENCE = {
+    'retire_cleanup_intent': ('RESIDUE',),
+    'retired': ('CLEAN',),
+    'residue_cleaned': ('CLEAN',),
+    'reconcile_retired': _RECONCILED_SHELL,
+    'reconcile_residue_cleaned': _RECONCILED_SHELL,
+}
 
 
 def _text(value):
@@ -91,6 +100,29 @@ def _validate_action(kind, payload):
             raise LaneLogError('reuse requires exact terminal and incarnation')
     elif mode != ('exit' if kind == 'retire_intent' else 'clear_residue'):
         raise LaneLogError(f'invalid {kind} mode')
+
+
+def _validate_retirement(current, evidence, allowed_shell_states):
+    exit_receipt = evidence.get('exit')
+    if not isinstance(exit_receipt, dict) or exit_receipt.get('session_id') != current.session_id:
+        raise LaneLogError('retirement requires an exact session exit receipt')
+    exit_proof = exit_receipt.get('proof')
+    if not isinstance(exit_proof, dict) or not exit_proof:
+        raise LaneLogError('retirement requires exact exit proof')
+
+    shell = evidence.get('shell')
+    if (not isinstance(shell, dict) or shell.get('terminal') != current.terminal
+            or shell.get('incarnation') != current.incarnation):
+        raise LaneLogError('retirement requires the exact shell terminal and incarnation')
+    if shell.get('state') not in allowed_shell_states:
+        raise LaneLogError('shell observation cannot establish this retirement transition')
+    proof = shell.get('proof')
+    if not isinstance(proof, dict) or not proof:
+        raise LaneLogError('retirement requires shell observation proof')
+    if shell['state'] == 'RESIDUE':
+        digest = shell.get('line_sha256')
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise LaneLogError('residue cleanup requires the exact guarded line digest')
 
 
 def _apply(current, event):
@@ -125,13 +157,8 @@ def _apply(current, event):
             raise LaneLogError('event names a different launch')
 
     _validate_action(kind, payload)
-    if destination == 'RETIRED':
-        evidence = payload['evidence']
-        if not isinstance(evidence.get('exit'), dict) or not evidence['exit']:
-            raise LaneLogError('retirement requires exact exit evidence')
-        outcomes = ('clean',) if kind == 'residue_cleaned' else ('clean', 'closed')
-        if evidence.get('cleanup') not in outcomes:
-            raise LaneLogError('retirement requires a resolved shell cleanup')
+    if kind in _RETIREMENT_EVIDENCE:
+        _validate_retirement(current, payload['evidence'], _RETIREMENT_EVIDENCE[kind])
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
         if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):
             raise LaneLogError('acceptance does not match the reused terminal incarnation')
