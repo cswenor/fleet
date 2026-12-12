@@ -118,7 +118,8 @@ def unresolved(c, inventory):
     for receipt in launches.values():
         path = receipt['worktree']['path']
         incarnation = receipt.get('terminal_incarnation_id')
-        exited = state.launch_startup(c, receipt) not in ('pending', 'launch_unconfirmed') and bool(incarnation) and any(
+        # A shell frame alone cannot release a launch with recorded startup.
+        exited = receipt.get('startup') is None and bool(incarnation) and any(
             b['path'] == path and b['terminal'] == receipt['terminal']
             and b.get('incarnation_id') == incarnation and not health.active(b)
             for b in inventory.get('builders', []))

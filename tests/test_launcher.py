@@ -249,6 +249,8 @@ class RestartTests(unittest.TestCase):
     def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
         previous = self.launch()
         self.prompt = 'user@host:~/slot$ '
+        state.write(self.c, 'reconciliations', {
+            previous['id']: {'slot': self.slot, 'launch_id': previous['id']}})
         real_write = state.write
 
         def write(c, key, value):
@@ -682,7 +684,7 @@ class RestartTests(unittest.TestCase):
 
         with patch.object(health, 'collect', return_value=live['inventory']), \
                 patch.object(self, 'command', wraps=self.command) as command:
-            with self.assertRaisesRegex(ValueError, 'live or unconfirmed'):
+            with self.assertRaisesRegex(ValueError, 'launch withheld'):
                 self.launch(snapshot_frames(), automatic=True, preparation=checkout)
         current = subprocess.check_output(['git', 'branch', '--show-current'], cwd=self.slot, text=True)
         self.assertEqual(current.strip(), branch)

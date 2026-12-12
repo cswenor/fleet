@@ -104,6 +104,23 @@ class DispatcherTests(unittest.TestCase):
         self.s['quota'] = {'may_start': False, 'reason': 'reserve'}
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_next_keeps_started_lane_reserved_until_reconciled(self):
+        other = str(Path(self.path) / 'free')
+        Path(other).mkdir()
+        self.c['builder']['slots'].append(other)
+        self.inventory['worktrees'].append({'path': other, 'id': 'other-tree', 'branch': 'main'})
+        self.inventory['builders'].append(dict(self.builder, path=other, terminal='other'))
+        receipt = {'id': 'launch', 'ref': 'TASK-1', 'worktree': {'path': self.path},
+                   'terminal': 'term', 'terminal_incarnation_id': 'inc', 'startup': 'pending'}
+        state.write(self.c, 'launches', {self.path: receipt})
+        self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+        state.record_launch_startup(self.c, receipt, 'session_started')
+        self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-2', 'slot': other})
+        with self.assertRaisesRegex(ValueError, 'unresolved launch receipt launch'):
+            dispatcher.check_launch(self.c, 'TASK-2', self.inventory, self.path)
+        state.write(self.c, 'reconciliations', {'launch': {'slot': self.path, 'launch_id': 'launch'}})
+        self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-2', 'slot': self.path})
+
     def test_receipt_survives_absence_but_matching_shell_releases_it(self):
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path}, 'terminal': 'term',
                    'terminal_incarnation_id': 'inc'}
