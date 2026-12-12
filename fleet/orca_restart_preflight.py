@@ -22,6 +22,10 @@ SERVICE_FIELDS = ('ActiveState', 'MainPID', 'ControlGroup', 'KillMode',
                   'SendSIGKILL', 'TimeoutStopUSec')
 
 
+class _SudoNoNewPrivs(ValueError):
+    """The sudo authority probe failed with NoNewPrivs set on the caller."""
+
+
 class _UniqueLoader(yaml.SafeLoader):
     pass
 
@@ -154,7 +158,16 @@ def _service(plan):
     if (fields.get('KillMode') not in ('control-group', 'mixed', 'process') or
             fields.get('SendSIGKILL') not in ('yes', 'no') or not _text(fields.get('TimeoutStopUSec'))):
         raise ValueError('systemd stop policy unknown')
-    run(['/usr/bin/sudo', '-n', '-l', '--', '/usr/bin/systemctl', 'restart', plan['service']])
+    try:
+        run(['/usr/bin/sudo', '-n', '-l', '--', '/usr/bin/systemctl', 'restart', plan['service']])
+    except CommandError:
+        try:
+            status = (PROC / 'self' / 'status').read_text()
+        except OSError:
+            status = ''
+        if re.search(r'^NoNewPrivs:[ \t]+1$', status, re.MULTILINE):
+            raise _SudoNoNewPrivs from None
+        raise
     return {**fields, 'sigkill_approved': plan['allow_systemd_sigkill']}
 
 
@@ -249,9 +262,11 @@ def inspect(plan, c):
         snapshot['service_state'] = policy.copy()
         if policy['SendSIGKILL'] == 'yes' and not policy['sigkill_approved']:
             blockers.append('systemd_sigkill_not_approved')
-    except FAILURES:
+    except FAILURES as exc:
         policy = None
         blockers.append('service_restart_authority_unproven')
+        if isinstance(exc, _SudoNoNewPrivs):
+            blockers.append('Caller has NoNewPrivs=1; run the conductor in a PTY or plain terminal.')
     if policy is not None:
         try:
             target = _target(plan, snapshot, policy)

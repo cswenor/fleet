@@ -321,9 +321,16 @@ class PreflightTests(unittest.TestCase):
                 raise CommandError('private sudo diagnostics')
             return system_read(argv)
         with patch.object(preflight, 'run', side_effect=denied):
-            result = self.inspect()
-            self.assertIn('service_restart_authority_unproven', result['blockers'])
-            self.assertNotIn('private sudo diagnostics', json.dumps(result))
+            self.assertEqual(self.inspect()['blockers'], ['service_restart_authority_unproven'])
+            caller = self.proc / 'self'
+            caller.mkdir()
+            for value in (0, 1):
+                with self.subTest(no_new_privs=value):
+                    (caller / 'status').write_text(f'NoNewPrivs:\t{value}\n')
+                    expected = ['service_restart_authority_unproven']
+                    if value:
+                        expected.insert(0, 'Caller has NoNewPrivs=1; run the conductor in a PTY or plain terminal.')
+                    self.assertEqual(self.inspect()['blockers'], expected)
 
     def test_systemd_sigkill_needs_explicit_plan_approval(self):
         self.service_text = self.service_text.replace('SendSIGKILL=no', 'SendSIGKILL=yes')

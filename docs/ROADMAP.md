@@ -1687,6 +1687,9 @@ on loss or incomplete evidence. Native question notifications to every project
 Run retain message-ID receipts from the real caller. No Main launch, Run rebind,
 config rewrite, supervisor reinstall or blind restart/send retry remains.
 
+TASK-229 routes completion notices by their recipient Run. A verified restart
+remains successful with unresolved notices listed for manual reconciliation.
+
 Addendum 3 keeps all Main wait jobs running. `fleet wait` adds bounded 30-second
 transport recovery with explicit `rearm`/`runtime_unavailable` events and no
 blind consuming-check/ack replay. Result consumption is observed read-only for

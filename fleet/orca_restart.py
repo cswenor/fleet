@@ -246,8 +246,10 @@ def _notify(c, projects, journal, outcome):
             journal.event(step, 'intent', {'destination_run': project['run'],
                                          'sender_terminal': c['coordinator']['terminal'],
                                          'sender_run': c['coordinator']['run']})
+            # The explicit recipient selects the Run; --run would scope the send
+            # to the caller's Run and hide a cross-Run recipient on Orca 1.4.305.
             result = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                          '--run', c['coordinator']['run'], '--to', 'run:' + project['run'],
+                          '--to', 'run:' + project['run'],
                           '--type', 'question', '--subject', 'Orca restart preservation check', '--body', body)
             message_id = result.get('message', {}).get('id')
             if not isinstance(message_id, str) or not message_id:
@@ -438,14 +440,12 @@ def conduct(c, path, dry_run=False):
             journal.data['stage'] = 'notifications'
             journal.save()
             pending = _notify(c, projects, journal, 'complete')
-            if pending:
-                raise PreservationError('notification enqueue unresolved; never duplicate ambiguous send')
             consumption = _consumption(c, plan, projects, journal, 'complete')
             journal.data['status'] = 'complete'
             journal.save()
             return {'event': 'complete', 'journal': str(journal.path),
                     'runtime_id': receipt['runtime_id'], 'pending_mail': changes,
-                    'consumption': consumption['projects'],
+                    'notifications_pending': pending, 'consumption': consumption['projects'],
                     'attention_required': consumption['attention_required']}
         except (OSError, ValueError, CommandError, KeyError, TypeError) as exc:
             reason = str(exc) if isinstance(exc, PreservationError) else 'restart evidence or command unavailable'

@@ -124,7 +124,7 @@ class ConductorTests(unittest.TestCase):
             self.assertEqual(len(sends), 1)
             args = sends[0]
             self.assertEqual(args[args.index('--from') + 1], 'main')
-            self.assertEqual(args[args.index('--run') + 1], 'main-run')
+            self.assertNotIn('--run', args)
             self.assertEqual(args[args.index('--to') + 1], 'run:project-run')
             self.assertEqual(args[args.index('--type') + 1], 'question')
             retained = json.loads(Path(result['journal']).read_text())
@@ -133,6 +133,39 @@ class ConductorTests(unittest.TestCase):
             self.assertEqual(result['consumption'][0]['status'], 'consumed')
             self.assertEqual(result['consumption'][0]['pending_count'], 0)
             self.assertEqual(result['attention_required'], [])
+            self.assertEqual(result['notifications_pending'], [])
+
+    def test_notification_failure_preserves_success_and_is_not_replayed(self):
+        def native(c, *args, **kwargs):
+            if args[:2] == ('orchestration', 'send'):
+                raise CommandError('enqueue unconfirmed')
+            return self.native(c, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = {**self.plan(Path(tmp)), 'consumption_timeout_seconds': 1}
+            clock = [1000.0]
+            with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}, clear=True), \
+                    patch.object(restart, 'load_plan', return_value=plan), \
+                    patch.object(restart, 'inspect', return_value=self.proof()), \
+                    patch.object(restart, 'orca', side_effect=native) as commands, \
+                    patch.object(restart.orca_capture, 'collect', return_value=self.snapshot(True)), \
+                    patch.object(restart, '_wait_ready', return_value={'runtime_id': 'new', 'service_pid': 111}), \
+                    patch.object(restart, '_service', return_value={'ActiveState': 'active', 'MainPID': '111'}), \
+                    patch.object(restart, 'run', return_value='') as mutation, \
+                    patch.object(restart.time, 'time', side_effect=lambda: clock[0]), \
+                    patch.object(restart.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(restart.time, 'sleep', side_effect=lambda delay: clock.__setitem__(0, clock[0] + delay)):
+                for _ in range(2):
+                    result = restart.conduct(self.config(), 'plan')
+                    self.assertEqual(result['event'], 'complete')
+                    self.assertEqual(result['notifications_pending'], ['notify-complete-project'])
+                    self.assertEqual(result['attention_required'][0]['status'], 'unknown')
+            sends = [call for call in commands.call_args_list if call.args[1:3] == ('orchestration', 'send')]
+            self.assertEqual(len(sends), 1)
+            mutation.assert_called_once()
+            journal = restart.Journal(plan)
+            self.assertEqual(journal.data['status'], 'complete')
+            self.assertEqual(journal.step('notify-complete-project')['status'], 'intent')
 
     def test_resume_keeps_preservation_after_mail_consumption_but_checks_current_liveness(self):
         for live in (True, False):

@@ -11,6 +11,7 @@ defines the schema and service identity/privilege checks.
 
 After owner approval and notice to each project Main, execute directly from the
 configured Main terminal bound to its Run; it survives the service restart.
+Run the conductor in a PTY or plain terminal, not an omp shell with `NoNewPrivs=1`.
 No timer, fresh Main command, idle confirmation, handoff mtime gate, session lease
 or builder idle proof belongs in this shared-service operation. Do not restart
 supervisors, rewrite configs or launch replacement agents.
@@ -33,6 +34,8 @@ Outcome notifications are native questions to all project Runs from the actual
 initiating Main, with durable message IDs. Enqueue is not proof of recipient
 wake/read. Missing/ambiguous receipts or an unresolved restart intent require
 manual reconciliation; never reset the journal or blindly repeat the mutation.
+After verified preservation, missing enqueue receipts are listed in
+`notifications_pending` without changing the successful restart outcome.
 The report then observes Run pending counts for up to
 `consumption_timeout_seconds` (default 120, plan range 1..600), confirms complete
 zero-pending sets, and names each undrained/unknown project's Main terminal in
