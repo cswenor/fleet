@@ -47,13 +47,12 @@ def _wait_for_session_start(directory, session_id, slot):
 
 
 def _publish_launch(c, receipt, *, accepted=False):
-    # Acknowledgments serialize against publication, not against native I/O.
-    with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
-        if accepted or state.read(c, 'last-launch', {}).get('id') == receipt['id']:
-            state.write(c, 'last-launch', receipt)
-        launches = state.read(c, 'launches', {})
-        launches[receipt['worktree']['path']] = receipt
-        state.write(c, 'launches', launches)
+    """Write receipt files with the launch ledger lock already held."""
+    if accepted or state.read(c, 'last-launch', {}).get('id') == receipt['id']:
+        state.write(c, 'last-launch', receipt)
+    launches = state.read(c, 'launches', {})
+    launches[receipt['worktree']['path']] = receipt
+    state.write(c, 'launches', launches)
 
 
 def _record_slot(c, ledger, slot, receipt):
@@ -134,6 +133,8 @@ def _preparation_receipt(c, ref):
         for key in ('command', 'stderr'):
             if key in preparation:
                 message += f"; {key}: {preparation[key]}"
+        if isinstance(exc, state.LauncherBusy) and not attempted:
+            raise state.LauncherBusy(message) from exc
         if isinstance(exc, ValueError):
             raise ValueError(message) from exc
         if isinstance(exc, CommandError):
@@ -553,33 +554,36 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
-        _record_slot(c, 'launch-preparations', w['path'], preparation)
-        if handle is not None:
-            reason = 'ready_unbound_shell'
-            result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
-        else:
-            if skipped:
-                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
-        # Persist receipt before any subsequent operation: failure is never permission to relaunch.
-        receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
-                   'terminal': handle if handle is not None else result['terminal']['handle'],
-                   'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
-                   'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
-                                          'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir), 'session_id': session_id, 'startup': 'pending',
-                   'argv': argv, **c['_model_selection'],
-                   'orca_status_extension': b.get('orca_status_extension'),
-                   'untracked_files': untracked_files, 'untracked_count': untracked_count,
-                   'preserved_tracked_files': tracked_files,
-                   'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-        # Publish ownership before waiting: a fast builder may open its thread now.
-        _publish_launch(c, receipt, accepted=True)
+        authority = state.launch_authority_name(w['path'])
+        # Refuse before input if receipt ownership or the launch ledger is busy.
+        with state.lock(c, authority, operation='launch'), state.lock(c, 'launch-publication', operation='launch'):
+            preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
+            _record_slot(c, 'launch-preparations', w['path'], preparation)
+            if handle is not None:
+                reason = 'ready_unbound_shell'
+                result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
+            else:
+                if skipped:
+                    reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
+                result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
+            # Publish ownership before waiting: a fast builder may open its thread now.
+            receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
+                       'terminal': handle if handle is not None else result['terminal']['handle'],
+                       'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
+                       'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
+                                              'reason': reason, 'skipped_terminals': skipped},
+                       'session_dir': str(session_dir), 'session_id': session_id, 'startup': 'pending',
+                       'argv': argv, **c['_model_selection'],
+                       'orca_status_extension': b.get('orca_status_extension'),
+                       'untracked_files': untracked_files, 'untracked_count': untracked_count,
+                       'preserved_tracked_files': tracked_files,
+                       'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
+            _publish_launch(c, receipt, accepted=True)
         (own_project_lock if _project_lock is None else _project_lock).close()
         started = _wait_for_session_start(session_dir, session_id, w['path'])
         receipt['startup'] = 'session_started' if started else 'launch_unconfirmed'
-        _publish_launch(c, receipt)
+        with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch startup receipt'):
+            _publish_launch(c, receipt)
         if not started:
             raise ValueError(f'launch_unconfirmed: no startup evidence for omp session {session_id} '
                              f'after {SESSION_START_TIMEOUT:g}s; verify the pane uses omp 19.4.2+')

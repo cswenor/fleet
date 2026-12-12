@@ -145,9 +145,9 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
         self.assertIsNone(state.read(self.c, 'launcher-holder'))
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
 
-    def test_publication_contention_blocks_ack_not_read_only_check(self):
+    def test_same_slot_authority_contention_blocks_ack_not_read_only_check(self):
         receipt = self.send()
-        with self.launcher_holder('launch-publication') as holder, \
+        with self.launcher_holder(state.launch_authority_name(self.slot)) as holder, \
                 patch.object(cli, 'load', return_value=self.c), \
                 patch('sys.argv', ['fleet', 'thread', 'check', 'TASK-1', '--ack', receipt['token']]):
             started = time.monotonic()
@@ -165,9 +165,9 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
             self.assertIn(str(holder.pid), error.getvalue())
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
 
-    def test_ack_revalidates_after_waiting_for_publication(self):
+    def test_ack_revalidates_after_waiting_for_slot_authority(self):
         receipt = self.send()
-        with self.launcher_holder('launch-publication', replace=True) as holder:
+        with self.launcher_holder(state.launch_authority_name(self.slot), replace=True) as holder:
             def publish(_):
                 holder.stdin.close()
                 holder.wait(timeout=5)
@@ -176,6 +176,13 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
                 with self.assertRaisesRegex(ValueError, 'launch changed; re-run check'):
                     steering.check(self.c, 'TASK-1', receipt['token'])
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
+
+    def test_ack_is_independent_of_global_ledger_and_other_slot(self):
+        receipt = self.send()
+        with state.lock(self.c, 'launch-publication'), state.lock(
+                self.c, state.launch_authority_name('/another-slot')):
+            self.assertEqual(steering.check(self.c, 'TASK-1', receipt['token'])['messages'], [])
+        self.assertTrue(self.attempt()['steering'][receipt['token']]['acknowledged_at'])
 
     def test_ack_revalidates_launch_after_ownership_io(self):
         receipt = self.send()

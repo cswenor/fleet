@@ -1165,9 +1165,9 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
-            launcher = restart.launcher
-            launcher._publish_launch(self.c, {
-                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}, accepted=True)
+            with state.lock(self.c, 'launch-publication'):
+                restart.launcher._publish_launch(self.c, {
+                    'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}, accepted=True)
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()

@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -143,6 +144,40 @@ class RestartTests(unittest.TestCase):
                                  'launch-attempted')
                 self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
 
+    def test_contended_receipt_locks_refuse_before_terminal_mutation(self):
+        for binding in (self.binding, {'run': {'id': 'run_new'}}):
+            self.binding = binding
+            for lock in (state.launch_authority_name(self.slot), 'launch-publication'):
+                with self.subTest(binding=binding, lock=lock), state.lock(self.c, lock):
+                    with self.assertRaisesRegex(state.LauncherBusy, 'launch publishing; retry'):
+                        self.launch()
+                    self.assertEqual((self.sent, self.created), ([], 0))
+                    self.assertIsNone(state.read(self.c, 'launches'))
+
+    def test_startup_finalization_contention_keeps_accepted_receipt(self):
+        real_lock = state.lock
+        with ExitStack() as contender:
+            def observe(*_):
+                contender.enter_context(real_lock(self.c, 'launch-publication'))
+                return True
+
+            def lock(c, name, **kwargs):
+                if name == 'launch-publication':
+                    kwargs['wait_seconds'] = 0
+                return real_lock(c, name, **kwargs)
+
+            with patch.object(launcher, '_wait_for_session_start', side_effect=observe), \
+                    patch.object(state, 'lock', side_effect=lock):
+                with self.assertRaisesRegex(ValueError, 'launch publishing; retry.*do not retry blindly') as failure:
+                    self.launch()
+                self.assertNotIsInstance(failure.exception, state.LauncherBusy)
+
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(receipt, state.read(self.c, 'last-launch'))
+        self.assertEqual(receipt['startup'], 'pending')
+        self.assertEqual(receipt['terminal'], self.sent[0])
+        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
     def test_delayed_startup_publishes_ownership_before_wait_and_reports_success(self):
         self.startup_log = 'absent'
 
@@ -155,7 +190,8 @@ class RestartTests(unittest.TestCase):
                     with self.assertRaises(state.LauncherBusy):
                         with state.slot_lock(self.c, self.slot):
                             self.fail('startup wait released the active slot lease')
-                launcher._publish_launch(self.c, other, accepted=True)
+                with state.lock(self.c, 'launch-publication'):
+                    launcher._publish_launch(self.c, other, accepted=True)
                 launcher._record_slot(self.c, 'launch-preparations', '/other-slot', {'stage': 'launch-attempted'})
             self.startup_log = 'valid'
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))

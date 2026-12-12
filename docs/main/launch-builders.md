@@ -15,7 +15,8 @@ The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
 Unresolved receipts withhold the entire slot, including different-task launches.
 Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-Only for positively observed manual retirement, Main may run
+A pending or unconfirmed receipt needs durable exit evidence; a shell frame
+alone does not release it. For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live/unknown/incomplete health refuses. This
 records evidence, never infers exit from missing terminals or stops processes.

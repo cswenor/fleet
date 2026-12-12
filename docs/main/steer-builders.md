@@ -33,10 +33,11 @@ It exposes only sent, unacknowledged Fleet-managed steering for the current
 launch/attempt. Reading leaves messages pending; acknowledgment records processing,
 not receipt. Unknown tokens refuse. Main's `pending` reflects outstanding records.
 Read-only `check` uses only the per-task lock, so launch/restart cannot stall it.
-Acknowledgment proves ownership under the task lock, releases it, then acquires
-the tiny `launch-publication` lock before reacquiring the task lock and re-reading
-launch/task files. Launch shares it only for its final record write.
-No native/Pad/Git I/O runs in that section. Contention waits at most 5s, then exits
+Acknowledgment proves ownership outside locks, then takes the task lock and the
+authority guard for that slot to revalidate and write the task files. It does not
+take the shared launch ledger lock. Replacement takes the same slot authority
+before builder input and releases it after recording the accepted receipt.
+Authority contention in acknowledgment waits at most 5s, then exits
 4 with `launch publishing; retry` and holder metadata. Retry later, never tightly.
 `launch changed; re-run check` refuses a stale acknowledgment; inspect a fresh
 check rather than reusing an old token.
@@ -52,19 +53,19 @@ handling for other mail. Act on every instruction/event before re-waiting.
 ### Launch-domain lock order
 
 Explicit launch/restart acquires the slot before the project launcher lock;
-holders of the project lock may only try a slot without waiting. Acquire task
-before publication when both are needed. Separate snapshot/proof phases release
+holders of the project lock may only try a slot without waiting. Acknowledgment
+takes task before exact-slot authority. Separate snapshot/proof phases release
 their locks before changing order.
 Every `state.lock` acquisition writes a private holder sidecar containing only
 PID, operation and UTC start, removed on release.
 
 | Path | Locks / held work |
 |---|---|
-| Launch | Explicit slot → launcher; automatic launch takes launcher then tries the slot without waiting. Release launcher after publishing the accepted send/create; retain slot during startup observation. |
+| Launch | Explicit slot → launcher; auto-selection tries the slot without waiting under launcher. Reserve exact-slot authority → launch ledger before input; release both and launcher after recording acceptance. Keep the slot lease during startup observation. |
 | Restart | Slot → launcher across retirement and replacement send/create; replacement reuses both leases and releases launcher before startup observation. |
 | Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
 | Read-only check | Task for file snapshots only; native ownership proof after release. |
-| Ack commit | Native proof outside locks; task → publication for final file revalidation/write only. Preparation and retirement ledgers use separate locks. |
+| Ack commit | Native proof outside locks; task → exact-slot authority for file revalidation/write only. Never takes launch, preparation or retirement ledger locks. |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
 | Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |
 | Thread ready/needs-next | Launcher → task; short needs-next sections reserve/merge report files, never native I/O; known native IDs first persist under task |

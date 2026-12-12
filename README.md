@@ -1264,7 +1264,9 @@ These preparation receipts are diagnostics, not proof of session ownership.
 An unresolved launch receipt withholds its **whole slot**, even for a different
 next task. Exit proof is an exact terminal/incarnation at a verified shell, a
 matching `restart` retirement receipt that reached shell verification, or an
-explicit Main reconciliation. Never infer exit from an absent/replaced terminal.
+explicit Main reconciliation. A shell frame alone does not clear a pending or
+unconfirmed startup receipt; Main must positively verify the exit and reconcile
+it. Never infer exit from an absent/replaced terminal.
 From the configured Main terminal only:
 
 ```sh

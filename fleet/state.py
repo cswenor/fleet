@@ -62,8 +62,13 @@ def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
                 wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}')
 
 
+def launch_authority_name(slot):
+    return 'launch-authority-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
 def _busy(c, name, display_name=None):
-    if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
+    if name not in ('launcher', 'launch-publication') and not name.startswith(
+            ('threads-', 'thread-wait-', 'slot-', 'launch-authority-')):
         return ValueError(f'fleet {name} already running')
     holder = read(c, name + '-holder', {}) or {}
     if name.startswith('slot-'):
@@ -74,7 +79,7 @@ def _busy(c, name, display_name=None):
         return LauncherBusy(
             f"thread busy: held by pid {holder.get('pid', 'unknown')} "
             f"({holder.get('op', 'unknown')}) since {holder.get('start', 'unknown')}; retry")
-    if name == 'launch-publication':
+    if name == 'launch-publication' or name.startswith('launch-authority-'):
         return LauncherBusy(
             f"launch publishing; retry (held by pid {holder.get('pid', 'unknown')} "
             f"({holder.get('op', 'unknown')}) since {holder.get('start', 'unknown')})")
@@ -90,7 +95,7 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
         if name == 'launcher':
             wait_seconds = min(wait_seconds, 15)
-        elif name == 'launch-publication':
+        elif name == 'launch-publication' or name.startswith('launch-authority-'):
             wait_seconds = min(wait_seconds, 5)
         elif name.startswith(('threads-', 'thread-wait-', 'slot-')):
             wait_seconds = min(wait_seconds, 15)

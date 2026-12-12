@@ -77,10 +77,10 @@ def check(c, ref, acknowledge=None):
         receipts = attempt.get('steering', {})
     threads._ownership(c, launch, attempt['slot'], caller)
     if acknowledge is not None:
-        # Neither the native ownership proof nor waiting for the task lock
-        # may hold the launch publication lock.
+        # Only the authority for this exact slot is shared with replacement.
+        authority = state.launch_authority_name(attempt['slot'])
         with state.lock(c, name, operation='thread check --ack'), state.lock(
-                c, 'launch-publication', wait_seconds=5, operation='thread check --ack'):
+                c, authority, wait_seconds=5, operation='thread check --ack'):
             latest = state.read(c, 'launches', {}).get(attempt['slot'], {})
             if any(latest.get(field) != launch.get(field)
                    for field in ('id', 'terminal', 'terminal_incarnation_id')):
