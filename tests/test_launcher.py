@@ -50,6 +50,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.create_incarnation = 'new-incarnation'
         self.startup_log = 'valid'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
@@ -83,7 +84,10 @@ class RestartTests(unittest.TestCase):
         if args[:2] == ('terminal', 'create'):
             self.write_startup_log(args[args.index('--command') + 1])
             self.created += 1
-            return {'terminal': {'handle': 'new-terminal'}}
+            terminal = {'handle': 'new-terminal'}
+            if self.create_incarnation is not None:
+                terminal['incarnationId'] = self.create_incarnation
+            return {'terminal': terminal}
         if args[:2] == ('terminal', 'send'):
             handle = args[args.index('--terminal') + 1]
             self.sent.append(handle)
@@ -708,6 +712,21 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(receipt['terminal_selection']['reason'], reason)
                 self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual((self.sent, self.created), ([], 3))
+
+    def test_create_without_native_incarnation_keeps_unconfirmed_receipt(self):
+        self.binding = {'run': {'id': 'bound'}}
+        self.create_incarnation = None
+
+        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: Orca did not return an exact terminal incarnation'):
+            self.launch()
+
+        self.assertEqual((self.sent, self.created), ([], 1))
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertIsNone(receipt['terminal_incarnation_id'])
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([row['launch_id'] for row in launcher.snapshot._pending_starts(self.c)],
+                         [receipt['id']])
 
     def test_binding_changes_during_pre_send_ledger_wait(self):
         real_lock = state.lock

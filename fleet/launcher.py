@@ -32,6 +32,9 @@ def _session_started(events, session_id, slot):
 def _wait_for_session_start(c, receipt):
     from .restart import _foreground
 
+    incarnation = receipt['terminal_incarnation_id']
+    if not isinstance(incarnation, str) or not incarnation.strip():
+        return 'Orca did not return an exact terminal incarnation; reconcile the launch before retrying'
     session_id = receipt['session_id']
     slot = receipt['worktree']['path']
     directory = Path(receipt['session_dir'])
