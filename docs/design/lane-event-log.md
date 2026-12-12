@@ -21,6 +21,10 @@ writer; it does not change any running command, install, or existing state file.
 - **L5:** The fold is necessary, not sufficient, for a native action. Validate the
   exact attempt and required live proof under slot authority. For example, a reused
   handle/incarnation does not make an old builder eligible for delivery.
+- **L6: Observations are ordered after the event they justify.** A state-changing
+  observation carries the committed sequence against which it was obtained.
+  That sequence must match the fold at append and replay. A stale observation
+  cannot be restamped after reading a newer fold.
 
 The dispatcher holds the slot lease from intent through native input and its
 outcome. This excludes reconcile while the command owns the lease; acquiring it
@@ -95,42 +99,46 @@ secrets, or raw environments.
 | `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
-| `DISPATCHED`, `UNCONFIRMED` | `reconcile_never_started` | `FREE` | `NEVER-STARTED` and `CLEAN` or `WITNESSED-CLOSED`; no exit |
 | `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
-| `RETIRING` | `retired` | `RETIRED` | `EXITED` and `CLEAN` |
-| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `exit_with_residue` | `RESIDUE` | `EXITED` and `RESIDUE`; observation only |
-| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `EXIT-NOT-APPLIED`; no shell receipt |
-| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING`, `RESIDUE` | `reconcile_retired` | `RETIRED` | `EXITED` and `CLEAN` or `WITNESSED-CLOSED` |
-| `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
+| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
+| `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
+| `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
 
-**Exact evidence contract:** The edges with evidence classes above require
-`evidence.receipt` with the folded `session_id`, `terminal` and `incarnation`,
+**Observation ordering:** Import, acceptance, startup (including unconfirmed),
+PARK, settled outcome, abort and reconciliation observations require integer
+`observed_seq` in the payload. Zero means no event was committed when observing
+an empty log. Shell observations carry `observed_seq` inside `shell` so it travels
+with the actual read. The field is captured against the fold before obtaining
+proof, not copied from `expected_seq` at append. `expected_seq` only fences a
+write. No tail bytes or wall-clock timestamps qualify as an observation boundary.
+
+**Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
+require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
 a non-empty `proof` object, and the specified `disposition`:
 
-| Disposition | Positive proof required | Allowed shell observations |
-|---|---|---|
-| `EXITED` | The exact session exited; no exit input remains pending | `RESIDUE` to record residue, `CLEAN` for direct completion, `CLEAN` or `WITNESSED-CLOSED` for reconciliation |
-| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply; `receipt.intent_seq` names its `retire_intent` event | None |
-| `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending | `CLEAN` or `WITNESSED-CLOSED` |
+| Disposition | Positive proof required |
+|---|---|
+| `EXITED` | The exact session exited; no exit input remains pending |
+| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply; `evidence.intent_seq` names its `retire_intent` event |
+| `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending |
 
-When allowed, `evidence.shell` is required with the folded `session_id`,
-`terminal` and `incarnation`, a non-empty `proof` object and one of these
-`state` values:
+Shell events carry a **separate** `shell` receipt with the folded `session_id`,
+`terminal` and `incarnation`, a non-empty `proof` object, `observed_seq`, and
+one of these `state` values:
 - `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
 - `CLEAN`: the exact shell is positively clean.
 - `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
   absent from inventory.
 
-The reducer checks receipt shape, matching identities and evidence classes.
-Callers validate the proof and bind the observation to the session when they
-obtain it. In `RESIDUE`, the shell receipt must also name the recorded residue
-sequence as `observed_after_seq`; only an observation made after that event can
-supply it. A cached receipt does not become fresh at a later append. Exit alone
-is insufficient even if the command died before observing or recording residue.
+`SETTLED` remains occupied whether the invocation exited or never started.
+Commit it before obtaining shell proof, even if a recent shell observation
+exists. After a later `RESIDUE`, a release requires another observation. The
+reducer checks shape, identity and ordering; callers validate the native proof.
 
 Legacy input resolution requires `evidence.disposition` of `not_applied` or
 `applied_and_settled`, plus a non-empty `proof` object covering all pending input.
@@ -154,7 +162,7 @@ builder or the sequence of the caller's latest read.
 authorizes Fleet to type into the pane after exit. Once migrated, restart and
 retire must refuse in `RESIDUE`, telling the operator to clear the pane and run
 reconcile. A later positive `CLEAN` or `WITNESSED-CLOSED` observation can complete
-retirement. `RETIRED` remains occupied until `release`.
+retirement by committing `release`.
 An exact ready shell can suppress stale notices without releasing capacity. A PARK receipt remains in
 the fold after retirement and release until a later launch is durably accepted.
 Reservations, failed dispatches and shell observations do not clear it. An

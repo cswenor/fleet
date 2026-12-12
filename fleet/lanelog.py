@@ -29,6 +29,7 @@ class Snapshot:
     reason: str | None = None
     evidence: dict | None = None
     input_resolution: dict | None = None
+    shell: dict | None = None
     park: dict | None = None
 
 
@@ -52,28 +53,19 @@ _TRANSITIONS = {
     'started': (('DISPATCHED',), 'STARTED', 'launch_id proof'),
     'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
     'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
-    'reconcile_never_started': (('DISPATCHED', 'UNCONFIRMED'), 'FREE', 'launch_id evidence'),
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
-    'retired': (('RETIRING',), 'RETIRED', 'launch_id evidence'),
-    'exit_with_residue': (_POST_DISPATCH, 'RESIDUE', 'launch_id evidence'),
+    'settled_outcome': (_POST_DISPATCH, 'SETTLED', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
-    'reconcile_retired': ((*_POST_DISPATCH, 'RESIDUE'), 'RETIRED', 'launch_id evidence'),
-    'release': (('RETIRED',), 'FREE', 'launch_id'),
+    'record_residue': (('SETTLED',), 'RESIDUE', 'launch_id shell'),
+    'release': (('SETTLED', 'RESIDUE'), 'FREE', 'launch_id shell'),
     'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
     'reconcile_legacy_parked': (
         ('LEGACY_UNRESOLVED',), 'PARKED', f'{_LEGACY_ACCEPTANCE} proof resume_note'),
     'reconcile_legacy_free': (('LEGACY_UNRESOLVED',), 'FREE', 'evidence'),
 }
-_OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park'}
-_RECONCILED_SHELL = ('CLEAN', 'WITNESSED-CLOSED')
-_EXACT_EVIDENCE = {
-    'exit_with_residue': ('EXITED', ('RESIDUE',)),
-    'retired': ('EXITED', ('CLEAN',)),
-    'reconcile_retired': ('EXITED', _RECONCILED_SHELL),
-    'reconcile_retirement_aborted': ('EXIT-NOT-APPLIED', ()),
-    'reconcile_never_started': ('NEVER-STARTED', _RECONCILED_SHELL),
-}
+_OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park', 'shell'}
+_SHELL_STATES = {'record_residue': ('RESIDUE',), 'release': ('CLEAN', 'WITNESSED-CLOSED')}
 
 
 def _text(value):
@@ -102,36 +94,19 @@ def _validate_action(kind, payload):
         raise LaneLogError(f'invalid {kind} mode')
 
 
-def _validate_exact_evidence(current, evidence, disposition, allowed_shell_states):
-    fields = {'receipt', 'shell'} if allowed_shell_states else {'receipt'}
-    receipt = evidence.get('receipt')
-    if (evidence.keys() != fields or not isinstance(receipt, dict)
-            or receipt.get('disposition') != disposition
-            or receipt.get('session_id') != current.session_id
-            or receipt.get('terminal') != current.terminal
-            or receipt.get('incarnation') != current.incarnation
-            or not isinstance(receipt.get('proof'), dict) or not receipt['proof']):
-        raise LaneLogError(f'exact {disposition} receipt required')
-    if not allowed_shell_states:
-        intent_seq = receipt.get('intent_seq')
-        if type(intent_seq) is not int or intent_seq != current.seq:
-            raise LaneLogError('abort receipt must name the pending exit intent sequence')
-        return
+def _validate_observation(current, observation):
+    observed_seq = observation.get('observed_seq')
+    if type(observed_seq) is not int or observed_seq != current.seq:
+        raise LaneLogError(f'observation must follow the committed event at seq {current.seq}')
 
-    shell = evidence['shell']
-    if (not isinstance(shell, dict) or shell.get('session_id') != current.session_id
-            or shell.get('terminal') != current.terminal
-            or shell.get('incarnation') != current.incarnation):
-        raise LaneLogError('exact shell session, terminal and incarnation required')
-    if current.phase == 'RESIDUE':
-        after_seq = shell.get('observed_after_seq')
-        if type(after_seq) is not int or after_seq != current.seq:
-            raise LaneLogError('shell observation must follow the recorded residue')
-    if shell.get('state') not in allowed_shell_states:
-        raise LaneLogError('shell observation cannot establish this transition')
-    proof = shell.get('proof')
+
+def _validate_exact(current, observation):
+    if any(observation.get(key) != getattr(current, key)
+           for key in ('session_id', 'terminal', 'incarnation')):
+        raise LaneLogError('exact observation session, terminal and incarnation required')
+    proof = observation.get('proof')
     if not isinstance(proof, dict) or not proof:
-        raise LaneLogError('shell observation proof required')
+        raise LaneLogError('exact observation proof required')
 
 
 def _apply(current, event):
@@ -155,11 +130,15 @@ def _apply(current, event):
 
     payload = event['payload']
     required = set(fields.split())
+    if required & {'evidence', 'proof', 'terminal', 'resume_note'} or kind == 'startup_unconfirmed':
+        required.add('observed_seq')
     allowed = required | {'park'} if kind in ('import_free', 'reconcile_legacy_free') else required
     if not isinstance(payload, dict) or not required <= payload.keys() <= allowed:
         raise LaneLogError(f'invalid {kind} payload fields')
     for key, value in payload.items():
-        if not isinstance(value, dict if key in _OBJECT_FIELDS else str) or not value:
+        if key == 'observed_seq':
+            _validate_observation(current, payload)
+        elif not isinstance(value, dict if key in _OBJECT_FIELDS else str) or not value:
             raise LaneLogError(f'invalid {kind} payload: {key}')
     if 'launch_id' in required and current.launch_id is not None:
         if payload['launch_id'] != current.launch_id:
@@ -172,8 +151,27 @@ def _apply(current, event):
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         return replace(current, seq=seq, phase=destination, input_resolution=evidence)
-    if kind in _EXACT_EVIDENCE:
-        _validate_exact_evidence(current, payload['evidence'], *_EXACT_EVIDENCE[kind])
+    if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
+        evidence = payload['evidence']
+        _validate_exact(current, evidence)
+        disposition = evidence.get('disposition')
+        if kind == 'settled_outcome':
+            if disposition != 'EXITED' and not (
+                disposition == 'NEVER-STARTED' and current.phase in ('DISPATCHED', 'UNCONFIRMED')
+            ):
+                raise LaneLogError('settled outcome requires EXITED or an accepted NEVER-STARTED')
+        else:
+            if disposition != 'EXIT-NOT-APPLIED':
+                raise LaneLogError('abort requires EXIT-NOT-APPLIED')
+            intent_seq = evidence.get('intent_seq')
+            if type(intent_seq) is not int or intent_seq != current.seq:
+                raise LaneLogError('abort receipt must name the pending exit intent sequence')
+    if kind in _SHELL_STATES:
+        shell = payload['shell']
+        _validate_exact(current, shell)
+        _validate_observation(current, shell)
+        if shell.get('state') not in _SHELL_STATES[kind]:
+            raise LaneLogError('shell observation cannot establish this transition')
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
         if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):
             raise LaneLogError('acceptance does not match the reused terminal incarnation')
@@ -189,9 +187,10 @@ def _apply(current, event):
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
     if destination == 'FREE':
-        return Snapshot(seq, evidence=payload.get('evidence'), park=park)
+        return Snapshot(seq, evidence=current.evidence if kind == 'release' else payload.get('evidence'),
+                        shell=payload.get('shell'), park=park)
 
-    changes = {key: value for key, value in payload.items() if key != 'resume_note'}
+    changes = {key: value for key, value in payload.items() if key not in ('resume_note', 'observed_seq')}
     changes.update(
         seq=seq, phase=destination or current.retiring_from, park=park,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,

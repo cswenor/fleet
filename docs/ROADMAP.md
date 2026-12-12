@@ -149,6 +149,8 @@ drop automatic post-exit Ctrl-U. Residue keeps the lane occupied; restart and
 retire tell the operator to clear the pane and run reconcile. Only positive
 clean-shell or witnessed-close evidence completes retirement. Piece 1 encodes
 the rule without changing today's commands.
+Main ruling `msg_fec157694ee7`: commit the exact settled outcome before observing
+the shell; observed residue requires a new observation before release.
 
 ### TASK-226 — Mint a session ID for every builder launch
 
