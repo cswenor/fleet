@@ -16,6 +16,7 @@ IDENTITY = {'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A',
                         'authority': {'executable': '/bin/omp'}}}
 ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
+EXITED = {'launch_id': 'A', 'evidence': {'exit': {'receipt': 'exact'}, 'cleanup': 'clean'}}
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
 
@@ -56,13 +57,13 @@ CASES = {
     'parked': (PARK, {'STARTED': 'PARKED'}),
     'retire_intent': ({'launch_id': 'A', 'intent': {'mode': 'exit'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),
-    'retired': (EXACT, {'RETIRING': 'RETIRED', 'parked-retiring': 'RETIRED'}),
+    'retired': (EXITED, {'RETIRING': 'RETIRED', 'parked-retiring': 'RETIRED'}),
     'retire_cleanup_intent': (EXACT | {'intent': {'mode': 'clear_residue'}},
                               {'RETIRING': 'CLEANING_RESIDUE', 'parked-retiring': 'CLEANING_RESIDUE'}),
-    'residue_cleaned': (EXACT, {'CLEANING_RESIDUE': 'RETIRED'}),
-    'reconcile_residue_cleaned': (EXACT, {'CLEANING_RESIDUE': 'RETIRED'}),
+    'residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
+    'reconcile_residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
     'reconcile_retirement_aborted': (EXACT, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
-    'reconcile_retired': (EXACT, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
+    'reconcile_retired': (EXITED, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
                                                'RETIRING', 'parked-retiring'), 'RETIRED')),
     'release': ({'launch_id': 'A'}, {'RETIRED': 'FREE'}),
     'reconcile_legacy_accepted': (IDENTITY | ACCEPTED | EXACT, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
@@ -152,6 +153,30 @@ class LaneLogTests(unittest.TestCase):
                     with self.assertRaisesRegex(lanelog.LaneLogError, 'invalid lane record 2'):
                         lane.append('dispatch_intent', CASES['dispatch_intent'][0], expected_seq=1)
                 self.assertEqual(self.path.read_bytes(), prefix + line + b'uncommitted')
+
+    def test_sequence_not_wall_clock_orders_events(self):
+        data = record(1, 'reserve') + record(2, 'dispatch_intent', timestamp='2025-01-01T00:00:00Z')
+        result = fold(data)
+        self.assertEqual((result.seq, result.phase), (2, 'DISPATCHING'))
+
+    def test_exit_without_clean_or_closed_shell_cannot_release_after_crash(self):
+        prefix = log_bytes(PREFIXES['RETIRING'])
+        cleanup = record(6, 'retire_cleanup_intent')
+        exit_only = {'launch_id': 'A', 'evidence': {'exit': {'receipt': 'exact'}}}
+        for data, seq, event in ((prefix + cleanup[:-1], 5, 'reconcile_retired'),
+                                 (prefix + cleanup, 6, 'reconcile_residue_cleaned')):
+            with self.subTest(event=event):
+                self.path.write_bytes(data)
+                with lanelog.locked(self.config, self.slot) as lane:
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'resolved shell cleanup'):
+                        lane.append(event, exit_only, expected_seq=seq)
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'is not allowed'):
+                        lane.append('release', {'launch_id': 'A'}, expected_seq=seq)
+                    proof = EXITED if seq == 5 else exit_only | {
+                        'evidence': exit_only['evidence'] | {'cleanup': 'closed'},
+                    }
+                    lane.append(event, proof, expected_seq=seq)
+                    self.assertEqual(lane.snapshot().phase, 'RETIRED')
 
     def test_complete_record_with_conflicting_identities_cannot_release(self):
         data = log_bytes(PREFIXES['RETIRED'])
@@ -290,7 +315,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                                              expected_seq=seq + 1)
                         self.assertIsNone(result.park)
                         if launch == 'B':
-                            lane.append('reconcile_retired', EXACT | {'launch_id': 'B'},
+                            lane.append('reconcile_retired', EXITED | {'launch_id': 'B'},
                                         expected_seq=seq + 2)
                             lane.append('release', {'launch_id': 'B'}, expected_seq=seq + 3)
                             seq += 4

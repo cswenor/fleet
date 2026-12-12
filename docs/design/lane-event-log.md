@@ -96,13 +96,20 @@ never store prompts, secrets, or raw environments.
 | `RETIRING` | `retired` | `RETIRED` | `evidence`: exact verified exit without unresolved shell cleanup |
 | `RETIRING` | `retire_cleanup_intent` | `CLEANING_RESIDUE` | `intent`, `evidence`: exact exit and guarded shell residue before one Ctrl-U |
 | `CLEANING_RESIDUE` | `residue_cleaned` | `RETIRED` | `evidence`: same clean shell after cleanup |
-| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | `evidence`: exact clean shell and no pending cleanup input; no resend |
+| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | `evidence`: exact clean shell or witnessed terminal closure, no pending input; no resend |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: exact proof no exit occurred or remains pending |
-| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | `evidence`: exact verified exit |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | `evidence`: exact verified exit and no unresolved shell cleanup |
 | `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
+
+Every event entering `RETIRED` requires `evidence.exit` (a non-empty exact exit
+receipt) and `evidence.cleanup`: `clean` for an exactly verified clean shell, or
+`closed` for positively verified terminal closure with no pending input.
+`residue_cleaned` requires `clean`. Exit alone is insufficient even if no
+cleanup intent was recorded: a process could die after exit but before seeing
+or recording the residue.
 
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the

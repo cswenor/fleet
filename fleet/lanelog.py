@@ -125,6 +125,13 @@ def _apply(current, event):
             raise LaneLogError('event names a different launch')
 
     _validate_action(kind, payload)
+    if destination == 'RETIRED':
+        evidence = payload['evidence']
+        if not isinstance(evidence.get('exit'), dict) or not evidence['exit']:
+            raise LaneLogError('retirement requires exact exit evidence')
+        outcomes = ('clean',) if kind == 'residue_cleaned' else ('clean', 'closed')
+        if evidence.get('cleanup') not in outcomes:
+            raise LaneLogError('retirement requires a resolved shell cleanup')
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
         if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):
             raise LaneLogError('acceptance does not match the reused terminal incarnation')
