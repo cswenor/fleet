@@ -150,6 +150,12 @@ It keeps the imported claims in the fold for subsequent classification. Live
 ownership or a visible shell alone is not proof: queued input can still arrive.
 No adoption or release is allowed before this separate event.
 
+Legacy adoption evidence must independently name the proposed `launch_id`,
+`ref`, `session_id`, `terminal` and `incarnation`, with non-empty ownership
+`proof`. Parked adoption also requires the same identities in its startup
+`proof` and the matching `resume_note` in its ownership evidence. Proof for
+one legacy claim cannot settle another claim on the same slot and sequence.
+
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the
 state machine checks identity on continuation, not historical ID uniqueness.

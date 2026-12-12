@@ -156,6 +156,16 @@ def _apply(current, event):
             raise LaneLogError('event names a different launch')
 
     _validate_action(kind, payload)
+    if kind in ('reconcile_legacy_accepted', 'reconcile_legacy_parked'):
+        evidence = payload['evidence']
+        identity = ('launch_id', 'ref', 'session_id', 'terminal', 'incarnation')
+        if (any(evidence.get(key) != payload[key] for key in identity)
+                or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
+            raise LaneLogError('legacy ownership evidence must name the adopted identity')
+        if kind == 'reconcile_legacy_parked':
+            if (evidence.get('resume_note') != payload['resume_note']
+                    or any(payload['proof'].get(key) != payload[key] for key in identity)):
+                raise LaneLogError('legacy startup and PARK evidence must name the adopted attempt')
     if kind == 'reconcile_no_dispatch':
         evidence = payload['evidence']
         if (evidence.get('disposition') != 'DISPATCH-NOT-APPLIED'

@@ -43,6 +43,12 @@ ABORTED = outcome('EXIT-NOT-APPLIED')
 NEVER_STARTED = outcome('NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
+ADOPTED = {key: value for key, value in (IDENTITY | ACCEPTED).items() if key != 'request'}
+ADOPTION = IDENTITY | ACCEPTED | {'evidence': ADOPTED | {'proof': {'ownership': 'exact'}}}
+ADOPTION_PARKED = ADOPTION | PARK | {
+    'evidence': ADOPTION['evidence'] | PARK,
+    'proof': ADOPTED | PROVEN['proof'],
+}
 
 # Independent expected transition matrix: entry order gives the starting prefix.
 PREFIXES = {
@@ -92,9 +98,8 @@ CASES = {
     'reconcile_retirement_aborted': (ABORTED, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
     'record_residue': (RESIDUE, {'SETTLED': 'RESIDUE'}),
     'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE'}),
-    'reconcile_legacy_accepted': (IDENTITY | ACCEPTED | EXACT, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
-    'reconcile_legacy_parked': (IDENTITY | ACCEPTED | EXACT | PROVEN | PARK,
-                                {'LEGACY_UNRESOLVED': 'PARKED'}),
+    'reconcile_legacy_accepted': (ADOPTION, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
+    'reconcile_legacy_parked': (ADOPTION_PARKED, {'LEGACY_UNRESOLVED': 'PARKED'}),
     'reconcile_legacy_free': ({'evidence': EXACT['evidence']}, {'LEGACY_UNRESOLVED': 'FREE'}),
 }
 
@@ -528,13 +533,32 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             result = lane.append('retire_intent', CASES['retire_intent'][0], expected_seq=3)
             self.assertEqual((result.phase, result.park), ('RETIRING', PARK))
 
+    def test_legacy_adoption_rejects_proof_or_park_note_for_another_attempt(self):
+        prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
+        self.path.write_bytes(prefix)
+        for kind, good, field, foreign in (
+            ('reconcile_legacy_accepted', ADOPTION, 'evidence', {'session_id': 'uuid-B'}),
+            ('reconcile_legacy_parked', ADOPTION_PARKED, 'evidence', {'terminal': 'other'}),
+            ('reconcile_legacy_parked', ADOPTION_PARKED, 'evidence', {'resume_note': 'different'}),
+            ('reconcile_legacy_parked', ADOPTION_PARKED, 'proof', {'launch_id': 'B'}),
+        ):
+            with self.subTest(kind=kind, foreign=foreign):
+                bad = good | {field: good[field] | foreign}
+                with self.assertRaisesRegex(lanelog.LaneLogError, 'must name'):
+                    fold(prefix + record(2, kind, bad))
+                with lanelog.locked(self.config, self.slot) as lane:
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'must name'):
+                        append_fixture(lane, kind, bad, expected_seq=1)
+                    self.assertEqual(lane.snapshot().phase, 'LEGACY_UNRESOLVED')
+
     def test_import_preserves_unknown_and_parked_identity_without_synthesizing_a_launch(self):
         prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
         unresolved = fold(prefix)
         self.assertEqual((unresolved.launch_id, unresolved.evidence['legacy']['session_id']),
                          (None, 'no-known-launch-id'))
         parked = fold(prefix + record(2, 'reconcile_legacy_parked'))
-        self.assertEqual((parked.phase, parked.park, parked.proof), ('PARKED', PARK, PROVEN['proof']))
+        self.assertEqual((parked.phase, parked.park, parked.proof),
+                         ('PARKED', PARK, ADOPTION_PARKED['proof']))
         for data in (record(1, 'import_free', {'evidence': EXACT['evidence'], 'park': PARK}),
                      prefix + record(2, 'reconcile_legacy_free',
                                      {'evidence': EXACT['evidence'], 'park': PARK})):
