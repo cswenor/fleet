@@ -123,6 +123,15 @@ class PreflightTests(unittest.TestCase):
         }])
         self.assertIn('without another notification', action['description'])
 
+    def test_duplicate_resolved_runs_block_and_plan_only_the_initiating_notice(self):
+        other = self.private('fleet-copy.yml', yaml.safe_dump(self.config_data))
+        data = {**self.plan_data, 'projects': [
+            self.plan_data['projects'][0], {'name': 'fleet-copy', 'config': str(other)}]}
+        result = self.inspect(data)
+        self.assertEqual(result['blockers'], ['duplicate_run_ids'])
+        self.assertEqual([a['run'] for a in result['actions'] if a['action'] == 'notify_run'], ['run'])
+        self.assertEqual([q['run'] for q in result['actions'][-1]['queries']], ['run'])
+
     def test_consumption_timeout_bounds_and_dry_run_override(self):
         for value in (0, 601, True, 2.5, '120', None):
             data = copy.deepcopy(self.plan_data)

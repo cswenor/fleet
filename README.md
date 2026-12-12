@@ -961,8 +961,9 @@ blocks. History count is informational. Concurrent consumption can look like los
 Mains must reconcile native Delivery receipts separately.
 
 Outcome notifications use native `question` from the initiating Main identity.
-A blocked preflight notifies only that Main's Run; other outcomes notify the
-project Runs. The conductor retains message-ID receipts. Enqueue is not proof of
+A blocked preflight notifies only that Main's Run. Completion notifies the
+project Runs; duplicate Run IDs block preflight. An exception is reported in
+the journal and command result, not sent as a notice. Enqueue is not proof of
 wake/read. Missing/ambiguous receipts or a timed-out restart require manual
 reconciliation, not duplicate sends or restarts. Resume only the unchanged plan
 after inspecting its private journal; never delete state to force retry. If

@@ -196,6 +196,48 @@ class ConductorTests(unittest.TestCase):
                 native.assert_not_called()
                 command.assert_not_called()
 
+    def test_retained_preflight_with_duplicate_run_ids_cannot_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = self.plan(Path(tmp))
+            proof = self.proof()
+            proof['projects'].append({**self.project(), 'name': 'alias'})
+            journal = restart.Journal(plan)
+            journal.record('preflight', proof)
+            journal.event('restart', 'intent', {'target': proof['target']})
+            with patch.object(restart, 'load_plan', return_value=plan), \
+                    patch.object(restart, '_caller'), \
+                    patch.object(restart, '_wait_ready', return_value={
+                        'runtime_id': 'new', 'service_pid': 111}) as readiness, \
+                    patch.object(restart, 'orca', side_effect=self.native) as native:
+                result = restart.conduct(self.config(), 'plan')
+            self.assertEqual(result['event'], 'failed_manual_reconciliation')
+            self.assertIn('duplicate_run_ids', result['reason'])
+            readiness.assert_not_called()
+            native.assert_not_called()
+
+    def test_interrupted_blocked_consumption_fails_without_sending_to_other_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = self.plan(Path(tmp))
+            proof = {**self.proof(), 'blockers': ['supervisor_inactive']}
+            journal = restart.Journal(plan)
+            journal.event('preflight', 'blocked', {
+                'blockers': proof['blockers'], 'notice_scope': 'initiating-run'})
+            journal.event('notify-blocked-initiating-main', 'done', {
+                'message_id': 'own-previous', 'destination_run': 'main-run'})
+            journal.record('consumption-blocked', {'finished': False})
+            # The next poll replaced the evidence file before committing its digest.
+            restart._atomic(journal.directory / 'consumption-blocked.json', {'finished': True})
+            with patch.object(restart, 'load_plan', return_value=plan), \
+                    patch.object(restart, 'inspect', return_value=proof), \
+                    patch.object(restart, '_caller'), \
+                    patch.object(restart, 'orca', side_effect=self.native) as native, \
+                    patch.object(restart, 'run') as command:
+                result = restart.conduct(self.config(), 'plan')
+            self.assertEqual(result['event'], 'failed_manual_reconciliation')
+            self.assertIn('restart evidence changed', result['reason'])
+            native.assert_not_called()
+            command.assert_not_called()
+
     def test_resume_keeps_preservation_after_mail_consumption_but_checks_current_liveness(self):
         for live in (True, False):
             with self.subTest(live=live), tempfile.TemporaryDirectory() as tmp:
@@ -225,7 +267,7 @@ class ConductorTests(unittest.TestCase):
                 if not live:
                     self.assertIn('terminal', resumed['reason'])
                 sends = [call for call in native.call_args_list if call.args[1:3] == ('orchestration', 'send')]
-                self.assertEqual(len(sends), 1 if live else 2)
+                self.assertEqual(len(sends), 1)
                 observed = restart.Journal(plan).evidence('resume-observation')
                 self.assertEqual(observed['mailboxes']['project-run']['messages'], [])
 
@@ -306,19 +348,19 @@ class ConductorTests(unittest.TestCase):
             self.assertEqual(pending, ['notify-complete-project'])
             self.assertFalse(journal.done('notify-complete-project'))
 
-    def test_recovery_reports_final_outcome_after_prior_block_or_failure(self):
-        for previous in ('blocked', 'failed'):
-            with self.subTest(previous=previous), tempfile.TemporaryDirectory() as tmp:
-                journal = restart.Journal(self.plan(Path(tmp)))
-                with patch.object(restart, '_caller'), \
-                        patch.object(restart, 'orca', side_effect=[
-                            {'message': {'id': 'earlier'}},
-                            {'message': {'id': 'final'}}]) as native:
-                    restart._notify(self.config(), [self.project()], journal, previous)
-                    restart._notify(self.config(), [self.project()], journal, 'complete')
-                    restart._notify(self.config(), [self.project()], journal, 'complete')
-                self.assertEqual(native.call_count, 2)
-                self.assertEqual(journal.step('notify-complete-project')['receipt']['message_id'], 'final')
+    def test_completion_enqueues_after_an_earlier_blocked_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = restart.Journal(self.plan(Path(tmp)))
+            own_run = {'name': 'initiating-main', **self.config()['coordinator']}
+            with patch.object(restart, '_caller'), \
+                    patch.object(restart, 'orca', side_effect=[
+                        {'message': {'id': 'earlier'}},
+                        {'message': {'id': 'final'}}]) as native:
+                restart._notify(self.config(), [own_run], journal, 'blocked')
+                restart._notify(self.config(), [self.project()], journal, 'complete')
+                restart._notify(self.config(), [self.project()], journal, 'complete')
+            self.assertEqual(native.call_count, 2)
+            self.assertEqual(journal.step('notify-complete-project')['receipt']['message_id'], 'final')
 
     def test_wrong_caller_cannot_restart_or_impersonate_sender(self):
         with tempfile.TemporaryDirectory() as tmp:

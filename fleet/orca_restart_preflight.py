@@ -230,9 +230,12 @@ def inspect(plan, c):
             loaded.append((entry, pc))
         except FAILURES:
             blockers.append(project['name'] + '_project_invalid')
+    run_ids = list(dict.fromkeys(p['run'] for p, _ in loaded))
+    if len(run_ids) != len(loaded):
+        blockers.append('duplicate_run_ids')
     try:
         snapshot = orca_capture.collect(c, list(dict.fromkeys(p['service'] for p, _ in loaded)),
-                                        run_ids=[p['run'] for p, _ in loaded])
+                                        run_ids=run_ids)
         # Model logs and unrelated process inventory are not restart gates.
         blockers.extend('capture_' + error for error in snapshot.get('errors', [])
                         if error not in ('proc_scan_incomplete', 'owned_omp_incomplete'))

@@ -31,7 +31,8 @@ waits may legitimately remove pending IDs during capture; a reported loss needs
 native Delivery-receipt reconciliation, not stopping Main waits.
 
 The initiating Main sends native questions with durable message IDs. A blocked
-preflight notifies only that Main's Run; other outcomes notify the project Runs.
+preflight notifies only that Main's Run. Completion notifies the project Runs,
+which must be unique. Exceptions are reported locally, without notices.
 Enqueue is not proof of wake/read. Missing/ambiguous receipts or an unresolved
 restart intent require manual reconciliation; never reset the journal or
 blindly repeat the mutation. If preflight remains blocked on a journal created
