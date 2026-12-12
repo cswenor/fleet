@@ -165,7 +165,7 @@ class RetirementTests(unittest.TestCase):
 
     def pad(self, argv, cwd):
         if argv[0] == 'omp':
-            return {'held': ['session'], 'unknown': []}
+            return {'held': [self.events[0]['id']], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
     def orca(self, c, *args):
@@ -1369,6 +1369,37 @@ class RetirementTests(unittest.TestCase):
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in replacement))
         self.refused('no unique matching foreground')
 
+    def pin_session(self):
+        session_id = '8729054f-a045-4efb-8766-626b2ef19438'
+        self.record['session_id'] = session_id
+        self.record['argv'][-1:-1] = ['--session-id', session_id]
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.record['argv']) + b'\0')
+        self.log = Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
+        return session_id
+
+    def test_pinned_session_retires_with_unrelated_log_in_same_directory(self):
+        session_id = self.pin_session()
+        self.events[0]['id'] = session_id
+        self.write_log()
+        result = self.run_restart()
+        self.assertEqual(result['retirement']['session']['id'], session_id)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_pinned_session_refuses_unrelated_or_mislabeled_log(self):
+        self.pin_session()
+        self.refused('session log absent or ambiguous')
+        self.write_log()  # The filename matches, but the header is from another session.
+        self.refused('header does not match')
+
+    def test_pinned_session_refuses_foreground_with_different_session_arg(self):
+        session_id = self.pin_session()
+        self.events[0]['id'] = session_id
+        self.write_log()
+        argv = [*self.record['argv'][:-2], 'other-session', self.record['argv'][-1]]
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+        self.refused('no unique matching foreground')
+
     def test_changed_config_retires_old_recorded_argv(self):
         self.c['builder'].update(model='anthropic/claude-fable-5-2', thinking='xhigh')
         self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
@@ -1391,6 +1422,13 @@ class RetirementTests(unittest.TestCase):
                 (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in changed) + b'\0')
                 with self.assertRaisesRegex(ValueError, 'no unique matching foreground'):
                     restart._foreground(self.c, self.record, self.slot, 'target')
+            self.record['session_id'] = '8729054f-a045-4efb-8766-626b2ef19438'
+            (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+            with self.assertRaisesRegex(ValueError, 'no unique matching foreground'):
+                restart._foreground(self.c, self.record, self.slot, 'target')
+            argv[-1:-1] = ['--session-id', self.record['session_id']]
+            (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+            self.assertEqual(restart._foreground(self.c, self.record, self.slot, 'target')['pid'], 123)
 
     def test_legacy_without_nonce_artifacts_withholds_with_recovery(self):
         self.record.pop('argv')

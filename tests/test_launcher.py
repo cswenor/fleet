@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import subprocess
 from unittest.mock import patch
+from uuid import UUID
 import yaml
 from fleet import dispatcher, health, launcher, snapshot, state
 from fleet import service_env
@@ -94,10 +95,16 @@ class RestartTests(unittest.TestCase):
 
     def test_unset_model_policy_preserves_default_omp_argv(self):
         receipt = self.launch()
+        session_id = receipt['session_id']
+        self.assertEqual(str(UUID(session_id, version=4)), session_id)
         self.assertEqual(receipt['argv'], [
             'omp', '--model', 'provider/model', '--thinking', 'medium',
             '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
-            '@' + receipt['prompt']])
+            '--session-id', session_id, '@' + receipt['prompt']])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], session_id)
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        command = send[send.index('--text') + 1]
+        self.assertEqual(shlex.split(command.removesuffix(')'))[-len(receipt['argv']):], receipt['argv'])
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:

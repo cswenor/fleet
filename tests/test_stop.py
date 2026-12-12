@@ -120,6 +120,29 @@ class StopTests(unittest.TestCase):
             self.assertEqual(steering.check(self.c, 'TASK-1')['messages'], [])
         self.assertEqual((Path(self.slot) / 'threads-TASK-1.json').stat().st_mode & 0o777, 0o600)
 
+    def pin_session(self):
+        session_id = '8729054f-a045-4efb-8766-626b2ef19438'
+        self.launch['session_id'] = session_id
+        state.write(self.c, 'launches', {self.slot: self.launch})
+        self.lease['held'] = [session_id]
+        return session_id, Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
+
+    def test_pinned_session_stops_with_unrelated_log_in_same_directory(self):
+        session_id, log = self.pin_session()
+        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        receipt = self.run_stop()
+        self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
+
+    def test_pinned_session_refuses_unrelated_or_mislabeled_log(self):
+        _, log = self.pin_session()
+        with self.assertRaisesRegex(ValueError, 'session log absent or ambiguous'):
+            emergency._proof(self.c, self.launch)
+        log.write_text(self.log.read_text())
+        self.lease['held'] = ['session']  # A held lease on the wrong session is insufficient.
+        with self.assertRaisesRegex(ValueError, 'header does not match'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
+
     def test_ambiguous_escape_and_repeat_never_send_again(self):
         self.escape_error = True
         with self.assertRaises(RuntimeError):

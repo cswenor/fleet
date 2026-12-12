@@ -8,6 +8,7 @@ import re
 import shlex
 import sys
 import time
+from uuid import uuid4
 import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
@@ -478,8 +479,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
+        session_id = str(uuid4())
         argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
-                '--session-dir', str(session_dir), '@' + str(prompt_path)]
+                '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              '--exec-builder', *argv])
@@ -521,7 +523,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
                    'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
                                           'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir),
+                   'session_dir': str(session_dir), 'session_id': session_id,
                    'argv': argv, **c['_model_selection'],
                    'orca_status_extension': b.get('orca_status_extension'),
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,

@@ -81,6 +81,10 @@ def _foreground(c, record, slot, handle):
                              'config model/thinking changes cannot be verified safely. Use positively '
                              'verified idle /exit + reconcile + launch; retirement withheld')
         expected = None
+        legacy_suffix = ['--config', record['overlay'], '--session-dir', record['session_dir']]
+        if 'session_id' in record:
+            legacy_suffix += ['--session-id', record['session_id']]
+        legacy_suffix.append('@' + record['prompt'])
         extension = c['builder'].get('orca_status_extension')
     elif (not isinstance(argv, list) or len(argv) < 2 or argv[0] != 'omp'
           or not all(isinstance(arg, str) and arg for arg in argv)):
@@ -101,9 +105,8 @@ def _foreground(c, record, slot, handle):
                 args = argv[1:]
                 if extension and args[:2] == ['--extension', extension]:
                     args = args[2:]
-                if (len(args) != 9 or args[0] != '--model' or args[2] != '--thinking'
-                        or args[4:] != ['--config', record['overlay'], '--session-dir',
-                                        record['session_dir'], '@' + record['prompt']]):
+                if (len(args) != 4 + len(legacy_suffix) or args[0] != '--model'
+                        or args[2] != '--thinking' or args[4:] != legacy_suffix):
                     continue
             elif argv[1:] not in permitted:
                 continue
@@ -378,14 +381,21 @@ def _target(c, slot):
     return trees[0], target
 
 
-def _session(record, slot, previous=None, *, stopped=None):
+def _session_log(record, *, purpose):
     directory = record.get('session_dir')
-    if not directory:
-        raise ValueError('launch record has no session directory; manual reconciliation required')
-    logs = list(Path(directory).glob('*.jsonl'))
+    # Only receipts predating --session-id may use an arbitrary sole log.
+    pattern = f"*_{record['session_id']}.jsonl" if 'session_id' in record else '*.jsonl'
+    logs = list(Path(directory).glob(pattern)) if directory else []
     if len(logs) != 1:
-        raise ValueError('launch session log absent or ambiguous')
-    data = logs[0].read_bytes()
+        raise ValueError(f'{purpose} session log absent or ambiguous')
+    return logs[0]
+
+
+def _session(record, slot, previous=None, *, stopped=None):
+    if not record.get('session_dir'):
+        raise ValueError('launch record has no session directory; manual reconciliation required')
+    log = _session_log(record, purpose='launch')
+    data = log.read_bytes()
     try:
         events = [json.loads(line) for line in data.splitlines()]
     except (ValueError, UnicodeError) as e:
@@ -393,11 +403,13 @@ def _session(record, slot, previous=None, *, stopped=None):
     headers = [e for e in events if e.get('type') == 'session']
     if len(headers) != 1 or headers[0].get('cwd') != slot:
         raise ValueError('session log does not belong to this slot')
+    if 'session_id' in record and headers[0].get('id') != record['session_id']:
+        raise ValueError('session log header does not match the recorded session ID')
     if stopped is None:
         _final_stop(events)
     elif stopped.get('session') != headers[0].get('id'):
         raise ValueError('stop journal belongs to a different session')
-    proof = {'path': str(logs[0]), 'id': headers[0]['id'],
+    proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
     for event in events:
         if event.get('type') == 'model_change':
