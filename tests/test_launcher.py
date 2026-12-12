@@ -76,7 +76,8 @@ class RestartTests(unittest.TestCase):
             handle = args[args.index('--terminal') + 1]
             self.sent.append(handle)
             self.prompt = '◑ model >'
-            return {'send': {'handle': handle, 'accepted': True}}
+            return {'send': {'handle': handle, 'accepted': True,
+                             'prompt': {'processIncarnation': self.incarnation}}}
         return {}
 
     def command(self, argv, cwd, **kwargs):
@@ -180,6 +181,32 @@ class RestartTests(unittest.TestCase):
                                   receipt['terminal_incarnation_id']))
                 self.assertEqual(folded.request['argv'], receipt['argv'])
                 self.assertEqual(folded.proof['session_id'], receipt['session_id'])
+
+    def test_scratch_reuse_without_exact_acceptance_keeps_only_intent(self):
+        for result in (None, {'send': {'handle': 'old-shell', 'accepted': True}},
+                       {'send': {'handle': 'old-shell', 'accepted': True,
+                                 'prompt': {'processIncarnation': 'replacement'}}}):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                self.c['_state'] = directory
+                self.c['hooks']['after_launch'] = ['after']
+                self.prompt = 'user@host:~/slot$ '
+                self.sent.clear()
+                native = self.shadow_probe('send', self.write_startup_header)
+
+                def reply(c, *args):
+                    response = native(c, *args)
+                    return result if args[:2] == ('terminal', 'send') else response
+
+                with (patch.object(self, 'orca', side_effect=reply),
+                      patch.object(self, 'command', wraps=self.command) as hook):
+                    receipt = self.launch(_scratch_lane_log=True)
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
+                self.assertEqual(receipt['receipt'], result)
+                hook.assert_any_call(['after'], self.slot)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
+                marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
+                self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], 'dispatch_accepted'))
 
     def test_startup_errors_do_not_change_legacy_receipt_or_hook(self):
         def removal(folded, path):

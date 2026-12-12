@@ -351,12 +351,17 @@ class _ShadowLaunch:
         if self.current is None:
             return
         terminal, incarnation = receipt['terminal'], receipt['terminal_incarnation_id']
-        native = result.get('send' if handle is not None else 'terminal')
-        if (not isinstance(native, dict) or not terminal or not incarnation
-                or (handle is not None and
-                    (native.get('accepted') is not True or native.get('handle', handle) != handle
-                     or native.get('incarnationId', incarnation) != incarnation))
-                or (handle is None and native.get('worktreeId', worktree) != worktree)):
+        native = result.get('send' if handle is not None else 'terminal') if isinstance(result, dict) else None
+        if not isinstance(native, dict) or not terminal or not incarnation:
+            self._diverged('dispatch_accepted', 'unconfirmed native receipt')
+            return
+        if handle is not None:
+            prompt = native.get('prompt')
+            exact = (native.get('accepted') is True and native.get('handle') == handle
+                     and isinstance(prompt, dict) and prompt.get('processIncarnation') == incarnation)
+        else:
+            exact = native.get('worktreeId') == worktree
+        if not exact:
             self._diverged('dispatch_accepted', 'unconfirmed native receipt')
             return
         self._append('dispatch_accepted', terminal=terminal, incarnation=incarnation,
