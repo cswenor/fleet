@@ -76,7 +76,7 @@ def shared(c):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_log=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -100,7 +100,10 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
-    for key, fn in (('inventory', lambda: health.collect(c, now)),
+    def collect_inventory():
+        return health.collect(c, now, observe_only=True) if lane_log else health.collect(c, now)
+
+    for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
         try:
@@ -118,17 +121,23 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         label = 'quota collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = error
-    if result.get('inventory') is not None and result.get('github') is not None:
+    if lane_log:
+        from . import lane_preview
+        lanes = result['lane_log'] = lane_preview.collect(c, result.get('inventory', {}))
+        result['errors'].extend(lanes['errors'])
+    elif result.get('inventory') is not None and result.get('github') is not None:
         health.add_pr_stalls(c, result['inventory'], result['github'], now)
     if c.get('_drill_usage_file'):
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
-    launches = state.read(c, 'launches', {})
-    providers = {quota.bound_provider(c, b, launches)
-                 for b in (result.get('inventory') or {}).get('builders', [])
-                 if health.active(b)}
+    providers = set()
+    if not lane_log:
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -170,11 +179,21 @@ def may_start(c, s):
     if s.get('disk', {}).get('low', True):
         reasons.append('disk reserve reached or unavailable')
     inventory = s.get('inventory', {})
-    if inventory.get('errors'):
-        reasons.append('terminal health incomplete')
-    if len([b for b in inventory.get('builders', []) if health.active(b)]) >= c['builder']['max']:
+    preview = s.get('lane_log')
+    if preview is None:
+        if inventory.get('errors'):
+            reasons.append('terminal health incomplete')
+        occupied = sum(health.active(b) for b in inventory.get('builders', []))
+    else:
+        occupied = preview['occupied']
+        if all(row['phase'] != 'FREE' for row in preview['lanes']):
+            reasons.append('no free configured lane')
+    if occupied >= c['builder']['max']:
         reasons.append('builder cap reached')
-    return {'may_start': not reasons, 'reasons': reasons}
+    result = {'may_start': not reasons, 'reasons': reasons}
+    if preview is not None:
+        result['lane_log'] = preview
+    return result
 
 
 def render(s):
@@ -207,8 +226,12 @@ def render(s):
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
-    for b in s.get('inventory', {}).get('builders', []):
-        lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    if 'lane_log' in s:
+        from . import lane_preview
+        lines.extend(lane_preview.render(s['lane_log']))
+    else:
+        for b in s.get('inventory', {}).get('builders', []):
+            lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

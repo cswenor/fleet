@@ -231,6 +231,18 @@ identity should reach a known release boundary before cutover.
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
 | Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
 
+Piece 2 imports only an isolated copy of quiesced legacy state via the internal
+`fleet.lane_import.import_legacy` API. It classifies each slot under its existing
+lease, records sanitized claim identities and digests, and collects a new
+observation after the import before adopting an exact canonical acceptance.
+An imported acceptance does not assert startup. A clean shell is not release
+evidence for an existing claim. Preview reads commit nothing, do not repair logs,
+and never authorize an action. `fleet status --lane-log` and
+`fleet may-start --lane-log` render the private copy's folds (add `--json` for
+structured output). Unclassified, busy, missing or corrupt logs and incomplete
+inventory withhold preview admission; the count is of known non-free slots.
+Default status/admission and all lifecycle writers still use legacy state.
+
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,
 retirement/PARK/ready and supervisor, then reconcile and remove legacy lifecycle

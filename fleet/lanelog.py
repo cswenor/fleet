@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 from threading import current_thread
 
 from . import state
@@ -327,6 +328,16 @@ def _scan(lines, slot=None):
 def fold(lines):
     """Fold LF-framed byte lines from a binary file or iterable, ignoring a partial tail."""
     return _scan(lines)[0]
+
+
+def read_snapshot(c, slot):
+    """Read an existing log under its slot lease without creating or repairing it."""
+    key = state.slot_key(slot)
+    if not (Path(c['_state']) / (key + '.jsonl')).is_file():
+        raise FileNotFoundError
+    with state.slot_lock(c, slot, track_holder=False):
+        with (state.directory(c) / (key + '.jsonl')).open('rb') as file:
+            return _scan(file, key)[0]
 
 
 class _LockedLog:

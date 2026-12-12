@@ -426,11 +426,13 @@ def add_pr_stalls(c, inventory, github, now):
             builder['flags'].append('stalled')
 
 
-def collect(c, now=None):
+def collect(c, now=None, *, observe_only=False):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
     terminals = orca(c, 'terminal', 'list')
-    if trees.get('truncated') or terminals.get('truncated'):
+    if (trees.get('truncated') or terminals.get('truncated') or
+            (observe_only and any(page.get('hostScope', {}).get('omittedHostIds')
+                                  for page in (trees, terminals)))):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
@@ -451,6 +453,21 @@ def collect(c, now=None):
             errors.append('terminal read unavailable: ' + t['handle'])
         ready = (t.get('connected', False) and not t.get('orphaned') and
                  t.get('writable', False) and shell_ready(detail))
+        if observe_only:
+            if ready:
+                try:
+                    current = orca(c, 'terminal', 'show', '--terminal', t['handle'])['terminal']
+                    ready = (current.get('handle') == t['handle'] and current.get('worktreeId') == w['id']
+                             and bool(t.get('incarnationId')) and current.get('incarnationId') == t['incarnationId']
+                             and current.get('connected') and current.get('writable') and not current.get('orphaned'))
+                except RuntimeError:
+                    ready = False
+                if not ready:
+                    errors.append('terminal shell identity unconfirmed: ' + t['handle'])
+            builders.append({'terminal': t['handle'], 'worktree': w['id'], 'path': w['path'],
+                             'shell_ready': ready, 'incarnation_id': t.get('incarnationId'),
+                             'connected': t.get('connected', False) and not t.get('orphaned')})
+            continue
         ui = omp_ui(text)
         launch = _launch(c, t, w['path'])
         launch_at = launch.get('at') if launch else None

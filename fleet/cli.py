@@ -13,6 +13,7 @@ def main():
     for cmd in ('status', 'may-start'):
         p = sub.add_parser(cmd)
         p.add_argument('--json', action='store_true')
+        p.add_argument('--lane-log', action='store_true', help='preview lane-log state; never authorizes launch')
         p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
         p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts')
     p = sub.add_parser('serve')
@@ -316,14 +317,25 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        if getattr(args, 'lane_log', False):
+            s = snapshot.collect(c, shared_github=args.command == 'status', lane_log=True)
+        else:
+            s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):
             print(json.dumps({'github_requests': s.get('github_requests', {})}), file=sys.stderr)
         if args.command == 'may-start':
             result = snapshot.may_start(c, s)
-            print(json.dumps(result))
+            if args.lane_log and not args.json:
+                from . import lane_preview
+                lines = ['Lane-log preview would allow a start' if result['may_start'] else
+                         'Lane-log preview withholds a start']
+                lines.extend(lane_preview.render(result['lane_log']))
+                lines.extend('WITHHELD: ' + reason for reason in result['reasons'])
+                print('\n'.join(lines))
+            else:
+                print(json.dumps(result))
             return 0 if result['may_start'] else 1
         print(json.dumps(s, indent=2) if args.json else snapshot.render(s))
         return 0 if not s['errors'] else 1
