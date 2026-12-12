@@ -1,5 +1,4 @@
 """Retire one proven finished idle session, never interrupt or retry uncertain input."""
-from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -587,8 +586,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                 + snapshot._collection_reason(error),)
 
     with state.slot_lock(c, slot, wait_seconds=15, operation=operation,
-                         cleanup_failed=lock_cleanup_failed), ExitStack() as project_lock:
-        project_lock.enter_context(state.lock(c, 'launcher', operation=operation))
+                         cleanup_failed=lock_cleanup_failed), launcher._LaunchHandoff() as project_lock:
+        project_lock.acquire(c, operation)
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
         tree, target = _target(c, slot)

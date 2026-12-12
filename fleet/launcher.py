@@ -1,5 +1,5 @@
 """Explicit guarded fresh launches; reuse only a terminal at a verified shell prompt."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from collections import deque
 from pathlib import Path
 import json
@@ -175,6 +175,33 @@ def _record_slot(c, ledger, slot, receipt):
         _record_slot_locked(c, ledger, slot, receipt)
 
 
+class _LaunchHandoff(ExitStack):
+    """Own the project lock until the exact pre-send reservation is written."""
+    def __init__(self):
+        super().__init__()
+        self.reserved = False
+        self.warnings = []
+
+    def acquire(self, c, operation):
+        self.enter_context(state.lock(c, 'launcher', operation=operation,
+                                      cleanup_failed=self._holder_cleanup_failed))
+
+    def reserve(self, c, slot, attempt):
+        # Never wait on a shared lock after the final shell observation.
+        with state.lock(c, 'launch-preparations', cleanup_failed=self._holder_cleanup_failed):
+            _record_slot_locked(c, 'launch-preparations', slot, attempt)
+            self.reserved = True
+
+    def warn_cleanup(self, name, error):
+        self.warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
+
+    def _holder_cleanup_failed(self, name, error):
+        # Holder sidecars are diagnostics; reservation records are ownership.
+        if not self.reserved:
+            raise error
+        self.warn_cleanup(name, error)
+
+
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
     """Resolve one launch without changing project defaults or persisting a choice."""
     if (model is None) != (thinking is None):
@@ -222,7 +249,7 @@ def resolve_model(c, ref, *, model=None, thinking=None, item=None):
 
 
 @contextmanager
-def _preparation_receipt(c, ref):
+def _preparation_receipt(c, ref, warnings):
     """Keep preparation failures distinct from receipts that may own a session."""
     preparation = {}
     try:
@@ -257,6 +284,8 @@ def _preparation_receipt(c, ref):
         for key in ('command', 'stderr'):
             if detail := getattr(exc, key, None):
                 message += f'; {key}: {detail}'
+        if warnings:
+            message += '; ' + '; '.join(warnings)
         if isinstance(exc, state.LauncherBusy) and not attempted:
             raise state.LauncherBusy(message) from exc
         if isinstance(exc, ValueError):
@@ -431,17 +460,16 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with _preparation_receipt(c, ref) as preparation, ExitStack() as lease, ExitStack() as own_project_lock:
+    handoff = _LaunchHandoff() if _project_lock is None else _project_lock
+    warnings = handoff.warnings
+    project_lock = handoff if _project_lock is None else nullcontext()
+    with _preparation_receipt(c, ref, warnings) as preparation, ExitStack() as lease, project_lock:
         preparation_started_at = time.time()
-        warnings = []
-
-        def warn_lock_cleanup(name, error):
-            warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
 
         def lock_cleanup_failed(name, error):
             if preparation.get('stage') != 'accepted':
                 raise error
-            warn_lock_cleanup(name, error)
+            handoff.warn_cleanup(name, error)
 
         if slot:
             slot = str(Path(slot).expanduser().resolve())
@@ -451,7 +479,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch',
                                                      cleanup_failed=lock_cleanup_failed))
         if _project_lock is None:
-            own_project_lock.enter_context(state.lock(c, 'launcher', operation='launch'))
+            handoff.acquire(c, 'launch')
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
@@ -705,12 +733,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'terminal_incarnation_id': terminal['incarnationId'] if handle is not None else None,
                        'argv': argv, 'session_id': session_id, 'session_dir': str(session_dir),
                        'prompt': str(prompt_path), 'overlay': str(overlay), 'omp_identity': identity}
-            # Never wait on a shared lock after the final shell observation.
-            # Only holder cleanup is advisory; a failed write still prevents input.
-            with state.lock(c, 'launch-preparations', cleanup_failed=warn_lock_cleanup):
-                _record_slot_locked(c, 'launch-preparations', w['path'], attempt)
-                preparation.update(attempt)
-            (own_project_lock if _project_lock is None else _project_lock).close()
+            handoff.reserve(c, w['path'], attempt)
+            preparation.update(attempt)
+            handoff.close()
             if handle is not None:
                 reason = 'ready_unbound_shell'
                 result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')

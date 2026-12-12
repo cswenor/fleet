@@ -317,9 +317,20 @@ class RestartTests(unittest.TestCase):
                         raise CommandError('Orca reply timed out')
                     return result
 
-                with patch.object(self, 'orca', side_effect=lost_reply):
+                unlink = Path.unlink
+
+                def fail_holder(path, *args, **kwargs):
+                    if action == 'send' and path.name == 'launcher-holder.json' and not self.sent:
+                        attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                        if attempt.get('stage') == 'launch-attempted':
+                            raise OSError(errno.EIO, 'fixture launcher holder unlink')
+                    return unlink(path, *args, **kwargs)
+
+                with patch.object(self, 'orca', side_effect=lost_reply), patch.object(Path, 'unlink', fail_holder):
                     with self.assertRaisesRegex(CommandError, 'Orca reply timed out.*do not retry blindly') as failure:
                         self.launch()
+                if action == 'send':
+                    self.assertIn('fixture launcher holder unlink', str(failure.exception))
                 attempt = state.read(self.c, 'launch-preparations')[self.slot]
                 self.assertEqual(attempt, first_attempt)
                 handle = None if action == 'create' else 'old-shell'
@@ -341,23 +352,29 @@ class RestartTests(unittest.TestCase):
                     self.launch()
         self.assertEqual((self.sent, self.created), (['old-shell'], 1))
 
-    def test_preparation_holder_unlink_failure_does_not_strand_reservation(self):
+    def test_dispatch_holder_unlink_failure_does_not_strand_reservation(self):
         unlink = Path.unlink
 
-        def fail_after_reservation(path, *args, **kwargs):
-            if path.name == 'launch-preparations-holder.json':
-                attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
-                if attempt.get('stage') == 'launch-attempted':
-                    raise OSError(errno.EIO, 'fixture preparation holder unlink')
-            return unlink(path, *args, **kwargs)
+        for ledger in ('launch-preparations', 'launcher'):
+            with self.subTest(ledger=ledger):
+                self.c['_state'] = str(Path(self.directory.name) / ledger)
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
 
-        with patch.object(Path, 'unlink', fail_after_reservation):
-            receipt = self.launch()
-        self.assertEqual(self.sent, ['old-shell'])
-        attempt = state.read(self.c, 'launch-preparations')[self.slot]
-        self.assertEqual(attempt['launch_id'], receipt['id'])
-        self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
-        self.assertIn('fixture preparation holder unlink', receipt['warnings'][0])
+                def fail_after_reservation(path, *args, **kwargs):
+                    if path.name == ledger + '-holder.json':
+                        attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                        if attempt.get('stage') == 'launch-attempted':
+                            raise OSError(errno.EIO, 'fixture dispatch holder unlink')
+                    return unlink(path, *args, **kwargs)
+
+                with patch.object(Path, 'unlink', fail_after_reservation):
+                    receipt = self.launch()
+                self.assertEqual(self.sent, ['old-shell'])
+                attempt = state.read(self.c, 'launch-preparations')[self.slot]
+                self.assertEqual(attempt['launch_id'], receipt['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn(ledger + ' lock cleanup failed', receipt['warnings'][0])
 
     def test_reservation_write_failure_withholds_native_input(self):
         write = state.write
