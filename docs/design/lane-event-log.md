@@ -54,9 +54,11 @@ sequence gap or illegal transition fails closed; none is silently skipped.
 snapshot. An unterminated item before the end or an item containing multiple
 records is an error. `locked` scopes the reader/writer to the process and thread
 that acquired the slot lease; a forked child cannot use the inherited writer.
-Duplicate JSON object members are rejected, including
-in payloads. Append requires
-the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
+Callers must not fork without exec while a slot lease is held. A non-exec child
+can inherit the existing `flock` and delay recovery after the owner dies; a busy
+lease withholds action until it is released.
+Duplicate JSON object members are rejected, including in payloads. Append
+requires the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
 change the log. A missing or empty log folds
 to `FREE` at sequence zero: before cutover that is **not** evidence of successful
 import. Import explicitly marks every configured slot, including known-free slots.
@@ -83,8 +85,9 @@ non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JS
 objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
 startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
 (string) and `authority` (object identifying the approved executable). The exact
-invocation includes one `--session-id SESSION` option after the executable and before any `--`, with
-`SESSION` matching the reserved or adopted `session_id`. Live callers validate
+invocation includes one `--session-id SESSION` option after the executable and
+before any `--`, with `SESSION` matching the reserved or adopted `session_id`.
+Live callers validate
 the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
 Both dispatch and retirement intents carry the exact `slot` key and `session_id`.
 `reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.

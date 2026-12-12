@@ -369,7 +369,10 @@ class _LockedLog:
 
 @contextmanager
 def locked(c, slot, wait_seconds=0):
-    """Read and append in the process and thread holding the existing slot lease."""
+    """Read and append in the process and thread holding the existing slot lease.
+
+    No fork without exec while a slot lease is held.
+    """
     with state.slot_lock(c, slot, wait_seconds, track_holder=False):
         key = state.slot_key(slot)
         path = state.directory(c) / (key + '.jsonl')
