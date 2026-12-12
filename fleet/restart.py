@@ -70,7 +70,8 @@ def _recorded_argv(record):
     argv = record.get('argv')
     if argv is not None and (not isinstance(argv, list) or len(argv) < 2
                             or not all(isinstance(arg, str) and arg and '\0' not in arg for arg in argv)
-                            or (argv[0] != 'omp' and not Path(argv[0]).is_absolute())):
+                            or (argv[0] != 'omp' and
+                                (not Path(argv[0]).is_absolute() or Path(argv[0]).name != 'omp'))):
         raise ValueError('old launch receipt has invalid recorded argv; input withheld')
     return argv
 
@@ -132,11 +133,7 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
-            # Legacy argv proved only the basename. For an absolute recorded argv
-            # the current alias target is not evidence about the running process.
-            if (executable is None and not omp_executable((proc / 'exe').readlink(), argv[0])):
-                continue
-            if str((proc / 'cwd').resolve()) != slot:
+            if not omp_executable((proc / 'exe').readlink(), argv[0]) or str((proc / 'cwd').resolve()) != slot:
                 continue
             # Inspect only equality of this routing key; never log environments.
             if ('ORCA_TERMINAL_HANDLE=' + handle).encode() not in (proc / 'environ').read_bytes().split(b'\0'):
@@ -701,14 +698,18 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             launcher._record_slot(c, 'retirements', slot, receipt)
 
         try:
-            require_session_id_support(c['builder']['omp'], cwd=slot)
+            require_session_id_support(cwd=slot)
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
-        # The executable check can block; reprove the composer and process before input.
-        if _idle(c, record, tree, target['terminal'], previous=proof, **(
-                {'stopped': stopped} if stopped is not None else {}))['process'] != proof['process']:
-            raise ValueError('retirement evidence changed after executable check; input withheld')
-        journal_retirement()
+        # Wait for the shared ledger before the final proof, then record intent
+        # under that lock. Never hold it across terminal input or shell recovery.
+        with state.lock(c, 'retirements', wait_seconds=5):
+            latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
+                {'stopped': stopped} if stopped is not None else {}))
+            if latest['process'] != proof['process']:
+                raise ValueError('retirement evidence changed before exit; input withheld')
+            receipt['session'] = proof = latest
+            launcher._record_slot_locked(c, 'retirements', slot, receipt)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')

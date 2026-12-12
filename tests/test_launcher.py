@@ -25,14 +25,18 @@ class RestartTests(unittest.TestCase):
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
         subprocess.run(['git', 'init', self.slot], check=True, capture_output=True)
-        self.omp = root / 'omp'
+        self.omp = root / '.local/bin/omp'
+        self.omp.parent.mkdir(parents=True)
+        home = patch.object(service_env.Path, 'home', return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
         self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
         self.omp.chmod(0o700)
         self.c = {'root': self.directory.name, '_state': str(root / 'state'), 'repo': 'owner/project',
                   'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
                   'coordinator': {'terminal': 'main', 'run': 'run'}, 'hooks': {},
                   'quota': {'reserve_percent': 10},
-                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model', 'omp': str(self.omp),
+                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model',
                               'resolved_model': 'provider/model', 'thinking': 'medium',
                               'rules_file': 'RULES.md', 'footer': '', 'idle_seconds': 2700}}
         self.s = {'errors': [], 'quota': {'may_start': True}, 'disk': {'low': False},
@@ -144,7 +148,7 @@ class RestartTests(unittest.TestCase):
         session_id = receipt['session_id']
         self.assertEqual(str(UUID(session_id, version=4)), session_id)
         self.assertEqual(receipt['argv'], [
-            self.c['builder']['omp'], '--model', 'provider/model', '--thinking', 'medium',
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
             '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
             '--session-id', session_id, '@' + receipt['prompt']])
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], session_id)
@@ -315,7 +319,7 @@ class RestartTests(unittest.TestCase):
         with patch.object(launcher.sys, 'platform', 'linux'), \
                 patch.object(launcher, 'SESSION_START_TIMEOUT', 0), \
                 patch.object(restart, '_foreground', side_effect=ValueError('argv mismatch')):
-            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground identity unknown.*must exec omp directly'):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground identity unknown'):
                 self.launch()
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
@@ -365,7 +369,7 @@ class RestartTests(unittest.TestCase):
             root = Path(self.directory.name)
             stable = root / 'lane tools'
             stable.mkdir()
-            omp = stable / 'omp'
+            omp = self.omp
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$1" = --version ]; then\n'
@@ -384,8 +388,6 @@ class RestartTests(unittest.TestCase):
                 '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
                 'fi\n')
             omp.chmod(0o755)
-            configured_executable = f'{stable}//./omp'
-            self.c['builder']['omp'] = configured_executable
             first = str(root / "loader's path")
             second = str(root / 'other loader path')
             separator = ';' if sys.platform == 'linux' else ':'
@@ -400,29 +402,29 @@ class RestartTests(unittest.TestCase):
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
                                          'PATH': f'{stable}:/usr/bin:/bin'}):
                 receipt = self.launch_with_probe(None, False, None)
-            self.assertEqual(receipt['argv'][0], configured_executable)
-            self.assertEqual((stable / 'omp.version').read_text().splitlines(),
+            self.assertEqual(receipt['argv'][0], str(omp))
+            self.assertEqual(omp.with_suffix('.version').read_text().splitlines(),
                              [expected_library_path, dyld_path])
-            self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
+            self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            # The pane must launch the configured binary even when it is absent from PATH.
+            # The pane must launch stock omp even when it is absent from PATH.
             paths = f'{mount}:{root / "missing"}:.:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
                              ['/usr/bin:/bin', '--model', expected_library_path])
-            (stable / 'unsafe').touch()
+            (omp.parent / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
             self.assertEqual(result.stdout, '')
-            (stable / 'unsafe').unlink()
-            replacement = stable / 'omp.next'
+            (omp.parent / 'unsafe').unlink()
+            replacement = omp.with_suffix('.next')
             replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
             replacement.chmod(0o755)
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},

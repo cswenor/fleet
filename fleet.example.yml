@@ -11,8 +11,6 @@ pad_workspace: project
 #     terminal: [done, cancelled]
 orca: /absolute/path/to/orca-ide
 builder:
-  # Absolute executable; defaults to .local/bin/omp under the Fleet user's home.
-  # omp: /absolute/path/to/omp
   model: openai-codex/gpt-6.2-sol
   resolved_model: openai-codex/gpt-6.2-sol
   thinking: medium

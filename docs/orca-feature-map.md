@@ -618,15 +618,18 @@ systemd-run --user --unit=fleet-orca-before --wait --pipe \
 The transient **service**, not an Orca terminal process/scope, performs capture.
 No provider credentials or Orca terminal identity need to be exported into it.
 `--out` must have an existing parent and must not already exist; directory 0700,
-`snapshot.json` 0600. Exit 0 means no top-level collection errors, **not** safe
-to restart; exit 1 retains partial evidence with errors, exit 2 means capture
-failed. Per-process `errors` and session `complete` must also be inspected.
+`snapshot.json` 0600. Exit 1 retains partial evidence; exit 2 means capture
+failed. The process census is always marked `partial: project-local`: it can
+observe stock omp outside the configured slots but cannot enumerate another
+project's launch intents. That marker alone does not block shared restart;
+inspect terminal, Run, service and pending-mail evidence separately. A capture
+does not establish idle or restart safety.
 Transient service exit after capture is expected; preserve its invocation ID
 and result. Never commit the full host snapshot; share only reviewed projections.
 
 Capture includes runtime/version, handles/incarnations/worktree paths, title
-SHA256 + extracted Pad refs, read-only per-terminal Run bindings, all same-user
-local OMP PID/start ticks/boot ID/foreground state, safe argv-shape flags,
+SHA256 + extracted Pad refs, read-only per-terminal Run bindings, observed same-user
+local stock OMP PID/start ticks/boot ID/foreground state, safe argv-shape flags,
 open session logs' latest actual model/thinking events, per-Run pending inbox
 message metadata and supervisor state. No raw titles, transcript text, previews,
 argument values, environments or message contents. Process/session mappings

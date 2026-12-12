@@ -2,7 +2,6 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import yaml
 
@@ -18,7 +17,7 @@ class PublicationConfigTests(unittest.TestCase):
             'version': 1, 'repo': 'owner/project', 'root': directory.name,
             'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
-                        'rules_file': 'RULES.md', 'slots': [directory.name], 'omp': '/bin/sh'},
+                        'rules_file': 'RULES.md', 'slots': [directory.name]},
             'coordinator': {'run': 'run', 'terminal': 'main'},
         }
 
@@ -28,22 +27,6 @@ class PublicationConfigTests(unittest.TestCase):
             raw['publication'] = publication
         self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path)['publication']
-
-    def test_monitoring_config_accepts_an_uninstalled_builder_omp(self):
-        home = self.path.parent
-        self.raw['builder'].pop('omp')
-        self.path.write_text(yaml.safe_dump(self.raw))
-        with patch.object(config.Path, 'home', return_value=home):
-            self.assertEqual(config.load(self.path)['builder']['omp'], str(home / '.local/bin/omp'))
-        self.raw['builder']['omp'] = f'{home}//./missing'
-        self.path.write_text(yaml.safe_dump(self.raw))
-        self.assertEqual(config.load(self.path)['builder']['omp'], f'{home}//./missing')
-        for invalid in ('omp', '/invalid\0path', 123):
-            with self.subTest(invalid=invalid):
-                self.raw['builder']['omp'] = invalid
-                self.path.write_text(yaml.safe_dump(self.raw))
-                with self.assertRaisesRegex(ValueError, 'builder.omp must be an absolute path'):
-                    config.load(self.path)
 
     def test_omitted_and_empty_policy_default_to_manual(self):
         expected = {'mode': 'manual', 'release': 'main', 'review_app': '',

@@ -33,7 +33,7 @@ class PreflightTests(unittest.TestCase):
             'orca_repo_id': 'repo', 'pad_workspace': 'fleet', 'orca': '/opt/orca',
             'coordinator': {'run': 'run', 'terminal': 'main'},
             'builder': {'model': '@builder', 'resolved_model': 'provider/model',
-                        'rules_file': 'AGENTS.md', 'slots': [str(self.root / 'lane')], 'omp': '/bin/sh'},
+                        'rules_file': 'AGENTS.md', 'slots': [str(self.root / 'lane')]},
         }
         self.config_path = self.private('fleet.yml', yaml.safe_dump(self.config_data))
         self.c = config.load(self.config_path)

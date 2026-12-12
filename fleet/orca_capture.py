@@ -60,7 +60,7 @@ def _session(path):
                               and result['thinking'] and result['thinking'].get('thinkingLevel') and not malformed)
     return result
 
-def _argv_session(proc, expected_id=None, *, recorded=None):
+def _argv_session(proc, expected_id=None):
     """Prove a fresh canonical log from one exact live argv, never default paths."""
     command = (proc / 'cmdline').read_bytes()
     arguments = command.split(b'\0')
@@ -87,10 +87,7 @@ def _argv_session(proc, expected_id=None, *, recorded=None):
     executable = (proc / 'exe').readlink()
     boot = (PROC / 'sys/kernel/random/boot_id').read_text().strip()
     cwd = str((proc / 'cwd').resolve(strict=True))
-    if recorded is not None:
-        if recorded != (command, cwd):
-            raise ValueError('recorded launch argv or slot changed')
-    elif not argv or not omp_executable(executable, argv[0]):
+    if not argv or not omp_executable(executable, argv[0]):
         raise ValueError('not the recorded model executable')
     uid_rows = [line.split()[1:] for line in (proc / 'status').read_text().splitlines()
                 if line.startswith('Uid:')]
@@ -164,36 +161,18 @@ def _read_launch_ledger(c, name):
     return ledger
 
 
-def _launch_commands(c, slots):
-    commands = {}
+def _unresolved_launches(c, slots):
     if not slots:
-        return commands, False
+        return False
     launches = _read_launch_ledger(c, 'launches')
     preparations = _read_launch_ledger(c, 'launch-preparations')
     relevant = slots & preparations.keys()
     reconciliations = _read_launch_ledger(c, 'reconciliations') if relevant else {}
-    unresolved = any(unresolved_launch_attempt(preparations[slot], launches.get(slot, {}), reconciliations)
-                     for slot in relevant)
-    for slot in slots & launches.keys():
-        receipt = launches[slot]
-        if not isinstance(receipt, dict):
-            raise ValueError('invalid launch receipt')
-        argv = receipt.get('argv')
-        if argv is None:
-            continue
-        if not isinstance(argv, list) or not argv or not all(
-                isinstance(arg, str) and arg and '\0' not in arg for arg in argv):
-            raise ValueError('invalid launch argv')
-        if not os.path.isabs(argv[0]):
-            continue
-        commands[b'\0'.join(map(os.fsencode, argv)) + b'\0'] = slot
-        if extension := receipt.get('orca_status_extension'):
-            extended = [argv[0], '--extension', extension, *argv[1:]]
-            commands[b'\0'.join(map(os.fsencode, extended)) + b'\0'] = slot
-    return commands, unresolved
+    return any(unresolved_launch_attempt(preparations[slot], launches.get(slot, {}), reconciliations)
+               for slot in relevant)
 
 
-def _processes(paths, launch_commands=None):
+def _processes(paths):
     rows, errors, diagnostics = [], [], []
     if not sys.platform.startswith('linux') or not PROC.is_dir():
         return [], ['local_linux_proc_unavailable'], []
@@ -216,19 +195,15 @@ def _processes(paths, launch_commands=None):
             before = _stat(proc)
             field = 'exe'
             executable = (proc / 'exe').readlink()
-            if not launch_commands and not omp_executable(executable, 'omp'):
+            if not omp_executable(executable, 'omp'):
                 continue
             field = 'cmdline'
             command = (proc / 'cmdline').read_bytes()
             argv = command.split(b'\0')
-            recorded_slot = launch_commands.get(command) if launch_commands else None
-            if recorded_slot is None and not omp_executable(executable, os.fsdecode(argv[0])):
+            if not omp_executable(executable, os.fsdecode(argv[0])):
                 continue
             field = 'cwd'
             cwd = str((proc / 'cwd').resolve(strict=True))
-            if (recorded_slot is not None and cwd != recorded_slot
-                    and not omp_executable(executable, os.fsdecode(argv[0]))):
-                continue
             helper = next((kind for kind in ('daemon_broker', 'text_predict', 'js_eval_process')
                            if argv[1:2] == [('__omp_worker_' + kind).encode()]), None)
             flags = ('--model', '--thinking', '--session-dir', '--resume', '--restore',
@@ -255,7 +230,7 @@ def _processes(paths, launch_commands=None):
             argv_session = None
             if not helper and not logs:
                 try:
-                    argv_session = _argv_session(proc, recorded=(command, cwd) if cwd == recorded_slot else None)
+                    argv_session = _argv_session(proc)
                     if argv_session:
                         binding, session = argv_session
                         if (binding['start_ticks'] != before['start_ticks'] or
@@ -342,7 +317,7 @@ def _mailbox(query, run_id):
             'native_delivery_identity': 'unavailable_read_only_api'}
 
 
-def collect(c, services, *, run_ids=(), shared_runtime=False):
+def collect(c, services, *, run_ids=()):
     errors = []
     def query(label, *args):
         try:
@@ -378,23 +353,17 @@ def collect(c, services, *, run_ids=(), shared_runtime=False):
     if any(not mailbox['complete'] for mailbox in mailboxes.values()):
         errors.append('inbox_inventory_incomplete')
     slots = set(c['builder']['slots'])
-    ledger_gap = None
-    try:
-        launch_commands, unresolved = _launch_commands(c, slots)
-        if unresolved:
-            ledger_gap = 'unresolved_launch_attempt'
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        launch_commands = None
-        ledger_gap = 'unavailable'
     paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
-    processes, proc_errors, proc_diagnostics = _processes(paths, launch_commands)
-    if ledger_gap:
-        proc_diagnostics.append({'field': 'launch_ledger', 'reason': ledger_gap})
-        proc_errors.append('proc_scan_incomplete')
+    processes, proc_errors, proc_diagnostics = _processes(paths)
+    try:
+        if _unresolved_launches(c, slots):
+            proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unresolved_launch_attempt'})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unavailable'})
+    # Observed processes can span projects, but only our launch intents are visible.
+    proc_diagnostics.append({'field': 'process_census', 'reason': 'partial: project-local'})
     errors.extend(proc_errors)
-    if shared_runtime or len(mailboxes) > 1:
-        proc_diagnostics.append({'field': 'process_census', 'reason': 'partial: project-local'})
-        errors.append('proc_scan_incomplete')
+    errors.append('proc_scan_incomplete')
     states = []
     for service in services:
         try:

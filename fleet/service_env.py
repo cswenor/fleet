@@ -79,21 +79,23 @@ def _native_omp(executable):
                      b'\xbe\xba\xfe\xca', b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca')
 
 
-def require_session_id_support(executable, *, cwd):
-    """Check the executable that will replace the old builder, not Main's PATH."""
+def require_session_id_support(*, cwd):
+    """Return the checked stock installer path, independent of the caller's PATH."""
+    executable = str(Path.home() / '.local/bin/omp')
     try:
         if not _native_omp(executable):
-            raise ValueError('builder.omp must name a native ELF or Mach-O omp binary, not a forwarding shim')
+            raise ValueError('~/.local/bin/omp must be a native ELF or Mach-O omp binary')
         version = run([executable, '--version'], cwd=cwd,
                       env=builder_environment(), capture_output=True,
                       check=True, timeout=5).stdout.decode('ascii').strip()
     except (OSError, SubprocessError, UnicodeError):
-        raise ValueError('cannot read builder.omp version; requires omp 19.4.2 or newer') from None
+        raise ValueError('cannot run ~/.local/bin/omp; requires omp 19.4.2 or newer') from None
     match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
     minimum = (19, 4, 2)
     if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
             or (actual == minimum and match[4])):
-        raise ValueError('builder.omp requires omp 19.4.2 or newer')
+        raise ValueError('~/.local/bin/omp requires omp 19.4.2 or newer')
+    return executable
 
 
 def read_environment(path):
@@ -149,7 +151,7 @@ def main():
             print(exc, file=sys.stderr)
             return 2
         except OSError:
-            print('builder executable unavailable on filtered PATH', file=sys.stderr)
+            print('stock builder executable unavailable', file=sys.stderr)
             return 2
     # argv contains only a file path and executable/CLI arguments, never values.
     try:

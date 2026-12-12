@@ -126,8 +126,8 @@ override. Reviewer selection and publication gates are unchanged.
 
 On withheld/error: inspect the reason and the exact slot in `launches.json`
 and its startup outcome, or `launch-preparations.json` if the canonical receipt
-is missing. A stale `builder.omp` version withholds guarded retirement before
-`/exit`; update the configured executable and recheck.
+is missing. An incompatible stock `$HOME/.local/bin/omp` withholds guarded
+retirement before `/exit`; update it through the stock installer and recheck.
 A saved receipt after partial failure forbids blind relaunch. Verify actual new
 session model/thinking and first turn (screen/session events), not just argv or
 input acceptance. Pick the next piece by plan priority, usually the same feature;

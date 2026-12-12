@@ -59,11 +59,13 @@ class CaptureTests(unittest.TestCase):
             self.fail('mutation or unsupported read')
         c = {'root': '/root', 'builder': {'slots': ['/slot']}, 'coordinator': {'run': 'run'}}
         with patch.object(capture, 'orca', side_effect=native), \
-                patch.object(capture, '_launch_commands', return_value=({}, False)), \
+                patch.object(capture, '_unresolved_launches', return_value=False), \
                 patch.object(capture, '_processes', return_value=([], [], [])), \
                 patch.object(capture, 'run', return_value='ActiveState=active\nMainPID=9\n') as service_read:
             result = capture.collect(c, ['fleet-test.service'])
         self.assertIn('runtime_identity_unstable', result['errors'])
+        self.assertIn({'field': 'process_census', 'reason': 'partial: project-local'},
+                      result['proc_diagnostics'])
         self.assertEqual(result['mailboxes']['run']['messages'], [
             {'id': 'msg', 'run_id': 'run', 'to_handle': 'run:run',
              'delivery_contract': 'current_delivery'}])
@@ -299,42 +301,37 @@ class ArgvSessionTests(unittest.TestCase):
         self.assertNotIn('private prompt', json.dumps(row))
         self.assertNotIn('private transcript', json.dumps(row))
 
-    def test_capture_includes_only_recorded_alias_in_its_slot(self):
+    def test_standalone_census_retains_unresolved_launch_diagnostics(self):
         c = {'root': str(self.root), '_state': str(self.root / 'state'),
-             'builder': {'slots': [str(self.cwd), str(self.root)]}, 'coordinator': {'run': 'run'}}
-        argv = [f'{self.root}//./omp-alias', '--session-dir', str(self.logs), 'private prompt']
-        extension = str(self.root / 'extension')
-        (self.proc / 'exe').unlink()
-        (self.proc / 'exe').symlink_to(self.root / 'omp.1793967975370.308783.0.bak (deleted)')
-        (self.proc / 'cmdline').write_bytes(
-            b'\0'.join(map(os.fsencode, [argv[0], '--extension', extension, *argv[1:]])) + b'\0')
+             'builder': {'slots': [str(self.cwd)]}, 'coordinator': {'run': 'run'}}
 
         def native(_, *args):
             if args == ('status',):
                 return {'runtime': {'runtimeId': 'stable'}}
             if args[:2] == ('terminal', 'list'):
                 return {'terminals': []}
-            return {}
+            if args[1] == 'run-show':
+                return {'run': {'id': 'run', 'coordinator_handle': 'term'}}
+            if args[1] == 'inbox':
+                return {'messages': [], 'count': 0}
+            if args[1] == 'check':
+                return {'runId': 'run', 'count': 0, 'messages': []}
+            self.fail(args)
 
-        receipt = {'argv': argv, 'orca_status_extension': extension}
+        scope = {'field': 'process_census', 'reason': 'partial: project-local'}
         with patch.object(capture, 'orca', side_effect=native):
-            state.write(c, 'launches', {str(self.cwd): receipt})
-            with patch.object(Path, 'chmod', side_effect=PermissionError('read-only filesystem')):
-                rows = capture.collect(c, [])['processes']
-            self.assertEqual([(row['pid'], row['sessions'][0]['id']) for row in rows], [(200, 'new-session')])
-            self.assertNotIn(argv[0], json.dumps(rows))
-            state.write(c, 'launches', {str(self.root): receipt})
-            self.assertEqual(capture.collect(c, [])['processes'], [])
+            state.write(c, 'launches', {})
             attempt = {'launch_id': 'lost-create', 'stage': 'launch-attempted', 'ref': 'TASK-1',
                        'slot': str(self.cwd), 'worktree': {'path': str(self.cwd)}}
             state.write(c, 'launch-preparations', {str(self.cwd): attempt})
-            incomplete = capture.collect(c, [])
-            self.assertIn('proc_scan_incomplete', incomplete['errors'])
-            self.assertIn({'field': 'launch_ledger', 'reason': 'unresolved_launch_attempt'},
-                          incomplete['proc_diagnostics'])
+            with patch.object(Path, 'chmod', side_effect=PermissionError('read-only filesystem')):
+                incomplete = capture.collect(c, [])
+            self.assertEqual(incomplete['errors'], ['proc_scan_incomplete'])
+            self.assertEqual(incomplete['proc_diagnostics'], [
+                {'field': 'launch_ledger', 'reason': 'unresolved_launch_attempt'}, scope])
             state.write(c, 'reconciliations', {'lost-create': {'slot': str(self.cwd),
                                                                'launch_id': 'lost-create'}})
-            self.assertNotIn('proc_scan_incomplete', capture.collect(c, [])['errors'])
+            self.assertEqual(capture.collect(c, [])['proc_diagnostics'], [scope])
             (Path(c['_state']) / 'launches.json').write_text('not JSON')
             incomplete = capture.collect(c, [])
             self.assertEqual(incomplete['runtime']['runtimeId'], 'stable')

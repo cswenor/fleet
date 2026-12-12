@@ -669,7 +669,7 @@ class QuotaConfigTests(unittest.TestCase):
             c = {'version': 1, 'repo': 'owner/project', 'root': directory,
                  'orca_repo_id': 'repo', 'pad_workspace': 'workspace', 'orca': '/orca',
                  'builder': {'model': 'model', 'resolved_model': 'provider/model',
-                             'rules_file': 'rules', 'slots': [directory], 'omp': '/bin/sh'},
+                             'rules_file': 'rules', 'slots': [directory]},
                  'coordinator': {'run': 'r', 'terminal': 'main'}}
             path.write_text(yaml.safe_dump(c))
             self.assertEqual(config.load(path)['quota']['unknown_alert_cycles'], 3)

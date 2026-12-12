@@ -152,18 +152,14 @@ class StopTests(unittest.TestCase):
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
 
-    def test_updated_absolute_alias_allows_exact_stop(self):
+    def test_deleted_updater_image_allows_exact_stock_stop(self):
         session_id, log = self.pin_session()
         self.log.unlink()
         self.write_pinned_log(session_id, log)
         root = Path(self.slot)
-        executable = root / 'omp'
-        executable.touch()
-        alias = root / 'omp-alias'
-        alias.symlink_to(executable)
+        executable = str(root / '.local/bin/omp')
         self.launch.update(overlay=str(root / 'overlay'), prompt=str(root / 'prompt'))
-        executable_spelling = f'{root}//./{alias.name}'
-        argv = [executable_spelling, '--model', 'provider/model', '--thinking', 'medium',
+        argv = [executable, '--model', 'provider/model', '--thinking', 'medium',
                 '--config', self.launch['overlay'], '--session-dir', self.slot,
                 '--session-id', session_id, '@' + self.launch['prompt']]
         self.launch['argv'] = argv
@@ -185,7 +181,7 @@ class StopTests(unittest.TestCase):
             receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
         for call in self.lease_probe.call_args_list:
-            self.assertEqual(call.args[0], [executable_spelling, 'session', 'lease', '--json', '--', session_id])
+            self.assertEqual(call.args[0], [executable, 'session', 'lease', '--json', '--', session_id])
 
     def test_pinned_session_refuses_ambiguous_logs_even_with_matching_lease(self):
         session_id, log = self.pin_session()
@@ -450,7 +446,7 @@ class StopTests(unittest.TestCase):
             'version': 1, 'repo': 'test/stop', 'root': self.slot,
             'orca_repo_id': 'tree', 'pad_workspace': 'test', 'orca': '/bin/true',
             'builder': {'model': 'test/model', 'resolved_model': 'test/model',
-                        'rules_file': 'rules', 'slots': [self.slot], 'omp': '/bin/sh'},
+                        'rules_file': 'rules', 'slots': [self.slot]},
             'coordinator': self.c['coordinator']}))
         ledgers = {name: state.read(self.c, name)
                    for name in ('launches', 'threads-TASK-1')}

@@ -61,7 +61,7 @@ def _wait_for_session_start(c, receipt):
         if remaining <= 0:
             if journal_seen:
                 return (f'foreground identity unknown for omp session {session_id} after '
-                        f'{SESSION_START_TIMEOUT:g}s; builder.omp must exec omp directly without a forwarding shim')
+                        f'{SESSION_START_TIMEOUT:g}s; verify the pane is running stock omp')
             return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
                     'verify the pane uses omp 19.4.2+')
         time.sleep(min(0.25, remaining))
@@ -404,7 +404,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = Path(chosen).is_dir()
-        require_session_id_support(c['builder']['omp'], cwd=chosen if existing else c['root'])
+        executable = require_session_id_support(cwd=chosen if existing else c['root'])
         shells = []
         skipped = []
         if existing:
@@ -570,13 +570,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         probe_env = builder_environment()
         loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
                          for key in LOADER_ENV_KEYS if key in probe_env)
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=b['omp'])
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         session_id = str(uuid4())
-        argv = [b['omp'], '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),

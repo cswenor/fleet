@@ -137,8 +137,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 Piece 1 gives each launch a recorded OMP session ID and confirms startup from
 that session's journal. Guarded restart and STOP require the recorded journal
-for new launches; legacy receipts keep their existing checks. Shared rollout
-remains Main-owned.
+for new launches; legacy receipts keep their existing checks. Launch and
+guarded replacement require stock `$HOME/.local/bin/omp`. The restart evidence
+census marks its process coverage project-local. Shared rollout remains Main-owned.
 
 Piece 2 must prove prompt submission separately from process startup using
 Orca's `--wait-submit` and `--retry-request`, without double-sending on an

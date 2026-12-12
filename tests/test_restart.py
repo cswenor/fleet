@@ -1,5 +1,5 @@
 import copy
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -27,10 +27,13 @@ class RetirementTests(unittest.TestCase):
                                                         'thinking': 'medium'}, 'quota': {}}
         self.c['coordinator'] = {'terminal': 'main', 'run': 'run'}
         self.c['builder']['rules_file'] = 'RULES.md'
-        self.replacement = root / 'replacement-omp'
+        self.replacement = root / '.local/bin/omp'
+        self.replacement.parent.mkdir(parents=True)
         self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
         self.replacement.chmod(0o755)
-        self.c['builder']['omp'] = str(self.replacement)
+        home = patch.object(service_env.Path, 'home', return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
         self.native_header = patch.object(service_env, '_native_omp', return_value=True, create=True)
         self.native_header.start()
         self.addCleanup(self.native_header.stop)
@@ -216,9 +219,6 @@ class RetirementTests(unittest.TestCase):
 
     def test_forwarding_script_cannot_retire_old_session(self):
         self.native_header.stop()
-        alias = self.replacement.with_name('omp-alias')
-        alias.symlink_to(self.replacement)
-        self.c['builder']['omp'] = str(alias)
         with self.assertRaisesRegex(ValueError, 'native ELF or Mach-O'):
             self.run_restart()
         self.assertEqual(self.sent, [])
@@ -239,16 +239,16 @@ class RetirementTests(unittest.TestCase):
                 self.assertIsNone(state.read(self.c, 'retirements'))
                 self.launch.assert_not_called()
 
-    def test_absolute_recorded_executable_proves_foreground_identity(self):
-        argv = [f'{self.replacement.parent}//./{self.replacement.name}', *self.argv[1:]]
-        self.record['argv'] = argv
-        (self.process / 'exe').unlink()
-        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
-        self.assertEqual(restart._foreground(self.c, self.record, self.slot, 'target')['pid'], 123)
-        alternate = [str(self.replacement), *argv[1:]]
-        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in alternate) + b'\0')
-        with self.assertRaisesRegex(ValueError, 'foreground'):
-            restart._foreground(self.c, self.record, self.slot, 'target')
+    def test_exact_stock_argv_without_omp_kernel_image_never_receives_exit(self):
+        self.argv[0] = str(self.replacement)
+        self.record['argv'] = list(self.argv)
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        link = self.process / 'exe'
+        link.unlink()
+        link.symlink_to('/opt/forwarder')
+        self.refused('no unique matching foreground')
+        self.assertIsNone(state.read(self.c, 'retirements'))
 
     def run_restart(self):
         return restart.restart(self.c, 'TASK-2', self.slot, 'TASK-1')
@@ -1207,6 +1207,20 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(state.read(self.c, 'retirements')[self.slot], result['retirement'])
 
+    def test_draft_arriving_while_waiting_for_retirement_ledger_prevents_exit(self):
+        lock = state.lock
+
+        @contextmanager
+        def contested(c, name, **kwargs):
+            if name == 'retirements':
+                self.screen[-1] = '╰─ unsent operator draft'
+            with lock(c, name, **kwargs):
+                yield
+
+        with patch.object(state, 'lock', side_effect=contested):
+            self.refused('contains a draft')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
@@ -1401,33 +1415,16 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.launch.assert_called_once()
 
-    def record_updated_alias(self, kernel_name='omp.1793967975370.308783.0.bak (deleted)'):
-        alias = Path(self.slot) / 'omp-alias'
-        alias.symlink_to(self.replacement)
-        self.record['argv'] = [f'{alias.parent}//./{alias.name}', *self.argv[1:]]
-        state.write(self.c, 'launches', {self.slot: self.record})
-        (self.process / 'cmdline').write_bytes(
-            b'\0'.join(a.encode() for a in self.record['argv']) + b'\0')
+    def test_pinned_stock_session_survives_deleted_updater_image(self):
+        self.log.unlink()
+        self.record['argv'][0] = str(self.replacement)
+        self.events[0]['id'] = self.pin_session()
+        self.write_log()
         link = self.process / 'exe'
         link.unlink()
-        link.symlink_to(self.replacement.with_name(kernel_name))
-
-    def test_updated_absolute_alias_allows_exact_restart(self):
-        self.record_updated_alias()
-        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
-        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
-
-    def test_updated_absolute_alias_allows_exact_relaunch(self):
-        self.relaunch_repo()
-        self.record_updated_alias()
-        self.assertEqual(self.run_relaunch()['retirement']['stage'], 'launched')
-        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
-
-    def test_retargeted_alias_does_not_change_live_restart_identity(self):
-        retained = self.replacement.with_name('omp-19.4.2')
-        retained.touch()
-        self.record_updated_alias(retained.name)
-        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        link.symlink_to('/opt/omp.1793967975370.308783.0.bak (deleted)')
+        self.assertIsNone(restart.launcher._wait_for_session_start(self.c, self.record))
+        self.assertEqual(self.run_restart()['retirement']['session']['id'], self.record['session_id'])
         self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 
     def test_backup_near_misses_and_wrong_argv_never_receive_exit(self):

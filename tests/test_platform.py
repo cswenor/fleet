@@ -193,7 +193,10 @@ class PortabilityTests(unittest.TestCase):
                 patch.object(orca_capture, 'orca', side_effect=native), \
                 patch.object(launchd, 'run', return_value='\tstate = running\n\tpid = 99\n\t\tTOKEN = fake-secret\n'):
             result = orca_capture.collect({'root': '/', 'builder': {'slots': []}, 'coordinator': {'run': 'run'}}, ['fleet-test.service'])
-        self.assertEqual(result['errors'], ['boot_identity_unavailable', 'local_linux_proc_unavailable'])
+        self.assertEqual(result['errors'], ['boot_identity_unavailable', 'local_linux_proc_unavailable',
+                                            'proc_scan_incomplete'])
+        self.assertIn({'field': 'process_census', 'reason': 'partial: project-local'},
+                      result['proc_diagnostics'])
         self.assertIsNone(result['boot_id'])
         self.assertEqual(result['processes'], [])
         self.assertEqual(result['services'][0]['pid'], 99)
@@ -206,7 +209,7 @@ class PortabilityTests(unittest.TestCase):
             path = Path(tmp) / 'fleet.yml'
             c = {'version': 1, 'repo': 'owner/repo', 'root': tmp, 'orca_repo_id': 'repo', 'pad_workspace': 'test',
                  'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules',
-                             'slots': [tmp], 'omp': '/bin/sh'},
+                             'slots': [tmp]},
                  'coordinator': {'terminal': 'main', 'run': 'run'}}
             for platform, expected in (('darwin', 'orca'), ('linux', 'orca-ide')):
                 path.write_text(yaml.safe_dump(c))
