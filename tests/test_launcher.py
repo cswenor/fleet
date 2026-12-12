@@ -297,8 +297,11 @@ class RestartTests(unittest.TestCase):
                          [attempt['launch_id']])
         fresh = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
         self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
-        self.s['inventory']['builders'][0]['shell_ready'] = False
+        builder = self.s['inventory']['builders'][0]
+        builder['shell_ready'] = False
         self.c['builder']['max'] = 9
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
+        builder['launch_id'] = attempt['launch_id']
         self.assertTrue(snapshot.may_start(self.c, fresh)['may_start'])
 
     def test_lost_native_reply_retains_exact_reservation_without_inventing_a_terminal(self):
@@ -568,6 +571,33 @@ class RestartTests(unittest.TestCase):
                                  {receipt['id'], orphan['id']})
                 self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
                                  [('--workspace-status', 'in-progress')])
+
+    def test_late_same_slot_pointer_failure_cannot_double_dedupe_active_pane(self):
+        builder = self.s['inventory']['builders'][0]
+        old = {'id': 'old', 'ref': 'TASK-999', 'terminal': builder['terminal'],
+               'terminal_incarnation_id': builder['incarnation_id'], 'worktree': {'path': self.slot}}
+        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=2)
+        state.write(self.c, 'last-launch', old)
+        state.write(self.c, 'launches', {self.slot: old})
+        self.s['inventory']['builders'] = [builder]
+        self.s['pending_starts'] = snapshot._pending_starts(self.c)
+        read_text = Path.read_text
+
+        def fail(path, *args, **kwargs):
+            if path.name == 'last-launch.json' and self.sent:
+                raise OSError(errno.EIO, 'fixture late pointer read')
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', fail):
+            new = self.launch()
+        builder.update(shell_ready=False, launch_id=new['id'])
+        observed = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.assertEqual({row['launch_id'] for row in observed['pending_starts']},
+                         {'old', new['id']})
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, observed)['reasons'])
+        state.write(self.c, 'reconciliations', {'old': {'slot': self.slot, 'launch_id': 'old'}})
+        observed['pending_starts'] = snapshot._pending_starts(self.c)
+        self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
 
     def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
         previous = self.launch()

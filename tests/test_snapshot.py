@@ -325,7 +325,7 @@ class PublicationAdmissionTests(unittest.TestCase):
         self.c['builder']['max'] = 1
         self.assertTrue(admission()['may_start'])
 
-    def test_admission_matrix_preserves_attempts_and_counts_exact_terminal_once(self):
+    def test_admission_matrix_preserves_attempts_and_counts_exact_launch_once(self):
         self.c['publication']['mode'] = 'manual'
         slot, launch_id, terminal, incarnation = '/lane', 'launch', 'term', 'inc'
         launch = {'id': launch_id, 'ref': 'TASK-1', 'startup': 'pending',
@@ -334,26 +334,28 @@ class PublicationAdmissionTests(unittest.TestCase):
         attempt = {**launch, 'stage': 'launch-attempted', 'launch_id': launch_id, 'slot': slot}
         retired = {'stage': 'shell-verified', 'launch_id': launch_id,
                    'terminal': terminal, 'terminal_incarnation_id': incarnation}
-        # Terminal columns: active, starting/shell, missing, disconnected same
-        # terminal, disconnected different terminal.
+        # Columns: exact active, starting/shell, missing, exact disconnected,
+        # different terminal disconnected, unattributed active, different launch active.
         cases = {
-            'canonical': (1, 1, 1, 1, 2),
-            'pre-send': (1, 1, 1, 1, 2),
-            'pointer-only': (1, 1, 1, 1, 2),
-            'retired': (1, 0, 0, 1, 1),
+            'canonical': (1, 1, 1, 1, 2, 2, 2),
+            'pre-send': (1, 1, 1, 1, 2, 2, 2),
+            'pointer-only': (1, 1, 1, 1, 2, 2, 2),
+            'retired': (1, 0, 0, 1, 1, 1, 1),
         }
         for kind, counts in cases.items():
             canonical = {slot: launch} if kind in ('canonical', 'retired') else {}
             pointer = {**launch, 'startup': None} if kind == 'pointer-only' else {}
             retirements = {slot: retired} if kind == 'retired' else {}
             exact = {'path': slot, 'terminal': terminal, 'incarnation_id': incarnation,
-                     'launch_id': launch_id if canonical else None, 'connected': True}
+                     'launch_id': launch_id, 'connected': True}
             terminal_states = {
                 'active': [exact],
                 'starting': [{**exact, 'shell_ready': True}],
                 'missing': [],
                 'disconnected': [{**exact, 'connected': False}],
                 'different-disconnected': [{**exact, 'connected': False, 'terminal': 'different'}],
+                'unattributed': [{**exact, 'launch_id': None}],
+                'different-launch': [{**exact, 'launch_id': 'other'}],
             }
             for (name, builders), count in zip(terminal_states.items(), counts, strict=True):
                 with self.subTest(record=kind, terminal=name):
