@@ -42,6 +42,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.omp_help = b'  --session-id=<value>  Open the session with this ID\n'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -81,6 +82,8 @@ class RestartTests(unittest.TestCase):
         return ''
 
     def reset_probe(self, *args, **kwargs):
+        if args[0][1:] == ['--help']:
+            return subprocess.CompletedProcess(args[0], 0, self.omp_help)
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -106,6 +109,14 @@ class RestartTests(unittest.TestCase):
         command = send[send.index('--text') + 1]
         self.assertEqual(shlex.split(command.removesuffix(')'))[-len(receipt['argv']):], receipt['argv'])
 
+    def test_omp_without_session_id_support_never_receives_launch(self):
+        self.omp_help = b'  --session-dir=<value>  Store sessions here\n'
+        with self.assertRaisesRegex(ValueError, 'lacks --session-id support'):
+            self.launch()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 0)
+        self.assertIsNone(state.read(self.c, 'last-launch'))
+
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
             root = Path(self.directory.name)
@@ -114,7 +125,9 @@ class RestartTests(unittest.TestCase):
             omp = stable / 'omp'
             omp.write_text(
                 '#!/bin/sh\n'
-                'if [ "$3" = config ]; then\n'
+                'if [ "$1" = --help ]; then\n'
+                '  if [ ! -f "$(dirname "$0")/old" ]; then echo "  --session-id=<value>"; fi\n'
+                'elif [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
                 '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'
@@ -152,6 +165,13 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
                              [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
+            (stable / 'old').touch()
+            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('lacks --session-id support', result.stderr)
+            self.assertEqual(result.stdout, '')
+            (stable / 'old').unlink()
             (stable / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)

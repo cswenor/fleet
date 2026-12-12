@@ -12,14 +12,26 @@ import sys
 LOADER_ENV_KEYS = ('LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH')
 
 
-def service_path():
+def service_path(path=None):
     """Keep existing absolute PATH directories outside ephemeral AppImage mounts."""
     mount_prefix = os.path.realpath('/tmp') + '/.mount_'
+    paths = os.environ.get('PATH', '') if path is None else path
     return ':'.join(
-        path for path in os.environ.get('PATH', '').split(':')
+        path for path in paths.split(':')
         if os.path.isabs(path) and not os.path.normpath(path).startswith('/tmp/.mount_')
         and not os.path.realpath(path).startswith(mount_prefix) and os.path.isdir(path)
     ) or '/usr/local/bin:/usr/bin:/bin'
+
+
+def check_session_id(*, cwd=None, env, executable='omp'):
+    """Probe the receiving OMP binary without opening a session or running a turn."""
+    try:
+        response = run([executable, '--help'], cwd=cwd, env=env, capture_output=True,
+                       check=True, timeout=15)
+    except (OSError, SubprocessError):
+        raise ValueError('launch withheld: could not check omp --session-id support') from None
+    if not re.search(rb'(?m)^\s+--session-id(?:[=\s]|$)', response.stdout):
+        raise ValueError('launch withheld: lane omp lacks --session-id support (requires omp 19.4.2+)')
 
 
 def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
@@ -101,6 +113,8 @@ def main():
                 raise OSError
             executable = os.path.realpath(executable)
             identity = _executable_identity(executable)
+            if '--session-id' in argv:
+                check_session_id(env=env, executable=executable)
             check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=executable)
             if _executable_identity(executable) != identity:
                 raise ValueError('launch withheld: omp executable changed during saved-reset check')

@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, state
+from fleet import restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -76,7 +76,8 @@ class RetirementTests(unittest.TestCase):
         self.next_parent_status = 'active'
         self.next_edges = []
         self.send_error = False
-        self.patches = [patch.object(restart.health, 'collect', side_effect=lambda c: copy.deepcopy(self.inventory)),
+        self.patches = [patch.object(restart, 'check_session_id'),
+                        patch.object(restart.health, 'collect', side_effect=lambda c: copy.deepcopy(self.inventory)),
                         patch.object(restart, 'orca', side_effect=self.orca),
                         patch.object(restart, 'json_run', side_effect=self.pad),
                         patch.object(restart, 'gh', side_effect=lambda *a: self.search_page(self.prs)),
@@ -1417,6 +1418,18 @@ class RetirementTests(unittest.TestCase):
         argv = [*self.record['argv'][:-2], 'other-session', self.record['argv'][-1]]
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
         self.refused('no unique matching foreground')
+
+    def test_legacy_replacement_with_old_lane_omp_leaves_old_session_untouched(self):
+        lane_bin = Path(self.slot) / 'lane-bin'
+        lane_bin.mkdir()
+        old_omp = lane_bin / 'omp'
+        old_omp.write_text('#!/bin/sh\nprintf "  --session-dir=<value>\\n"\n')
+        old_omp.chmod(0o700)
+        (self.process / 'environ').write_bytes(
+            b'ORCA_TERMINAL_HANDLE=target\0PATH=' + str(lane_bin).encode() + b'\0')
+        with patch.object(restart, 'check_session_id', service_env.check_session_id):
+            self.refused('lacks --session-id support.*old session untouched')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
     def test_changed_config_retires_old_recorded_argv(self):
         self.c['builder'].update(model='anthropic/claude-fable-5-2', thinking='xhigh')

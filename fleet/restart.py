@@ -11,6 +11,7 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
+from .service_env import check_session_id, service_path
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -149,7 +150,8 @@ def _session_process(c, record, slot, handle, log):
             flags = next(
                 (int(line.split()[1], 8) for line in (proc / 'fdinfo' / fd.name).read_text().splitlines()
                  if line.startswith('flags:')), 0)
-            if flags & os.O_APPEND and flags & os.O_ACCMODE and fd.readlink() == journal:
+            # fdinfo is a Linux format even when the fixture runs on another OS.
+            if flags & 0o2000 and flags & 0o3 and fd.readlink() == journal:
                 return process
         except FileNotFoundError:
             continue
@@ -634,6 +636,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             completion['actor'] = c['coordinator']['terminal']
         # Validate next task and gates before retiring, then again inside normal launch.
         try:
+            env_file = PROC / str(proof['process']['pid']) / 'environ'
+            path = next((os.fsdecode(entry[5:]) for entry in env_file.read_bytes().split(b'\0')
+                         if entry.startswith(b'PATH=')), '')
+            check_session_id(cwd=slot, env={**os.environ, 'PATH': service_path(path)})
             s = snapshot.collect(c)
             # Only this exact proven old launch is exempt; competing receipts still block.
             item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
@@ -649,7 +655,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                  '; use --keep-uncommitted to preserve it')
             branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True, **(
                 {'keep_uncommitted': True} if keep_uncommitted else {}))
-        except (ValueError, CommandError) as exc:
+        except (OSError, ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
         fresh_proof = _idle(c, record, tree, target['terminal'], previous=proof, **(
