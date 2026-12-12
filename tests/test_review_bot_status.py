@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import unittest
 from unittest.mock import Mock, call, patch
@@ -196,41 +197,51 @@ class StatusTests(unittest.TestCase):
                       'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
 
         repository = {'id': 45, 'full_name': 'example/project'}
-        delivery_blocker = 'successful verified repository/installation webhook delivery evidence unavailable'
-        for repo, label, state, blockers in (
-            (repository, {'name': 'Do Not Merge'}, 'present', []),
-            (repository, APIError(404), 'missing', ["configured hold label 'do not merge' is missing"]),
-            (repository, APIError(503), 'unknown', []),
-            (APIError(404), APIError(404), 'unknown', [delivery_blocker]),
-            (repository, {'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'},
-             'archived', ["configured hold label 'do not merge' is archived"]),
+        first_page = [{'name': f'label-{i}'} for i in range(100)]
+        for label, pages, state in (
+            ({'name': 'Do Not Merge'}, [], 'present'),
+            ({'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'}, [], 'archived'),
+            (APIError(503), [], 'unknown'),
+            (APIError(404), [[]], 'missing'),
+            (APIError(404), [APIError(403)], 'unknown'),
+            (APIError(404), [first_page, APIError(503)], 'unknown'),
+            (APIError(404), [first_page, first_page], 'unknown'),
+            (APIError(404), [first_page, [{'name': 'Do Not Merge'}]], 'present'),
+            (APIError(404), [first_page, []], 'missing'),
         ):
-            with self.subTest(state=state, repo=repo):
+            with self.subTest(state=state, label=label, pages=len(pages)):
                 owner = Mock()
-                owner.request.side_effect = [label, repo]
+                owner.request.side_effect = [repository, label, *pages]
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
                       patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
                       patch('fleet.review_bot_status.verify_installation', return_value=11),
                       patch('fleet.review_bot_status._deliveries', return_value=delivered)):
                     result = status(c, github=owner)
-                self.assertEqual(result['hold_label'], {'name': 'do not merge', 'state': state})
+                label_status = result['hold_label']
+                self.assertEqual(label_status['name'], 'do not merge')
+                self.assertEqual(label_status['state'], state)
+                self.assertEqual(datetime.fromisoformat(label_status['observed_at']).tzinfo, timezone.utc)
+                blockers = ([f"configured hold label 'do not merge' is {state}"]
+                            if state in ('missing', 'archived') else [])
                 self.assertEqual(result['healthy'], not blockers)
                 self.assertEqual(result['blockers'], blockers)
                 self.assertEqual(owner.request.call_args_list, [
-                    call('GET', '/repos/example/project/labels/do%20not%20merge'),
                     call('GET', '/repos/example/project'),
+                    call('GET', '/repos/example/project/labels/do%20not%20merge'),
+                    *(call('GET', f'/repos/example/project/labels?per_page=100&page={page}')
+                      for page in range(1, len(pages) + 1)),
                 ])
 
     def test_missing_hold_label_is_reported_without_app_or_delivery_evidence(self):
         c = self.config()
         owner = Mock()
-        owner.request.side_effect = [APIError(404), {'id': 45, 'full_name': 'example/project'}]
+        owner.request.side_effect = [APIError(404), []]
         with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', side_effect=ValueError),
               patch('fleet.review_bot_status.health', side_effect=ValueError),
               patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
             result = status(c, github=owner)
-        self.assertEqual(result['hold_label'], {'name': 'hold', 'state': 'missing'})
+        self.assertEqual(result['hold_label']['state'], 'missing')
         self.assertIn("configured hold label 'hold' is missing", result['blockers'])
 
     def test_unconfigured_status_has_no_external_effects(self):

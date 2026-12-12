@@ -1,5 +1,5 @@
 """Observe runtime identity, health and App metadata without exposing credentials."""
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
 from urllib.error import HTTPError
@@ -107,6 +107,33 @@ def _deliveries(client):
     return output
 
 
+def _hold_label_state(github, root, name):
+    action = _hold_label(github, root, name)
+    if action != 'create':
+        return 'present' if action == 'keep' else action
+
+    # A targeted 404 can hide access failures. Only a complete label listing proves absence.
+    wanted = name.casefold()
+    seen = set()
+    observed = 'missing'
+    for page in range(1, 101):
+        labels = github.request('GET', f'{root}/labels?per_page=100&page={page}')
+        if not isinstance(labels, list) or len(labels) > 100:
+            return 'unknown'
+        for label in labels:
+            if not isinstance(label, dict) or not isinstance(label.get('name'), str) or not label['name']:
+                return 'unknown'
+            key = label['name'].casefold()
+            if key in seen:
+                return 'unknown'
+            seen.add(key)
+            if key == wanted:
+                observed = 'archived' if label.get('archived_at') else 'present'
+        if len(labels) < 100:
+            return observed
+    return 'unknown'
+
+
 def status(c, *, github=None):
     validate(c)
     bot = c.get('review_bot', {})
@@ -132,12 +159,6 @@ def status(c, *, github=None):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
     ruleset_configured = bool(bot.get('ruleset'))
     root = '/repos/' + c['repo']
-    name = c.get('publication', {}).get('hold_label', 'hold')
-    try:
-        github = github or GitHub.owner()
-        action = _hold_label(github, root, name)
-    except ValueError:
-        action = 'unknown'
     repository = None
     trusted_revision = None
     if ruleset_configured:
@@ -156,12 +177,6 @@ def status(c, *, github=None):
                     trusted_revision = revision
         except ValueError:
             result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
-    elif action == 'create':
-        # Confirm repository visibility after a label 404, even without App delivery evidence.
-        try:
-            repository = github.request('GET', root)
-        except ValueError:
-            pass
     try:
         result['containers'] = _containers(c)
         if not all(item['healthy'] for item in result['containers'].values()):
@@ -200,7 +215,7 @@ def status(c, *, github=None):
             if role == 'review':
                 try:
                     result['deliveries'] = _deliveries(client)
-                    if not ruleset_configured and action != 'create':
+                    if not ruleset_configured:
                         github = github or GitHub.owner()
                         repository = github.request('GET', root)
                     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
@@ -231,17 +246,15 @@ def status(c, *, github=None):
                     or current.get('default_branch') != 'main'):
                 raise ValueError('repository evidence changed')
         except ValueError:
-            repository = None
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
-    if action == 'create':
-        # GitHub can also return 404 for an inaccessible repository.
-        action = ('missing' if isinstance(repository, dict)
-                  and str(repository.get('full_name', '')).lower() == c['repo'].lower()
-                  else 'unknown')
-    elif action == 'keep':
-        action = 'present'
-    result['hold_label'] = {'name': name, 'state': action}
-    if action in ('missing', 'archived'):
-        result['blockers'].append(f'configured hold label {name!r} is {action}')
+    name = c.get('publication', {}).get('hold_label', 'hold')
+    try:
+        label_state = _hold_label_state(github or GitHub.owner(), root, name)
+    except ValueError:
+        label_state = 'unknown'
+    result['hold_label'] = {'name': name, 'state': label_state,
+                            'observed_at': datetime.now(timezone.utc).isoformat()}
+    if label_state in ('missing', 'archived'):
+        result['blockers'].append(f'configured hold label {name!r} is {label_state}')
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result
