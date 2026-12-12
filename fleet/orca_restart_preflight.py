@@ -201,25 +201,6 @@ def _target(plan, snapshot, policy):
         'runtime_id': runtime_id, 'runtime_pid': runtime_pid}
 
 
-def _project_config(project):
-    _private(project['config'])
-    pc = config.load(project['config'])
-    terminal, run_id = pc['coordinator']['terminal'], pc['coordinator']['run']
-    if not _text(terminal) or not _text(run_id):
-        raise ValueError('coordinator configuration missing')
-    return pc
-
-
-def _configured_runs(plan):
-    runs = {}
-    for project in plan['projects']:
-        try:
-            runs[project['name']] = _project_config(project)['coordinator']['run']
-        except FAILURES:
-            runs[project['name']] = None
-    return runs
-
-
 def inspect(plan, c):
     """Observe service authority, coordinator bindings and pending mail; never mutate."""
     blockers, projects, loaded = [], [], []
@@ -239,8 +220,11 @@ def inspect(plan, c):
         entry = dict(project)
         projects.append(entry)
         try:
-            pc = _project_config(project)
+            _private(project['config'])
+            pc = config.load(project['config'])
             terminal, run_id = pc['coordinator']['terminal'], pc['coordinator']['run']
+            if not _text(terminal) or not _text(run_id):
+                raise ValueError('coordinator configuration missing')
             unit = 'fleet-' + re.sub(r'[^a-zA-Z0-9_.-]', '-', pc['repo']) + '.service'
             entry.update(terminal=terminal, run=run_id, service=unit)
             loaded.append((entry, pc))
@@ -295,9 +279,7 @@ def inspect(plan, c):
         {'action': 'capture_after_and_match_survivors',
          'description': 'Require every prior terminal connected, unchanged coordinator bindings, active supervisors and no lost pending message IDs'},
     ]
-    recipients = projects if not blockers else [{
-        'name': 'initiating-main', **c['coordinator'],
-    }]
+    recipients = ([{'name': 'initiating-main', **c['coordinator']}] if blockers else projects)
     for entry in recipients:
         actions.append({'action': 'notify_run', 'project': entry['name'], 'run': entry.get('run'),
                         'type': 'question', 'description': 'Send from initiating caller and retain message ID; enqueue is not delivery or read proof'})

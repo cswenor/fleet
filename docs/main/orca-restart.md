@@ -30,12 +30,11 @@ capture prevents success. Capture never consumes or acknowledges mail. Active
 waits may legitimately remove pending IDs during capture; a reported loss needs
 native Delivery-receipt reconciliation, not stopping Main waits.
 
-A blocked preflight sends a native question only to the initiating Main's Run.
-After restart intent, notices target the journaled project Runs, with durable
-message IDs keyed by outcome and Run. A changed roster or legacy journal with
-no roster requires manual reconciliation, as do missing/ambiguous receipts or
-an unresolved restart intent. Enqueue is not proof of wake/read; never reset the
-journal or blindly repeat the mutation.
+The initiating Main sends native questions with durable message IDs. A blocked
+preflight notifies only that Main's Run; other outcomes notify the project Runs.
+Enqueue is not proof of wake/read. Missing/ambiguous receipts or an unresolved
+restart intent require manual reconciliation; never reset the journal or
+blindly repeat the mutation.
 The report then observes Run pending counts for up to
 `consumption_timeout_seconds` (default 120, plan range 1..600), confirms complete
 zero-pending sets, and names each undrained/unknown project's Main terminal in

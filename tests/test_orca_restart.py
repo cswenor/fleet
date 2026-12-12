@@ -9,11 +9,6 @@ from fleet.commands import CommandError
 
 
 class ConductorTests(unittest.TestCase):
-    def setUp(self):
-        roster = patch.object(restart, '_configured_runs', return_value={'project': 'project-run'})
-        self.configured_runs = roster.start()
-        self.addCleanup(roster.stop)
-
     def plan(self, root):
         return {'version': 2, 'id': 'drill', 'state_dir': str(root / 'journal'),
                 'service': 'orca-serve.service', 'timeout_seconds': 1,
@@ -52,16 +47,13 @@ class ConductorTests(unittest.TestCase):
         if args[:2] == ('terminal', 'show'):
             return {'terminal': self.snapshot()['terminals'][0]}
         if args[:2] == ('orchestration', 'run-current'):
-            owner = args[-1]
-            return {'run': {'id': {'main': 'main-run', 'owner': 'project-run'}[owner],
-                            'coordinator_handle': owner}}
+            return {'run': {'id': 'main-run'}}
         if args[:2] == ('orchestration', 'send'):
             return {'message': {'id': 'question-receipt'}}
         if args[:2] == ('orchestration', 'check'):
-            owner, run_id = args[3], args[5]
-            self.assertEqual(args, ('orchestration', 'check', '--terminal', owner,
-                                    '--run', {'main': 'main-run', 'owner': 'project-run'}[owner], '--peek'))
-            return {'runId': run_id, 'count': 0, 'messages': []}
+            self.assertEqual(args, ('orchestration', 'check', '--terminal', 'owner',
+                                    '--run', 'project-run', '--peek'))
+            return {'runId': 'project-run', 'count': 0, 'messages': []}
         self.fail('unexpected native mutation or query: ' + repr(args))
 
     def test_private_journal_and_changed_plan_never_replays(self):
@@ -136,91 +128,39 @@ class ConductorTests(unittest.TestCase):
             self.assertEqual(args[args.index('--to') + 1], 'run:project-run')
             self.assertEqual(args[args.index('--type') + 1], 'question')
             retained = json.loads(Path(result['journal']).read_text())
-            self.assertEqual(retained['steps']['notify-complete-project-run']['receipt']['message_id'], 'question-receipt')
-            self.assertTrue(retained['steps']['notify-complete-project-run']['receipt']['enqueue_receipt_only'])
+            self.assertEqual(retained['steps']['notify-complete-project']['receipt']['message_id'], 'question-receipt')
+            self.assertTrue(retained['steps']['notify-complete-project']['receipt']['enqueue_receipt_only'])
             self.assertEqual(result['consumption'][0]['status'], 'consumed')
             self.assertEqual(result['consumption'][0]['pending_count'], 0)
             self.assertEqual(result['attention_required'], [])
 
-    def test_blocked_preflight_only_notifies_and_observes_initiating_run(self):
+    def test_blocked_preflight_notifies_and_observes_only_initiating_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             plan = self.plan(Path(tmp))
             proof = {**self.proof(), 'blockers': ['project_coordinator_binding_unproven']}
-            def inspect(*args):
-                self.assertEqual(restart.Journal(plan).evidence('recipient-roster'),
-                                 {'initiator_run': 'main-run', 'projects': {'project': 'project-run'}})
-                return proof
-            with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}, clear=True), \
-                    patch.object(restart, 'load_plan', return_value=plan), \
-                    patch.object(restart, 'inspect', side_effect=inspect) as preflight, \
-                    patch.object(restart, 'orca', side_effect=self.native) as native, \
-                    patch.object(restart, 'run') as command:
-                first = restart.conduct(self.config(), 'plan')
-                self.assertEqual(first['event'], 'blocked')
-                self.assertEqual(first['consumption'][0]['status'], 'consumed')
-                self.assertEqual([row['run'] for row in first['consumption']], ['main-run'])
-                sends = [call.args for call in native.call_args_list if call.args[1:3] == ('orchestration', 'send')]
-                self.assertEqual([args[args.index('--to') + 1] for args in sends], ['run:main-run'])
-                retained = restart.Journal(plan)
-                self.assertTrue(retained.done('notify-blocked-main-run'))
-                self.assertFalse(retained.step('notify-blocked-project-run'))
-                command.assert_not_called()
 
-                # Same config path, new Run. A finished consumption report must
-                # not be reused, and a fresh preflight/send is not permitted.
-                original_journal = retained.path.read_bytes()
-                self.configured_runs.return_value = {'project': 'new-project-run'}
-                native.reset_mock()
-                preflight.reset_mock()
-                refused = restart.conduct(self.config(), 'plan')
-                self.assertEqual(refused['event'], 'failed_manual_reconciliation')
-                self.assertIn('recipient roster changed', refused['reason'])
-                self.assertEqual(retained.path.read_bytes(), original_journal)
-                self.assertEqual([call.args[1:3] for call in native.call_args_list],
-                                 [('terminal', 'show'), ('orchestration', 'run-current')])
-                preflight.assert_not_called()
-                command.assert_not_called()
-
-    def test_legacy_journal_cannot_resend_without_original_roster(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = self.plan(Path(tmp))
-            journal = restart.Journal(plan)
-            journal.event('notify-blocked-project', 'intent', {'destination_run': 'project-run'})
-            old = journal.path.read_bytes()
-            with patch.object(restart, 'load_plan', return_value=plan), \
-                    patch.object(restart, '_caller'), patch.object(restart, 'orca') as native, \
-                    patch.object(restart, 'inspect') as preflight:
-                result = restart.conduct(self.config(), 'plan')
-            self.assertEqual(result['event'], 'failed_manual_reconciliation')
-            self.assertIn('recipient roster missing', result['reason'])
-            self.assertEqual(journal.path.read_bytes(), old)
-            native.assert_not_called()
-            preflight.assert_not_called()
-
-    def test_binding_loss_after_preservation_still_fails_without_sending(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            plan = {**self.plan(Path(tmp)), 'consumption_timeout_seconds': 1}
             def native(c, *args, **kwargs):
-                if (args == ('orchestration', 'run-current', '--from', 'main') and
-                        restart.Journal(plan).done('preservation')):
-                    return {'run': {'id': 'moved-main-run'}}
+                if args[:2] == ('orchestration', 'check'):
+                    self.assertEqual(args, ('orchestration', 'check', '--terminal', 'main',
+                                            '--run', 'main-run', '--peek'))
+                    return {'runId': 'main-run', 'count': 0, 'messages': []}
                 return self.native(c, *args, **kwargs)
+
             with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}, clear=True), \
                     patch.object(restart, 'load_plan', return_value=plan), \
-                    patch.object(restart, 'inspect', return_value=self.proof()), \
+                    patch.object(restart, 'inspect', return_value=proof), \
                     patch.object(restart, 'orca', side_effect=native) as commands, \
-                    patch.object(restart.orca_capture, 'collect', return_value=self.snapshot(True)), \
-                    patch.object(restart, '_wait_ready', return_value={'runtime_id': 'new', 'service_pid': 111}), \
-                    patch.object(restart, '_service', return_value={'ActiveState': 'active', 'MainPID': '111'}), \
-                    patch.object(restart, 'run', return_value=''), \
-                    patch.object(restart.time, 'sleep', side_effect=lambda _: None), \
-                    patch.object(restart.time, 'monotonic', side_effect=[0, 0, 1, 1, 1]):
+                    patch.object(restart, 'run') as command:
                 result = restart.conduct(self.config(), 'plan')
-            self.assertEqual(result['event'], 'failed_manual_reconciliation')
-            self.assertTrue(restart.Journal(plan).done('preservation'))
-            self.assertIn('notification enqueue unresolved', result['reason'])
-            self.assertFalse(any(call.args[1:3] == ('orchestration', 'send')
-                                 for call in commands.call_args_list))
+                retried = restart.conduct(self.config(), 'plan')
+            self.assertEqual(result['event'], 'blocked')
+            self.assertEqual(result['consumption'], retried['consumption'])
+            self.assertEqual([(row['run'], row['status']) for row in result['consumption']],
+                             [('main-run', 'consumed')])
+            sends = [call.args for call in commands.call_args_list
+                     if call.args[1:3] == ('orchestration', 'send')]
+            self.assertEqual([args[args.index('--to') + 1] for args in sends], ['run:main-run'])
+            command.assert_not_called()
 
     def test_resume_keeps_preservation_after_mail_consumption_but_checks_current_liveness(self):
         for live in (True, False):
@@ -288,8 +228,6 @@ class ConductorTests(unittest.TestCase):
             with self.subTest(added=added), tempfile.TemporaryDirectory() as tmp:
                 plan = self.plan(Path(tmp))
                 journal = restart.Journal(plan)
-                journal.record('recipient-roster', {
-                    'initiator_run': 'main-run', 'projects': {'project': 'project-run'}})
                 journal.record('preflight', self.proof())
                 journal.record('before', self.snapshot())
                 fresh = self.proof()
@@ -320,34 +258,19 @@ class ConductorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = restart.Journal(self.plan(Path(tmp)))
             with patch.object(restart, '_caller'), \
-                    patch.object(restart, 'orca', side_effect=[
-                        {'run': {'id': 'project-run', 'coordinator_handle': 'owner'}},
-                        CommandError('ambiguous enqueue')]) as native:
-                self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project-run'])
-                self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project-run'])
-            self.assertEqual(native.call_count, 2)
-            self.assertEqual(journal.step('notify-complete-project-run')['status'], 'intent')
-
-    def test_cross_run_send_requires_current_recipient_coordinator(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            journal = restart.Journal(self.plan(Path(tmp)))
-            with patch.object(restart, '_caller'), \
-                    patch.object(restart, 'orca', return_value={
-                        'run': {'id': 'project-run', 'coordinator_handle': 'replacement-owner'}
-                    }) as native:
-                pending = restart._notify(self.config(), [self.project()], journal, 'failed')
-            self.assertEqual(pending, ['notify-failed-project-run'])
-            self.assertFalse(journal.step('notify-failed-project-run'))
-            native.assert_called_once_with(self.config(), 'orchestration', 'run-current', '--from', 'owner')
+                    patch.object(restart, 'orca', side_effect=CommandError('ambiguous enqueue')) as native:
+                self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project'])
+                self.assertEqual(restart._notify(self.config(), [self.project()], journal, 'complete'), ['notify-complete-project'])
+            self.assertEqual(native.call_count, 1)
+            self.assertEqual(journal.step('notify-complete-project')['status'], 'intent')
 
     def test_missing_receipt_is_ambiguous_not_delivered(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = restart.Journal(self.plan(Path(tmp)))
-            with patch.object(restart, '_caller'), patch.object(restart, 'orca', side_effect=[
-                    {'run': {'id': 'project-run', 'coordinator_handle': 'owner'}}, {}]):
+            with patch.object(restart, '_caller'), patch.object(restart, 'orca', return_value={}):
                 pending = restart._notify(self.config(), [self.project()], journal, 'complete')
-            self.assertEqual(pending, ['notify-complete-project-run'])
-            self.assertEqual(journal.step('notify-complete-project-run')['status'], 'intent')
+            self.assertEqual(pending, ['notify-complete-project'])
+            self.assertFalse(journal.done('notify-complete-project'))
 
     def test_recovery_reports_final_outcome_after_prior_block_or_failure(self):
         for previous in ('blocked', 'failed'):
@@ -355,18 +278,13 @@ class ConductorTests(unittest.TestCase):
                 journal = restart.Journal(self.plan(Path(tmp)))
                 with patch.object(restart, '_caller'), \
                         patch.object(restart, 'orca', side_effect=[
-                            *([{'run': {'id': 'project-run', 'coordinator_handle': 'owner'}}]
-                              if previous == 'failed' else []),
                             {'message': {'id': 'earlier'}},
-                            {'run': {'id': 'project-run', 'coordinator_handle': 'owner'}},
                             {'message': {'id': 'final'}}]) as native:
-                    earlier = [self.project()] if previous == 'failed' else [
-                        {'name': 'initiating-main', **self.config()['coordinator']}]
-                    restart._notify(self.config(), earlier, journal, previous)
+                    restart._notify(self.config(), [self.project()], journal, previous)
                     restart._notify(self.config(), [self.project()], journal, 'complete')
                     restart._notify(self.config(), [self.project()], journal, 'complete')
-                self.assertEqual(native.call_count, 4 if previous == 'failed' else 3)
-                self.assertEqual(journal.step('notify-complete-project-run')['receipt']['message_id'], 'final')
+                self.assertEqual(native.call_count, 2)
+                self.assertEqual(journal.step('notify-complete-project')['receipt']['message_id'], 'final')
 
     def test_wrong_caller_cannot_restart_or_impersonate_sender(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -466,10 +384,10 @@ class ConductorTests(unittest.TestCase):
         plan = {**self.plan(root), 'consumption_timeout_seconds': timeout}
         journal = restart.Journal(plan)
         if receipt:
-            journal.event('notify-complete-project-run', 'done',
+            journal.event('notify-complete-project', 'done',
                           {'message_id': 'question-receipt', 'enqueue_receipt_only': True})
         else:
-            journal.event('notify-complete-project-run', 'intent', {'destination_run': 'project-run'})
+            journal.event('notify-complete-project', 'intent', {'destination_run': 'project-run'})
         clock = [1000.0]
         def sleep(seconds):
             clock[0] += seconds
@@ -559,13 +477,13 @@ class ConductorTests(unittest.TestCase):
                 self.assertEqual(native.call_count, 1)
                 if not receipt:
                     self.assertIsNone(report['projects'][0]['result_message_id'])
-                    self.assertEqual(journal.step('notify-complete-project-run')['status'], 'intent')
+                    self.assertEqual(journal.step('notify-complete-project')['status'], 'intent')
 
     def test_resuming_consumption_uses_original_deadline_and_durable_enqueue(self):
         with tempfile.TemporaryDirectory() as tmp:
             plan = {**self.plan(Path(tmp)), 'consumption_timeout_seconds': 120}
             journal = restart.Journal(plan)
-            journal.event('notify-complete-project-run', 'done',
+            journal.event('notify-complete-project', 'done',
                           {'message_id': 'question-receipt', 'enqueue_receipt_only': True})
             journal.event('consumption-complete-started', 'started', {'started_at': 900})
             with patch.object(restart.time, 'time', return_value=1019), \

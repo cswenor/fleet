@@ -8,7 +8,7 @@ import shutil
 import time
 from . import orca_capture, state
 from .commands import CommandError, orca, run
-from .orca_restart_preflight import _configured_runs, load_plan, inspect, RESTART_ARGV
+from .orca_restart_preflight import load_plan, inspect, RESTART_ARGV
 
 
 def _digest(value):
@@ -154,8 +154,6 @@ def _restart_service(c, plan, proof, journal):
         journal.event('restart', 'done', receipt)
         return receipt
     checked = inspect(plan, c)
-    if _proof_runs(checked) != _proof_runs(proof):
-        raise PreservationError('recipient roster changed; reconcile original journal')
     if checked['blockers'] or checked['target'] != target or checked['projects'] != proof['projects']:
         raise PreservationError('restart authority or project bindings changed before mutation')
     before = checked['snapshot']
@@ -231,44 +229,33 @@ def _verify(c, plan, projects, before, after, receipt):
     _caller(c)
 
 
-def _notice_step(outcome, run_id):
-    return f'notify-{outcome}-{run_id}'
-
-
 def _notify(c, projects, journal, outcome):
     pending = []
-    sender = c['coordinator']
     for project in projects:
-        run_id = project['run']
-        step = _notice_step(outcome, run_id)
+        step = 'notify-' + outcome + '-' + project['name']
         if journal.step(step):
             if not journal.done(step):
                 pending.append(step)
             continue  # Never duplicate an ambiguous enqueue, including during recovery.
         try:
             _caller(c)
-            if run_id != sender['run']:
-                binding = orca(c, 'orchestration', 'run-current', '--from', project['terminal']).get('run')
-                if (not isinstance(binding, dict) or binding.get('id') != run_id or
-                        binding.get('coordinator_handle') != project['terminal']):
-                    raise PreservationError('notification recipient Run binding changed')
             body = ('Orca restart ' + journal.data['plan_id'] + ': ' + outcome +
                     '. Review the private restart journal and pending-ID comparison; '
                     'can you confirm your surviving terminal and Run inbox? '
                     'Enqueue receipt does not establish delivery or read status.')
-            journal.event(step, 'intent', {'destination_run': run_id,
-                                         'sender_terminal': sender['terminal'],
-                                         'sender_run': sender['run']})
+            journal.event(step, 'intent', {'destination_run': project['run'],
+                                         'sender_terminal': c['coordinator']['terminal'],
+                                         'sender_run': c['coordinator']['run']})
             # The explicit recipient selects the Run; --run would scope the send
             # to the caller's Run and hide a cross-Run recipient on Orca 1.4.305.
-            result = orca(c, 'orchestration', 'send', '--from', sender['terminal'],
-                          '--to', 'run:' + run_id,
+            result = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
+                          '--to', 'run:' + project['run'],
                           '--type', 'question', '--subject', 'Orca restart preservation check', '--body', body)
             message_id = result.get('message', {}).get('id')
             if not isinstance(message_id, str) or not message_id:
                 raise PreservationError('notification enqueue receipt missing')
             journal.event(step, 'done', {'message_id': message_id,
-                                        'destination_run': run_id, 'enqueue_receipt_only': True})
+                                        'destination_run': project['run'], 'enqueue_receipt_only': True})
         except (CommandError, OSError, ValueError, KeyError, TypeError):
             pending.append(step)
     return pending
@@ -341,7 +328,7 @@ def _consumption(c, plan, projects, journal, outcome):
             return prior
         rows = []
         for project in projects:
-            notification = journal.step(_notice_step(outcome, project['run']))
+            notification = journal.step('notify-' + outcome + '-' + project['name'])
             receipt = notification.get('receipt', {})
             message_id = receipt.get('message_id') if notification.get('status') == 'done' else None
             count = None
@@ -378,15 +365,6 @@ def _consumption(c, plan, projects, journal, outcome):
         time.sleep(min(1, max(0, deadline - time.monotonic())))
 
 
-def _proof_runs(proof):
-    return {p['name']: p.get('run') for p in proof['projects']}
-
-
-def _roster_refusal(journal, reason):
-    return {'event': 'failed_manual_reconciliation', 'reason': reason,
-            'blockers': [reason], 'journal': str(journal.path)}
-
-
 def conduct(c, path, dry_run=False):
     plan = load_plan(path)
     # Never search the initiating shell's PATH for the Orca or OMP executables.
@@ -411,32 +389,22 @@ def conduct(c, path, dry_run=False):
         changes = {}
         try:
             _caller(c)
-            sender = c['coordinator']
-            roster = {'initiator_run': sender['run'], 'projects': _configured_runs(plan)}
-            if journal.done('recipient-roster'):
-                if journal.evidence('recipient-roster') != roster:
-                    return _roster_refusal(journal, 'recipient roster changed; reconcile original journal')
-            elif journal.data['steps']:
-                return _roster_refusal(journal, 'recipient roster missing; reconcile original journal')
+            if journal.done('preflight'):
+                proof = journal.evidence('preflight')
             else:
-                journal.record('recipient-roster', roster)
-
-            preflight_done = journal.done('preflight')
-            proof = journal.evidence('preflight') if preflight_done else inspect(plan, c)
-            if _proof_runs(proof) != roster['projects']:
-                return _roster_refusal(journal, 'recipient roster changed; reconcile original journal')
-            if proof['blockers']:
-                own_run = [{'name': 'initiating-main', **sender}]
-                journal.event('preflight', 'blocked', {'blockers': proof['blockers']})
-                pending = _notify(c, own_run, journal, 'blocked')
-                consumption = _consumption(c, plan, own_run, journal, 'blocked')
-                journal.data['status'] = 'blocked'
-                journal.save()
-                return {'event': 'blocked', 'blockers': proof['blockers'],
-                        'notifications_pending': pending, 'journal': str(journal.path),
-                        'consumption': consumption['projects'],
-                        'attention_required': consumption['attention_required']}
-            if not preflight_done:
+                proof = inspect(plan, c)
+                projects = proof['projects']
+                if proof['blockers']:
+                    journal.event('preflight', 'blocked', {'blockers': proof['blockers']})
+                    own_run = [{'name': 'initiating-main', **c['coordinator']}]
+                    pending = _notify(c, own_run, journal, 'blocked')
+                    consumption = _consumption(c, plan, own_run, journal, 'blocked')
+                    journal.data['status'] = 'blocked'
+                    journal.save()
+                    return {'event': 'blocked', 'blockers': proof['blockers'],
+                            'notifications_pending': pending, 'journal': str(journal.path),
+                            'consumption': consumption['projects'],
+                            'attention_required': consumption['attention_required']}
                 journal.record('preflight', proof)
             projects = proof['projects']
             before = journal.evidence('before') if journal.step('restart') else proof['snapshot']
@@ -484,18 +452,12 @@ def conduct(c, path, dry_run=False):
                     'attention_required': consumption['attention_required']}
         except (OSError, ValueError, CommandError, KeyError, TypeError) as exc:
             reason = str(exc) if isinstance(exc, PreservationError) else 'restart evidence or command unavailable'
-            if not journal.data['steps']:
-                return _roster_refusal(journal, reason)
             journal.event('failure', 'failed_manual_reconciliation', {
                 'stage': journal.data.get('stage', 'preflight'), 'reason': reason,
                 'error_type': type(exc).__name__,
                 'guidance': 'Inspect retained receipts; never repeat an unresolved mutation intent.'})
-            pending, consumption = [], {'projects': [], 'attention_required': []}
-            # No cross-Run failure notice before restart intent, and no empty
-            # consumption receipt that a later post-restart failure could reuse.
-            if projects and journal.step('restart'):
-                pending = _notify(c, projects, journal, 'failed')
-                consumption = _consumption(c, plan, projects, journal, 'failed')
+            pending = _notify(c, [p for p in projects if p.get('run')], journal, 'failed')
+            consumption = _consumption(c, plan, projects, journal, 'failed')
             journal.data['status'] = 'failed_manual_reconciliation'
             journal.save()
             return {'event': 'failed_manual_reconciliation', 'journal': str(journal.path),
