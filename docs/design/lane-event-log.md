@@ -277,8 +277,12 @@ leases, then takes a nonblocking slot lease to append at the original accepted
 sequence. A restart-owned launch takes one non-waiting sample under the caller's
 existing lease.
 
+Disk or inode exhaustion on the state filesystem is outside this piece's
+compatibility guarantee: legacy receipts also need allocatable space and inodes.
+
 An append error stops the shadow chain for that attempt. The launcher warns
-without making stderr a launch prerequisite. Failures through dispatch acceptance
+only on stderr when available; stdout remains reserved for the CLI result.
+Failures through dispatch acceptance
 record `lane_log_reconcile` in the legacy preparation receipt. This also covers
 a legacy-admitted successor finding a non-free shadow fold because retirement
 is not logged yet. An uncommitted startup outcome leaves the accepted

@@ -322,6 +322,37 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]
                          ['lane_log_reconcile']['launch_id'], second['id'])
 
+    def test_shadow_warning_does_not_pollute_json_with_fd_two_closed(self):
+        script = """
+import json
+import sys
+from fleet import state
+from test_launcher import RestartTests
+
+assert sys.stderr is None
+probe = RestartTests()
+try:
+    probe.setUp()
+    first = probe.launch()
+    state.write(probe.c, 'reconciliations',
+                {first['id']: {'slot': probe.slot, 'launch_id': first['id']}})
+    probe.prompt = 'user@host:~/slot$ '
+    second = probe.launch()
+    marker = state.read(probe.c, 'launch-preparations')[probe.slot]['lane_log_reconcile']
+    assert marker['launch_id'] == second['id']
+    assert probe.sent == ['old-shell', 'old-shell']
+    print(json.dumps(second))
+finally:
+    probe.doCleanups()
+"""
+        result = subprocess.run(
+            ['sh', '-c', 'exec "$@" 2>&-', 'sh', sys.executable, '-c', script],
+            env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout)['terminal'], 'old-shell')
+
     def test_startup_observation_does_not_hold_legacy_launcher_lock(self):
         def observe(slot, receipt, authority, *, timeout):
             # A ready report in an unrelated slot uses this same immediate lock.

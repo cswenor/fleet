@@ -306,10 +306,13 @@ class _ShadowLaunch:
         self.current = None
 
     def _warn(self, step, reason):
+        sink = sys.stderr
+        if sink is None:
+            return
         try:
             print(f"lane log: launch {self.nonce} at {self.preparation['slot']} "
                   f"requires reconcile ({step}: {reason}); legacy launch unchanged",
-                  file=sys.stderr, flush=True)
+                  file=sink, flush=True)
         except (OSError, ValueError):
             pass  # The diagnostic sink must not change the launch outcome.
 
