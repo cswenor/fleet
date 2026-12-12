@@ -133,6 +133,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-229 — Route Orca restart notices by Run
+
+Blocked preflights notify only the initiating Main. The conductor records the
+recipient Run roster before capture, refuses changed-roster resumes and keys
+notice receipts by Run. Cross-Run sends use the explicit recipient without
+scoping to the sender's Run. Failure labels are unchanged. Run the conductor
+from a PTY if omp's shell has `NoNewPrivs=1`; rollout remains Main-owned.
+
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
 Ask forms and booldecks show Main as up and awaiting owner input instead of

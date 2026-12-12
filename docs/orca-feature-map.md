@@ -411,9 +411,10 @@ capture interval. A missing ID is conservatively flagged as loss requiring
 reconciliation, not proof that Orca lost it. Keep waits running; retain native
 Delivery receipts separately and reconcile them before ack.
 
-Each project Run receives a native `question` outcome notification from the
-initiating caller identity, with a durable message-ID receipt. This wakes
-decision-filtered waits; enqueue alone still does not prove wake/read/approval.
+A blocked preflight notifies only the initiating Main's Run. After restart
+intent, native `question` notices from that Main target the journaled project
+Runs, with message-ID receipts keyed by outcome and Run. These questions qualify
+for decision-filtered waits; enqueue does not prove wake/read/approval.
 Missing or ambiguous notification receipts require reconciliation, never a
 false complete result or blind duplicate send.
 After enqueuing results, the conductor observes each Run with read-only peek
@@ -433,7 +434,9 @@ from Main after positive exit proof. Report unresolved receipts; neither a
 service restart nor missing screen/process evidence authorizes relaunch.
 
 Journal and BEFORE/AFTER evidence remain private, with 0600 files and fsynced
-receipts. After an interruption, inspect the existing journal and use the same
+receipts. After an interruption, compare the current recipient roster with the
+one in the journal; a changed or unrecorded roster requires manual
+reconciliation. Otherwise, inspect the existing journal and use the same
 unchanged plan only for receipt recovery. An unresolved restart intent never
 authorizes another restart. Missing terminals, lost mail, inactive services or
 unverified caller routing require manual reconciliation; Fleet does not repair
