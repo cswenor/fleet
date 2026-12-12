@@ -131,6 +131,18 @@ class ParkingTests(unittest.TestCase):
         branch, head, _, _ = parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
         self.assertEqual((branch, head), (self.branch, self.head))
 
+    def test_log_mode_tracked_edit_during_pad_lookup_refuses_park(self):
+        c = dict(self.c, lane_log='log')
+        self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
+
+        def lookup(*args):
+            self.dirty = ' M tracked.py'
+            return self.comments
+
+        with patch.object(parking, 'json_run', side_effect=lookup):
+            with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+                parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
+
     def test_bound_or_changed_identity_refuses(self):
         with patch.object(threads, 'request', return_value={'run': {'id': 'main'}}):
             with self.assertRaisesRegex(ValueError, 'Run-bound'):

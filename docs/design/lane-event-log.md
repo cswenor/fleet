@@ -312,8 +312,9 @@ Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
-relocate or relink slot directories. Concurrent manual mutations outside this
-contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+relocate or relink slot directories. No editor or Git activity in the lane
+worktree during a PARK or ready command. Violations of this quiescence contract
+are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
 replacement only (the updater renames a new file into place), never in-place
 writes. The bootstrap reopens the same approved inode; it does not share the
 launcher's descriptor. Each process pins its own descriptor for its probes or
@@ -360,13 +361,15 @@ result` provide the canonical attempt required by `thread parked`, `thread
 ready`, and `thread needs-next`. These commands verify the exact slot, launch,
 session, terminal and incarnation under the slot lease, then lock only that
 task ledger. Slot path and native Run binding are checked under the lease.
-These commands do not read or write legacy lifecycle state. Accepted dispatch
+Reuse the Run and Pad workspace recorded by `thread open`; mismatches refuse
+before completion proof, delivery, or a retry. These commands do not read
+or write legacy lifecycle state. Accepted dispatch
 time is the launch boundary for merged PRs, no-PR results and PARK notes.
 Questions, reopen, carry, and supervisor-driven notices are not enabled.
 
 | Boundary | Durable record | After interruption |
 |---|---|---|
-| Pushed WIP and post-launch resume note verified | Prepared PARK receipt in the exact task attempt | If still `STARTED`, recheck the evidence before appending |
+| Pushed WIP and post-launch resume note verified, then final local Git snapshot | Prepared PARK receipt in the exact task attempt | If still `STARTED`, recheck the evidence before appending |
 | Observed PARK committed | `PARKED` (still occupied), before native report | Resume the same report; do not revalidate or replace durably committed WIP evidence |
 | Before sending a result, PARK status or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
 | Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |

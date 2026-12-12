@@ -38,6 +38,8 @@ def _open(c, ref, slot, launch, ledger, name, binding):
 
 
 def _check_attempt(attempt, binding, launch):
+    if attempt and attempt.get('delivery') != binding['delivery']:
+        raise ValueError('thread delivery context differs from thread open; use its Run and Pad workspace')
     if (any(attempt.get(field) != value for field, value in binding.items())
             or attempt.get('branch') != launch['branch'] or attempt.get('attempt_id') != launch['id']):
         raise ValueError('thread requires the exact canonical attempt; run thread open first')
@@ -50,7 +52,7 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
     if report['status'] == 'prepared':
         report['status'] = 'sending'
         save()
-        message = request(c, 'send', '--from', attempt['terminal'], '--to', 'run:' + c['coordinator']['run'],
+        message = request(c, 'send', '--from', attempt['terminal'], '--to', 'run:' + attempt['delivery']['run'],
                           '--type', kind, '--thread-id', task_id, '--subject', subject,
                           '--body', report['body']).get('message')
         message_id = message.get('id') if isinstance(message, dict) else None
@@ -211,7 +213,8 @@ def execute(c, args):
             raise ValueError('parked launch cannot open or settle another attempt')
         _check_terminal(orca(c, 'terminal', 'show', '--terminal', caller)['terminal'], caller, slot, lane)
         threads._require_unbound(c, caller)
-        binding = {'slot': slot, 'terminal': caller, 'session_id': lane.session_id, 'incarnation': lane.incarnation}
+        binding = {'slot': slot, 'terminal': caller, 'session_id': lane.session_id, 'incarnation': lane.incarnation,
+                   'delivery': {'run': c['coordinator']['run'], 'pad_workspace': c['pad_workspace']}}
         launch = {'id': lane.launch_id, 'at': lane.accepted_at, 'terminal': caller,
                   'worktree': {'path': slot}, 'branch': lane.request['branch']}
         name = threads._name(ref)

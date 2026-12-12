@@ -46,14 +46,12 @@ def completion(c, ref, launch):
     return {'finished_ref': ref, 'park': receipt}
 
 
-def _evidence(c, ref, launch, slot, resume_note, attempt):
-    from .restart import _launch_time, _timestamp
-    launched = _launch_time(launch)
-    actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
-    if actual != str(Path(slot).resolve()):
-        raise ValueError('park requires the actual launched git worktree')
+def _require_clean_tracked(slot):
     if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+
+
+def _untracked_inventory(slot):
     untracked = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
     tolerated = []
     untracked_count = 0
@@ -63,6 +61,19 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         untracked_count += 1
         if len(tolerated) < 50:
             tolerated.append(os.fsdecode(relative))
+    return tolerated, untracked_count
+
+
+def _evidence(c, ref, launch, slot, resume_note, attempt):
+    from .restart import _launch_time, _timestamp
+    launched = _launch_time(launch)
+    log_mode = c.get('lane_log') == 'log'
+    actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
+    if actual != str(Path(slot).resolve()):
+        raise ValueError('park requires the actual launched git worktree')
+    if not log_mode:
+        _require_clean_tracked(slot)
+        tolerated, untracked_count = _untracked_inventory(slot)
     branch = run(['git', 'branch', '--show-current'], slot).strip()
     if not branch or branch != attempt.get('branch'):
         raise ValueError('park requires the local current task branch opened by this attempt')
@@ -79,8 +90,16 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or not re.search(r'\w', notes[0]['body'])
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
-    if c.get('lane_log') == 'log' and not threads._declares_step(notes[0]['body'], ref, 'resume'):
-        raise ValueError(f'log-mode resume note must start with "{ref} resume: <next step>"')
+    if log_mode:
+        if not threads._declares_step(notes[0]['body'], ref, 'resume'):
+            raise ValueError(f'log-mode resume note must start with "{ref} resume: <next step>"')
+        # Snapshot locally after remote and Pad I/O, under the journal lease.
+        # The operator keeps the checkout quiescent through the PARK append.
+        if (run(['git', 'branch', '--show-current'], slot).strip() != branch
+                or run(['git', 'rev-parse', 'HEAD'], slot).strip() != head):
+            raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
+        tolerated, untracked_count = _untracked_inventory(slot)
+        _require_clean_tracked(slot)
     return branch, head, tolerated, untracked_count
 
 

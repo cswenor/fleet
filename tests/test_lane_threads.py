@@ -107,6 +107,25 @@ class LaneThreadTests(unittest.TestCase):
         self.send.assert_not_called()
         self.assertEqual(self.fold(), self.base)
 
+    def test_cannot_read_or_replay_ready_from_another_delivery_context(self):
+        self.command('open')
+        result = self.settle('Finished\nNo-PR: investigated the log')
+        self.verify_after(result['handoff_boundary'] + 1)
+        configs = [dict(self.c, coordinator={'run': 'other-run'}),
+                   dict(self.c, pad_workspace='another-pad')]
+        for c in configs:
+            with self.subTest(config=c), patch('fleet.restart.json_run') as pad_read:
+                with self.assertRaisesRegex(ValueError, 'delivery context'):
+                    lane_threads.execute(c, SimpleNamespace(thread_command='ready', ref='TASK-1'))
+                pad_read.assert_not_called()
+        receipt = self.command('ready')
+        for c in configs:
+            with self.subTest(config=c):
+                with self.assertRaisesRegex(ValueError, 'delivery context'):
+                    lane_threads.execute(c, SimpleNamespace(thread_command='ready', ref='TASK-1'))
+        self.assertEqual(self.command('ready'), receipt)
+        self.assertEqual(self.send.call_count, 2)
+
     def test_run_bound_before_lease_cannot_open(self):
         actual_lock = lanelog.locked
         bound = {}
