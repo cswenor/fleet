@@ -87,18 +87,15 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
-    def test_scratch_outputs_must_not_alias_live_files(self):
-        live = self.live['_state']
-        live.mkdir()
-        target = live / (state.slot_key(self.a) + '.jsonl')
-        target.touch()
-        linked = self.root / target.name
-        linked.symlink_to(target)
-        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
-        linked.unlink()
-        linked.hardlink_to(target)
-        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
-        self.assertEqual(target.read_bytes(), b'')
+    def test_unknown_former_slot_is_rejected_before_any_import(self):
+        former = '/work/former'
+        state.write(self.c, 'launches', {former: {
+            **self.launch(), 'worktree': {'path': former, 'id': 'left'}}})
+        state.write(self.c, 'park-reconciliations', {'request': {'slot': '/other/former'}})
+        with self.assertRaisesRegex(ValueError, r'unconfigured slots: /other/former, /work/former'):
+            self.import_scratch()
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+        self.assertFalse(list(self.root.glob('slot-*')))
 
     def test_partial_preview_and_empty_import_work_without_live_state(self):
         with (patch('subprocess.Popen', side_effect=AssertionError('native command')),

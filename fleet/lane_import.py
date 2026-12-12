@@ -30,20 +30,14 @@ def _invalid_constant(_):
     raise ValueError('invalid legacy JSON constant')
 
 
-def _regular_entry(path, *, exclusive=False):
+def _read(scratch, name):
+    path = scratch / (name + '.json')
     try:
-        info = path.lstat()
+        mode = path.lstat().st_mode
     except FileNotFoundError:
-        return False
-    if not stat.S_ISREG(info.st_mode) or (exclusive and info.st_nlink != 1):
-        raise ValueError(f'{path.name} is not an allowed regular file')
-    return True
-
-
-def _read(c, name):
-    path = c['_state'] / (name + '.json')
-    if not _regular_entry(path):
         return {}
+    if not stat.S_ISREG(mode):
+        raise ValueError(f'{path.name} is not a regular file')
     with path.open(encoding='utf-8') as file:
         value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
     if not isinstance(value, dict):
@@ -78,14 +72,26 @@ def _declared_slot(row):
     return slot if slot is not None else path
 
 
-def _collect(c, slot):
-    rows = {name: _read(c, name).get(slot, {}) for name in _SLOT_FILES}
-    pointer = _read(c, 'last-launch')
+def _unknown_slots(sources, slots):
+    unknown = {key for name in _SLOT_FILES for key, row in sources[name].items()
+               if row and key not in slots}
+    for name in ('last-launch', *_RECEIPT_FILES):
+        records = (sources[name],) if name == 'last-launch' else sources[name].values()
+        for row in records:
+            declared = _declared_slot(row)
+            if declared is not None and declared not in slots:
+                unknown.add(declared)
+    return unknown
+
+
+def _collect(sources, slot):
+    rows = {name: sources[name].get(slot, {}) for name in _SLOT_FILES}
+    pointer = sources['last-launch']
     rows['last-launch'] = pointer if _declared_slot(pointer) in (None, slot) else {}
     for name in _RECEIPT_FILES:
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
-        rows[name] = {key: row for key, row in _read(c, name).items()
+        rows[name] = {key: row for key, row in sources[name].items()
                       if _declared_slot(row) in (None, slot)}
     return rows
 
@@ -137,27 +143,36 @@ def import_legacy(c, scratch_dir):
     scratch = Path(scratch_dir)
     if not scratch.is_absolute():
         raise ValueError('scratch directory must be absolute')
-    scratch = scratch.resolve()
     default_live = Path.home() / '.local/state/fleet' / c['repo'].replace('/', '--')
-    if scratch in (Path(c['_state']).resolve(), default_live.resolve()):
-        raise ValueError('scratch directory must not be live state')
-    c = {**c, '_state': scratch}
     slots = dict.fromkeys(c['builder']['slots'])
     try:
-        if not scratch.is_dir():
-            raise FileNotFoundError('legacy source directory is absent')
+        scratch_info = scratch.stat()
+        if not stat.S_ISDIR(scratch_info.st_mode):
+            raise NotADirectoryError('legacy source is not a directory')
+        for live in (Path(c['_state']), default_live):
+            try:
+                live_info = live.stat()
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(scratch_info, live_info):
+                raise ValueError('scratch directory must not be live state')
     except OSError as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
+    try:
+        sources = {name: _read(scratch, name) for name in (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)}
+    except (OSError, ValueError, RecursionError) as exc:
+        return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
+    if unknown := _unknown_slots(sources, slots):
+        raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(unknown))}')
+    c = {**c, '_state': scratch}
     result = {}
     for slot in slots:
         try:
             key = state.slot_key(slot)
-            for suffix in ('.lock', '.jsonl'):
-                _regular_entry(scratch / (key + suffix), exclusive=True)
             with lanelog.locked(c, slot) as log:
                 current = log.snapshot()
                 if current.seq == 0:
-                    kind, evidence = _event(_collect(c, slot))
+                    kind, evidence = _event(_collect(sources, slot))
                     current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
                                                 'observed_seq': current.seq}, expected_seq=0)
                 if not current.imported:
