@@ -373,7 +373,6 @@ class RestartTests(unittest.TestCase):
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$1" = --version ]; then\n'
-                '  printf "%s\\n" "$LD_LIBRARY_PATH" "$DYLD_LIBRARY_PATH" > "$0.version"\n'
                 '  printf "omp/19.4.2\\n"\n'
                 'elif [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
@@ -400,11 +399,15 @@ class RestartTests(unittest.TestCase):
             dyld_path = str(root / 'dyld;path')
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
-                                         'PATH': f'{stable}:/usr/bin:/bin'}):
+                                         'PATH': f'{stable}:/usr/bin:/bin'}), \
+                    patch.object(service_env, 'run', wraps=subprocess.run) as probe:
                 receipt = self.launch_with_probe(None, False, None)
             self.assertEqual(receipt['argv'][0], str(omp))
-            self.assertEqual(omp.with_suffix('.version').read_text().splitlines(),
-                             [expected_library_path, dyld_path])
+            # macOS strips DYLD_* when executing the fixture's /bin/sh interpreter.
+            version_env = next(call.kwargs['env'] for call in probe.call_args_list
+                               if call.args[0] == [str(omp), '--version'])
+            self.assertEqual(version_env['LD_LIBRARY_PATH'], expected_library_path)
+            self.assertEqual(version_env['DYLD_LIBRARY_PATH'], dyld_path)
             self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))

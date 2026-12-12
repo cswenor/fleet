@@ -1195,8 +1195,12 @@ class RetirementTests(unittest.TestCase):
 
     def test_guarded_restart_reclaims_exact_late_session_capacity(self):
         self.c['builder']['max'] = 1
-        self.record['startup'] = 'launch_unconfirmed'
+        self.record['startup'] = 'pending'
+        self.record['worktree'] = dict(self.tree)
         state.write(self.c, 'launches', {self.slot: self.record})
+        state.record_launch_startup(self.c, self.record, 'launch_unconfirmed')
+        pending = restart.snapshot._pending_starts(self.c)
+        self.assertEqual([start['launch_id'] for start in pending], [self.record['id']])
         self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
         self.assertEqual(restart.snapshot._pending_starts(self.c), [])
 
