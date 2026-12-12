@@ -13,7 +13,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
+from .service_env import LOADER_ENV_KEYS, check_saved_resets, require_session_id_support, service_path
 
 
 SESSION_START_TIMEOUT = 90
@@ -374,6 +374,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = Path(chosen).is_dir()
+        require_session_id_support(c['builder']['omp'], cwd=chosen if existing else c['root'])
         shells = []
         skipped = []
         if existing:

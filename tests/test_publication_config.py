@@ -29,23 +29,20 @@ class PublicationConfigTests(unittest.TestCase):
         self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path)['publication']
 
-    def test_builder_omp_must_be_an_absolute_executable(self):
+    def test_monitoring_config_accepts_an_uninstalled_builder_omp(self):
         home = self.path.parent
-        executable = home / '.local/bin/omp'
-        executable.parent.mkdir(parents=True)
-        executable.touch()
         self.raw['builder'].pop('omp')
         self.path.write_text(yaml.safe_dump(self.raw))
         with patch.object(config.Path, 'home', return_value=home):
-            with self.assertRaisesRegex(ValueError, 'builder.omp must name an absolute executable'):
-                config.load(self.path)
-            executable.chmod(0o700)
-            self.assertEqual(config.load(self.path)['builder']['omp'], str(executable))
-        for invalid in ('omp', str(home / 'missing'), str(home), 123):
+            self.assertEqual(config.load(self.path)['builder']['omp'], str(home / '.local/bin/omp'))
+        self.raw['builder']['omp'] = str(home / 'missing')
+        self.path.write_text(yaml.safe_dump(self.raw))
+        self.assertEqual(config.load(self.path)['builder']['omp'], str(home / 'missing'))
+        for invalid in ('omp', '/invalid\0path', 123):
             with self.subTest(invalid=invalid):
                 self.raw['builder']['omp'] = invalid
                 self.path.write_text(yaml.safe_dump(self.raw))
-                with self.assertRaisesRegex(ValueError, 'builder.omp must name an absolute executable'):
+                with self.assertRaisesRegex(ValueError, 'builder.omp must be an absolute path'):
                     config.load(self.path)
 
     def test_omitted_and_empty_policy_default_to_manual(self):

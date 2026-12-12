@@ -66,6 +66,21 @@ def _final_stop(events):
 
 
 
+def _recorded_argv(record):
+    argv = record.get('argv')
+    if argv is not None and (not isinstance(argv, list) or len(argv) < 2
+                            or not all(isinstance(arg, str) and arg and '\0' not in arg for arg in argv)
+                            or (argv[0] != 'omp' and not Path(argv[0]).is_absolute())):
+        raise ValueError('old launch receipt has invalid recorded argv; input withheld')
+    return argv
+
+
+def _session_lease(c, record, session_id):
+    argv = _recorded_argv(record)
+    executable = argv[0] if argv is not None else 'omp'
+    return json_run([executable, 'session', 'lease', '--json', '--', session_id], c['root'])
+
+
 def _foreground(c, record, slot, handle):
     """Bind the one private launch directory to a live foreground Linux OMP."""
     if not sys.platform.startswith('linux') or not PROC.is_dir():
@@ -73,7 +88,7 @@ def _foreground(c, record, slot, handle):
                          'exact foreground argv/cwd/terminal-routing ownership proof; retirement withheld')
     if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
         raise ValueError('launch lacks foreground process binding')
-    argv = record.get('argv')
+    argv = _recorded_argv(record)
     executable = None
     if argv is None:
         nonce = record.get('id')
@@ -89,10 +104,6 @@ def _foreground(c, record, slot, handle):
             legacy_suffix += ['--session-id', record['session_id']]
         legacy_suffix.append('@' + record['prompt'])
         extension = c['builder'].get('orca_status_extension')
-    elif (not isinstance(argv, list) or len(argv) < 2
-          or not all(isinstance(arg, str) and arg for arg in argv)
-          or (argv[0] != 'omp' and not Path(argv[0]).is_absolute())):
-        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
     else:
         expected = argv[1:]
         if argv[0] != 'omp':
@@ -510,7 +521,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
+    lease = _session_lease(c, record, proof['id'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
     proof['process'] = _foreground(c, record, tree['path'], handle)

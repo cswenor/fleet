@@ -82,9 +82,8 @@ def load(path):
         validate_statuses(pad['statuses'])
     b = c['builder']
     omp = b.setdefault('omp', str(Path.home() / '.local/bin/omp'))
-    if (not isinstance(omp, str) or not Path(omp).is_absolute()
-            or not Path(omp).is_file() or not os.access(omp, os.X_OK)):
-        raise ValueError('builder.omp must name an absolute executable file')
+    if not isinstance(omp, str) or '\0' in omp or not Path(omp).is_absolute():
+        raise ValueError('builder.omp must be an absolute path')
     for key in ('model', 'resolved_model', 'rules_file', 'slots'):
         if not b.get(key):
             raise ValueError(f'missing builder.{key}')

@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from fleet import cli, config, state, steering
 from fleet import stop as emergency
+from fleet.commands import CommandError
 
 
 class StopTests(unittest.TestCase):
@@ -63,8 +64,8 @@ class StopTests(unittest.TestCase):
         p = patch.object(emergency.restart, '_foreground', side_effect=lambda *a: dict(self.process))
         p.start()
         self.addCleanup(p.stop)
-        p = patch.object(emergency, 'json_run', side_effect=lambda *a: dict(self.lease))
-        p.start()
+        p = patch.object(emergency.restart, 'json_run', side_effect=lambda *a: dict(self.lease))
+        self.lease_probe = p.start()
         self.addCleanup(p.stop)
 
     def request(self, c, verb, *args):
@@ -138,6 +139,18 @@ class StopTests(unittest.TestCase):
         self.write_pinned_log(session_id, log)
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
+        self.assertEqual(self.lease_probe.call_args.args[0][0], 'omp')
+
+    def test_initial_lease_probe_failure_does_not_consume_stop(self):
+        self.lease_probe.side_effect = CommandError('recorded OMP cannot run')
+        with self.assertRaisesRegex(CommandError, 'recorded OMP cannot run'):
+            self.run_stop()
+        self.assertIsNone(state.read(self.c, 'stops'))
+        self.assertEqual(self.inputs, [])
+
+        self.lease_probe.side_effect = lambda *a: dict(self.lease)
+        receipt = self.run_stop()
+        self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
 
     def test_updated_absolute_alias_allows_exact_stop(self):
         session_id, log = self.pin_session()
@@ -170,6 +183,8 @@ class StopTests(unittest.TestCase):
                 patch.object(emergency.restart, 'PROC', proc), patch.object(sys, 'platform', 'linux'):
             receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
+        for call in self.lease_probe.call_args_list:
+            self.assertEqual(call.args[0], [str(alias), 'session', 'lease', '--json', '--', session_id])
 
     def test_pinned_session_refuses_ambiguous_logs_even_with_matching_lease(self):
         session_id, log = self.pin_session()

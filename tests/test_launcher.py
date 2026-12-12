@@ -25,11 +25,14 @@ class RestartTests(unittest.TestCase):
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
         subprocess.run(['git', 'init', self.slot], check=True, capture_output=True)
+        self.omp = root / 'omp'
+        self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        self.omp.chmod(0o700)
         self.c = {'root': self.directory.name, '_state': str(root / 'state'), 'repo': 'owner/project',
                   'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
                   'coordinator': {'terminal': 'main', 'run': 'run'}, 'hooks': {},
                   'quota': {'reserve_percent': 10},
-                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model', 'omp': '/bin/sh',
+                  'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model', 'omp': str(self.omp),
                               'resolved_model': 'provider/model', 'thinking': 'medium',
                               'rules_file': 'RULES.md', 'footer': '', 'idle_seconds': 2700}}
         self.s = {'errors': [], 'quota': {'may_start': True}, 'disk': {'low': False},
@@ -100,6 +103,8 @@ class RestartTests(unittest.TestCase):
         return ''
 
     def reset_probe(self, *args, **kwargs):
+        if args[0][1:] == ['--version']:
+            return subprocess.run(*args, **kwargs)
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -111,6 +116,22 @@ class RestartTests(unittest.TestCase):
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
+
+    def test_unusable_builder_executable_refuses_before_preparation_or_input(self):
+        self.c['hooks']['before_launch'] = ['before-launch']
+        for script, mode in (('omp/19.4.1', 0o700), ('omp/19.4.2', 0o600), (None, None)):
+            with self.subTest(script=script, mode=mode):
+                if script is None:
+                    self.omp.unlink()
+                else:
+                    self.omp.write_text(f'#!/bin/sh\nprintf "{script}\\n"\n')
+                    self.omp.chmod(mode)
+                with patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, 'omp 19.4.2 or newer'):
+                        self.launch(preparation=AssertionError('branch must not be prepared'))
+                command.assert_not_called()
+                self.assertEqual((self.sent, self.created), ([], 0))
+                self.assertIsNone(state.read(self.c, 'launch-preparations'))
 
     def test_unset_model_policy_preserves_default_omp_argv(self):
         receipt = self.launch()
@@ -308,7 +329,9 @@ class RestartTests(unittest.TestCase):
             omp = stable / 'omp'
             omp.write_text(
                 '#!/bin/sh\n'
-                'if [ "$3" = config ]; then\n'
+                'if [ "$1" = --version ]; then\n'
+                '  printf "omp/19.4.2\\n"\n'
+                'elif [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
                 '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'

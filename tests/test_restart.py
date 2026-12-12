@@ -169,7 +169,9 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] == 'omp':
+        if argv[1:3] == ['session', 'lease']:
+            recorded = self.record.get('argv')
+            self.assertEqual(argv[0], recorded[0] if recorded else 'omp')
             return {'held': [self.events[0]['id']], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 

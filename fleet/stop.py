@@ -7,7 +7,7 @@ import uuid
 from contextlib import ExitStack
 
 from . import health, launcher, restart, state, steering, threads
-from .commands import json_run, orca
+from .commands import orca
 
 
 def _proof(c, launch, previous=None):
@@ -41,7 +41,7 @@ def _proof(c, launch, previous=None):
             raise ValueError('stop session log header does not match the recorded session ID')
         if not launcher._session_started(iter(events), launch['session_id'], slot):
             raise ValueError('stop recorded session log has no model startup event')
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
+    lease = restart._session_lease(c, launch, session)
     if lease.get('held') != [session] or lease.get('unknown') != []:
         raise ValueError('stop session lease unproven')
     proof = {'session': session, 'path': str(log), 'pane': pane,
@@ -88,6 +88,7 @@ def stop(c, ref, reason, timeout=120):
             raise ValueError('stop already journaled for this launch; reconcile it, never blindly retry')
         if any(row.get('status') == 'sending' for row in records.values()):
             raise ValueError('ambiguous steering send; reconcile before stop')
+        proof, _ = _proof(c, launch)
         token = str(uuid.uuid4())
         body = (f'STOP from Main: {reason}. Run `{check_command}` and follow it; '
                 'do not resume prior work unless told.')
@@ -128,7 +129,6 @@ def stop(c, ref, reason, timeout=120):
 
         journal('prepared')
         try:
-            proof, agent = _proof(c, launch)
             journal('identity-proven', proof=proof)
             input_once('escape', '\x1b')
             deadline = time.monotonic() + timeout
