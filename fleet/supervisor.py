@@ -1107,6 +1107,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if (launch.get('id') != event['launch_id']
                     or (preparation.get('stage') == 'launch-attempted'
                         and preparation['started_at'] > launch['at'])
+                    # An exited builder cannot rotate, even if its receipt still
+                    # holds capacity pending exact resolution.
+                    or state.exact_ready_shell(inventory or {}, slot, launch['terminal'],
+                                               launch.get('terminal_incarnation_id'))
                     or launch not in dispatcher.unresolved(c, inventory or {})):
                 continue
         if (event['key'].startswith('stray:') and inventory is not None
