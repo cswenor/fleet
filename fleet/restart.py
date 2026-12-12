@@ -379,6 +379,8 @@ def _target(c, slot):
     target = candidates[0]
     if not target['connected']:
         raise ValueError('target disconnected or orphaned; retirement withheld')
+    if target.get('ui_state') == 'draft':
+        raise ValueError('OMP composer contains a draft or is ambiguous; leave input untouched')
     # Launcher bypasses ready Run-bound shells without touching them. They cannot
     # compete for the subsequent launch; every other extra terminal stays ambiguous.
     extras = [b for b in inventory['builders'] if b['path'] == slot and b['terminal'] != target['terminal']]
@@ -687,11 +689,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             executable, replacement_identity = require_session_id_support(cwd=slot)
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
+        latest_tree, latest_target = _target(c, slot)
+        if latest_tree != tree or latest_target['terminal'] != target['terminal']:
+            raise ValueError('retirement evidence changed before exit; input withheld')
         latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
             {'stopped': stopped} if stopped is not None else {}))
-        latest_tree, latest_target = _target(c, slot)
-        if (latest_tree != tree or latest_target['terminal'] != target['terminal']
-                or latest['process'] != proof['process']):
+        if latest['process'] != proof['process']:
             raise ValueError('retirement evidence changed before exit; input withheld')
         receipt['session'] = proof = latest
         try:

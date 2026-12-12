@@ -137,6 +137,38 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(state.read(self.c, 'launches', {}), {})
 
+    def test_active_pane_during_stock_preflight_withholds_create(self):
+        self.s['inventory']['builders'] = []
+        original = self.reset_probe
+
+        def probe(*args, **kwargs):
+            if args[0][1:] == ['--version']:
+                self.s['inventory']['builders'].append({
+                    'path': self.slot, 'terminal': 'native-omp', 'worktree': 'tree',
+                    'connected': True, 'shell_ready': False})
+            return original(*args, **kwargs)
+
+        with patch.object(self, 'reset_probe', side_effect=probe):
+            with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_stock_executable_changed_by_saved_reset_probe_withholds_dispatch(self):
+        original = self.reset_probe
+
+        def replace(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[0][1:] != ['--version']:
+                self.omp.write_bytes(b'\x7fELF replacement')
+            return result
+
+        with patch.object(self, 'reset_probe', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'stock omp executable changed or is unavailable after preflight'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
             root = Path(self.directory.name)
@@ -561,7 +593,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]

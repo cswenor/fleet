@@ -593,6 +593,27 @@ class RetirementTests(unittest.TestCase):
             self.refused('slot must have exactly one non-shell session')
         self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
+    def test_draft_seen_by_post_preflight_census_withholds_exit(self):
+        stock_probe, target = restart.require_session_id_support, restart._target
+        preflight_done = False
+
+        def version(*args, **kwargs):
+            nonlocal preflight_done
+            result = stock_probe(*args, **kwargs)
+            preflight_done = True
+            return result
+
+        def with_draft(*args, **kwargs):
+            if preflight_done:
+                self.builder['ui_state'] = 'draft'
+                self.screen = ['finished', ' π > ◑ GPT-6.1 Sol >', '╰─ draft command']
+            return target(*args, **kwargs)
+
+        with patch.object(restart, 'require_session_id_support', side_effect=version), \
+                patch.object(restart, '_target', side_effect=with_draft):
+            self.refused('contains a draft')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
     def test_contended_retirement_intent_withholds_exit(self):
         with state.lock(self.c, 'retirements', wait_seconds=0):
             self.refused('retirements already running')
