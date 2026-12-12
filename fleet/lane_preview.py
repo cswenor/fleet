@@ -6,7 +6,8 @@ _LABEL = 'lane-log capacity preview (partial; full admission unchanged)'
 _UNCLASSIFIED = {'LEGACY_INPUT_PENDING': 'legacy native input is unresolved',
                  'LEGACY_UNRESOLVED': 'legacy ownership is unresolved',
                  'DISPATCHING': 'dispatch input is unresolved',
-                 'RETIRING': 'retirement input is unresolved'}
+                 'RETIRING': 'retirement input is unresolved',
+                 'CLOSING': 'terminal close is unresolved'}
 
 
 def collect(c):

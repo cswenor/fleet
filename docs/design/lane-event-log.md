@@ -11,7 +11,7 @@ writer; it does not change any running command, install, or existing state file.
 - **L2:** A writer takes the existing exact-slot lease, reads and folds the log,
   validates the next event against the current sequence and attempt, and appends it
   before releasing the lease. Independent slots do not share a publication lock.
-- **L3:** Record intent before dispatch or exit input and the outcome afterward.
+- **L3:** Record intent before dispatch, exit or pane close and the outcome afterward.
   After an interrupted operation, the fold identifies the exact pending step. An
   unresolved intent is not permission to resend, even at an apparently ready shell.
 - **L4:** Each configured slot not `FREE` charges one unit of capacity. Do not
@@ -115,7 +115,9 @@ environments.
 | `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
 | `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
+| `SETTLED` | `close_intent` | `CLOSING` | `shell`: `CLEAN`, observed after `SETTLED`; authorizes one guarded close |
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
+| `CLOSING` | `release` | `FREE` | `shell`: `WITNESSED-CLOSED`, observed after the close intent; a clean screen cannot settle pending close |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
@@ -245,7 +247,7 @@ A missing, busy, malformed or unreadable import is unavailable, not proof of cap
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
 per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). Unresolved imports, pending native intents
-(`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
+(`DISPATCHING`, `RETIRING`, `CLOSING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
 check quota or protection, update caches, or repair logs. Live comparison belongs
 to reconcile. Default status/admission and the existing lifecycle writers still
@@ -288,11 +290,11 @@ replacement during send.
 
 `lane_log: legacy` is the default and leaves existing behavior unchanged.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
-legacy lifecycle files. In the launch-only build, use `log` **only** on a disposable
-project with a verified import and registered Orca worktrees at the configured,
-canonical slot paths. Launch requires Linux descriptor-based execution.
-A successful launch sends a probe prompt, not a task assignment. Other operations
-refuse rather than fall back to legacy; explicit `status --lane-log` and
+legacy lifecycle files. Use `log` **only** on a disposable project with a verified
+import and registered Orca worktrees at the configured, canonical slot paths.
+Launch requires Linux descriptor-based execution; it sends a probe prompt, not
+a task assignment. `retire` closes finished probes. Other operations refuse
+rather than fall back to legacy; explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -307,11 +309,41 @@ inventory, including omitted hosts or inconsistent pane worktree ID and path,
 withholds admission.
 The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
-Existing panes are never sent input in log mode. Reuse requires a native
+Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
-Quiescent operator precondition: log-mode launch assumes no manual Orca mutation of configured builder slots between lease and dispatch; reviews classify violations of this precondition as FOLLOW-UP. It also requires no manual replacement, relocation or relinking of configured slot directories between lease and dispatch. Log-mode launch requires omp to be a stock installation updated by ATOMIC REPLACEMENT only (the stock updater renames a new file into place). In-place writes to the omp executable during a launch are outside the contract (honest single operator; consistent with the earlier stock-updater ruling). The pinned descriptor then proves the same opened inode through the probes and exec. No copying of omp and no updater changes. Concurrent manual mutations outside this contract are FOLLOW-UP.
+Quiescent operator precondition: during lease-held log-mode launch and retirement,
+do not manually mutate the configured Orca slots or their panes, or replace,
+relocate or relink slot directories. Concurrent manual mutations outside this
+contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+replacement only (the updater renames a new file into place), never in-place
+writes. The bootstrap reopens the same approved inode; it does not share the
+launcher's descriptor. Each process pins its own descriptor for its probes or
+exec. No copying of OMP or updater changes.
 Only a reply tied to the create intent permits `dispatch_accepted`. The matching
 OMP journal must establish startup before updating the card or invoking `after_launch`.
+
+For a finished disposable probe, run `fleet retire --slot SLOT --launch EXACT_ID`
+from outside the lane. The command verifies the recorded worktree, pane,
+incarnation, final OMP turn, empty idle composer, live session lease and exact
+foreground process under the slot lease. An explicit retire request is the
+operator's confirmation that the probe is finished; there is no replacement
+admission, Pad completion or legacy restart in this mode.
+
+| Boundary | Committed state | After interruption |
+|---|---|---|
+| Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
+| Correlated input receipt and exact process exit | `SETTLED` | No repeat input; shell observation still required |
+| Recognized residue on the exact foreground shell | `RESIDUE` | Remains occupied; clear manually, then reconcile |
+| Clean exact shell, before one pane close | `CLOSING` with clean proof | Do not repeat close; reconcile must settle it |
+| Correlated close receipt and empty slot | `FREE` | A new create-only launch needs no manual cleanup |
+
+The stock close reply names the handle and tab and reports `ptyKilled`, not an
+incarnation. Under the quiescent-operator contract, `retire` uses the exact
+incarnation from the pre-close observation, requires the matching native close
+receipt, and confirms the worktree is empty. Absence alone does not release a
+lane. Unknown shell, exit or close is non-free; `retire` never sends Ctrl-U.
+Log-mode reconcile is not available in this slice. For a held disposable lane,
+keep the log as evidence and do not retry retirement.
 
 Do not flip a live project before retirement/release, PARK/readiness, reconcile
 and supervisor all support `log`. Main owns the project flip: quiesce writers,

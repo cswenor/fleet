@@ -150,9 +150,12 @@ cutover slice adds journal-backed, create-only launch in disposable projects
 (`lane_log: log`; default `legacy`). It requires an empty Orca worktree for
 the free slot and refuses unmatched panes in occupied slots. It does not
 dual-write or fall back.
-Next: migrate retirement/release, PARK/readiness, reconcile and supervisor
-before any live project flip. Then remove legacy lifecycle records. TASK-250 and
-PRs #79/#81 are evidence for replacement, not migration bases.
+The retirement slice adds log-only `fleet retire --slot SLOT --launch EXACT_ID`
+for finished disposable probes. It journals exit and close separately, releases
+only after a verified clean shell and witnessed pane closure, and keeps residue
+or uncertain input occupied. Next: migrate PARK/readiness, reconcile and
+supervisor before any live project flip. Then remove legacy lifecycle records.
+TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,
 drop automatic post-exit Ctrl-U. Residue keeps the lane occupied; restart and

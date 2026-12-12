@@ -65,6 +65,7 @@ def shell_observation(state, launch='A'):
 EXITED = outcome('EXITED')
 RESIDUE = shell_observation('RESIDUE')
 CLEAN = shell_observation('CLEAN')
+CLOSED = shell_observation('WITNESSED-CLOSED')
 ABORTED = outcome('EXIT-NOT-APPLIED')
 NEVER_STARTED = outcome('NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
@@ -95,6 +96,8 @@ PREFIXES = {
                 'settled_outcome', 'record_residue'),
     'SETTLED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
                 'settled_outcome'),
+    'CLOSING': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
+                'settled_outcome', 'close_intent'),
     'LEGACY_UNRESOLVED': ('import_unresolved',),
     'LEGACY_INPUT_PENDING': ('import_pending_input',),
 }
@@ -128,7 +131,8 @@ CASES = {
                                               'RETIRING', 'parked-retiring'), 'SETTLED')),
     'reconcile_retirement_aborted': (ABORTED, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
     'record_residue': (RESIDUE, {'SETTLED': 'RESIDUE'}),
-    'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE'}),
+    'close_intent': (CLEAN, {'SETTLED': 'CLOSING'}),
+    'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE', 'CLOSING': 'FREE'}),
     'reconcile_legacy_accepted': (ADOPTION, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
     'reconcile_legacy_parked': (ADOPTION_PARKED, {'LEGACY_UNRESOLVED': 'PARKED'}),
     'reconcile_legacy_free': (resolves_import(LEGACY_FREE), {'LEGACY_UNRESOLVED': 'FREE'}),
@@ -283,6 +287,8 @@ class LaneLogTests(unittest.TestCase):
                     seq = len(prefix)
                     if kind == 'reconcile_retirement_aborted':
                         payload = abort_receipt(seq)
+                    if origin == 'CLOSING' and kind == 'release':
+                        payload = CLOSED
                     line = record(seq + 1, kind, payload)
                     self.path.write_bytes(data)
                     with lanelog.locked(self.config, self.slot) as lane:
@@ -298,10 +304,10 @@ class LaneLogTests(unittest.TestCase):
                             self.assertEqual(self.path.read_bytes(), data)
 
     def test_every_byte_cut_keeps_last_complete_event_and_can_append(self):
-        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome', 'record_residue', 'release')
+        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome', 'close_intent', 'release')
         committed = b''
         for seq, kind in enumerate(kinds, 1):
-            payload = CASES[kind][0]
+            payload = CLOSED if kind == 'release' else CASES[kind][0]
             line = record(seq, kind, payload)
             before, after = fold(committed), fold(committed + line)
             for cut in range(len(line)):
@@ -313,6 +319,17 @@ class LaneLogTests(unittest.TestCase):
                         self.assertEqual(lane.snapshot(), after)
                     self.assertTrue(self.path.read_bytes().startswith(committed))
             committed += line
+
+    def test_pending_close_cannot_release_from_a_clean_shell_or_old_observation(self):
+        prefix = log_bytes(PREFIXES['CLOSING'])
+        seq = len(PREFIXES['CLOSING'])
+        self.path.write_bytes(prefix)
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'cannot establish'):
+                append_fixture(lane, 'release', CLEAN, expected_seq=seq)
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'committed event'):
+                lane.append('release', observed(CLOSED, seq - 1), expected_seq=seq)
+        self.assertEqual(self.path.read_bytes(), prefix)
 
     def test_iterable_framing_cannot_hide_complete_records(self):
         data = record(1, 'import_free') + record(2, 'reserve').replace(b'{', b'{\r', 1)
