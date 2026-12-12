@@ -59,7 +59,7 @@ class CaptureTests(unittest.TestCase):
             self.fail('mutation or unsupported read')
         c = {'root': '/root', 'builder': {'slots': ['/slot']}, 'coordinator': {'run': 'run'}}
         with patch.object(capture, 'orca', side_effect=native), \
-                patch.object(capture.state, 'read', return_value={}), \
+                patch.object(capture, '_launch_commands', return_value={}), \
                 patch.object(capture, '_processes', return_value=([], [], [])), \
                 patch.object(capture, 'run', return_value='ActiveState=active\nMainPID=9\n') as service_read:
             result = capture.collect(c, ['fleet-test.service'])
@@ -316,11 +316,18 @@ class ArgvSessionTests(unittest.TestCase):
         receipt = {'argv': argv, 'orca_status_extension': extension}
         with patch.object(capture, 'orca', side_effect=native):
             state.write(c, 'launches', {str(self.cwd): receipt})
-            rows = capture.collect(c, [])['processes']
+            with patch.object(Path, 'chmod', side_effect=PermissionError('read-only filesystem')):
+                rows = capture.collect(c, [])['processes']
             self.assertEqual([(row['pid'], row['sessions'][0]['id']) for row in rows], [(200, 'new-session')])
             self.assertNotIn(argv[0], json.dumps(rows))
             state.write(c, 'launches', {str(self.root): receipt})
             self.assertEqual(capture.collect(c, [])['processes'], [])
+            (Path(c['_state']) / 'launches.json').write_text('not JSON')
+            incomplete = capture.collect(c, [])
+            self.assertEqual(incomplete['runtime']['runtimeId'], 'stable')
+            self.assertIn('proc_scan_incomplete', incomplete['errors'])
+            self.assertIn({'field': 'launch_ledger', 'reason': 'unavailable'},
+                          incomplete['proc_diagnostics'])
 
     def test_symlinked_directory_or_parent_refuses_argv_capture(self):
         link = self.root / 'link'

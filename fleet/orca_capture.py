@@ -9,7 +9,6 @@ import re
 import stat
 import time
 import sys
-from . import state
 from .commands import CommandError, orca, run
 from .config import load
 from .process_identity import omp_executable
@@ -151,6 +150,36 @@ def _argv_session(proc, expected_id=None, *, recorded=None):
              'session_id': session['id'], 'log_device': log_info.st_dev, 'log_inode': log_info.st_ino}
     return proof, session
 
+
+
+def _launch_commands(c, slots):
+    """Read the atomic launch ledger without creating or chmod-ing state."""
+    commands = {}
+    if not slots:
+        return commands
+    try:
+        launches = json.loads((Path(c['_state']) / 'launches.json').read_text())
+    except FileNotFoundError:
+        return commands
+    if not isinstance(launches, dict):
+        raise ValueError('invalid launch ledger')
+    for slot in slots & launches.keys():
+        receipt = launches[slot]
+        if not isinstance(receipt, dict):
+            raise ValueError('invalid launch receipt')
+        argv = receipt.get('argv')
+        if argv is None:
+            continue
+        if not isinstance(argv, list) or not argv or not all(
+                isinstance(arg, str) and arg and '\0' not in arg for arg in argv):
+            raise ValueError('invalid launch argv')
+        if not os.path.isabs(argv[0]):
+            continue
+        commands[b'\0'.join(map(os.fsencode, argv)) + b'\0'] = slot
+        if extension := receipt.get('orca_status_extension'):
+            extended = [argv[0], '--extension', extension, *argv[1:]]
+            commands[b'\0'.join(map(os.fsencode, extended)) + b'\0'] = slot
+    return commands
 
 
 def _processes(paths, launch_commands=None):
@@ -338,18 +367,15 @@ def collect(c, services, *, run_ids=()):
     if any(not mailbox['complete'] for mailbox in mailboxes.values()):
         errors.append('inbox_inventory_incomplete')
     slots = set(c['builder']['slots'])
-    launch_commands = {}
-    if slots:
-        for slot, receipt in state.read(c, 'launches', {}).items():
-            argv = receipt.get('argv')
-            if slot not in slots or not argv or not os.path.isabs(argv[0]):
-                continue
-            launch_commands[b'\0'.join(map(os.fsencode, argv)) + b'\0'] = slot
-            if extension := receipt.get('orca_status_extension'):
-                extended = [argv[0], '--extension', extension, *argv[1:]]
-                launch_commands[b'\0'.join(map(os.fsencode, extended)) + b'\0'] = slot
+    try:
+        launch_commands = _launch_commands(c, slots)
+    except (OSError, ValueError, TypeError):
+        launch_commands = None
     paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
     processes, proc_errors, proc_diagnostics = _processes(paths, launch_commands)
+    if launch_commands is None:
+        proc_diagnostics.append({'field': 'launch_ledger', 'reason': 'unavailable'})
+        proc_errors.append('proc_scan_incomplete')
     errors.extend(proc_errors)
     states = []
     for service in services:
