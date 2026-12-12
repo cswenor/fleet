@@ -124,9 +124,13 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 
 Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
-   head: clean `PASS`, or `BASELINE-ONLY` for Fleet manual publication only.
-   Never record the latter as PASS; confirmed findings need Pad follow-up refs
-   before Main GO. Introduced or uncertain findings block.
+   head: `PASS` (allows only FOLLOW-UP), or `BASELINE-ONLY` for Fleet manual
+   publication only. Never record the latter as PASS; confirmed baseline
+   findings need Pad follow-up refs before Main GO.
+   Within the target's declared threat model, INTRODUCED defects block when
+   they break a stated invariant or cause a concrete, material regression.
+   Below-bar concerns are FOLLOW-UP. Uncertain attribution of an otherwise
+   qualifying finding blocks. See the [review recipe](../docs/main/independent-review.md).
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 

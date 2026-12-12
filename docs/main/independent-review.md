@@ -170,6 +170,7 @@ FOLLOW-UP notes, including out-of-model concerns, neither affect the verdict
 nor require a Pad follow-up.
 
 Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
+If Main changes the brief, reconcile the head with it and obtain a fresh review before GO.
 For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
 satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
 GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
