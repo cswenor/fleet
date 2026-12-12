@@ -1264,12 +1264,15 @@ rechecks fail, Fleet preserves the prepared slot and records a slot-keyed
 `launch-preparations.json` failure receipt with stage, safe state and retry
 guidance. Before builder input, recovery is inspect hooks/slot and retry
 `launch`; after a launch attempt, inspect terminal/launch receipts first.
-These preparation receipts are diagnostics, not proof of session ownership.
+Before native input, Fleet records the requested session and reserves capacity.
+A preparation receipt is not proof of session ownership. Launch receipt
+durability covers Fleet process crashes on the host, not kernel crashes or
+power loss.
 
 An unresolved launch receipt withholds its **whole slot**, even for a different
-next task. Exit proof is an exact terminal/incarnation at a verified shell, a
-matching `restart` retirement receipt that reached shell verification, or an
-explicit Main reconciliation. Never infer exit from an absent/replaced terminal.
+next task. Release requires exact verified retirement or explicit Main
+reconciliation; a legacy receipt may also release at its exact ready shell
+unless reply cleanup is unresolved. Never infer exit from an absent pane.
 From the configured Main terminal only:
 
 ```sh
@@ -1322,8 +1325,10 @@ sets reserve policy fail-closed and an empty pinned-model fallback chain; and
 sets `compaction.modelThresholds[resolved_model]` to `f200000` (fixed trigger,
 not a scaled window; see the
 [OMP threshold contract](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/config/compaction-threshold.ts)).
-The launch receipt is saved before later hooks/metadata updates: an error after
-terminal creation is **not** permission to launch again. Inspect `last-launch.json`.
+The canonical receipt precedes startup proof and later hooks. A startup outcome
+that cannot be verified or saved withholds success and attempts to reset the
+card to `todo`. An error after input is **not** permission to launch again.
+Inspect `launches.json` and the slot's preparation and startup receipts.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.
 
 `restart NEXT --slot PATH --finished-ref OLD` is the guarded replacement for

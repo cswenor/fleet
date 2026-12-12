@@ -372,6 +372,32 @@ class RestartTests(unittest.TestCase):
         self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
                          [('--workspace-status', 'todo')])
 
+    def test_positive_proof_with_unwritable_outcome_resets_card_without_success_hook(self):
+        self.c['hooks']['after_launch'] = 'fixture success hook'
+        with patch.object(state, 'record_launch_startup', side_effect=OSError('fixture outcome full')):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture outcome full'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'pending')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
+    def test_unreadable_matching_journal_reports_io_cause_and_resets_card(self):
+        open_file = Path.open
+
+        def fail(path, *args, **kwargs):
+            if path.name.endswith('.jsonl') and args == ('rb',):
+                raise OSError('fixture journal read EIO')
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture journal read EIO'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
     def test_journal_enumeration_error_finalizes_unconfirmed_and_resets_card(self):
         glob = Path.glob
 

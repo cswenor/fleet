@@ -54,6 +54,7 @@ def _wait_for_session_start(c, receipt):
     linux = sys.platform.startswith('linux')
     deadline = time.monotonic() + SESSION_START_TIMEOUT
     journal_seen = False
+    journal_error = None
     process = None
     while True:
         logs = list(directory.glob('*.jsonl'))
@@ -61,9 +62,12 @@ def _wait_for_session_start(c, receipt):
             try:
                 with logs[0].open('rb') as stream:
                     started = _session_started(map(json.loads, stream), session_id, slot)
-            except (OSError, ValueError, AttributeError):
-                pass  # The journal may be appearing or being rewritten.
+            except OSError as exc:
+                journal_error = exc
+            except (ValueError, AttributeError):
+                journal_error = None  # The readable journal may be incomplete.
             else:
+                journal_error = None
                 if started:
                     journal_seen = True
                     if not linux:
@@ -76,6 +80,8 @@ def _wait_for_session_start(c, receipt):
                         break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if journal_error is not None:
+                raise journal_error
             if journal_seen:
                 return (f'foreground identity unknown for omp session {session_id} after '
                         f'{SESSION_START_TIMEOUT:g}s; verify the pane is running stock omp')
@@ -102,6 +108,26 @@ def _wait_for_session_start(c, receipt):
         if final != process:
             return 'foreground OMP process exited or changed during startup verification; reconcile before retrying'
     return None
+
+
+def _finalize_startup(c, receipt, failure):
+    """Report one outcome and set the card independently of outcome storage."""
+    details = [failure] if failure else []
+    startup = 'launch_unconfirmed' if failure else 'session_started'
+    try:
+        state.record_launch_startup(c, receipt, startup)
+    except OSError as exc:
+        details.append('startup outcome write failed: ' + snapshot._collection_reason(exc))
+    ref, worktree = receipt['ref'], receipt['worktree']['id']
+    comment = 'builder startup unconfirmed' if details else 'fresh pinned builder launched'
+    try:
+        orca(c, 'worktree', 'set', '--worktree', 'id:' + worktree,
+             '--workspace-status', 'todo' if details else 'in-progress', '--comment', f'{ref}: {comment}')
+    except (OSError, CommandError) as exc:
+        if not details:
+            raise
+        details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
+    return details
 
 
 def _publish_launch(c, receipt, preparation):
@@ -705,27 +731,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             failure = _wait_for_session_start(c, receipt)
         except OSError as exc:
             failure = 'startup proof I/O failed: ' + snapshot._collection_reason(exc)
-        startup = 'launch_unconfirmed' if failure else 'session_started'
-        if failure:
-            # An unwritable outcome must not hide the failure or skip resetting the card.
-            details = [failure]
-            try:
-                state.record_launch_startup(c, receipt, startup)
-            except OSError as exc:
-                details.append('startup outcome write failed: ' + snapshot._collection_reason(exc))
-            try:
-                orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'],
-                     '--workspace-status', 'todo', '--comment', ref + ': builder startup unconfirmed')
-            except CommandError as exc:
-                details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
+        if details := _finalize_startup(c, receipt, failure):
             lease.close()
             details.extend(warnings)
             details.append(f"do not retry blindly; inspect launches.json receipt {nonce}, "
                            f"terminal {receipt['terminal']} and per-slot startup outcome")
             raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details), receipt)
-        state.record_launch_startup(c, receipt, startup)
-        orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
         lease.close()
-        return {**receipt, 'startup': startup, **({'warnings': warnings} if warnings else {})}
+        return {**receipt, 'startup': 'session_started', **({'warnings': warnings} if warnings else {})}
