@@ -107,7 +107,7 @@ class DispatcherTests(unittest.TestCase):
     def test_receipt_survives_absence_but_matching_shell_releases_it(self):
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path}, 'terminal': 'term',
                    'terminal_incarnation_id': 'inc'}
-        state.write(self.c, 'last-launch', receipt)
+        state.write(self.c, 'launches', {self.path: receipt})
         self.builder['incarnation_id'] = 'replacement'
         self.assertIsNone(self.propose()['proposal'])
         with self.assertRaisesRegex(ValueError, 'slot has unresolved'):

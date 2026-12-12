@@ -1153,7 +1153,7 @@ class RetirementTests(unittest.TestCase):
         self.record['startup'] = 'launch_unconfirmed'
         state.write(self.c, 'launches', {self.slot: self.record})
         self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
-        self.assertEqual(restart.snapshot._pending_starts(self.c), {})
+        self.assertEqual(restart.snapshot._pending_starts(self.c), [])
 
     def test_retirement_can_journal_while_steering_holds_publication_lock(self):
         with state.lock(self.c, 'launch-publication'):

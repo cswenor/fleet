@@ -103,14 +103,12 @@ def dependencies(c, ref, statuses=None):
 
 
 def unresolved(c, inventory):
-    receipts = list(state.read(c, 'launches', {}).values())
-    last = state.read(c, 'last-launch', {})
-    if last:
-        receipts.append(last)
+    launches = state.read(c, 'launches', {})
+    orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
     retirements = state.read(c, 'retirements', {})
     reconciled = state.read(c, 'reconciliations', {})
-    pending = {}
-    for receipt in receipts:
+    pending = [orphan] if orphan is not None else []
+    for receipt in launches.values():
         path = receipt['worktree']['path']
         incarnation = receipt.get('terminal_incarnation_id')
         exited = state.launch_startup(c, receipt) not in ('pending', 'launch_unconfirmed') and bool(incarnation) and any(
@@ -122,8 +120,8 @@ def unresolved(c, inventory):
         acknowledged = (bool(receipt.get('id')) and reconciliation.get('slot') == path
                         and reconciliation.get('launch_id') == receipt['id'])
         if not (exited or retired or acknowledged):
-            pending[(path, receipt.get('id'))] = receipt
-    return list(pending.values())
+            pending.append(receipt)
+    return pending
 
 
 def receipt_reasons(c, inventory, path, *, retiring=None):

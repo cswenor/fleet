@@ -168,9 +168,29 @@ class PublicationAdmissionTests(unittest.TestCase):
                 patch.object(snapshot, '_github', return_value={}):
             observed = snapshot.collect(self.c)
         self.assertEqual(snapshot.may_start(self.c, observed)['reasons'], ['builder cap reached'])
-        self.assertEqual(snapshot._pending_starts(self.c), {})
+        self.assertEqual(snapshot._pending_starts(self.c), [])
         state.write(self.c, 'launches', {'/lane': {**receipt, 'id': 'next-launch'}})
-        self.assertEqual(snapshot._pending_starts(self.c)['/lane']['launch_id'], 'next-launch')
+        self.assertEqual(snapshot._pending_starts(self.c)[0]['launch_id'], 'next-launch')
+
+    def test_prior_pointer_only_launch_reserves_capacity_without_double_count(self):
+        self.c['publication']['mode'] = 'manual'
+        receipt = {'id': 'orphan', 'terminal': 'term', 'startup': 'pending',
+                   'worktree': {'path': '/lane'}}
+        state.write(self.c, 'last-launch', receipt)
+
+        def admission():
+            return snapshot.may_start(self.c, {**self.healthy,
+                                               'pending_starts': snapshot._pending_starts(self.c)})
+
+        self.c['builder']['max'] = 1
+        self.assertIn('builder cap reached', admission()['reasons'])
+        state.write(self.c, 'launches', {'/lane': receipt})
+        self.c['builder']['max'] = 2
+        self.assertTrue(admission()['may_start'])
+        state.write(self.c, 'launches', {})
+        state.write(self.c, 'reconciliations', {'orphan': {'slot': '/lane', 'launch_id': 'orphan'}})
+        self.c['builder']['max'] = 1
+        self.assertTrue(admission()['may_start'])
 
     def test_unavailable_live_protection_is_visible_in_snapshot_and_render(self):
         with patch.object(snapshot.health, 'collect', return_value={'builders': []}), patch.object(

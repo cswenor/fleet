@@ -78,17 +78,23 @@ def shared(c):
 
 def _pending_starts(c):
     launches = state.read(c, 'launches', {})
-    pending = {slot: receipt for slot, receipt in launches.items()
-               if state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')}
-    if not pending:
-        return {}
-    retirements = state.read(c, 'retirements', {})
-    reconciliations = state.read(c, 'reconciliations', {})
-    return {slot: {'launch_id': receipt['id'], 'terminal': receipt['terminal'],
-                   'incarnation_id': receipt.get('terminal_incarnation_id')}
-            for slot, receipt in pending.items()
-            if not state.launch_retired(receipt, retirements.get(slot, {}))
-            and reconciliations.get(receipt['id'], {}).get('slot') != slot}
+    pending = [(slot, receipt) for slot, receipt in launches.items()
+               if state.launch_startup(c, receipt) in ('pending', 'launch_unconfirmed')]
+    reservations = []
+    if orphan := state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {})):
+        reservations.append(_reservation(orphan['worktree']['path'], orphan))
+    if pending:
+        retirements = state.read(c, 'retirements', {})
+        reconciliations = state.read(c, 'reconciliations', {})
+        reservations.extend(_reservation(slot, receipt) for slot, receipt in pending
+                            if not state.launch_retired(receipt, retirements.get(slot, {}))
+                            and reconciliations.get(receipt['id'], {}).get('slot') != slot)
+    return reservations
+
+
+def _reservation(slot, receipt):
+    return {'slot': slot, 'launch_id': receipt['id'], 'terminal': receipt['terminal'],
+            'incarnation_id': receipt.get('terminal_incarnation_id')}
 
 
 def collect(c, *, shared_github=False, github_scheduler=None):
@@ -194,9 +200,9 @@ def may_start(c, s, *, retiring=None):
     active_launches = {(b.get('path'), b.get('launch_id'), b.get('terminal'), b.get('incarnation_id'))
                        for b in active if b.get('incarnation_id')}
     reservations = sum(
-        1 for slot, reservation in s.get('pending_starts', {}).items()
-        if (slot, reservation['launch_id']) != retiring
-        and (slot, reservation['launch_id'], reservation['terminal'],
+        1 for reservation in s.get('pending_starts', ())
+        if (reservation['slot'], reservation['launch_id']) != retiring
+        and (reservation['slot'], reservation['launch_id'], reservation['terminal'],
              reservation['incarnation_id']) not in active_launches)
     if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')

@@ -155,6 +155,52 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual((self.sent, self.created), ([], 0))
                     self.assertIsNone(state.read(self.c, 'launches'))
 
+    def test_interruption_before_last_launch_keeps_canonical_receipt(self):
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'last-launch':
+                raise OSError('interrupted convenience pointer write')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'interrupted convenience pointer'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(receipt['terminal'], self.sent[0])
+        self.assertEqual(state.launch_startup(self.c, receipt), 'pending')
+        self.assertIsNone(state.read(self.c, 'last-launch'))
+
+    def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
+        previous = self.launch()
+        self.prompt = 'user@host:~/slot$ '
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'last-launch':
+                raise OSError('interrupted convenience pointer write')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'interrupted convenience pointer'):
+                self.launch()
+        accepted = state.read(self.c, 'launches')[self.slot]
+        self.assertNotEqual(accepted['id'], previous['id'])
+        self.assertEqual(state.read(self.c, 'last-launch')['id'], previous['id'])
+        self.assertEqual([row['launch_id'] for row in snapshot._pending_starts(self.c)],
+                         [accepted['id']])
+        self.assertEqual([row['id'] for row in dispatcher.unresolved(self.c, self.s['inventory'])],
+                         [accepted['id']])
+
+    def test_other_slot_launch_does_not_replace_only_pointer_receipt(self):
+        orphan = {'id': 'orphan', 'terminal': 'old', 'ref': 'TASK-999',
+                  'worktree': {'path': '/other-slot'}}
+        state.write(self.c, 'last-launch', orphan)
+        self.c['builder']['max'] += 1
+        result = self.launch()
+        self.assertEqual(state.read(self.c, 'last-launch'), orphan)
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], result['id'])
+
     def test_startup_finalizes_while_another_lane_holds_launch_ledger(self):
         real_wait = launcher._wait_for_session_start
         with ExitStack() as contender:

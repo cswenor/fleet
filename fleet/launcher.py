@@ -48,10 +48,17 @@ def _wait_for_session_start(directory, session_id, slot):
 
 def _publish_launch(c, receipt):
     """Write the accepted receipt with the launch ledger lock already held."""
-    state.write(c, 'last-launch', receipt)
     launches = state.read(c, 'launches', {})
-    launches[receipt['worktree']['path']] = receipt
+    last = state.read(c, 'last-launch', {})
+    orphan = state.last_launch_orphan(c, launches, last)
+    slot = receipt['worktree']['path']
+    if last and orphan is None and last['worktree']['path'] == slot:
+        # A crash before updating last-launch must not resurrect the replaced receipt.
+        receipt['superseded_last_launch_id'] = last['id']
+    launches[slot] = receipt
     state.write(c, 'launches', launches)
+    if orphan is None:
+        state.write(c, 'last-launch', receipt)
 
 
 def _record_slot(c, ledger, slot, receipt):

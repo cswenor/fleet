@@ -67,6 +67,23 @@ def launch_startup(c, launch):
     return startup
 
 
+def last_launch_orphan(c, launches, last):
+    """Keep the former write order's pointer-only receipt until it is resolved."""
+    if not last:
+        return None
+    slot = last['worktree']['path']
+    launch_id = last['id']
+    canonical = launches.get(slot, {})
+    if launch_id in (canonical.get('id'), canonical.get('superseded_last_launch_id')):
+        return None
+    if launch_retired(last, read(c, 'retirements', {}).get(slot, {})):
+        return None
+    reconciled = read(c, 'reconciliations', {}).get(launch_id, {})
+    if reconciled.get('slot') == slot and reconciled.get('launch_id') == launch_id:
+        return None
+    return last
+
+
 def launch_retired(launch, retirement):
     incarnation = launch.get('terminal_incarnation_id')
     return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']
