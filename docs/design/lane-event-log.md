@@ -1,0 +1,166 @@
+# Lane event log (TASK-256)
+
+Fleet will use one log per configured slot. Piece 1 adds the format, reducer and
+writer; it does not change any running command, install, or existing state file.
+
+## Authority and invariants
+
+- **L1:** On cutover, the log alone determines durable lane ownership and capacity.
+  Orca inventory/screens, OMP process and journal evidence are observations. They
+  can prevent a command from acting, but can change the fold only through an event.
+- **L2:** A writer takes the existing exact-slot lease, reads and folds the log,
+  validates the next event against the current sequence and attempt, and appends it
+  before releasing the lease. Independent slots do not share a publication lock.
+- **L3:** Record intent before dispatch or exit input and the outcome afterward.
+  After an interrupted operation, the fold identifies the exact pending step. An
+  unresolved intent is not permission to resend, even at an apparently ready shell.
+- **L4:** Each configured slot not `FREE` charges one unit of capacity. Do not
+  join or deduplicate launch IDs or inventory rows. If a slot cannot be classified,
+  admission withholds. Keep project-wide admission serialized through reservation
+  so concurrent reservations in different slots cannot both take the last place.
+- **L5:** The fold is necessary, not sufficient, for a native action. Validate the
+  exact attempt and required live proof under slot authority. For example, a reused
+  handle/incarnation does not make an old builder eligible for delivery.
+
+The dispatcher holds the slot lease from intent through native input and its
+outcome, so reconcile cannot resolve an intent while the original command can
+still act on it. Do not hold a project admission or shared ledger lock over native
+I/O. Readers take the same slot lease for a consistent prefix. A busy read is
+unavailable, not `FREE`. If spanning several observations to make an actionable
+claim, revalidate the relevant sequence and attempt before acting. Reconciliation
+must acquire the lease, establish exact evidence, and append the resolution; it
+must not infer a result from absence, timeout, or handle identity alone.
+
+## Format and recovery
+
+The file is `slot-<sha256(os.fsencode(slot))>.jsonl` in the private project state
+directory, next to the corresponding `.lock`. Each record is one UTF-8 JSON object
+with `seq` (integer, starts at 1, contiguous), `timestamp` (UTC ISO 8601), `type`
+(event name below) and `payload` (object). Sequence, not wall time, orders events.
+The line feed commits the record. An unterminated final line is ignored, even if its
+JSON is complete. A subsequent valid append under the lease truncates only that
+uncommitted suffix before appending. A malformed complete record, unknown event,
+sequence gap or illegal transition fails closed; none is silently skipped.
+
+`fold` consumes binary JSONL and returns a snapshot; `locked` supplies a scoped
+reader/writer for a slot. Append requires the sequence the caller observed. A stale
+sequence or wrong `launch_id` cannot change the log. A missing or empty log folds
+to `FREE` at sequence zero: before cutover that is **not** evidence of successful
+import. Import explicitly marks every configured slot, including known-free slots.
+
+A process crash before the complete intent line authorizes no input. A complete
+intent without a complete outcome is unresolved, including a crash before native
+input, after input with a lost reply, or during outcome append. A complete outcome
+is authoritative even if the caller died before returning it. For example, an
+accepted dispatch with no startup verdict folds to `DISPATCHED`, not ready or free.
+No authoritative transition depends on a convenience pointer, card update,
+shared publication lock or holder sidecar creation/cleanup. I/O failure writing the
+log itself is not advisory. If an append fails, re-read before taking any action;
+report the primary native error and keep other errors distinct. Hooks that require
+startup success must not run before `started` is durable. Card repair is separate
+from lifecycle state. Durability covers honest single-host **process** crashes only;
+no fsync, power-loss guarantee, hostile writers, or distributed leases.
+
+## Transition table
+
+Only the transitions below are allowed. Except for import and legacy resolution,
+all payloads include `launch_id`, matching the current attempt except on `reserve`.
+`ref`, `session_id`, `terminal`, `incarnation`, `reason`, and `resume_note` are
+non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JSON
+objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
+startup). Use sanitized receipts; never store prompts, secrets, or raw environments.
+
+| From | Event | To | Additional payload / precondition |
+|---|---|---|---|
+| `FREE` at seq 0 | `import_free` | `FREE` | `evidence`: all legacy claims resolved; optional `park` |
+| `FREE` at seq 0 | `import_unresolved` | `LEGACY_UNRESOLVED` | `evidence`: conflicting or incomplete legacy claims, with original identities |
+| `FREE` | `reserve` | `RESERVED` | new `launch_id`, `ref`, `session_id`, `request` (exact argv, journal location and approved launch authority) |
+| `RESERVED` | `cancel_reservation` | `FREE` | `reason`; no input intent yet |
+| `RESERVED` | `dispatch_intent` | `DISPATCHING` | `intent`: create vs. reuse, exact target identity if known |
+| `DISPATCHING` | `dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation` from native acceptance |
+| `DISPATCHING` | `reconcile_dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` bound to the reserved attempt |
+| `DISPATCHING` | `reconcile_no_dispatch` | `FREE` | `evidence`: exact proof input did not take effect and cannot still occur |
+| `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
+| `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
+| `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
+| `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
+| `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
+| `RETIRING` | `retired` | `RETIRED` | `evidence`: exact verified exit |
+| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: exact proof no exit occurred or remains pending |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | `evidence`: exact verified exit |
+| `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
+
+Only legacy free events accept `park`, an outstanding historical PARK receipt with
+`launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the
+state machine checks identity on continuation, not historical ID uniqueness.
+
+`DISPATCHING` retains the reservation and dispatch intent. `DISPATCHED` names the
+accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed
+startup check. Neither is permission to target a builder or send a guarded exit.
+`RETIRING` keeps the exit intent and the prior phase for an exact abort;
+`RETIRED` records exit but is still occupied until `release`. An exact ready shell
+can suppress stale notices without releasing capacity. A PARK receipt remains in
+the fold after retirement and release until a later launch is durably accepted.
+Reservations, failed dispatches and shell observations do not clear it. An
+accepted successor clears it even if startup or the hook fails, without waiting
+for a supervisor to see that particular successor.
+
+## Legacy import and cutover
+
+Under the existing authority, collect each configured slot's records together;
+do not promote rows one by one in timestamp order. Persist one `import_free` for
+a proven free slot or one `import_unresolved` capturing its claims. Exact accepted
+ownership can then be recorded with `reconcile_legacy_accepted`, and exact startup
+as a separate event; an interruption between them stays conservative. Never mint
+missing launch IDs or UUIDs, invent successful startup, or pick one conflicting
+record because current inventory carries its handle. If exact evidence cannot be
+established, leave the claim unresolved for Main. Existing builders with no exact
+identity should reach a known release boundary before cutover.
+
+| Legacy source | Import / replacement |
+|---|---|
+| `launches.json` | Evidence of canonical acceptance; validate exact attempt before recording `reconcile_legacy_accepted`. Keep startup proof separate. |
+| `last-launch.json` | Alias only when it is demonstrably the same or a released/superseded claim. A conflicting or unclassifiable pointer goes into `import_unresolved`; no pointer in the new design. |
+| `launch-preparations.json` and pre-send reservation records (including unmerged #81 receipts) | No-input preparations are not accepted launches. Pending input intent, including legacy `launch-attempted` with UUID but no launch ID, goes into `import_unresolved`. New writers use `reserve` and `dispatch_intent`; incomplete identity is not retry permission. |
+| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit or uncorrelated retirement is unresolved. New events use `retire_intent`, `retired`, `reconcile_retired` and `release`; successor IDs are not release evidence. |
+| `parks.json`, `park-reconciliations.json` | Pushed-WIP and settlement receipts are evidence for `parked`, not independent occupation. Preserve outstanding PARK evidence in an unresolved import until disposition is proven. The importer must not drop a valid resume note when adopting a parked lane. |
+| `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
+| `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
+| Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
+
+The rollout must not run old writers alongside log-authoritative readers. Verify
+read-only import/status/admission in a scratch consumer first, then migrate launch,
+retirement/PARK/ready and supervisor, then reconcile and remove legacy lifecycle
+records. Cut over with writers quiesced and the import verified; do not deploy an
+intermediate build as the authority for a live project. Task-thread and delivery
+receipts may remain as separate protocols, not as sources of lane state. No GitHub,
+Pad, review bot, CLI surface, stock executable binding, or prompt submission changes
+in piece 1.
+
+## Regression acceptance by piece
+
+- **Core (this piece):** exercise every table edge and refusal, exact identity and
+  stale-sequence checks, per-slot contention, malformed complete UTF-8 records and
+  every byte cut in each record of a lifecycle. Include lost dispatch reply with
+  neither an outcome nor a new identity, verified exit without release, and PARK
+  crossing reconciled failed and accepted successors (TASK-250 r1–r2, r5, r18, r20).
+- **Import / status / admission:** preserve absent legacy canonical, ambiguous
+  Ctrl-U even at an exact ready shell, unknown UUID-only receipt, conflicting
+  pointers, failed/malformed pointer reads, and hold continuously across reservation
+  promotion. Verify both JSON and text, including incomplete inventory and ambiguity
+  diagnostics (#79, r2–r4, r9–r10, r13–r16, r19, TASK-253).
+- **Launch / restart:** pin substituted same-version executable and concurrent
+  updater readers, lost/undecodable replies, journal enumeration/open/UTF-8 failures,
+  startup append/card/hook independence, and accepted identity independent of sidecar
+  create/unlink or diagnostic re-reads. Verify no native I/O under shared locks and
+  no exit before authoritative replacement preconditions (#79, r1–r5, r6–r10,
+  r14, r16, r19–r21). The executable and journal checks belong to callers, not the
+  reducer.
+- **Thread / supervisor / reconcile:** refuse stale send, carry, reopen, thread
+  open and wake across reuse. Revalidate lane-free notices, contain per-lane late
+  I/O, suppress extinct turn-ceiling targets without freeing capacity, and retain
+  exact retirement history across multiple successors without requiring intervening
+  supervisor samples (r2–r3, r6, r11–r12, r16–r18, r20–r21, TASK-249/255).

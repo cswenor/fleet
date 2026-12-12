@@ -1,0 +1,183 @@
+"""Per-slot lifecycle log. Native actions and proof checks belong to callers."""
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+import json
+import os
+
+from . import state
+
+
+class LaneLogError(ValueError):
+    """Invalid record or transition; the lane must not be treated as free."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    seq: int = 0
+    phase: str = 'FREE'
+    launch_id: str | None = None
+    ref: str | None = None
+    session_id: str | None = None
+    request: dict | None = None
+    terminal: str | None = None
+    incarnation: str | None = None
+    intent: dict | None = None
+    retiring_from: str | None = None
+    proof: dict | None = None
+    reason: str | None = None
+    evidence: dict | None = None
+    park: dict | None = None
+
+
+# Sources, destination (None restores retiring_from), required payload keys.
+_LAUNCH = 'launch_id ref session_id request'
+_ACCEPTANCE = 'terminal incarnation'
+_LEGACY_ACCEPTANCE = f'{_LAUNCH} {_ACCEPTANCE} evidence'
+_TRANSITIONS = {
+    'import_free': (('FREE',), 'FREE', 'evidence'),
+    'import_unresolved': (('FREE',), 'LEGACY_UNRESOLVED', 'evidence'),
+    'reserve': (('FREE',), 'RESERVED', _LAUNCH),
+    'cancel_reservation': (('RESERVED',), 'FREE', 'launch_id reason'),
+    'dispatch_intent': (('RESERVED',), 'DISPATCHING', 'launch_id intent'),
+    'dispatch_accepted': (('DISPATCHING',), 'DISPATCHED', f'launch_id {_ACCEPTANCE}'),
+    'reconcile_dispatch_accepted': (
+        ('DISPATCHING',), 'DISPATCHED', f'launch_id {_ACCEPTANCE} evidence'),
+    'reconcile_no_dispatch': (('DISPATCHING',), 'FREE', 'launch_id evidence'),
+    'started': (('DISPATCHED',), 'STARTED', 'launch_id proof'),
+    'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
+    'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
+    'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
+    'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
+    'retired': (('RETIRING',), 'RETIRED', 'launch_id evidence'),
+    'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
+    'reconcile_retired': (
+        ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING'),
+        'RETIRED', 'launch_id evidence'),
+    'release': (('RETIRED',), 'FREE', 'launch_id'),
+    'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
+    'reconcile_legacy_parked': (
+        ('LEGACY_UNRESOLVED',), 'PARKED', f'{_LEGACY_ACCEPTANCE} proof resume_note'),
+    'reconcile_legacy_free': (('LEGACY_UNRESOLVED',), 'FREE', 'evidence'),
+}
+_OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park'}
+
+
+def _apply(current, event):
+    if not isinstance(event, dict) or event.keys() != {'seq', 'timestamp', 'type', 'payload'}:
+        raise LaneLogError('invalid event fields')
+    seq = event['seq']
+    if type(seq) is not int or seq != current.seq + 1:
+        raise LaneLogError('non-contiguous event sequence')
+    try:
+        stamp = datetime.fromisoformat(event['timestamp'])
+    except (TypeError, ValueError) as exc:
+        raise LaneLogError('invalid event timestamp') from exc
+    if stamp.utcoffset() != timedelta(0):
+        raise LaneLogError('event timestamp must be UTC')
+    kind = event['type']
+    if not isinstance(kind, str) or kind not in _TRANSITIONS:
+        raise LaneLogError('unknown event type')
+    sources, destination, fields = _TRANSITIONS[kind]
+    if current.phase not in sources or (kind.startswith('import_') and current.seq != 0):
+        raise LaneLogError(f'{kind} is not allowed from {current.phase} at seq {current.seq}')
+
+    payload = event['payload']
+    required = set(fields.split())
+    allowed = required | {'park'} if kind in ('import_free', 'reconcile_legacy_free') else required
+    if not isinstance(payload, dict) or not required <= payload.keys() <= allowed:
+        raise LaneLogError(f'invalid {kind} payload fields')
+    for key, value in payload.items():
+        if not isinstance(value, dict if key in _OBJECT_FIELDS else str) or not value:
+            raise LaneLogError(f'invalid {kind} payload: {key}')
+    if 'launch_id' in required and current.launch_id is not None:
+        if payload['launch_id'] != current.launch_id:
+            raise LaneLogError('event names a different launch')
+
+    park = payload.get('park', current.park)
+    if 'park' in payload and (
+        park.keys() != {'launch_id', 'resume_note'}
+        or any(not isinstance(value, str) or not value for value in park.values())
+    ):
+        raise LaneLogError('invalid imported PARK receipt')
+    if 'terminal' in payload:
+        park = None  # The first later acceptance supersedes an earlier PARK.
+    if 'resume_note' in payload:
+        park = {key: payload[key] for key in ('launch_id', 'resume_note')}
+    if destination == 'FREE':
+        return Snapshot(seq, evidence=payload.get('evidence'), park=park)
+
+    changes = {key: value for key, value in payload.items() if key != 'resume_note'}
+    changes.update(
+        seq=seq, phase=destination or current.retiring_from, park=park,
+        intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
+    )
+    if 'proof' in payload:
+        changes['reason'] = None
+    return replace(current, **changes)
+
+
+def _invalid_constant(value):
+    raise LaneLogError(f'invalid JSON constant: {value}')
+
+
+def _decode(line):
+    return json.loads(line.decode('utf-8'), parse_constant=_invalid_constant)
+
+
+def _scan(lines):
+    current, committed = Snapshot(), 0
+    for line in lines:
+        if not line.endswith(b'\n'):
+            break
+        try:
+            current = _apply(current, _decode(line))
+        except (ValueError, RecursionError) as exc:
+            raise LaneLogError(f'invalid lane record {current.seq + 1}: {exc}') from exc
+        committed += len(line)
+    return current, committed
+
+
+def fold(lines):
+    """Fold a binary file or iterable of byte lines, ignoring an unfinished tail."""
+    return _scan(lines)[0]
+
+
+class _LockedLog:
+    def __init__(self, file):
+        self._file = file
+
+    def _read(self):
+        self._file.seek(0)
+        with open(self._file.fileno(), 'rb', closefd=False) as reader:
+            return _scan(reader)
+
+    def snapshot(self):
+        return self._read()[0]
+
+    def append(self, kind, payload, *, expected_seq):
+        current, committed = self._read()
+        if expected_seq != current.seq:
+            raise LaneLogError(f'stale lane sequence {expected_seq}; current is {current.seq}')
+        line = (json.dumps({
+            'seq': current.seq + 1,
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'type': kind,
+            'payload': payload,
+        }, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n').encode('utf-8')
+        updated = _apply(current, _decode(line))
+        if self._file.tell() != committed:
+            self._file.truncate(committed)
+        if self._file.write(line) != len(line):
+            raise OSError('short lane log write; outcome not committed')
+        return updated
+
+
+@contextmanager
+def locked(c, slot, wait_seconds=0):
+    """Read and append under the existing slot lease; no diagnostic sidecar needed."""
+    with state.slot_lock(c, slot, wait_seconds, track_holder=False):
+        path = state.directory(c) / (state.slot_key(slot) + '.jsonl')
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'a+b', buffering=0) as file:
+            yield _LockedLog(file)

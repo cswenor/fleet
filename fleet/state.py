@@ -48,10 +48,14 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
-def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
+def slot_key(slot):
+    return 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
+def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track_holder=True):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
-    return lock(c, 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest(),
-                wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}')
+    return lock(c, slot_key(slot), wait_seconds=wait_seconds, operation=operation,
+                display_name=f'slot {slot}', track_holder=track_holder)
 
 
 def _busy(c, name, display_name=None):
