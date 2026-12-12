@@ -143,6 +143,14 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual((self.sent, self.created), ([], 0))
                 self.assertIsNone(state.read(self.c, 'launch-preparations'))
 
+    def test_versioned_stock_symlink_refuses_before_launch_input(self):
+        target = self.omp.rename(self.omp.with_name('omp-19.4.2'))
+        self.omp.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, 'regular file, not a symlink'):
+            self.launch(preparation=AssertionError('branch must not be prepared'))
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertIsNone(state.read(self.c, 'launch-preparations'))
+
     def test_unset_model_policy_preserves_default_omp_argv(self):
         receipt = self.launch()
         session_id = receipt['session_id']

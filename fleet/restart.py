@@ -708,7 +708,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         receipt['session'] = proof = latest
         try:
             replacement_unchanged = _executable_identity(executable) == replacement_identity
-        except OSError:
+        except (OSError, ValueError):
             replacement_unchanged = False
         if not replacement_unchanged:
             raise ValueError('replacement omp executable changed or is unavailable; input withheld; retry from fresh preflight')

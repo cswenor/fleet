@@ -67,7 +67,7 @@ def check_saved_resets(overlay, *, cwd=None, env, executable):
 
 
 def _native_omp(executable):
-    fd = os.open(executable, os.O_RDONLY | os.O_NONBLOCK)
+    fd = os.open(executable, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return False
@@ -133,7 +133,9 @@ def read_environment(path):
 
 
 def _executable_identity(path):
-    info = os.stat(path)
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('stock omp executable must be a regular file, not a symlink')
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 

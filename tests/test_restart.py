@@ -239,6 +239,12 @@ class RetirementTests(unittest.TestCase):
                 self.assertIsNone(state.read(self.c, 'retirements'))
                 self.launch.assert_not_called()
 
+    def test_versioned_stock_symlink_refuses_before_retirement_input(self):
+        target = self.replacement.rename(self.replacement.with_name('omp-19.4.2'))
+        self.replacement.symlink_to(target)
+        self.refused('regular file, not a symlink')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_replacement_omp_changed_during_final_proof_never_receives_exit(self):
         idle = restart._idle
         preflight = restart.require_session_id_support
@@ -253,14 +259,18 @@ class RetirementTests(unittest.TestCase):
         def replace_during_final_proof(*args, **kwargs):
             result = idle(*args, **kwargs)
             if ready:
-                self.replacement.unlink()
-                if replace:
-                    self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.1\\n"\n')
-                    self.replacement.chmod(0o755)
+                if replacement == 'symlink':
+                    target = self.replacement.rename(self.replacement.with_name('omp-19.4.2'))
+                    self.replacement.symlink_to(target)
+                else:
+                    self.replacement.unlink()
+                    if replacement == 'older':
+                        self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.1\\n"\n')
+                        self.replacement.chmod(0o755)
             return result
 
-        for replace in (True, False):
-            with self.subTest(replace=replace):
+        for replacement in ('older', 'missing', 'symlink'):
+            with self.subTest(replacement=replacement):
                 ready = False
                 self.replacement.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
                 self.replacement.chmod(0o755)

@@ -127,11 +127,12 @@ override. Reviewer selection and publication gates are unchanged.
 
 On withheld/error: inspect the reason and the exact slot in `launches.json`
 and its startup outcome, or `launch-preparations.json` if the canonical receipt
-is missing. An incompatible stock `$HOME/.local/bin/omp` withholds guarded
-retirement before `/exit`; update it through the stock installer and recheck.
+is missing. Fleet requires stock `$HOME/.local/bin/omp` to be a compatible
+regular file named `omp`, not a symlink. An incompatible or unsupported layout
+withholds guarded retirement before `/exit`; use the stock installer and recheck.
 A changed or unavailable installer at the final check also withholds `/exit`;
-rerun from preflight. Pause managed retirement before rolling back or repointing
-the installer manually. Uncoordinated replacement after the final check is
+rerun from preflight. Pause managed retirement before manually replacing or
+rolling back the file. Uncoordinated replacement after the final check is
 unsupported; launch still checks the binary again and exits nonzero on failure.
 A saved receipt after partial failure forbids blind relaunch. Verify actual new
 session model/thinking and first turn (screen/session events), not just argv or
