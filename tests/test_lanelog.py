@@ -31,7 +31,8 @@ def acceptance(launch='A', terminal='pane', incarnation='incarnation'):
 def accepted(launch='A', terminal='pane', incarnation='incarnation'):
     identity = acceptance(launch, terminal, incarnation)
     return identity | {'evidence': identity | {
-        'session_id': f'uuid-{launch}', 'proof': {'native': 'exact'},
+        'session_id': f'uuid-{launch}', 'disposition': 'DISPATCH-ACCEPTED',
+        'proof': {'native': 'exact'},
     }}
 
 
@@ -93,6 +94,8 @@ CASES = {
     'import_pending_input': ({'evidence': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}}},
                              {'empty': 'LEGACY_INPUT_PENDING'}),
     'resolve_legacy_input': ({'evidence': {'disposition': 'not_applied',
+                                          'slot': SLOT_A, 'import_seq': 1,
+                                          'claims': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}},
                                           'proof': {'request': 'cannot still apply'}}},
                              {'LEGACY_INPUT_PENDING': 'LEGACY_UNRESOLVED'}),
     'reserve': (IDENTITY, {'empty': 'RESERVED', 'FREE': 'RESERVED'}),
@@ -326,7 +329,8 @@ class LaneLogTests(unittest.TestCase):
         for kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
             self.path.write_bytes(prefix)
             for key, value in (('launch_id', 'B'), ('session_id', 'uuid-B'),
-                               ('terminal', 'B-pane'), ('incarnation', 'B-incarnation')):
+                               ('terminal', 'B-pane'), ('incarnation', 'B-incarnation'),
+                               ('disposition', 'DISPATCH-NOT-APPLIED')):
                 mixed = ACCEPTED | {'evidence': ACCEPTED['evidence'] | {key: value}}
                 with self.subTest(kind=kind, key=key):
                     with self.assertRaisesRegex(lanelog.LaneLogError, '(dispatch|acceptance) evidence'):
@@ -603,6 +607,17 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
         with lanelog.locked(self.config, self.slot) as lane:
             with self.assertRaisesRegex(lanelog.LaneLogError, 'settled disposition'):
                 append_fixture(lane, 'resolve_legacy_input', {'evidence': PROVEN['proof']}, expected_seq=1)
+            settlement = CASES['resolve_legacy_input'][0]['evidence']
+            for mismatch in ({'slot': state.slot_key('/lane-b')}, {'import_seq': 0},
+                             {'claims': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-B'}}}):
+                with self.subTest(mismatch=mismatch):
+                    bad = {'evidence': settlement | mismatch}
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import'):
+                        append_fixture(lane, 'resolve_legacy_input', bad, expected_seq=1)
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import'):
+                        fold(log_bytes(PREFIXES['LEGACY_INPUT_PENDING'])
+                             + record(2, 'resolve_legacy_input', bad))
+                    self.assertEqual(lane.snapshot().phase, 'LEGACY_INPUT_PENDING')
             for event in ('reconcile_legacy_parked', 'reconcile_legacy_accepted',
                           'reconcile_legacy_free'):
                 with self.subTest(event=event), self.assertRaisesRegex(

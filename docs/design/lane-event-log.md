@@ -125,8 +125,9 @@ nor wall-clock timestamps qualify as observation boundaries.
 
 Positive and negative dispatch evidence independently name the pending intent
 with `slot`, `launch_id`, `session_id`, `intent_seq`, and non-empty `proof`.
-Acceptance also names the accepted `terminal` and `incarnation`; refusal requires
-`DISPATCH-NOT-APPLIED`. The receipt's identity is distinct from the lookup scope.
+Acceptance requires `DISPATCH-ACCEPTED` and names the accepted `terminal` and
+`incarnation`; refusal requires `DISPATCH-NOT-APPLIED`. The receipt's identity
+is distinct from the lookup scope.
 
 **Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
 require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
@@ -153,6 +154,8 @@ reducer checks shape, identity and ordering; callers validate the native proof.
 
 Legacy input resolution requires `evidence.disposition` of `not_applied` or
 `applied_and_settled`, plus a non-empty `proof` object covering all pending input.
+The receipt independently carries the exact `slot`, `import_seq`, and `claims`
+(the original import's evidence object), not just the current lookup scope.
 It keeps the imported claims in the fold for subsequent classification. Live
 ownership or a visible shell alone is not proof: queued input can still arrive.
 No adoption or release is allowed before this separate event.

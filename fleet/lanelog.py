@@ -176,10 +176,12 @@ def _apply(current, event):
                 or type(evidence.get('intent_seq')) is not int or evidence['intent_seq'] != current.seq
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('dispatch evidence must name the exact pending intent and include proof')
-        if kind == 'reconcile_no_dispatch':
-            if evidence.get('disposition') != 'DISPATCH-NOT-APPLIED':
-                raise LaneLogError('no-dispatch evidence requires DISPATCH-NOT-APPLIED')
-        elif any(evidence.get(key) != payload[key] for key in ('terminal', 'incarnation')):
+        disposition = 'DISPATCH-NOT-APPLIED' if kind == 'reconcile_no_dispatch' else 'DISPATCH-ACCEPTED'
+        if evidence.get('disposition') != disposition:
+            raise LaneLogError(f'dispatch evidence requires {disposition}')
+        if disposition == 'DISPATCH-ACCEPTED' and any(
+            evidence.get(key) != payload[key] for key in ('terminal', 'incarnation')
+        ):
             raise LaneLogError('acceptance evidence must name the accepted terminal and incarnation')
     if kind in ('reconcile_legacy_free', 'import_free'):
         dispositions = {
@@ -195,6 +197,9 @@ def _apply(current, event):
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
+        if (evidence.get('slot') != slot or type(evidence.get('import_seq')) is not int
+                or evidence['import_seq'] != current.seq or evidence.get('claims') != current.evidence):
+            raise LaneLogError('legacy input resolution must name the exact pending import and claims')
         return replace(current, seq=seq, phase=destination, input_resolution=evidence)
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
