@@ -383,18 +383,20 @@ This margin covers clock uncertainty under the synchronized-host contract.
 | After Orca capability discovery, immediately before submitting a result or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
 | Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
 
-Only a local OS refusal to start the Orca CLI restores `prepared` for an
-explicit retry. A crash, timeout, or failed response after start leaves `sending`.
+A local OS refusal to start the Orca CLI clears the intent. Explicit retry
+checks completion and handoff again. A crash, timeout, or failed response
+after start leaves `sending`.
 
 `ready` requires a PR carrying the ref and merging the launch's exact branch
 in the configured repository after accepted dispatch, or Pad done and an exact
 settled `No-PR:` result. A PR opened by an earlier attempt may qualify if it
 merges from the same branch after this launch. An ineligible no-PR result does
 not suppress qualifying merge evidence. The next Pad comment must start with
-`FINISHED-REF handoff:` followed on the same line by the actual next action,
-not the literal `<next step>`. It must follow the merge or canonical
-settlement, not merely the result's native send. For `No-PR:`, Fleet saves
-the settled attempt before stamping and saving a separate handoff boundary.
+an actual next action, for example `TASK-123 handoff: verify PARK refuses
+submodules`. A bare angle-bracket placeholder does not qualify. The note
+must follow the merge or canonical settlement, not merely the result's
+native send. For `No-PR:`, Fleet saves the settled attempt before stamping
+and saving a separate handoff boundary.
 If interrupted between the writes, retry the same `thread result` to save a
 later boundary without resending; neither next report accepts no-PR proof
 without it. `needs-next` omits the handoff requirement. The two next reports

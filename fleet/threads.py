@@ -96,7 +96,7 @@ def _declares_step(body, ref, kind):
     if not first.startswith(prefix):
         return False
     step = first[len(prefix):].strip()
-    return step != '<next step>' and bool(re.search(r'\w', step))
+    return not re.fullmatch(r'<[^<>]+>', step) and bool(re.search(r'\w', step))
 
 
 def _record_question(c, ref, task, key, q):

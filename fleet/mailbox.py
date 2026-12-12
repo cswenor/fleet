@@ -105,7 +105,7 @@ def _journaled_submit(argv, timeout, before_submit, **options):
     except (FileNotFoundError, PermissionError) as error:
         raise NativeProcessNotStarted('orca_executable_unavailable') from error
     except OSError as error:
-        if error.errno in (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE):
+        if error.errno in (errno.EAGAIN, errno.E2BIG, errno.ENOMEM, errno.EMFILE, errno.ENFILE):
             raise NativeProcessNotStarted('orca_execution_failed') from error
         raise
     with process:

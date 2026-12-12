@@ -58,13 +58,14 @@ def _check_attempt(attempt, binding, launch):
         raise ValueError('thread requires the exact canonical attempt; run thread open first')
 
 
-def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, label):
-    """One native send: prepared -> sending (unknown) -> sent -> Pad recorded."""
+def _deliver(c, save, ref, task_id, attempt, key, report, scope, *, kind, subject, label):
+    """Persist intent before spawn; replay a known ID without resending."""
     if report['scope'] != scope:
         raise ValueError('report belongs to a different lane observation; inspect the journal')
-    if report['status'] == 'prepared':
+    if key not in attempt:
         def before_submit():
             report['status'] = 'sending'
+            attempt[key] = report
             save()
 
         try:
@@ -72,7 +73,7 @@ def _deliver(c, save, ref, task_id, attempt, report, scope, *, kind, subject, la
                               '--type', kind, '--thread-id', task_id, '--subject', subject,
                               '--body', report['body'], before_submit=before_submit).get('message')
         except NativeProcessNotStarted:
-            report['status'] = 'prepared'
+            del attempt[key]
             save()
             raise
         message_id = message.get('id') if isinstance(message, dict) else None
@@ -159,7 +160,7 @@ def _next(c, ref, next_ref, body, slot, launch, lane, task, attempt, save):
             raise ValueError('a different next report already exists; use its native thread')
     else:
         proof = _completion(c, ref, next_ref, launch, task, attempt, lane)
-        report = {'status': 'prepared', 'scope': _scope(lane), 'completion': proof, 'next_ref': next_ref}
+        report = {'scope': _scope(lane), 'completion': proof, 'next_ref': next_ref}
         if next_ref:
             selection = resolve_model(c, next_ref)['_model_selection']
             outcome = (f'Published: {proof["pr"]}' if 'pr' in proof else
@@ -172,8 +173,7 @@ def _next(c, ref, next_ref, body, slot, launch, lane, task, attempt, save):
                 report['pr'] = proof['pr']
         else:
             report['body'] = f'Pad-Ref: {ref}\nNEEDS-NEXT-REF\n{ref} complete in {slot}; needs next ref'
-        attempt['next_report'] = report
-    _deliver(c, save, ref, task['id'], attempt, report, _scope(lane), kind='question',
+    _deliver(c, save, ref, task['id'], attempt, 'next_report', report, _scope(lane), kind='question',
              subject=f'{ref}: FRESH-READY {next_ref}' if next_ref else f'{ref}: NEEDS-NEXT-REF',
              label='Ready report' if next_ref else 'Needs-next report')
     return report
@@ -232,11 +232,12 @@ def execute(c, args):
                 no_pr = restart._no_pr_reason(args.body, log_mode=True)
                 if no_pr and time.time() < lane.accepted_at + restart._AUTHORITY_MARGIN.total_seconds():
                     raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
-                report = attempt.setdefault('result_report', {
-                    'status': 'prepared', 'scope': _scope(lane), 'body': args.body})
-                if report['body'] != args.body:
-                    raise ValueError('result already prepared with a different body')
-                _deliver(c, save, ref, task['id'], attempt, report, _scope(lane), kind='status',
+                report = attempt.get('result_report')
+                if report is None:
+                    report = {'scope': _scope(lane), 'body': args.body}
+                elif report['body'] != args.body:
+                    raise ValueError('result already journaled with a different body')
+                _deliver(c, save, ref, task['id'], attempt, 'result_report', report, _scope(lane), kind='status',
                          subject=f'{ref}: result', label='Result report')
                 _settle(attempt, report, save)
                 if no_pr and 'handoff_boundary' not in report:

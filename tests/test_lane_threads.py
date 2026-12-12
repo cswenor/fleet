@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 import errno
+import mmap
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -304,9 +306,10 @@ class LaneThreadTests(unittest.TestCase):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
         self.verify_after(result['handoff_boundary'] + 61)
-        self.comments[0]['body'] = 'TASK-1 handoff: <next step>\nDetails belong here.'
-        with self.assertRaisesRegex(ValueError, 'later handoff'):
-            self.command('ready')
+        for placeholder in ('<next step>', '<next piece>'):
+            self.comments[0]['body'] = f'TASK-1 handoff: {placeholder}\nDetails belong here.'
+            with self.subTest(placeholder=placeholder), self.assertRaisesRegex(ValueError, 'later handoff'):
+                self.command('ready')
         self.send.assert_called_once()
         self.verify_after(result['handoff_boundary'] + 61)
         self.assertTrue(self.command('ready')['recorded'])
@@ -329,6 +332,55 @@ class LaneThreadTests(unittest.TestCase):
                 spawn.assert_called_once()
             self.assertTrue(action()['recorded'])
         self.assertEqual(self.send.call_count, 2)
+
+    def test_next_retry_rechecks_current_completion(self):
+        self.command('open')
+        self.settle('Finished\nNo-PR: investigated the log')
+        self.c['orca'] = 'test-orca'
+        with patch.object(lane_threads, 'request', mailbox.request), \
+                patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args), \
+                patch.object(mailbox.subprocess, 'Popen', side_effect=OSError(errno.EAGAIN, 'process limit')):
+            with self.assertRaises(mailbox.NativeProcessNotStarted):
+                self.command('needs-next')
+        self.pad_status = 'in-progress'
+        with self.assertRaisesRegex(ValueError, 'Pad.*done'):
+            self.command('needs-next')
+        self.send.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux per-argument size limit')
+    def test_oversize_native_argument_can_be_corrected_after_os_refusal(self):
+        self.command('open')
+        result = self.settle('Finished\nNo-PR: investigated the log')
+        self.verify_after(result['handoff_boundary'] + 61)
+        self.c['orca'] = '/bin/true'
+        with patch.object(lane_threads, 'request', mailbox.request), \
+                patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args):
+            with self.assertRaises(mailbox.NativeProcessNotStarted) as refused:
+                self.command('ready', body='x' * (32 * mmap.PAGESIZE))
+        self.assertEqual(refused.exception.__cause__.errno, errno.E2BIG)
+        updated = self.command('ready', body='Smaller report')
+        self.assertTrue(updated['recorded'])
+        self.assertTrue(updated['body'].endswith('Smaller report'))
+
+    def test_interrupted_spawn_refusal_recovery_keeps_unknown_intent(self):
+        opened = self.command('open')
+        self.c['orca'] = 'test-orca'
+        write = state.write
+
+        def fail_before_removal(c, key, value):
+            if key == 'threads-TASK-1' and 'result_report' not in value['TASK-1']['attempts'][opened['attempt']]:
+                raise OSError('stopped before clearing intent')
+            write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=fail_before_removal), \
+                patch.object(lane_threads, 'request', mailbox.request), \
+                patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args), \
+                patch.object(mailbox.subprocess, 'Popen', side_effect=OSError(errno.EAGAIN, 'process limit')):
+            with self.assertRaisesRegex(OSError, 'stopped before clearing intent'):
+                self.settle()
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.settle()
+        self.send.assert_not_called()
 
     def test_post_start_timeout_leaves_result_unknown(self):
         self.command('open')

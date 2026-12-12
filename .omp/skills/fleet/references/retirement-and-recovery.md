@@ -10,11 +10,11 @@ written after that merge, never an inherited boundary.
 
 Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
 jobs and actual exit codes. Keep the handoff declaration (for example
-`TASK-N handoff: <next piece>`) on line one; put the reconciled facts and first
-concrete action in the body. Add short **Choices**, **Spec corrections**, and
-**Release follow-through** bullets as applicable: decisions, corrected
-assumptions, and pending gates or rollout with owner. On pickup, check live
-state before acting on the note.
+`TASK-123 handoff: verify PARK refuses submodules`) on line one; put the
+reconciled facts and first concrete action in the body. Add **Choices**,
+**Spec corrections**, and **Release follow-through** as applicable: decisions,
+corrected assumptions, and pending gates or rollout with owner. On pickup,
+check live state before acting on the note.
 
 Investigation-only exception: Pad done plus an exact-launch settled result with
 a standalone `No-PR: reason` line qualifies without a PR, with the concrete
