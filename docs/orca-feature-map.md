@@ -622,8 +622,10 @@ No provider credentials or Orca terminal identity need to be exported into it.
 failed. The process census is always marked `partial: project-local`: it can
 observe stock omp outside the configured slots but cannot enumerate another
 project's launch intents. That marker alone does not make capture fail or block
-shared restart; inspect terminal, Run, service and pending-mail evidence
-separately. A capture does not establish idle or restart safety.
+shared restart. An unresolved local launch that has not confirmed startup and
+has no matching observed process is a process evidence gap, not proof of exit.
+Inspect terminal, Run, service and pending-mail evidence separately; capture
+does not establish idle or restart safety.
 Transient service exit after capture is expected; preserve its invocation ID
 and result. Never commit the full host snapshot; share only reviewed projections.
 

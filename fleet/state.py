@@ -58,10 +58,11 @@ def record_launch_startup(c, launch, outcome):
     write(c, _startup_name(launch), {'launch_id': launch['id'], 'startup': outcome})
 
 
-def launch_startup(c, launch):
+def launch_startup(c, launch, *, read_ledger=None):
     startup = launch.get('startup')
     if startup == 'pending':
-        observed = read(c, _startup_name(launch), {})
+        name = _startup_name(launch)
+        observed = read(c, name, {}) if read_ledger is None else read_ledger(c, name)
         if observed.get('launch_id') == launch['id']:
             return observed['startup']
     return startup

@@ -4,6 +4,8 @@ Per-project Orca + omp fleet supervision. Generic project configuration; no mode
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`,
 and a running Orca runtime with its CLI. Builder hosts require the stock native
 omp installer binary (19.4.2+ for `--session-id`) at `$HOME/.local/bin/omp`.
+Separately, host quota refresh requires `omp` on Fleet's service `PATH`, even
+when builders execute the fixed installer path.
 Fleet checks its format and version before starting or retiring a builder for
 replacement. Guarded STOP and retirement query the session lease using the path
 recorded at launch; legacy receipts keep using `omp` from `PATH`. Monitoring does

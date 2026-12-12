@@ -59,7 +59,7 @@ class CaptureTests(unittest.TestCase):
             self.fail('mutation or unsupported read')
         c = {'root': '/root', 'builder': {'slots': ['/slot']}, 'coordinator': {'run': 'run'}}
         with patch.object(capture, 'orca', side_effect=native), \
-                patch.object(capture, '_unresolved_launches', return_value=False), \
+                patch.object(capture, '_launch_ledger_gap', return_value=None), \
                 patch.object(capture, '_processes', return_value=([], [], [])), \
                 patch.object(capture, 'run', return_value='ActiveState=active\nMainPID=9\n') as service_read:
             result = capture.collect(c, ['fleet-test.service'])
@@ -339,12 +339,43 @@ class ArgvSessionTests(unittest.TestCase):
             clean = json.loads((directory / 'snapshot.json').read_text())
             self.assertEqual(clean['proc_diagnostics'], [scope])
             self.assertEqual(clean['errors'], [])
+            self.check_accepted_launch_census(c, scope)
             (Path(c['_state']) / 'launches.json').write_text('not JSON')
             incomplete = capture.collect(c, [])
             self.assertEqual(incomplete['runtime']['runtimeId'], 'stable')
             self.assertIn('proc_scan_incomplete', incomplete['errors'])
             self.assertIn({'field': 'launch_ledger', 'reason': 'unavailable'},
                           incomplete['proc_diagnostics'])
+
+    def check_accepted_launch_census(self, c, scope):
+        slot = str(self.cwd)
+        real_argv = [os.fsdecode(arg) for arg in (self.proc / 'cmdline').read_bytes().split(b'\0')[:-1]]
+        receipt = {'id': 'accepted', 'worktree': {'path': slot}, 'argv': [*real_argv, '--session-id', 'new-id'],
+                   'startup': 'pending', 'terminal': 'term', 'terminal_incarnation_id': 'inc'}
+        state.write(c, 'launches', {slot: receipt})
+        gap = {'field': 'launch_ledger', 'reason': 'accepted_launch_without_observed_process'}
+        for outcome in ('pending', 'launch_unconfirmed', 'session_started'):
+            with self.subTest(outcome=outcome):
+                if outcome != 'pending':
+                    state.record_launch_startup(c, receipt, outcome)
+                # Same cwd alone is not enough; the older process has different argv.
+                snapshot = capture.collect(c, [])
+                self.assertEqual(snapshot['proc_diagnostics'],
+                                 [scope] if outcome == 'session_started' else [gap, scope])
+                self.assertEqual(snapshot['errors'],
+                                 [] if outcome == 'session_started' else ['proc_scan_incomplete'])
+        state.record_launch_startup(c, receipt, 'launch_unconfirmed')
+        state.write(c, 'launches', {slot: {**receipt, 'argv': real_argv}})
+        self.assertEqual(capture.collect(c, [])['proc_diagnostics'], [scope])
+        state.write(c, 'launches', {slot: receipt})
+        state.write(c, 'retirements', {slot: {'launch_id': receipt['id'], 'terminal': 'term',
+                                             'terminal_incarnation_id': 'inc', 'stage': 'shell-verified'}})
+        self.assertEqual(capture.collect(c, [])['errors'], [])
+        state.write(c, 'retirements', {})
+        reconciliations = state.read(c, 'reconciliations', {})
+        reconciliations[receipt['id']] = {'slot': slot, 'launch_id': receipt['id']}
+        state.write(c, 'reconciliations', reconciliations)
+        self.assertEqual(capture.collect(c, [])['errors'], [])
 
     def test_symlinked_directory_or_parent_refuses_argv_capture(self):
         link = self.root / 'link'
