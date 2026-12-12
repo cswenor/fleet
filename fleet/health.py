@@ -426,13 +426,11 @@ def add_pr_stalls(c, inventory, github, now):
             builder['flags'].append('stalled')
 
 
-def collect(c, now=None, *, observe_only=False):
+def collect(c, now=None):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
     terminals = orca(c, 'terminal', 'list')
-    if (trees.get('truncated') or terminals.get('truncated') or
-            (observe_only and any(page.get('hostScope', {}).get('omittedHostIds')
-                                  for page in (trees, terminals)))):
+    if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
@@ -448,34 +446,11 @@ def collect(c, now=None, *, observe_only=False):
         detail = {}
         try:
             detail = orca(c, 'terminal', 'read', '--terminal', t['handle'], '--screen')['terminal']
-            if observe_only and (not isinstance(tail := detail.get('tail'), list)
-                                 or not all(isinstance(line, str) for line in tail)):
-                detail = {}
             text = '\n'.join(detail.get('tail', []))
         except RuntimeError:
             errors.append('terminal read unavailable: ' + t['handle'])
         ready = (t.get('connected', False) and not t.get('orphaned') and
                  t.get('writable', False) and shell_ready(detail))
-        if observe_only:
-            exact = connected = False
-            if (not detail or detail.get('source') == 'screen-unavailable'
-                    or detail.get('handle') != t['handle']):
-                errors.append('terminal screen unavailable: ' + t['handle'])
-            else:
-                try:
-                    current = orca(c, 'terminal', 'show', '--terminal', t['handle'])['terminal']
-                    exact = (current.get('handle') == t['handle'] and current.get('worktreeId') == w['id']
-                             and bool(t.get('incarnationId')) and current.get('incarnationId') == t['incarnationId'])
-                    connected = exact and bool(current.get('connected')) and not current.get('orphaned')
-                    ready = ready and connected and bool(current.get('writable'))
-                except RuntimeError:
-                    pass
-                if not exact:
-                    errors.append('terminal observation identity unconfirmed: ' + t['handle'])
-            builders.append({'terminal': t['handle'], 'worktree': w['id'], 'path': w['path'],
-                             'shell_ready': ready and exact, 'incarnation_id': t.get('incarnationId'),
-                             'connected': connected})
-            continue
         ui = omp_ui(text)
         launch = _launch(c, t, w['path'])
         launch_at = launch.get('at') if launch else None

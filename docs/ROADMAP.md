@@ -139,8 +139,9 @@ Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot
 state machine. The [design and reducer](design/lane-event-log.md) define
 lock-held transitions, pending native intents, process-crash recovery, and
 capacity by non-free slot. Piece 1 adds the core without changing callers.
-Piece 2 adds an internal scratch import and opt-in `status --lane-log` /
-`may-start --lane-log` previews of the fold only, not full admission.
+Piece 2 adds a file-only scratch import. Any legacy claim holds its lane until
+explicit reconcile. The opt-in `status --lane-log` / `may-start --lane-log`
+commands preview only the fold, not full admission.
 Next: launch writers; then restart, retirement,
 PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
 records. No live cutover until the log owns both reads and writes. TASK-250 and
