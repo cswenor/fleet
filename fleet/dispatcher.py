@@ -103,11 +103,18 @@ def dependencies(c, ref, statuses=None):
 
 
 def unresolved(c, inventory):
+    preparations = state.read(c, 'launch-preparations', {})
     launches = state.read(c, 'launches', {})
     orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
     retirements = state.read(c, 'retirements', {})
     reconciled = state.read(c, 'reconciliations', {})
-    pending = [orphan] if orphan is not None else []
+    pending = []
+    for slot, prep in preparations.items():
+        attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciled)
+        if attempt is not None and (orphan is None or orphan['id'] != attempt['id']):
+            pending.append(attempt)
+    if orphan is not None:
+        pending.append(orphan)
     for receipt in launches.values():
         path = receipt['worktree']['path']
         incarnation = receipt.get('terminal_incarnation_id')
@@ -140,12 +147,16 @@ def reconcile(c, slot, launch_id, evidence):
         inventory = health.collect(c)
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')
-        receipts = list(state.read(c, 'launches', {}).values()) + [state.read(c, 'last-launch', {})]
+        launches = state.read(c, 'launches', {})
+        receipts = (launches.get(slot, {}), state.read(c, 'last-launch', {}))
+        reconciled = state.read(c, 'reconciliations', {})
+        prep = state.read(c, 'launch-preparations', {}).get(slot, {})
+        attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciled)
         if not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts):
-            raise ValueError('reconcile requires an exact recorded launch ID and slot')
+            if attempt is None or attempt['id'] != launch_id:
+                raise ValueError('reconcile requires an exact recorded launch ID and slot')
         receipt = {'slot': slot, 'launch_id': launch_id, 'at': time.time(),
                    'actor': actor, 'evidence': evidence.strip()}
-        reconciled = state.read(c, 'reconciliations', {})
         reconciled[launch_id] = receipt
         state.write(c, 'reconciliations', reconciled)
         return receipt

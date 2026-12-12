@@ -1260,7 +1260,10 @@ rechecks fail, Fleet preserves the prepared slot and records a slot-keyed
 `launch-preparations.json` failure receipt with stage, safe state and retry
 guidance. Before builder input, recovery is inspect hooks/slot and retry
 `launch`; after a launch attempt, inspect terminal/launch receipts first.
-These preparation receipts are diagnostics, not proof of session ownership.
+Before sending builder input, Fleet records the exact launch attempt in
+`launch-preparations.json`. If no accepted receipt survives, this attempt
+withholds the slot and reserves capacity until Main positively verifies exit
+and reconciles that launch ID. It does not authorize builder ownership or input.
 
 An unresolved launch receipt withholds its **whole slot**, even for a different
 next task. Exit proof is an exact terminal/incarnation at a verified shell, a

@@ -139,7 +139,9 @@ this lease before acquiring the project launcher lock. Auto-selected launch,
 waiting. A held lease exits **4** (retryable) for Main commands; retry later,
 never loop tightly. Pending launches retain the slot lease and reserve builder
 capacity while Fleet observes the journal without the project launcher lock.
-An unconfirmed launch reserves capacity until Main reconciles the receipt.
+An unconfirmed launch reserves capacity until exact verified retirement or Main
+reconciliation. If the accepted receipt is missing, the pre-send attempt reserves
+capacity until Main reconciles that exact launch ID.
 Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
 terminal decision lease is nonblocking for wake: an active wait skips that cycle.
 It spans proof/journaling/send and is released immediately after native send,

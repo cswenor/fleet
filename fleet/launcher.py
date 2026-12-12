@@ -136,6 +136,9 @@ def _preparation_receipt(c, ref):
                 preparation[key] = detail
         _record_slot(c, 'launch-preparations', preparation['slot'], preparation)
         message = f"{preparation['failure_reason']}; {guidance} (launch-preparations receipt)"
+        if attempted:
+            terminal = preparation.get('terminal') or 'not returned; inspect the slot'
+            message += f"; launch {preparation['launch_id']}; terminal {terminal}"
         for key in ('command', 'stderr'):
             if key in preparation:
                 message += f"; {key}: {preparation[key]}"
@@ -143,6 +146,8 @@ def _preparation_receipt(c, ref):
             raise state.LauncherBusy(message) from exc
         if isinstance(exc, ValueError):
             raise ValueError(message) from exc
+        if isinstance(exc, OSError) and attempted:
+            raise OSError(message) from exc
         if isinstance(exc, CommandError):
             error = CommandError(message, code=exc.code)
             for key in ('command', 'stderr'):
@@ -563,8 +568,12 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         authority = state.launch_authority_name(w['path'])
         # Refuse before input if receipt ownership or the launch ledger is busy.
         with state.lock(c, authority, operation='launch'), state.lock(c, 'launch-publication', operation='launch'):
-            preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
-            _record_slot(c, 'launch-preparations', w['path'], preparation)
+            attempt = {**preparation, 'ref': ref, 'stage': 'launch-attempted',
+                       'started_at': preparation_started_at, 'launch_id': nonce,
+                       'terminal': handle,
+                       'terminal_incarnation_id': terminal.get('incarnationId') if handle is not None else None}
+            _record_slot(c, 'launch-preparations', w['path'], attempt)
+            preparation.update(attempt)
             if handle is not None:
                 reason = 'ready_unbound_shell'
                 result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
@@ -584,6 +593,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'untracked_files': untracked_files, 'untracked_count': untracked_count,
                        'preserved_tracked_files': tracked_files,
                        'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
+            preparation.update(terminal=receipt['terminal'],
+                               terminal_incarnation_id=receipt['terminal_incarnation_id'])
             _publish_launch(c, receipt)
         (own_project_lock if _project_lock is None else _project_lock).close()
         started = _wait_for_session_start(session_dir, session_id, w['path'])

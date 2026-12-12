@@ -231,6 +231,23 @@ class DispatcherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Main terminal'):
                 dispatcher.reconcile(self.c, self.path, 'launch', 'proof')
 
+    def test_exact_main_reconciliation_can_release_a_pre_send_attempt(self):
+        self.c['coordinator'] = {'terminal': 'main'}
+        state.write(self.c, 'launch-preparations', {self.path: {
+            'launch_id': 'launch', 'stage': 'launch-attempted', 'ref': 'TASK-2',
+            'slot': self.path, 'worktree': {'path': self.path}}})
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), \
+                patch.object(dispatcher.health, 'collect', return_value=self.inventory):
+            self.builder['shell_ready'] = False
+            with self.assertRaisesRegex(ValueError, 'live, unknown'):
+                dispatcher.reconcile(self.c, self.path, 'launch', 'proof')
+            self.builder['shell_ready'] = True
+            with self.assertRaisesRegex(ValueError, 'exact recorded'):
+                dispatcher.reconcile(self.c, self.path, 'wrong', 'proof')
+            self.assertTrue(dispatcher.receipt_reasons(self.c, self.inventory, self.path))
+            dispatcher.reconcile(self.c, self.path, 'launch', 'confirmed attempt did not start')
+            self.assertFalse(dispatcher.receipt_reasons(self.c, self.inventory, self.path))
+
     def test_nearest_plan_and_broken_ancestry(self):
         task = self.tasks[0]
         task['parent_ref'] = 'TASK-parent'

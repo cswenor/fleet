@@ -67,6 +67,19 @@ def launch_startup(c, launch):
     return startup
 
 
+def unresolved_launch_attempt(attempt, canonical, reconciliations):
+    """Return a pre-send reservation only while no exact receipt resolves it."""
+    launch_id = attempt.get('launch_id')
+    if not launch_id or attempt.get('stage') != 'launch-attempted' or canonical.get('id') == launch_id:
+        return None
+    slot = attempt['slot']
+    reconciled = reconciliations.get(launch_id, {})
+    if reconciled.get('slot') == slot and reconciled.get('launch_id') == launch_id:
+        return None
+    return {'id': launch_id, 'ref': attempt['ref'], 'worktree': attempt['worktree'],
+            'terminal': attempt.get('terminal'), 'terminal_incarnation_id': attempt.get('terminal_incarnation_id')}
+
+
 def last_launch_orphan(c, launches, last):
     """Keep the former write order's pointer-only receipt until it is resolved."""
     if not last:

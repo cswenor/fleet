@@ -155,6 +155,48 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual((self.sent, self.created), ([], 0))
                     self.assertIsNone(state.read(self.c, 'launches'))
 
+    def test_canonical_write_failure_retains_exact_pre_send_attempt(self):
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'launches':
+                raise OSError('canonical write failed')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'canonical write failed') as failure:
+                self.launch()
+        attempt = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertIn(f"launch {attempt['launch_id']}; terminal {self.sent[0]}", str(failure.exception))
+        self.assertIsNone(state.read(self.c, 'launches'))
+        self.assertIsNone(state.read(self.c, 'last-launch'))
+        self.assertEqual([r['id'] for r in dispatcher.unresolved(self.c, self.s['inventory'])],
+                         [attempt['launch_id']])
+        fresh = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
+        self.s['inventory']['builders'][0]['shell_ready'] = False
+        self.c['builder']['max'] = 9
+        self.assertTrue(snapshot.may_start(self.c, fresh)['may_start'])
+
+    def test_lost_create_reply_retains_a_reservation_without_inventing_a_terminal(self):
+        self.binding = {'run': {'id': 'run_new'}}
+        real_orca = self.orca
+
+        def lost_reply(c, *args):
+            result = real_orca(c, *args)
+            if args[:2] == ('terminal', 'create'):
+                raise CommandError('Orca reply timed out')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            with self.assertRaisesRegex(CommandError, 'Orca reply timed out') as failure:
+                self.launch()
+        attempt = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertIn(f"launch {attempt['launch_id']}; terminal not returned", str(failure.exception))
+        self.assertEqual(self.created, 1)
+        self.assertTrue(dispatcher.receipt_reasons(self.c, self.s['inventory'], self.slot))
+        self.assertEqual([r['launch_id'] for r in snapshot._pending_starts(self.c)], [attempt['launch_id']])
+
     def test_interruption_before_last_launch_keeps_canonical_receipt(self):
         real_write = state.write
 
