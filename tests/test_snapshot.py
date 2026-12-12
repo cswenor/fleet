@@ -1,7 +1,7 @@
 import unittest
 import tempfile
 from unittest.mock import patch
-from fleet import snapshot, state
+from fleet import launcher, snapshot, state
 
 
 class MainStatusTests(unittest.TestCase):
@@ -191,6 +191,59 @@ class PublicationAdmissionTests(unittest.TestCase):
         state.write(self.c, 'reconciliations', {'orphan': {'slot': '/lane', 'launch_id': 'orphan'}})
         self.c['builder']['max'] = 1
         self.assertTrue(admission()['may_start'])
+
+    def test_admission_matrix_preserves_attempts_and_counts_exact_terminal_once(self):
+        self.c['publication']['mode'] = 'manual'
+        slot, launch_id, terminal, incarnation = '/lane', 'launch', 'term', 'inc'
+        launch = {'id': launch_id, 'ref': 'TASK-1', 'startup': 'pending',
+                  'worktree': {'path': slot}, 'terminal': terminal,
+                  'terminal_incarnation_id': incarnation}
+        attempt = {**launch, 'stage': 'launch-attempted', 'launch_id': launch_id, 'slot': slot}
+        retired = {'stage': 'shell-verified', 'launch_id': launch_id,
+                   'terminal': terminal, 'terminal_incarnation_id': incarnation}
+        # Terminal columns: active, starting/shell, missing, disconnected same
+        # terminal, disconnected different terminal.
+        cases = {
+            'canonical': (1, 1, 1, 1, 2),
+            'pre-send': (1, 1, 1, 1, 2),
+            'pointer-only': (1, 1, 1, 1, 2),
+            'retired': (1, 0, 0, 1, 1),
+        }
+        for kind, counts in cases.items():
+            canonical = {slot: launch} if kind in ('canonical', 'retired') else {}
+            pointer = {**launch, 'startup': None} if kind == 'pointer-only' else {}
+            retirements = {slot: retired} if kind == 'retired' else {}
+            exact = {'path': slot, 'terminal': terminal, 'incarnation_id': incarnation,
+                     'launch_id': launch_id if canonical else None, 'connected': True}
+            terminal_states = {
+                'active': [exact],
+                'starting': [{**exact, 'shell_ready': True}],
+                'missing': [],
+                'disconnected': [{**exact, 'connected': False}],
+                'different-disconnected': [{**exact, 'connected': False, 'terminal': 'different'}],
+            }
+            for (name, builders), count in zip(terminal_states.items(), counts, strict=True):
+                with self.subTest(record=kind, terminal=name):
+                    state.write(self.c, 'launches', canonical)
+                    state.write(self.c, 'last-launch', pointer)
+                    state.write(self.c, 'retirements', retirements)
+                    state.write(self.c, 'launch-preparations', {slot: attempt} if kind == 'pre-send' else {})
+                    observed = {**self.healthy, 'inventory': {'builders': builders},
+                                'pending_starts': snapshot._pending_starts(self.c)}
+                    for cap in (1, 2, 3):
+                        self.c['builder']['max'] = cap
+                        self.assertEqual(snapshot.may_start(self.c, observed)['may_start'], count < cap)
+
+                    diagnostic = {'stage': 'preparation-attempted', 'slot': slot}
+                    if kind == 'pre-send':
+                        with self.assertRaisesRegex(ValueError, 'unresolved launch attempt launch'):
+                            launcher._record_slot(self.c, 'launch-preparations', slot, diagnostic)
+                        self.assertEqual(state.read(self.c, 'launch-preparations')[slot], attempt)
+                    else:
+                        launcher._record_slot(self.c, 'launch-preparations', slot, diagnostic)
+                        self.assertEqual(state.read(self.c, 'launches'), canonical)
+                        self.assertEqual(state.read(self.c, 'last-launch'), pointer)
+                        self.assertEqual(state.read(self.c, 'retirements'), retirements)
 
     def test_unavailable_live_protection_is_visible_in_snapshot_and_render(self):
         with patch.object(snapshot.health, 'collect', return_value={'builders': []}), patch.object(

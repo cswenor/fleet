@@ -197,6 +197,18 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(dispatcher.receipt_reasons(self.c, self.s['inventory'], self.slot))
         self.assertEqual([r['launch_id'] for r in snapshot._pending_starts(self.c)], [attempt['launch_id']])
 
+    def test_auto_selection_never_prepares_a_missing_slot_with_unresolved_attempt(self):
+        missing = str(Path(self.slot) / 'removed-slot')
+        self.c['builder']['slots'] = [missing]
+        self.s['inventory'].update(builders=[], worktrees=[])
+        attempt = {'launch_id': 'previous-attempt', 'stage': 'launch-attempted', 'ref': 'TASK-999',
+                   'slot': missing, 'worktree': {'path': missing}}
+        state.write(self.c, 'launch-preparations', {missing: attempt})
+        with self.assertRaisesRegex(ValueError, 'no free configured slot'):
+            self.launch(automatic=True)
+        self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
+        self.assertEqual(state.read(self.c, 'launch-preparations')[missing], attempt)
+
     def test_interruption_before_last_launch_keeps_canonical_receipt(self):
         real_write = state.write
 

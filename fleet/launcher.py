@@ -64,6 +64,15 @@ def _publish_launch(c, receipt):
 def _record_slot(c, ledger, slot, receipt):
     with state.lock(c, ledger, wait_seconds=5):
         records = state.read(c, ledger, {})
+        if ledger == 'launch-preparations':
+            prior = records.get(slot, {})
+            if prior.get('launch_id') and prior['launch_id'] != receipt.get('launch_id'):
+                unresolved = state.unresolved_launch_attempt(
+                    prior, state.read(c, 'launches', {}).get(slot, {}),
+                    state.read(c, 'reconciliations', {}))
+                if unresolved is not None:
+                    raise ValueError(f"slot has unresolved launch attempt {unresolved['id']}; "
+                                     'reconcile it before preparing another launch')
         records[slot] = receipt
         state.write(c, ledger, records)
 
@@ -373,7 +382,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, 
                 raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
             # Creation only when an explicitly configured slot path is absent. Name must match.
-            missing = chosen or next((p for p in slots if not Path(p).exists()), None)
+            missing = chosen or next((p for p in slots if not Path(p).exists()
+                                      and not dispatcher.receipt_reasons(c, inventory, p)), None)
             if not missing:
                 raise ValueError('no free configured slot')
             if _project_lock is None and not chosen:

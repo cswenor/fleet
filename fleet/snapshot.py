@@ -84,12 +84,12 @@ def _pending_starts(c):
     reservations = []
     orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
     if orphan is not None:
-        reservations.append(_reservation(orphan['worktree']['path'], orphan))
+        reservations.append(_reservation(orphan['worktree']['path'], orphan, canonical=False))
     reconciliations = state.read(c, 'reconciliations', {}) if preparations or pending else {}
     for slot, prep in preparations.items():
         attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciliations)
         if attempt is not None and (orphan is None or orphan['id'] != attempt['id']):
-            reservations.append(_reservation(slot, attempt, pre_send=True))
+            reservations.append(_reservation(slot, attempt, canonical=False))
     if pending:
         retirements = state.read(c, 'retirements', {})
         reservations.extend(_reservation(slot, receipt) for slot, receipt in pending
@@ -98,9 +98,9 @@ def _pending_starts(c):
     return reservations
 
 
-def _reservation(slot, receipt, *, pre_send=False):
+def _reservation(slot, receipt, *, canonical=True):
     return {'slot': slot, 'launch_id': receipt['id'], 'terminal': receipt['terminal'],
-            'incarnation_id': receipt.get('terminal_incarnation_id'), 'pre_send': pre_send}
+            'incarnation_id': receipt.get('terminal_incarnation_id'), 'canonical': canonical}
 
 
 def collect(c, *, shared_github=False, github_scheduler=None):
@@ -213,8 +213,8 @@ def may_start(c, s, *, retiring=None):
         if (slot, launch_id) == retiring:
             continue
         terminal = (slot, reservation['terminal'], reservation['incarnation_id'])
-        if (terminal not in active_terminals if reservation['pre_send']
-                else (*terminal, launch_id) not in active_launches):
+        if ((*terminal, launch_id) not in active_launches if reservation['canonical']
+                else terminal not in active_terminals):
             reservations += 1
     if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')
