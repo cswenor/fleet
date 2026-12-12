@@ -25,6 +25,23 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(inventory['stray_worktrees'], paths[2:])
         self.assertEqual(inventory['expected_worktrees'], paths[2:4])
 
+    def test_omitted_host_keeps_visible_builder_diagnostics(self):
+        c = {'root': '/root', 'orca_repo_id': 'repo', 'coordinator': {'terminal': 'main'},
+             'builder': {'slots': ['/slot'], 'idle_seconds': 600}}
+        with patch.object(health, 'orca', side_effect=[
+                {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot'}]},
+                {'terminals': [{'handle': 'lane', 'worktreeId': 'tree', 'connected': True}],
+                 'hostScope': {'omittedHostIds': ['offline-host']}},
+                {'terminal': {'tail': ['running']}}, {'run': None}]), \
+                patch.object(health, '_launch', return_value={'id': 'launch'}), \
+                patch.object(health, '_progress', return_value={
+                    'model': 'provider/wrong', 'expected_model': 'provider/approved',
+                    'last_event_at': 99}):
+            inventory = health.collect(c, now=100)
+        self.assertIn('Orca inventory incomplete: omitted hosts', inventory['errors'])
+        self.assertIn('wrong_model', inventory['builders'][0]['flags'])
+        self.assertEqual(inventory['builders'][0]['terminal'], 'lane')
+
     def test_model_requires_session_evidence_not_projection_or_footer(self):
         t = {'connected': True, 'lastOutputAt': 100_000,
              'projection': {'provider': {'model': 'openai-codex/gpt-6.1-sol'}}}

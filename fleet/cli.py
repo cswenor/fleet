@@ -316,7 +316,8 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        s = snapshot.collect(c, shared_github=args.command == 'status',
+                             resample_pending=args.command == 'may-start')
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):

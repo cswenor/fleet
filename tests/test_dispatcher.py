@@ -284,7 +284,7 @@ class DispatcherTests(unittest.TestCase):
 
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), \
                 patch.object(dispatcher.health, 'orca', side_effect=native):
-            with self.assertRaisesRegex(ValueError, 'inventory incomplete'):
+            with self.assertRaisesRegex(ValueError, 'health is live, unknown or incomplete'):
                 dispatcher.reconcile(self.c, self.path, 'launch', 'claimed exit')
         self.assertIsNone(state.read(self.c, 'reconciliations'))
         self.s['inventory'] = {'builders': []}  # Capacity still held after the failed reconcile.

@@ -112,7 +112,7 @@ def _reservation(slot, receipt, *, canonical=True):
             'incarnation_id': receipt.get('terminal_incarnation_id'), 'canonical': canonical}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None):
+def collect(c, *, shared_github=False, github_scheduler=None, resample_pending=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -140,13 +140,28 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         label = key + ' collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
-    # Preserve reservations observed before the first terminal read, even if a
-    # startup finalizes while inventory still reflects the preceding shell.
-    try:
-        result['pending_starts'] = _pending_starts(c)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        unavailable('pending_starts', error)
-    for key, fn in (('inventory', lambda: health.collect(c, now)),
+    def pending_starts():
+        try:
+            return _pending_starts(c)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unavailable('pending_starts', error)
+            return None
+    def collect_inventory():
+        inventory = health.collect(c, now)
+        if resample_pending and (later := pending_starts()):
+            # A new attempt can be durably reserved before it is visible in inventory.
+            earlier = result.get('pending_starts')
+            if earlier:
+                by_launch = {(row['slot'], row['launch_id']): row for row in earlier}
+                by_launch.update(((row['slot'], row['launch_id']), row) for row in later)
+                later = list(by_launch.values())
+            result['pending_starts'] = later
+        return inventory
+    # Keep holds observed before inventory, even if the returned terminal frame
+    # predates a concurrent retirement or reconciliation.
+    if (earlier := pending_starts()) is not None:
+        result['pending_starts'] = earlier
+    for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
         try:

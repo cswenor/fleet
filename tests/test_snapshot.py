@@ -1,7 +1,10 @@
-import unittest
+from contextlib import redirect_stdout
+import io
+import json
 import tempfile
+import unittest
 from unittest.mock import patch
-from fleet import launcher, snapshot, state
+from fleet import cli, launcher, snapshot, state
 
 
 class MainStatusTests(unittest.TestCase):
@@ -211,6 +214,49 @@ class PublicationAdmissionTests(unittest.TestCase):
                                            retiring=('/lane', 'launch'))['may_start'])
         state.write(self.c, 'launches', {'/lane': {**receipt, 'id': 'next-launch'}})
         self.assertEqual(snapshot._pending_starts(self.c)[0]['launch_id'], 'next-launch')
+
+    def test_may_start_checks_reservations_on_both_sides_of_inventory(self):
+        self.c['publication']['mode'] = 'manual'
+        self.c['builder']['max'] = 1
+        attempt = {'launch_id': 'launch', 'stage': 'launch-attempted', 'ref': 'TASK-1',
+                   'slot': '/lane', 'worktree': {'path': '/lane'}}
+
+        for case in ('reserved-during', 'released-during', 'unreadable-after', 'readable-after'):
+            with self.subTest(case=case):
+                state.write(self.c, 'reconciliations', {})
+                state.write(self.c, 'launch-preparations', {'/lane': attempt} if case == 'released-during' else {})
+
+                after_inventory = False
+
+                def inventory(*args):
+                    nonlocal after_inventory
+                    after_inventory = True
+                    if case == 'released-during':
+                        state.write(self.c, 'reconciliations', {
+                            'launch': {'slot': '/lane', 'launch_id': 'launch'}})
+                    elif case == 'reserved-during':
+                        state.write(self.c, 'launch-preparations', {'/lane': attempt})
+                    return {'builders': []}
+
+                read = state.read
+                def read_ledger(config, name, default):
+                    if name == 'launch-preparations' and (
+                            (case == 'unreadable-after' and after_inventory)
+                            or (case == 'readable-after' and not after_inventory)):
+                        raise PermissionError('launch ledger unreadable')
+                    return read(config, name, default)
+
+                stdout = io.StringIO()
+                with patch('sys.argv', ['fleet', 'may-start']), patch.object(cli, 'load', return_value=self.c), \
+                        patch.object(snapshot.health, 'collect', side_effect=inventory), \
+                        patch.object(snapshot.health, 'coordinator', return_value={}), \
+                        patch.object(snapshot.quota, 'collect', return_value={'may_start': True}), \
+                        patch.object(snapshot, '_github', return_value={}), \
+                        patch.object(state, 'read', side_effect=read_ledger), redirect_stdout(stdout):
+                    self.assertEqual(cli.main(), 1)
+                reason = ('pending_starts collection unavailable' if case.endswith('-after')
+                          else 'builder cap reached')
+                self.assertEqual(json.loads(stdout.getvalue()), {'may_start': False, 'reasons': [reason]})
 
     def test_prior_pointer_only_launch_reserves_capacity_without_double_count(self):
         self.c['publication']['mode'] = 'manual'
