@@ -48,6 +48,14 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
+def launch_retired(launch, retirement):
+    incarnation = launch.get('terminal_incarnation_id')
+    return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']
+            and retirement.get('terminal') == launch['terminal']
+            and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation
+            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
+
+
 def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
     return lock(c, 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest(),

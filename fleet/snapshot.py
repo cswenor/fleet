@@ -76,6 +76,19 @@ def shared(c):
         return None, {'source': 'unavailable'}
 
 
+def _pending_starts(c):
+    launches = state.read(c, 'launches', {})
+    pending = {slot: receipt for slot, receipt in launches.items()
+               if receipt.get('startup') in ('pending', 'launch_unconfirmed')}
+    if not pending:
+        return {}
+    retirements = state.read(c, 'retirements', {})
+    reconciliations = state.read(c, 'reconciliations', {})
+    return {slot: receipt['id'] for slot, receipt in pending.items()
+            if not state.launch_retired(receipt, retirements.get(slot, {}))
+            and reconciliations.get(receipt['id'], {}).get('slot') != slot}
+
+
 def collect(c, *, shared_github=False, github_scheduler=None):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
@@ -100,6 +113,9 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
+    # Preserve reservations observed before the first terminal read, even if a
+    # startup finalizes while inventory still reflects the preceding shell.
+    result['pending_starts'] = _pending_starts(c)
     for key, fn in (('inventory', lambda: health.collect(c, now)),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
@@ -152,7 +168,7 @@ def collect(c, *, shared_github=False, github_scheduler=None):
     return result
 
 
-def may_start(c, s):
+def may_start(c, s, *, retiring=None):
     reasons = []
     protection = s.get('publication') or {}
     if (c.get('publication', {}).get('mode') == 'auto_merge'
@@ -174,11 +190,8 @@ def may_start(c, s):
         reasons.append('terminal health incomplete')
     active = [b for b in inventory.get('builders', []) if health.active(b)]
     active_slots = {b.get('path') for b in active}
-    reconciliations = state.read(c, 'reconciliations', {})
-    reservations = sum(
-        1 for slot, receipt in state.read(c, 'launches', {}).items()
-        if receipt.get('startup') in ('pending', 'launch_unconfirmed') and slot not in active_slots
-        and reconciliations.get(receipt['id'], {}).get('slot') != slot)
+    reservations = sum(1 for slot, launch_id in s.get('pending_starts', {}).items()
+                       if slot not in active_slots and (slot, launch_id) != retiring)
     if len(active) + reservations >= c['builder']['max']:
         reasons.append('builder cap reached')
     return {'may_start': not reasons, 'reasons': reasons}

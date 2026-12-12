@@ -126,20 +126,42 @@ class PublicationAdmissionTests(unittest.TestCase):
         self.healthy['inventory']['builders'] = [
             {'path': '/lane', 'connected': True, 'shell_ready': True}]
         receipt = {'id': 'launch', 'startup': 'pending'}
+        def admission():
+            return snapshot.may_start(self.c, {**self.healthy,
+                                               'pending_starts': snapshot._pending_starts(self.c)})
+
         state.write(self.c, 'launches', {'/lane': receipt})
-        self.assertIn('builder cap reached', snapshot.may_start(self.c, self.healthy)['reasons'])
+        self.assertIn('builder cap reached', admission()['reasons'])
 
         self.c['builder']['max'] = 2
         self.healthy['inventory']['builders'][0]['shell_ready'] = False
-        self.assertTrue(snapshot.may_start(self.c, self.healthy)['may_start'])
+        self.assertTrue(admission()['may_start'])
 
         self.c['builder']['max'] = 1
         self.healthy['inventory']['builders'][0]['shell_ready'] = True
         receipt['startup'] = 'launch_unconfirmed'
         state.write(self.c, 'launches', {'/lane': receipt})
-        self.assertIn('builder cap reached', snapshot.may_start(self.c, self.healthy)['reasons'])
+        self.assertIn('builder cap reached', admission()['reasons'])
         state.write(self.c, 'reconciliations', {'launch': {'slot': '/lane', 'launch_id': 'launch'}})
-        self.assertTrue(snapshot.may_start(self.c, self.healthy)['may_start'])
+        self.assertTrue(admission()['may_start'])
+
+    def test_startup_completing_during_inventory_keeps_earlier_reservation(self):
+        self.c['publication']['mode'] = 'manual'
+        self.c['builder']['max'] = 1
+        receipt = {'id': 'launch', 'startup': 'pending'}
+        state.write(self.c, 'launches', {'/lane': receipt})
+
+        def stale_shell(*args):
+            receipt['startup'] = 'session_started'
+            state.write(self.c, 'launches', {'/lane': receipt})
+            return {'builders': [{'path': '/lane', 'connected': True, 'shell_ready': True}]}
+
+        with patch.object(snapshot.health, 'collect', side_effect=stale_shell), \
+                patch.object(snapshot.health, 'coordinator', return_value={}), \
+                patch.object(snapshot.quota, 'collect', return_value={'may_start': True}), \
+                patch.object(snapshot, '_github', return_value={}):
+            observed = snapshot.collect(self.c)
+        self.assertEqual(snapshot.may_start(self.c, observed)['reasons'], ['builder cap reached'])
 
     def test_unavailable_live_protection_is_visible_in_snapshot_and_render(self):
         with patch.object(snapshot.health, 'collect', return_value={'builders': []}), patch.object(

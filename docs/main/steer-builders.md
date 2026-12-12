@@ -51,18 +51,20 @@ handling for other mail. Act on every instruction/event before re-waiting.
 
 ### Launch-domain lock order
 
-When combined, acquire **launcher → slot → publication → task → needs-next**.
-Separate snapshot/proof phases release their locks before changing order.
+Explicit launch/restart acquires the slot before the project launcher lock;
+holders of the project lock may only try a slot without waiting. Acquire task
+before publication when both are needed. Separate snapshot/proof phases release
+their locks before changing order.
 Every `state.lock` acquisition writes a private holder sidecar containing only
 PID, operation and UTC start, removed on release.
 
 | Path | Locks / held work |
 |---|---|
-| Launch | Launcher → `slot-<sha256(path)>`; terminal create/reuse/send under slot; publication only for final launch files |
-| Restart | Launcher → slot across retirement and nested launch; nested launch reuses both leases |
+| Launch | Explicit slot → launcher; automatic launch takes launcher then tries the slot without waiting. Release launcher after publishing the accepted send/create; retain slot during startup observation. |
+| Restart | Slot → launcher across retirement and replacement send/create; replacement reuses both leases and releases launcher before startup observation. |
 | Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
-| Read-only check | Task for file snapshots and native ownership proof; never launcher/slot/publication |
-| Ack commit | Ownership proof under task, released; publication → task for final file revalidation/write only |
+| Read-only check | Task for file snapshots only; native ownership proof after release. |
+| Ack commit | Native proof outside locks; task → publication for final file revalidation/write only. Preparation and retirement ledgers use separate locks. |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
 | Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |
 | Thread ready/needs-next | Launcher → task; short needs-next sections reserve/merge report files, never native I/O; known native IDs first persist under task |

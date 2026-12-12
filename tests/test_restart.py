@@ -83,7 +83,8 @@ class RetirementTests(unittest.TestCase):
                         patch.object(restart.github, 'gh', return_value={'full_name': self.c['repo']}),
                         patch.object(restart.snapshot, 'collect', side_effect=lambda c: {
                             'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': {'may_start': True},
-                            'publication': {'verified': True}, 'disk': {'low': False}}),
+                            'publication': {'verified': True}, 'disk': {'low': False},
+                            'pending_starts': restart.snapshot._pending_starts(c)}),
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
                         patch.object(restart.launcher, '_prepare_branch', return_value='task-2'),
@@ -1146,6 +1147,13 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(receipt.get('retired', False))
         self.assertNotIn('restart retired', str(raised.exception))
         self.launch.assert_not_called()
+
+    def test_guarded_restart_reclaims_exact_late_session_capacity(self):
+        self.c['builder']['max'] = 1
+        self.record['startup'] = 'launch_unconfirmed'
+        state.write(self.c, 'launches', {self.slot: self.record})
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual(restart.snapshot._pending_starts(self.c), {})
 
     def test_retirement_can_journal_while_steering_holds_publication_lock(self):
         with state.lock(self.c, 'launch-publication'):
