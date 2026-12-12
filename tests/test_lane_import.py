@@ -478,16 +478,6 @@ class LaneImportTests(unittest.TestCase):
             log.append('retire_intent', launch | {'intent': native | target | {'mode': 'exit'}}, expected_seq=5)
         assert_preview('RETIRING', 6, 'retire_intent')
 
-        with lanelog.locked(self.c, self.a) as log:
-            log.append('settled_outcome', launch | observation | {'observed_seq': 6,
-                       'evidence': target | {'session_id': 'uuid', 'disposition': 'EXITED',
-                                             'proof': {'exit': 'exact'}}}, expected_seq=6)
-            log.append('close_intent', launch | {'shell': target | {
-                'session_id': 'uuid', 'observed_slot': slot, 'observed_seq': 7,
-                'state': 'CLEAN', 'proof': {'shell': 'exact'},
-            }}, expected_seq=7)
-        assert_preview('CLOSING', 8, 'close_intent')
-
     def test_busy_or_corrupt_log_withholds_without_repair(self):
         self.import_scratch()
         with state.slot_lock(self.c, self.a):

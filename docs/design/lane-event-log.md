@@ -115,9 +115,7 @@ environments.
 | `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
 | `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
-| `SETTLED` | `close_intent` | `CLOSING` | `shell`: `CLEAN`, observed after `SETTLED`; authorizes one guarded close |
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
-| `CLOSING` | `release` | `FREE` | `shell`: `WITNESSED-CLOSED`, observed after the close intent; a clean screen cannot settle pending close |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
@@ -247,7 +245,7 @@ A missing, busy, malformed or unreadable import is unavailable, not proof of cap
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
 per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). Unresolved imports, pending native intents
-(`DISPATCHING`, `RETIRING`, `CLOSING`), and busy, missing or corrupt logs withhold the
+(`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
 check quota or protection, update caches, or repair logs. Live comparison belongs
 to reconcile. Default status/admission and the existing lifecycle writers still
@@ -321,6 +319,11 @@ launcher's descriptor. Each process pins its own descriptor for its probes or
 exec. No copying of OMP or updater changes.
 Only a reply tied to the create intent permits `dispatch_accepted`. The matching
 OMP journal must establish startup before updating the card or invoking `after_launch`.
+Stock Orca submits the create command to the initial shell; log-mode launch
+uses `exec` without a subshell, replacing that shell with the pinned bootstrap
+and then OMP. The launch request records this process model. Retirement also
+verifies via Linux `/proc` that OMP leads the foreground controlling PTY
+session, not a foreground job under a returning shell.
 
 For a finished disposable probe, run `fleet retire --slot SLOT --launch EXACT_ID`
 from outside the lane. The command verifies the recorded worktree, pane,
@@ -332,18 +335,22 @@ admission, Pad completion or legacy restart in this mode.
 | Boundary | Committed state | After interruption |
 |---|---|---|
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
-| Correlated input receipt and exact process exit | `SETTLED` | No repeat input; shell observation still required |
-| Recognized residue on the exact foreground shell | `RESIDUE` | Remains occupied; clear manually, then reconcile |
-| Clean exact shell, before one pane close | `CLOSING` with clean proof | Do not repeat close; reconcile must settle it |
-| Correlated close receipt and empty slot | `FREE` | A new create-only launch needs no manual cleanup |
+| Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
+| Same pane witnessed disconnected and worktree empty | `FREE` | A new create-only launch needs no manual cleanup |
 
-The stock close reply names the handle and tab and reports `ptyKilled`, not an
-incarnation. Under the quiescent-operator contract, `retire` uses the exact
-incarnation from the pre-close observation, requires the matching native close
-receipt, and confirms the worktree is empty. Absence alone does not release a
-lane. Unknown shell, exit or close is non-free; `retire` never sends Ctrl-U.
-Log-mode reconcile is not available in this slice. For a held disposable lane,
-keep the log as evidence and do not retry retirement.
+The stock send reply names the pane handle and process incarnation, not an
+OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
+instead of returning to a shell. `retire` requires the send receipt plus a
+stock `terminal wait --for exit` witness for the same handle with a normal
+zero exit status, and verifies the recorded OMP process no longer exists on
+the same boot. A crash, lost receipt, or missing witness cannot settle the
+retire. After committing `EXITED`, Fleet verifies the same pane incarnation
+is disconnected and confirms the worktree is empty. Absence alone does not
+release a lane. Fleet never closes the terminal or sends Ctrl-U here.
+The reducer retains shell residue and release transitions for manual recovery
+of legacy-style panes; `retire` does not send input to those panes. Log-mode
+reconcile is not available in this slice. For a held disposable lane, keep the
+log as evidence and do not retry retirement.
 
 Do not flip a live project before retirement/release, PARK/readiness, reconcile
 and supervisor all support `log`. Main owns the project flip: quiesce writers,

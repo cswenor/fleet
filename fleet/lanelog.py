@@ -130,16 +130,14 @@ _TRANSITIONS = {
     'settled_outcome': (_POST_DISPATCH, 'SETTLED', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
     'record_residue': (('SETTLED',), 'RESIDUE', 'launch_id shell'),
-    'close_intent': (('SETTLED',), 'CLOSING', 'launch_id shell'),
-    'release': (('SETTLED', 'RESIDUE', 'CLOSING'), 'FREE', 'launch_id shell'),
+    'release': (('SETTLED', 'RESIDUE'), 'FREE', 'launch_id shell'),
     'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
     'reconcile_legacy_parked': (
         ('LEGACY_UNRESOLVED',), 'PARKED', f'{_LEGACY_ACCEPTANCE} proof resume_note'),
     'reconcile_legacy_free': (('LEGACY_UNRESOLVED',), 'FREE', 'evidence'),
 }
 _OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park', 'shell'}
-_SHELL_STATES = {'record_residue': ('RESIDUE',), 'close_intent': ('CLEAN',),
-                 'release': ('CLEAN', 'WITNESSED-CLOSED')}
+_SHELL_STATES = {'record_residue': ('RESIDUE',), 'release': ('CLEAN', 'WITNESSED-CLOSED')}
 
 
 def _text(value):
@@ -319,8 +317,7 @@ def _apply(current, event):
         shell = payload['shell']
         _validate_exact(current, shell)
         _validate_observation(current, shell, slot)
-        states = ('WITNESSED-CLOSED',) if current.phase == 'CLOSING' else _SHELL_STATES[kind]
-        if shell.get('state') not in states:
+        if shell.get('state') not in _SHELL_STATES[kind]:
             raise LaneLogError('shell observation cannot establish this transition')
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
         if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):

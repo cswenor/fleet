@@ -123,6 +123,8 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
+            if record.get('pty_process') == 'exec-omp' and (before[2] != proc.name or before[3] != proc.name):
+                continue  # OMP must own the PTY session, not run under a returning shell.
             if not omp_executable((proc / 'exe').readlink(), argv[0]) or str((proc / 'cwd').resolve()) != slot:
                 continue
             if ('executable_identity' in record and

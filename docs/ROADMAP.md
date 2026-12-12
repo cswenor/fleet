@@ -151,17 +151,17 @@ cutover slice adds journal-backed, create-only launch in disposable projects
 the free slot and refuses unmatched panes in occupied slots. It does not
 dual-write or fall back.
 The retirement slice adds log-only `fleet retire --slot SLOT --launch EXACT_ID`
-for finished disposable probes. It journals exit and close separately, releases
-only after a verified clean shell and witnessed pane closure, and keeps residue
-or uncertain input occupied. Next: migrate PARK/readiness, reconcile and
+for finished disposable probes. Launch execs OMP as the PTY process, without a
+returning shell. Retire requires a correlated `/exit` receipt and a clean native
+exit witness before it checks for closure and releases. Crashes and missing
+evidence leave the slot occupied. Next: migrate PARK/readiness, reconcile and
 supervisor before any live project flip. Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
-Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,
-drop automatic post-exit Ctrl-U. Residue keeps the lane occupied; restart and
-retire tell the operator to clear the pane and run reconcile. Only positive
-clean-shell or witnessed-close evidence completes retirement. Piece 1 encodes
-the rule without changing today's commands.
+Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
+Ctrl-U in log mode. For legacy-style panes, the log keeps the manual residue
+and release transitions; disposable exec-only panes cannot return to a shell.
+Legacy commands are unchanged.
 Main ruling `msg_fec157694ee7`: commit the exact settled outcome before observing
 the shell; observed residue requires a new observation before release.
 

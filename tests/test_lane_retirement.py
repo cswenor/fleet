@@ -25,9 +25,12 @@ class LaneRetirementTests(unittest.TestCase):
                          'connected': True, 'writable': True}
         self.sent = {'send': {'handle': 'pane', 'accepted': True,
                               'prompt': {'processIncarnation': 'inc'}}}
-        self.closed = {'close': {'handle': 'pane', 'tabId': 'tab', 'ptyKilled': True}}
-        self.screen = 'bash-5.2$'
+        self.witness = {'wait': {'handle': 'pane', 'condition': 'exit', 'satisfied': True,
+                                 'status': 'exited', 'exitCode': 0,
+                                 'exitCause': {'kind': 'exited', 'exitCode': 0}}}
         self.actions = []
+        self.show_after_exit = False
+        self.pty_exited = True
 
         with lanelog.locked(self.c, self.slot) as log:
             log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
@@ -35,7 +38,7 @@ class LaneRetirementTests(unittest.TestCase):
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
                        'request': {'worktree': 'worktree', 'journal_dir': self.slot,
-                                   'argv': ['/bin/omp', '--session-id', 'uuid'],
+                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
@@ -52,7 +55,6 @@ class LaneRetirementTests(unittest.TestCase):
         self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
         self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
         self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
-        self.enterContext(patch('fleet.lane_retirement._exited_shell', return_value={'pid': 11}))
         self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
         self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
 
@@ -63,7 +65,7 @@ class LaneRetirementTests(unittest.TestCase):
     def exited(self, process):
         self.assertEqual(self.fold().phase, 'RETIRING')
         self.assertEqual(self.fold().intent['process'], process)
-        return True
+        return self.pty_exited
 
     def native(self, c, *args):
         self.assertEqual(args[:1], ('terminal',))
@@ -73,6 +75,11 @@ class LaneRetirementTests(unittest.TestCase):
                 self.fail('Orca action escaped the slot lease')
         match args[1]:
             case 'show':
+                if self.fold().phase == 'SETTLED':
+                    self.show_after_exit = True
+                    self.assertEqual(self.fold().evidence['disposition'], 'EXITED')
+                    return {'terminal': self.terminal | {'connected': False, 'writable': False}}
+                self.assertEqual(self.fold().phase, 'STARTED')
                 return {'terminal': self.terminal}
             case 'send':
                 self.actions.append(args[4:])
@@ -80,18 +87,13 @@ class LaneRetirementTests(unittest.TestCase):
                 if isinstance(self.sent, Exception):
                     raise self.sent
                 return self.sent
-            case 'read':
-                self.assertEqual(self.fold().phase, 'SETTLED')
-                self.assertEqual(self.fold().evidence['disposition'], 'EXITED')
-                return {'terminal': {'handle': 'pane', 'tail': [self.screen]}}
-            case 'close':
-                self.actions.append(('close',))
-                self.assertEqual(self.fold().phase, 'CLOSING')
-                self.assertEqual(self.fold().shell['state'], 'CLEAN')
-                if isinstance(self.closed, Exception):
-                    raise self.closed
+            case 'wait':
+                self.assertEqual(self.fold().phase, 'RETIRING')
+                self.assertEqual(args[4:], ('--for', 'exit', '--timeout-ms', '15000'))
+                if isinstance(self.witness, Exception):
+                    raise self.witness
                 self.inventory = {**self.inventory, 'panes': []}
-                return self.closed
+                return self.witness
             case _:
                 self.fail(f'unexpected Orca action: {args}')
 
@@ -104,11 +106,12 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire()
         self.assertEqual(self.actions, actions)
 
-    def test_retire_releases_only_after_closing_clean_shell(self):
+    def test_retire_releases_only_after_observing_exact_pty_exit_and_vacancy(self):
         result = self.retire()
         self.assertEqual((result['phase'], self.fold().phase), ('FREE', 'FREE'))
         self.assertEqual(self.fold().shell['state'], 'WITNESSED-CLOSED')
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter'), ('close',)])
+        self.assertTrue(self.show_after_exit)
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual({p.name for p in Path(self.slot).iterdir()},
                          {self.journal.name, self.journal.with_suffix('.lock').name})
 
@@ -129,31 +132,39 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire()
         self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_wrong_exit_incarnation_does_not_authorize_shell_inspection(self):
+    def test_wrong_input_incarnation_stays_retiring(self):
         self.sent['send']['prompt']['processIncarnation'] = 'other'
         with self.assertRaisesRegex(ValueError, 'exit reply does not match'):
             self.retire()
         self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_residue_stays_occupied_and_never_receives_cleanup_input(self):
-        self.screen = 'bash-5.2$ 16;8t'
-        with self.assertRaisesRegex(ValueError, 'clear the pane manually and run reconcile'):
+    def test_missing_native_exit_witness_stays_retiring(self):
+        self.witness = CommandError('timed out')
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
-        self.assert_no_replay('RESIDUE', [('--text', '/exit', '--enter')], diagnostic='clear the pane')
+        self.assertFalse(self.show_after_exit)
+        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_lost_close_reply_cannot_retry_or_release(self):
-        self.closed = CommandError('timed out')
-        with self.assertRaisesRegex(ValueError, 'pane close unknown'):
+    def test_crash_exit_even_with_an_input_receipt_stays_retiring(self):
+        self.witness['wait'].update(exitCode=137, exitCause={'kind': 'signal', 'signal': 9})
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
-        self.assert_no_replay('CLOSING', [('--text', '/exit', '--enter'), ('close',)])
+        self.assertFalse(self.show_after_exit)
+        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_mismatched_close_receipt_cannot_release_even_when_pane_absent(self):
-        self.closed['close']['tabId'] = 'other'
-        with self.assertRaisesRegex(ValueError, 'close reply does not match'):
+    def test_other_pane_exit_cannot_settle(self):
+        self.witness['wait']['handle'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
-        self.assert_no_replay('CLOSING', [('--text', '/exit', '--enter'), ('close',)])
+        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_uncommitted_exit_outcome_prevents_shell_observation_and_close(self):
+    def test_native_witness_cannot_settle_a_still_present_omp(self):
+        self.pty_exited = False
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
+            self.retire()
+        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+
+    def test_uncommitted_exit_outcome_prevents_closure_observation(self):
         append = lanelog._LockedLog.append
 
         def fail_outcome(log, kind, payload, **kw):
@@ -164,17 +175,13 @@ class LaneRetirementTests(unittest.TestCase):
         with patch.object(lanelog._LockedLog, 'append', fail_outcome):
             with self.assertRaisesRegex(OSError, 'exit outcome append failed'):
                 self.retire()
+        self.assertFalse(self.show_after_exit)
         self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
-    def test_uncommitted_close_intent_prevents_close(self):
-        append = lanelog._LockedLog.append
-
-        def fail_intent(log, kind, payload, **kw):
-            if kind == 'close_intent':
-                raise OSError('close intent append failed')
-            return append(log, kind, payload, **kw)
-
-        with patch.object(lanelog._LockedLog, 'append', fail_intent):
-            with self.assertRaisesRegex(OSError, 'close intent append failed'):
+    def test_nonempty_inventory_does_not_release_after_exact_exit(self):
+        inventory = self.inventory
+        with patch('fleet.lane_retirement.health.collect', return_value=inventory):
+            with self.assertRaisesRegex(ValueError, 'slot vacancy unconfirmed'):
                 self.retire()
+        self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
