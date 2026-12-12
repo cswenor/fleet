@@ -302,7 +302,8 @@ slot, each observed pane must match the journaled terminal and incarnation.
 Fleet uses native membership, not screens, branch or title. In the disposable
 project, keep Main outside the configured builder slots.
 Fleet checks membership after taking the slot lease, before preparing the
-checkout or running hooks, and rechecks before reservation.
+checkout or running hooks, and rechecks before reservation. Incomplete native
+inventory, including omitted hosts, withholds admission.
 The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
 Existing panes are never sent input in log mode. Reuse requires a native

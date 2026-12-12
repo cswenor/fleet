@@ -432,12 +432,14 @@ def collect(c, now=None):
     terminals = orca(c, 'terminal', 'list')
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
+    logged = c.get('lane_log') == 'log'
+    if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
+        raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
     panes = []
     errors = []
-    logged = c.get('lane_log') == 'log'
     for t in terminals['terminals']:
         if (t.get('worktreeId') not in by_id or
                 (not logged and t['handle'] == c['coordinator']['terminal'])):

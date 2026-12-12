@@ -425,6 +425,32 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
+    def test_log_launch_refuses_host_partial_native_inventory_before_preparation(self):
+        self._log_mode()
+        collect = health.collect
+        original_orca = self.orca
+        self.collect_native = collect
+        for omitted in ('terminal', 'worktree'):
+            with self.subTest(omitted=omitted):
+                def native(c, *args):
+                    if args[:2] == ('worktree', 'list'):
+                        reply = {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo'}]}
+                    elif args[:2] == ('terminal', 'list'):
+                        reply = {'terminals': []}
+                    else:
+                        return original_orca(c, *args)
+                    if args[0] == omitted:
+                        reply['hostScope'] = {'omittedHostIds': ['remote']}
+                    return reply
+
+                prepared = []
+                with patch.object(self, 'orca', side_effect=native):
+                    with self.assertRaisesRegex(ValueError, 'inventory omits hosts'):
+                        self.launch(preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
     def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
         self._log_mode()
 
