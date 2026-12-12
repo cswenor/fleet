@@ -132,6 +132,7 @@ def reopen(c, ref, authorized_by, reason=''):
         if len(matches) != 1:
             raise ValueError('no unique authoritative launch for this task/terminal')
         slot, launch = matches[0]
+        state.require_launch_authority(c, slot, launch, operation='thread reopen')
         with state.lock(c, name):
             ledger = state.read(c, name, {})
             task = ledger.get(ref, {})
@@ -428,6 +429,7 @@ def ready(c, next_ref, body=''):
         if len(matches) != 1:
             raise ValueError('no unique authoritative launch for this terminal')
         slot, launch = matches[0]
+        state.require_launch_authority(c, slot, launch, operation='thread ready')
         ref = launch['ref']
         name = _name(ref)
         with state.lock(c, name):
@@ -491,6 +493,7 @@ def needs_next(c, ref):
         if len(matches) != 1:
             raise ValueError('no unique authoritative primary launch for this task/terminal')
         slot, launch = matches[0]
+        state.require_launch_authority(c, slot, launch, operation='thread needs-next')
         with state.lock(c, name):
             ledger = state.read(c, name, {})
             task = ledger.get(ref, {})

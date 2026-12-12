@@ -1,5 +1,5 @@
 """Explicit guarded fresh launches; reuse only a terminal at a verified shell prompt."""
-from contextlib import contextmanager, nullcontext, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from collections import deque
 from pathlib import Path
 import json
@@ -13,7 +13,206 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
+from .service_env import (LOADER_ENV_KEYS, builder_environment, check_builder_image,
+                          check_builder_resets, require_session_id_support)
+
+
+SESSION_START_TIMEOUT = 90
+
+
+class _StartupUnconfirmed(ValueError):
+    """A primary startup failure after canonical acceptance."""
+    def __init__(self, message, receipt):
+        super().__init__(message)
+        self.receipt = receipt
+
+
+def _session_started(events, session_id, slot):
+    """Recognize OMP startup, not prompt submission or completed model work."""
+    header = False
+    for event in events:
+        if event.get('type') == 'session':
+            if header or event.get('id') != session_id or event.get('cwd') != slot:
+                return False
+            header = True
+        elif header and event.get('type') == 'model_change' and event.get('model'):
+            return True
+    return False
+
+
+def _wait_for_session_start(c, receipt):
+    from .restart import _foreground
+
+    incarnation = receipt['terminal_incarnation_id']
+    if not isinstance(incarnation, str) or not incarnation.strip():
+        return 'Orca did not return an exact terminal incarnation; reconcile the launch before retrying'
+    session_id = receipt['session_id']
+    worktree = receipt['worktree']
+    slot = worktree['path']
+    handle = receipt['terminal']
+    directory = Path(receipt['session_dir'])
+    linux = sys.platform.startswith('linux')
+    deadline = time.monotonic() + SESSION_START_TIMEOUT
+    journal_seen = False
+    journal_error = None
+    process = None
+    suffix = f'_{session_id}.jsonl'
+    while True:
+        # Path.glob suppresses scan errors on Python 3.13+.
+        with os.scandir(directory) as entries:
+            logs = (entry.name for entry in entries if entry.name.endswith('.jsonl'))
+            journal = next(logs, None)
+            sole_match = journal is not None and journal.endswith(suffix) and next(logs, None) is None
+        if sole_match:
+            try:
+                with (directory / journal).open('rb') as stream:
+                    events = (json.loads(line.decode('utf-8')) for line in stream)
+                    started = _session_started(events, session_id, slot)
+            except OSError as exc:
+                journal_error = exc
+            except (ValueError, AttributeError):
+                journal_error = None  # The readable journal may be incomplete.
+            else:
+                journal_error = None
+                if started:
+                    journal_seen = True
+                    if not linux:
+                        break
+                    try:
+                        process = _foreground(c, receipt, slot, handle)
+                    except ValueError:
+                        pass  # Foreground process evidence may be transiently unavailable.
+                    else:
+                        break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if journal_error is not None:
+                raise journal_error
+            if journal_seen:
+                return (f'foreground identity unknown for omp session {session_id} after '
+                        f'{SESSION_START_TIMEOUT:g}s; verify the pane is running stock omp')
+            return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
+                    'verify the pane uses omp 19.4.2+')
+        time.sleep(min(0.25, remaining))
+
+    # Process routing identifies the handle, not the native pane incarnation.
+    try:
+        terminal = orca(c, 'terminal', 'show', '--terminal', handle, timeout=10)['terminal']
+    except (CommandError, KeyError, TypeError):
+        return 'Orca terminal identity unavailable after session startup; reconcile before retrying'
+    if (not isinstance(terminal, dict) or terminal.get('handle') != handle
+            or terminal.get('worktreeId') != worktree['id'] or terminal.get('incarnationId') != incarnation):
+        return 'Orca terminal identity changed after session startup; reconcile before retrying'
+    if not terminal.get('connected') or not terminal.get('writable') or terminal.get('orphaned'):
+        return 'Orca terminal pane is unusable after session startup; reconcile before retrying'
+    if process is not None:
+        # The same shell incarnation can outlive OMP. Fence the native read without another wait.
+        try:
+            final = _foreground(c, receipt, slot, handle)
+        except ValueError:
+            final = None
+        if final != process:
+            return 'foreground OMP process exited or changed during startup verification; reconcile before retrying'
+    return None
+
+
+def _finalize_startup(c, receipt, failure):
+    """Report one outcome and set the card independently of outcome storage."""
+    details = [failure] if failure else []
+    startup = 'launch_unconfirmed' if failure else 'session_started'
+    try:
+        state.record_launch_startup(c, receipt, startup)
+    except OSError as exc:
+        details.append('startup outcome write failed: ' + snapshot._collection_reason(exc))
+    ref, worktree = receipt['ref'], receipt['worktree']['id']
+    comment = 'builder startup unconfirmed' if details else 'fresh pinned builder launched'
+    try:
+        orca(c, 'worktree', 'set', '--worktree', 'id:' + worktree,
+             '--workspace-status', 'todo' if details else 'in-progress', '--comment', f'{ref}: {comment}')
+    except (OSError, CommandError, UnicodeDecodeError) as exc:
+        if not details:
+            raise
+        details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
+    return details
+
+
+def _publish_launch(c, receipt, preparation):
+    """Publish canonical ownership and mark acceptance before updating the pointer."""
+    launches = state.read(c, 'launches', {})
+    slot = receipt['worktree']['path']
+    warning = None
+    try:
+        last = state.read(c, 'last-launch', {})
+        if not isinstance(last, dict) or (last and not all(
+                isinstance(value, str) and value
+                for value in (last['id'], last['terminal'], last['worktree']['path']))):
+            raise ValueError('invalid last-launch receipt identity')
+        orphan = state.last_launch_orphan(c, launches, last)
+        if last and orphan is None and last['worktree']['path'] == slot:
+            # A crash before updating last-launch must not resurrect the replaced receipt.
+            receipt['superseded_last_launch_id'] = last['id']
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        # Auxiliary read or classification failure must not block canonical ownership.
+        # Without the old pointer's identity, leave it untouched and release no hold.
+        warning = 'last-launch.json pointer not classified: ' + snapshot._collection_reason(exc)
+    launches[slot] = receipt
+    state.write(c, 'launches', launches)
+    preparation['stage'] = 'accepted'
+    if warning is not None:
+        return warning
+    if orphan is None:
+        try:
+            state.write(c, 'last-launch', receipt)
+        except OSError as exc:
+            return 'last-launch.json pointer not updated: ' + snapshot._collection_reason(exc)
+    return None
+
+
+def _record_slot_locked(c, ledger, slot, receipt):
+    records = state.read(c, ledger, {})
+    if ledger == 'launch-preparations':
+        prior = records.get(slot, {})
+        if prior.get('launch_id') and prior['launch_id'] != receipt.get('launch_id'):
+            unresolved = state.unresolved_launch_attempt(
+                prior, state.read(c, 'launches', {}).get(slot, {}),
+                state.read(c, 'reconciliations', {}))
+            if unresolved is not None:
+                raise ValueError(f"slot has unresolved launch attempt {unresolved['id']}; "
+                                 'reconcile it before preparing another launch')
+    records[slot] = receipt
+    state.write(c, ledger, records)
+
+
+def _record_slot(c, ledger, slot, receipt):
+    with state.lock(c, ledger, wait_seconds=5):
+        _record_slot_locked(c, ledger, slot, receipt)
+
+
+class _LaunchHandoff(ExitStack):
+    """Own the project lock until the exact pre-send reservation is written."""
+    def __init__(self):
+        super().__init__()
+        self.dispatch = None
+        self.warnings = []
+
+    def acquire(self, c, operation):
+        self.enter_context(state.lock(c, 'launcher', operation=operation,
+                                      cleanup_failed=self._holder_cleanup_failed))
+
+    def reserve(self, c, slot, attempt):
+        # Never wait on a shared lock after the final shell observation.
+        with state.lock(c, 'launch-preparations', cleanup_failed=self._holder_cleanup_failed):
+            _record_slot_locked(c, 'launch-preparations', slot, attempt)
+            self.dispatch = (attempt['launch_id'], attempt['terminal'])
+
+    def warn_cleanup(self, name, error):
+        self.warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
+
+    def _holder_cleanup_failed(self, name, error):
+        # Holder sidecars are diagnostics; reservation records are ownership.
+        if self.dispatch is None:
+            raise error
+        self.warn_cleanup(name, error)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -63,41 +262,56 @@ def resolve_model(c, ref, *, model=None, thinking=None, item=None):
 
 
 @contextmanager
-def _preparation_receipt(c, ref):
+def _preparation_receipt(c, ref, warnings):
     """Keep preparation failures distinct from receipts that may own a session."""
     preparation = {}
     try:
         yield preparation
     except Exception as exc:
-        if not preparation:
+        if not preparation or isinstance(exc, _StartupUnconfirmed):
             raise
-        attempted = preparation.get('stage') in ('launch-attempted', 'launched')
+        attempted = preparation.get('stage') in ('launch-attempted', 'accepted')
+        accepted = preparation.get('stage') == 'accepted'
         guidance = ('inspect launch and terminal receipts; do not retry blindly' if attempted else
                     'no builder input sent; inspect prepared slot and hooks, then retry fleet launch '
                     'for this ref and slot after admission recovers')
-        preparation['safe_state'] = 'inspect-session' if attempted else 'no-builder-input-sent'
-        preparation.update(at=time.time(), ref=ref, failure=type(exc).__name__,
-                           failure_reason=snapshot._collection_reason(exc), retry_guidance=guidance)
+        failure_reason = snapshot._collection_reason(exc)
+        receipt_name = ('launches.json receipt and per-slot startup outcome' if accepted
+                        else 'launch-preparations receipt and launches.json')
+        if not attempted:
+            preparation['safe_state'] = 'no-builder-input-sent'
+            preparation.update(at=time.time(), ref=ref, failure=type(exc).__name__,
+                               failure_reason=failure_reason, retry_guidance=guidance)
+            for key in ('command', 'stderr'):
+                detail = getattr(exc, key, None)
+                if detail:
+                    preparation[key] = detail
+            try:
+                _record_slot(c, 'launch-preparations', preparation['slot'], preparation)
+            except (OSError, ValueError) as journal_error:
+                failure_reason += '; preparation diagnostic write failed: ' + snapshot._collection_reason(journal_error)
+        message = f'{failure_reason}; {guidance} ({receipt_name})'
+        if attempted:
+            terminal = preparation.get('terminal') or 'not returned; inspect the slot'
+            message += f"; launch {preparation['launch_id']}; terminal {terminal}"
         for key in ('command', 'stderr'):
-            detail = getattr(exc, key, None)
-            if detail:
-                preparation[key] = detail
-        preparations = state.read(c, 'launch-preparations', {})
-        preparations[preparation['slot']] = preparation
-        state.write(c, 'launch-preparations', preparations)
-        message = f"{preparation['failure_reason']}; {guidance} (launch-preparations receipt)"
-        for key in ('command', 'stderr'):
-            if key in preparation:
-                message += f"; {key}: {preparation[key]}"
+            if detail := getattr(exc, key, None):
+                message += f'; {key}: {detail}'
+        if warnings:
+            message += '; ' + '; '.join(warnings)
+        if isinstance(exc, state.LauncherBusy) and not attempted:
+            raise state.LauncherBusy(message) from exc
         if isinstance(exc, ValueError):
             raise ValueError(message) from exc
+        if isinstance(exc, OSError) and attempted:
+            raise OSError(message) from exc
         if isinstance(exc, CommandError):
             error = CommandError(message, code=exc.code)
             for key in ('command', 'stderr'):
-                if key in preparation:
-                    setattr(error, key, preparation[key])
+                if detail := getattr(exc, key, None):
+                    setattr(error, key, detail)
             raise error from exc
-        exc.add_note(guidance + ' (launch-preparations receipt)')
+        exc.add_note(f'{guidance} ({receipt_name})')
         raise
 
 
@@ -249,24 +463,36 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
-           _replacement_omp=None):
+def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
+           _replacement_omp=None, _keep_uncommitted=False):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
-    if _keep_uncommitted and not _locked:
+    if _keep_uncommitted and _project_lock is None:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     if c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'), ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+    handoff = _LaunchHandoff() if _project_lock is None else _project_lock
+    warnings = handoff.warnings
+    project_lock = handoff if _project_lock is None else nullcontext()
+    with _preparation_receipt(c, ref, warnings) as preparation, ExitStack() as lease, project_lock:
         preparation_started_at = time.time()
+
+        def lock_cleanup_failed(name, error):
+            if preparation.get('stage') != 'accepted':
+                raise error
+            handoff.warn_cleanup(name, error)
+
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
-            if not _locked:
-                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+            if _project_lock is None:
+                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch',
+                                                     cleanup_failed=lock_cleanup_failed))
+        if _project_lock is None:
+            handoff.acquire(c, 'launch')
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
@@ -291,12 +517,28 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
         orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
         orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-        if chosen in occupied:
+        if chosen is None:
+            chosen = next((p for p in slots if not Path(p).exists()
+                           and not dispatcher.receipt_reasons(c, inventory, p)), None)
+            if chosen is None:
+                raise ValueError('no free configured slot')
+        if not slot:
+            lease.enter_context(state.slot_lock(c, chosen, operation='launch',
+                                                 cleanup_failed=lock_cleanup_failed))
+            # A prior launch can finish startup and release this lease after
+            # inventory captured its old shell. Do not prepare from that frame.
+            inventory = health.collect(c)
+            if inventory.get('errors'):
+                raise ValueError('slot inventory unavailable after acquiring launch lease')
+        if any(b['path'] == chosen and health.active(b) for b in inventory['builders']):
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
-        existing = chosen is not None and Path(chosen).is_dir()
-        if not _locked and chosen and not slot:
-            lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
+        existing = Path(chosen).is_dir()
+        if _replacement_omp is None:
+            executable, image = require_session_id_support(cwd=chosen if existing else c['root'])
+        else:
+            executable, image = _replacement_omp
+            check_builder_image(executable, image)
         shells = []
         skipped = []
         if existing:
@@ -314,20 +556,15 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             if len(shells) > 1:
                 raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
-            # Creation only when an explicitly configured slot path is absent. Name must match.
-            missing = chosen or next((p for p in slots if not Path(p).exists()), None)
-            if not missing:
-                raise ValueError('no free configured slot')
-            if not _locked and not chosen:
-                lease.enter_context(state.slot_lock(c, missing, wait_seconds=15, operation='launch'))
-            preparation.update(slot=missing, stage='preparation-attempted', action='worktree-create')
+            # Creation only when the configured slot path is absent. Name must match.
+            preparation.update(slot=chosen, stage='preparation-attempted', action='worktree-create')
             if c['hooks'].get('before_launch'):
                 run(c['hooks']['before_launch'], c['root'])
-            created = orca(c, 'worktree', 'create', '--repo', 'id:' + c['orca_repo_id'], '--name', Path(missing).name,
+            created = orca(c, 'worktree', 'create', '--repo', 'id:' + c['orca_repo_id'], '--name', Path(chosen).name,
                            '--no-parent', '--setup', 'run')['worktree']
             w = {'id': created['id'], 'path': created['path']}
             preparation['worktree'] = w
-            if w['path'] != missing:
+            if w['path'] != chosen:
                 raise ValueError('Orca created a different slot path; inspect it before retrying')
         if existing and c['hooks'].get('before_launch'):
             preparation.update(slot=w['path'], worktree=w, stage='preparation-attempted', action='before-launch-hook')
@@ -340,7 +577,6 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -465,11 +701,10 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                       'fallbackChains': {b['resolved_model']: []}},
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
-        # Both invocations run in the lane, where empty and relative entries are unsafe.
         probe_env = builder_environment()
         loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
                          for key in LOADER_ENV_KEYS if key in probe_env)
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
+        check_builder_resets(overlay, cwd=w['path'], env=probe_env, executable=executable, identity=image)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
@@ -477,64 +712,82 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         session_id = str(uuid4())
         argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
+        identity = ':'.join(map(str, image))
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
-             '--exec-builder', *argv])
+             '--exec-builder', identity, *argv])
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
         handle = None
         terminal = None
         reason = 'no_ready_shell'
-        if shells:
-            candidate = shells[0]['terminal']
-            terminal = orca(c, 'terminal', 'show', '--terminal', candidate)['terminal']
-            latest = orca(c, 'terminal', 'read', '--terminal', candidate, '--screen')['terminal']
-            if (not terminal.get('connected') or terminal.get('orphaned') or
-                    not terminal.get('writable') or terminal.get('worktreeId') != w['id'] or
-                    not shells[0].get('incarnation_id') or terminal.get('incarnationId') != shells[0]['incarnation_id'] or
-                    not health.shell_ready(latest)):
-                raise ValueError('slot terminal is no longer a ready shell; launch withheld')
-            # Recheck immediately before sending: collection is not a reuse lease.
-            binding = health.binding(c, candidate)
-            if binding['state'] == 'none':
-                handle = candidate
+        authority = state.launch_authority_name(w['path'])
+        # Shared ledger locks protect only local I/O. Exact-slot authority stays
+        # held across final proof, dispatch and canonical ownership publication.
+        with state.lock(c, authority, operation='launch', cleanup_failed=lock_cleanup_failed):
+            if shells:
+                candidate = shells[0]['terminal']
+                terminal = orca(c, 'terminal', 'show', '--terminal', candidate)['terminal']
+                latest = orca(c, 'terminal', 'read', '--terminal', candidate, '--screen')['terminal']
+                if (terminal.get('handle') != candidate or not terminal.get('connected') or terminal.get('orphaned') or
+                        not terminal.get('writable') or terminal.get('worktreeId') != w['id'] or
+                        not shells[0].get('incarnation_id') or terminal.get('incarnationId') != shells[0]['incarnation_id'] or
+                        not health.shell_ready(latest)):
+                    raise ValueError('slot terminal is no longer a ready shell; launch withheld')
+                binding = health.binding(c, candidate)
+                if binding['state'] == 'none':
+                    handle = candidate
+                else:
+                    skipped.append({'terminal': candidate, 'binding': binding})
+            attempt = {**preparation, 'ref': ref, 'stage': 'launch-attempted',
+                       'started_at': preparation_started_at, 'launch_id': nonce,
+                       'terminal': handle,
+                       'terminal_incarnation_id': terminal['incarnationId'] if handle is not None else None,
+                       'argv': argv, 'session_id': session_id, 'session_dir': str(session_dir),
+                       'prompt': str(prompt_path), 'overlay': str(overlay), 'omp_identity': identity}
+            handoff.reserve(c, w['path'], attempt)
+            preparation.update(attempt)
+            handoff.close()
+            if handle is not None:
+                reason = 'ready_unbound_shell'
+                result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
             else:
-                skipped.append({'terminal': candidate, 'binding': binding})
-        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
-                           session_id=session_id)
-        preparations = state.read(c, 'launch-preparations', {})
-        preparations[w['path']] = preparation
-        state.write(c, 'launch-preparations', preparations)
-        if handle is not None:
-            reason = 'ready_unbound_shell'
-            result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
-        else:
-            if skipped:
-                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
-        # Persist receipt before any subsequent operation: failure is never permission to relaunch.
-        receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
-                   'terminal': handle if handle is not None else result['terminal']['handle'],
-                   'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
-                   'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
-                                          'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir), 'session_id': session_id,
-                   'argv': argv, **c['_model_selection'],
-                   'orca_status_extension': b.get('orca_status_extension'),
-                   'untracked_files': untracked_files, 'untracked_count': untracked_count,
-                   'preserved_tracked_files': tracked_files,
-                   'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-        state.write(c, 'last-launch', receipt)
-        # No native I/O in this commit section: acknowledgments serialize only
-        # against publication, never against the slow launcher operation.
-        with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
-            launches = state.read(c, 'launches', {})
-            launches[w['path']] = receipt
-            state.write(c, 'launches', launches)
-        preparation['stage'] = 'launched'
-        state.write(c, 'launch-preparations', preparations)
-        orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+                if skipped:
+                    reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
+                result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
+            # Publish ownership before waiting: a fast builder may open its thread now.
+            receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
+                       'terminal': handle if handle is not None else result['terminal']['handle'],
+                       'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
+                       'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
+                                              'reason': reason, 'skipped_terminals': skipped},
+                       'session_dir': str(session_dir), 'session_id': session_id, 'startup': 'pending',
+                       'argv': argv, 'omp_identity': identity, **c['_model_selection'],
+                       'orca_status_extension': b.get('orca_status_extension'),
+                       'untracked_files': untracked_files, 'untracked_count': untracked_count,
+                       'preserved_tracked_files': tracked_files,
+                       'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
+            preparation.update(terminal=receipt['terminal'],
+                               terminal_incarnation_id=receipt['terminal_incarnation_id'])
+            handoff.dispatch = (nonce, receipt['terminal'])
+            with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch',
+                            cleanup_failed=lock_cleanup_failed):
+                if warning := _publish_launch(c, receipt, preparation):
+                    warnings.append(warning)
+        try:
+            failure = _wait_for_session_start(c, receipt)
+        except OSError as exc:
+            failure = 'startup proof I/O failed: ' + snapshot._collection_reason(exc)
+        except UnicodeDecodeError as exc:
+            failure = 'startup proof output was not valid UTF-8: ' + snapshot._collection_reason(exc)
+        if details := _finalize_startup(c, receipt, failure):
+            lease.close()
+            details.extend(warnings)
+            details.append(f"do not retry blindly; inspect launches.json receipt {nonce}, "
+                           f"terminal {receipt['terminal']} and per-slot startup outcome")
+            raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details), receipt)
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
-        return state.read(c, 'last-launch')
+        lease.close()
+        return {**receipt, 'startup': 'session_started', **({'warnings': warnings} if warnings else {})}

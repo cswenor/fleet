@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 from fleet import commands
@@ -38,6 +39,18 @@ class OrcaErrorTests(unittest.TestCase):
         with patch.object(commands.subprocess, 'run', return_value=process):
             with self.assertRaisesRegex(commands.CommandError, 'invalid Orca response'):
                 commands.orca({'orca': '/orca', 'root': '/'}, 'send')
+
+
+class JsonCommandTests(unittest.TestCase):
+    def test_json_command_uses_utf8_not_subprocess_locale(self):
+        def command(payload):
+            return [sys.executable, '-c', f'import os; os.write(1, {payload!r})']
+
+        with patch.object(subprocess, '_text_encoding', return_value='ascii'):
+            self.assertEqual(commands.json_run(command(b'{"model":"caf\xc3\xa9"}')),
+                             {'model': 'caf\u00e9'})
+            with self.assertRaisesRegex(commands.CommandError, 'invalid command JSON'):
+                commands.json_run(command(b'{"model":"\xff"}'))
 
 
 class CapabilityMutationTests(unittest.TestCase):

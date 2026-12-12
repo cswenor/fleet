@@ -573,6 +573,16 @@ def _enqueue(c, event, recipient):
                 raise ValueError('lane-free notice must target the coordinator Run')
             if not _ready_candidate(c, identity):
                 raise CommandError('lane-free launch or report changed')
+            try:
+                prep = state.read(c, 'launch-preparations', {}).get(identity['slot'], {})
+                unresolved = state.unresolved_launch_attempt(
+                    prep, identity, state.read(c, 'reconciliations', {}))
+            except OSError as error:
+                raise CommandError(
+                    'lane-free reservation evidence unavailable: ' + snapshot._collection_reason(error),
+                    code='lane_free_evidence_unavailable') from error
+            if unresolved:
+                raise CommandError('lane-free launch or report changed')
             notices = state.read(c, 'needs-next', {})
             notice = notices.get(identity['id'])
             if notice:
@@ -1097,6 +1107,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if (launch.get('id') != event['launch_id']
                     or (preparation.get('stage') == 'launch-attempted'
                         and preparation['started_at'] > launch['at'])
+                    # An exited builder cannot rotate, even if its receipt still
+                    # holds capacity pending exact resolution.
+                    or state.exact_ready_shell(inventory or {}, slot, launch['terminal'],
+                                               launch.get('terminal_incarnation_id'))
                     or launch not in dispatcher.unresolved(c, inventory or {})):
                 continue
         if (event['key'].startswith('stray:') and inventory is not None

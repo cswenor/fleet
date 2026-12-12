@@ -211,6 +211,23 @@ class HealthRecoveryTests(unittest.TestCase):
                 self.assertEqual(report['pending'], 0)
                 self.assertEqual(self.calls, [])
 
+    def test_exact_ready_shell_drops_modern_turn_notice_without_releasing_capacity(self):
+        self.c['builder'] = {'slots': ['/slot'], 'max': 1}
+        self.turn_progress()['assistant_turns'] = 300
+        self.launch.update(ref='TASK-59', startup='session_started')
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        self.builder['shell_ready'] = False
+        with patch.object(supervisor, 'enqueue', side_effect=supervisor.CommandError('Orca unavailable')):
+            _, queued = supervisor.cycle(self.c)
+        self.assertEqual(queued['pending'], 1)
+
+        self.builder['shell_ready'] = True
+        self.s['pending_starts'] = supervisor.snapshot._pending_starts(self.c)
+        _, after_exit = supervisor.cycle(self.c)
+        self.assertEqual(after_exit['pending'], 0)
+        self.assertEqual(self.calls, [])
+        self.assertIn('builder cap reached', supervisor.snapshot.may_start(self.c, self.s)['reasons'])
+
     def test_unrelated_shell_does_not_suppress_live_launch(self):
         self.turn_progress()['assistant_turns'] = 300
         self.s['inventory']['builders'].append(

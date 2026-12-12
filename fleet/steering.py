@@ -1,4 +1,5 @@
 """Attempt-scoped Main steering, surfaced explicitly without terminal input."""
+from contextlib import contextmanager, nullcontext
 import os
 import time
 import uuid
@@ -31,11 +32,28 @@ def _target(c, ref):
     if len(matches) != 1:
         raise ValueError('steering requires a unique opened unsettled authoritative attempt')
     slot, launch, attempt = matches[0]
+    return ledger, task, slot, launch, attempt
+
+
+def _prove_target(c, slot, launch):
     threads._ownership(c, launch, slot, launch['terminal'])
     bound = request(c, 'run-current', '--from', launch['terminal'])
     if 'run' not in bound or bound['run'] is not None:
         raise ValueError('steering target must be positively unbound from every Run')
-    return ledger, task, launch, attempt
+
+
+@contextmanager
+def _mutation_target(c, ref, operation):
+    name = threads._name(ref)
+    with state.lock(c, 'launcher', operation=operation):
+        _, _, slot, expected, initial = _target(c, ref)
+        state.require_launch_authority(c, slot, expected, operation=operation)
+        with state.lock(c, name):
+            ledger, task, current_slot, launch, attempt = _target(c, ref)
+            if (current_slot != slot or launch != expected or
+                    attempt.get('thread_id') != initial.get('thread_id')):
+                raise ValueError(f'launch or task attempt changed; re-run {operation}')
+            yield ledger, task, slot, launch, attempt
 
 
 def send(c, ref, body, priority=False):
@@ -45,8 +63,8 @@ def send(c, ref, body, priority=False):
     if not isinstance(body, str) or not body.strip():
         raise ValueError('steering body must be non-empty')
     caller = _main(c)
-    with state.lock(c, 'launcher', operation='thread send'), state.lock(c, threads._name(ref)):
-        ledger, task, launch, attempt = _target(c, ref)
+    with _mutation_target(c, ref, 'thread send') as (ledger, task, slot, launch, attempt):
+        _prove_target(c, slot, launch)
         if any(row.get('status') == 'sending' for row in attempt.get('steering', {}).values()):
             raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
         token = str(uuid.uuid4())
@@ -69,23 +87,27 @@ def check(c, ref, acknowledge=None):
     caller = threads.identity(c)
     name = threads._name(ref)
     with state.lock(c, name, operation='thread check'):
-        ledger, task, key, attempt = threads.current(c, ref, caller)
-        launch = state.read(c, 'launches', {}).get(attempt['slot'], {})
+        _, task, key, attempt = threads.current(c, ref, caller)
+        slot = attempt['slot']
+        launch = state.read(c, 'launches', {}).get(slot, {})
         if (launch.get('terminal') != caller or launch.get('id') not in task['attempts']
                 or task['attempts'][launch['id']] is not attempt):
             raise ValueError('launch changed; re-run check')
-        threads._ownership(c, launch, attempt['slot'], caller)
+    threads._ownership(c, launch, slot, caller)
+    operation = 'thread check' if acknowledge is None else 'thread check --ack'
+    # Only acknowledgment writes and needs to exclude exact-slot publication.
+    authority = (nullcontext() if acknowledge is None else state.lock(
+        c, state.launch_authority_name(slot), wait_seconds=5, operation=operation))
+    with authority, state.lock(c, name, operation=operation):
+        latest = state.read(c, 'launches', {}).get(slot, {})
+        if any(latest.get(field) != launch.get(field)
+               for field in ('id', 'terminal', 'terminal_incarnation_id')):
+            raise ValueError('launch changed; re-run check')
+        ledger, _, current_key, attempt = threads.current(c, ref, caller)
+        if current_key != key:
+            raise ValueError('task attempt changed; re-run check')
         receipts = attempt.get('steering', {})
-    if acknowledge is not None:
-        # Ownership proof stays outside the short publication commit section.
-        with state.lock(c, 'launch-publication', wait_seconds=5,
-                        operation='thread check --ack'), state.lock(c, name, operation='thread check --ack'):
-            latest = state.read(c, 'launches', {}).get(attempt['slot'], {})
-            if any(latest.get(field) != launch.get(field)
-                   for field in ('id', 'terminal', 'terminal_incarnation_id')):
-                raise ValueError('launch changed; re-run check')
-            ledger, task, key, attempt = threads.current(c, ref, caller)
-            receipts = attempt.get('steering', {})
+        if acknowledge is not None:
             receipt = receipts.get(acknowledge)
             if not receipt or receipt.get('status') != 'sent':
                 raise ValueError('unknown or unsent steering acknowledgement token')

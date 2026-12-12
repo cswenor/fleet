@@ -13,7 +13,10 @@ fleet --config CONFIG thread pending
 `send` returns JSON and journals a unique token before native status delivery in
 the attempt thread. A known message ID records `sent`; an ambiguous send remains
 `sending`, visible to Main in `pending`. Never automatically resend an ambiguous
-attempt. `pending` returns JSON lanes for configured current launches only, with
+attempt. `send` refuses while exact-slot launch input is in flight or an
+unresolved launch request may have replaced the current attempt. Reconcile
+ambiguous launch input before steering the slot.
+`pending` returns JSON lanes for configured current launches only, with
 unacknowledged records (including ambiguous `sending`) and `age_seconds`; it is
 read-only.
 Sender IDs are advisory, not authentication; configured caller/launch ownership
@@ -33,10 +36,10 @@ It exposes only sent, unacknowledged Fleet-managed steering for the current
 launch/attempt. Reading leaves messages pending; acknowledgment records processing,
 not receipt. Unknown tokens refuse. Main's `pending` reflects outstanding records.
 Read-only `check` uses only the per-task lock, so launch/restart cannot stall it.
-Acknowledgment proves ownership under the task lock, releases it, then acquires
-the tiny `launch-publication` lock before reacquiring the task lock and re-reading
-launch/task files. Launch shares it only for its final record write.
-No native/Pad/Git I/O runs in that section. Contention waits at most 5s, then exits
+Acknowledgment snapshots the task, proves native ownership without its lock, then
+takes exact-slot launch authority before reacquiring the task lock and rereading
+launch/task files. No native/Pad/Git I/O runs in that acknowledgment section.
+Same-slot authority contention waits at most 5s, then exits
 4 with `launch publishing; retry` and holder metadata. Retry later, never tightly.
 `launch changed; re-run check` refuses a stale acknowledgment; inspect a fresh
 check rather than reusing an old token.
@@ -51,25 +54,27 @@ handling for other mail. Act on every instruction/event before re-waiting.
 
 ### Launch-domain lock order
 
-When combined, acquire **launcher → slot → publication → task → needs-next**.
-Separate snapshot/proof phases release their locks before changing order.
+Explicit launch, restart and reconcile take **slot → launcher**. Automatic
+selection already holds the launcher, so it only tries the slot without waiting
+and refreshes inventory if acquired. Snapshot/proof phases release their locks
+before changing order.
 Every `state.lock` acquisition writes a private holder sidecar containing only
 PID, operation and UTC start, removed on release.
 
 | Path | Locks / held work |
 |---|---|
-| Launch | Launcher → `slot-<sha256(path)>`; terminal create/reuse/send under slot; publication only for final launch files |
-| Restart | Launcher → slot across retirement and nested launch; nested launch reuses both leases |
+| Launch | Slot across preparation, dispatch and startup; launcher released after file-only reservation; slot authority across final pane proof, dispatch and publication; shared ledgers only for file I/O |
+| Restart | Slot across retirement and nested launch; nested launch reuses both leases until reservation releases launcher |
 | Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
-| Read-only check | Task for file snapshots and native ownership proof; never launcher/slot/publication |
-| Ack commit | Ownership proof under task, released; publication → task for final file revalidation/write only |
+| Read-only check | Task lock only for file snapshots/revalidation; never launcher, slot or shared ledgers |
+| Steering send | Launcher → slot authority → task; revalidate before native delivery; busy slot authority refuses immediately |
+| Ack commit | Slot authority → task for final file revalidation/write only |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
 | Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |
 | Thread ready/needs-next | Launcher → task; short needs-next sections reserve/merge report files, never native I/O; known native IDs first persist under task |
 
-Other manual launcher holders keep their existing serialization; the complete
-I/O/expected-hold-time audit is attached to TASK-113/PR105. Short acquisition
-bounds do not shorten launch/restart's intentionally retained long hold times.
+Other manual launcher holders keep their existing serialization. Short acquisition
+bounds do not shorten the exact-slot lease over native operations.
 
 `thread send REF --body TEXT --priority` is refused **before side effects**.
 The scratch omp 18.18.1 probe accepted native `terminal send --interrupt` input

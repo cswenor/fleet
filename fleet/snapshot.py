@@ -76,7 +76,53 @@ def shared(c):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None):
+def _pending_starts(c):
+    slots = c.get('builder', {}).get('slots')
+    if not slots:
+        return []
+    preparations = state.read(c, 'launch-preparations', {})
+    launches = state.read(c, 'launches', {})
+    # A startup journal can precede the terminal frame. Keep the reservation
+    # until exact retirement/reconciliation, deduping against exact live inventory.
+    recorded = [(slot, receipt) for slot, receipt in launches.items() if slot in slots]
+    reservations = []
+    orphan = state.last_launch_orphan(c, launches, state.read(c, 'last-launch', {}))
+    if orphan is not None and orphan['worktree']['path'] in slots:
+        reservations.append(_reservation(orphan['worktree']['path'], orphan, canonical=False,
+                                         startup=state.launch_startup(c, orphan)))
+    reconciliations = state.read(c, 'reconciliations', {}) if preparations or recorded else {}
+    for slot, prep in preparations.items():
+        if slot not in slots:
+            continue
+        attempt = state.unresolved_launch_attempt(prep, launches.get(slot, {}), reconciliations)
+        if attempt is not None and (orphan is None or orphan['id'] != attempt['id']):
+            reservations.append(_reservation(slot, attempt, canonical=False, startup='launch-attempted'))
+    if recorded:
+        retirements = state.read(c, 'retirements', {})
+        for slot, receipt in recorded:
+            reconciled = reconciliations.get(receipt['id'], {})
+            if (not state.launch_retired(receipt, retirements.get(slot, {}))
+                    and (reconciled.get('slot'), reconciled.get('launch_id')) != (slot, receipt['id'])):
+                reservations.append(_reservation(slot, receipt, startup=state.launch_startup(c, receipt)))
+    return reservations
+
+
+def _reservation(slot, receipt, *, startup, canonical=True):
+    return {'slot': slot, 'launch_id': receipt['id'], 'terminal': receipt['terminal'],
+            'incarnation_id': receipt.get('terminal_incarnation_id'), 'canonical': canonical,
+            'startup': startup, 'task': receipt.get('ref')}
+
+
+def _released_legacy(c, reservation, inventory):
+    if not reservation['canonical'] or reservation['startup'] is not None:
+        return False
+    slot = reservation['slot']
+    retirement = state.read(c, 'retirements', {}).get(slot, {})
+    return state.legacy_ready_shell(inventory, slot, reservation['launch_id'],
+                                    reservation['terminal'], reservation['incarnation_id'], retirement)
+
+
+def collect(c, *, shared_github=False, github_scheduler=None, resample_pending=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -100,7 +146,36 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
-    for key, fn in (('inventory', lambda: health.collect(c, now)),
+    def unavailable(key, error):
+        label = key + ' collection unavailable'
+        result['errors'].append(label)
+        result.setdefault('error_details', {})[label] = _collection_reason(error)
+    def pending_starts():
+        try:
+            return _pending_starts(c)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unavailable('pending_starts', error)
+            return None
+    def collect_inventory():
+        inventory = health.collect(c, now)
+        if resample_pending and (later := pending_starts()):
+            # A new attempt can be durably reserved before it is visible in inventory.
+            earlier = result.get('pending_starts')
+            if earlier:
+                # The merged receipt can be canonical even though inventory was
+                # sampled while dispatch still made the owner ambiguous.
+                if ambiguous := sorted({row['slot'] for row in earlier if not row['canonical']}):
+                    result['ambiguous_capacity_slots'] = ambiguous
+                by_launch = {(row['slot'], row['launch_id']): row for row in earlier}
+                by_launch.update(((row['slot'], row['launch_id']), row) for row in later)
+                later = list(by_launch.values())
+            result['pending_starts'] = later
+        return inventory
+    # Keep holds observed before inventory, even if the returned terminal frame
+    # predates a concurrent retirement or reconciliation.
+    if (earlier := pending_starts()) is not None:
+        result['pending_starts'] = earlier
+    for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
         try:
@@ -110,10 +185,8 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         except github_api.BudgetLow as error:
             result['github_budget'] = {**result.get('github_budget', {}), 'reset': error.reset,
                                        'blocked': True}
-        except (CommandError, ValueError, KeyError, TypeError) as error:
-            label = key + ' collection unavailable'
-            result['errors'].append(label)
-            result.setdefault('error_details', {})[label] = _collection_reason(error)
+        except (CommandError, OSError, ValueError, KeyError, TypeError) as error:
+            unavailable(key, error)
     if error := result.get('quota', {}).get('error'):
         label = 'quota collection unavailable'
         result['errors'].append(label)
@@ -125,10 +198,14 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
-    launches = state.read(c, 'launches', {})
-    providers = {quota.bound_provider(c, b, launches)
-                 for b in (result.get('inventory') or {}).get('builders', [])
-                 if health.active(b)}
+    try:
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        unavailable('launches', error)
+        providers = set()
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -152,7 +229,7 @@ def collect(c, *, shared_github=False, github_scheduler=None):
     return result
 
 
-def may_start(c, s):
+def may_start(c, s, *, retiring=None):
     reasons = []
     protection = s.get('publication') or {}
     if (c.get('publication', {}).get('mode') == 'auto_merge'
@@ -172,9 +249,35 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if len([b for b in inventory.get('builders', []) if health.active(b)]) >= c['builder']['max']:
+    configured = set(c['builder']['slots'])
+    occupied = set()
+    ambiguous = set(s.get('ambiguous_capacity_slots', ()))
+    for builder in inventory.get('builders', ()):
+        slot = builder.get('path')
+        if slot in configured and health.active(builder):
+            if slot in occupied or not builder.get('launch_id'):
+                ambiguous.add(slot)
+            occupied.add(slot)
+    held = set()
+    for hold in s.get('pending_starts', ()):
+        slot = hold['slot']
+        if (slot not in configured or (slot, hold['launch_id']) == retiring
+                or _released_legacy(c, hold, inventory)):
+            continue
+        occupied.add(slot)
+        if slot in held or not hold['canonical']:
+            ambiguous.add(slot)
+        held.add(slot)
+    if len(occupied) >= c['builder']['max']:
         reasons.append('builder cap reached')
+        if ambiguous := ambiguous & occupied:
+            reasons.append('occupied slots with ambiguous ownership: ' + ', '.join(sorted(ambiguous)))
     return {'may_start': not reasons, 'reasons': reasons}
+
+
+def visible_launch_holds(c, s):
+    inventory = s.get('inventory', {})
+    return (row for row in s.get('pending_starts', ()) if not _released_legacy(c, row, inventory))
 
 
 def render(s):
@@ -209,6 +312,9 @@ def render(s):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
     for b in s.get('inventory', {}).get('builders', []):
         lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    for row in s.get('pending_starts', ()):
+        lines.append(f"  Launch {row['task'] or '-'} {row['launch_id']} {row['slot']}: "
+                     f"{row['startup'] or 'legacy startup unknown'}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

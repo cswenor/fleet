@@ -32,7 +32,8 @@ class BudgetFlowTests(unittest.TestCase):
     def test_budget_deferred_snapshot_withholds_launch_without_collection_error(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'o/r', 'root': directory,
-                 'disk': {'path': directory, 'min_free_gb': 0}, 'builder': {'max': 2}}
+                 'disk': {'path': directory, 'min_free_gb': 0},
+                 'builder': {'max': 2, 'slots': ['/lane']}}
             context = MagicMock()
             session = context.__enter__.return_value
             session.stats = {'requests': 0, 'not_modified': 0}

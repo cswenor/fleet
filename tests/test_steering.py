@@ -114,6 +114,18 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
                 process.stdin.close()
                 process.wait(timeout=5)
 
+    def test_send_refuses_old_attempt_during_or_after_ambiguous_dispatch(self):
+        with self.launcher_holder(state.launch_authority_name(self.slot)):
+            with self.assertRaisesRegex(ValueError, 'launch publishing'):
+                self.send()
+        state.write(self.c, 'launch-preparations', {self.slot: {
+            'launch_id': 'replacement', 'ref': 'TASK-2', 'stage': 'launch-attempted', 'slot': self.slot,
+            'worktree': self.launch['worktree'], 'terminal': self.launch['terminal'],
+            'terminal_incarnation_id': self.launch['terminal_incarnation_id']}})
+        with self.assertRaisesRegex(ValueError, 'unresolved launch'):
+            self.send()
+        self.assertEqual(self.sent, [])
+
     def test_check_and_ack_do_not_wait_for_launcher_process(self):
         receipt = self.send('Preserve this instruction through contention.')
         with self.launcher_holder():
@@ -145,9 +157,9 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
         self.assertIsNone(state.read(self.c, 'launcher-holder'))
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
 
-    def test_publication_contention_blocks_ack_not_read_only_check(self):
+    def test_same_slot_authority_contention_blocks_ack_not_read_only_check(self):
         receipt = self.send()
-        with self.launcher_holder('launch-publication') as holder, \
+        with self.launcher_holder(state.launch_authority_name(self.slot)) as holder, \
                 patch.object(cli, 'load', return_value=self.c), \
                 patch('sys.argv', ['fleet', 'thread', 'check', 'TASK-1', '--ack', receipt['token']]):
             started = time.monotonic()
@@ -165,9 +177,9 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
             self.assertIn(str(holder.pid), error.getvalue())
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
 
-    def test_ack_revalidates_after_waiting_for_publication(self):
+    def test_ack_revalidates_after_waiting_for_slot_authority(self):
         receipt = self.send()
-        with self.launcher_holder('launch-publication', replace=True) as holder:
+        with self.launcher_holder(state.launch_authority_name(self.slot), replace=True) as holder:
             def publish(_):
                 holder.stdin.close()
                 holder.wait(timeout=5)
@@ -177,18 +189,43 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
                     steering.check(self.c, 'TASK-1', receipt['token'])
         self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
 
-    def test_ack_revalidates_launch_after_ownership_io(self):
+    def test_ack_is_independent_of_global_ledger_and_other_slot(self):
+        receipt = self.send()
+        with state.lock(self.c, 'launch-publication'), state.lock(
+                self.c, state.launch_authority_name('/another-slot')):
+            self.assertEqual(steering.check(self.c, 'TASK-1', receipt['token'])['messages'], [])
+        self.assertTrue(self.attempt()['steering'][receipt['token']]['acknowledged_at'])
+
+    def test_check_and_ack_revalidate_launch_after_ownership_io(self):
         receipt = self.send()
         for field, value in (('id', 'replacement'), ('terminal', 'term_new'),
                              ('terminal_incarnation_id', 'new-incarnation')):
-            with self.subTest(field=field):
-                state.write(self.c, 'launches', {self.slot: self.launch})
-                def replace_launch(*args):
-                    state.write(self.c, 'launches', {self.slot: {**self.launch, field: value}})
-                with patch.object(threads, '_ownership', side_effect=replace_launch):
-                    with self.assertRaisesRegex(ValueError, 'launch changed; re-run check'):
-                        steering.check(self.c, 'TASK-1', receipt['token'])
-                self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
+            for token in (None, receipt['token']):
+                with self.subTest(field=field, ack=token is not None):
+                    state.write(self.c, 'launches', {self.slot: self.launch})
+                    def replace_launch(*args):
+                        state.write(self.c, 'launches', {self.slot: {**self.launch, field: value}})
+                    with patch.object(threads, '_ownership', side_effect=replace_launch):
+                        with self.assertRaisesRegex(ValueError, 'launch changed; re-run check'):
+                            steering.check(self.c, 'TASK-1', token)
+                    self.assertFalse(self.attempt()['steering'][receipt['token']].get('acknowledged_at'))
+
+    def test_read_only_check_revalidates_reopened_attempt_after_ownership_io(self):
+        self.send('Old attempt constraint.')
+        ownership = threads._ownership
+
+        def reopen_during_proof(*args):
+            with patch.object(threads, '_ownership', ownership):
+                ownership(*args)
+                threads.result(self.c, 'TASK-1', 'Settled proof.')
+                threads.reopen(self.c, 'TASK-1', 'main-authorization', 'new requirement')
+                self.send('New attempt constraint.')
+
+        with patch.object(threads, '_ownership', side_effect=reopen_during_proof):
+            with self.assertRaisesRegex(ValueError, 'task attempt changed; re-run check'):
+                steering.check(self.c, 'TASK-1')
+        messages = steering.check(self.c, 'TASK-1')['messages']
+        self.assertEqual([row['body'] for row in messages], ['New attempt constraint.'])
 
     def test_other_lock_callers_still_fail_immediately(self):
         with state.lock(self.c, 'launcher'), patch.object(state.time, 'sleep') as sleep:

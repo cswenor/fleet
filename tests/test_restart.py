@@ -1,15 +1,17 @@
 import copy
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import tempfile
 import shlex
+import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, service_env, state
+from fleet import governor, restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -25,7 +27,11 @@ class RetirementTests(unittest.TestCase):
         omp = root / 'omp'
         omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
         omp.chmod(0o755)
-        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
+        self.stock = root / '.local/bin/omp'
+        self.stock.parent.mkdir(parents=True)
+        shutil.copyfile('/bin/echo', self.stock)
+        self.stock.chmod(0o700)
+        self.enterContext(patch.object(service_env.Path, 'home', return_value=root))
         self.version = b'omp/19.4.2\n'
         self.held_sessions = ['session']
         version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
@@ -39,6 +45,7 @@ class RetirementTests(unittest.TestCase):
         self.c['builder']['rules_file'] = 'RULES.md'
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
+        self.real_launch = restart.launcher.launch
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -575,13 +582,16 @@ class RetirementTests(unittest.TestCase):
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
 
-    def test_restart_passes_the_path_checked_by_version_preflight(self):
-        compatible = '/main-tools/omp'
-        with patch.object(service_env.shutil, 'which', return_value=compatible), \
-                patch.object(service_env, 'run', wraps=service_env.run) as probe:
+    def test_restart_passes_the_image_checked_by_version_preflight(self):
+        with patch.object(service_env, 'run', wraps=service_env.run) as probe:
             self.run_restart()
-        self.assertEqual(probe.call_args.args[0], [compatible, '--version'])
-        self.assertEqual(self.launch.call_args.kwargs['_replacement_omp'], compatible)
+        self.assertEqual(probe.call_args.args[0], [str(self.stock), '--version'])
+        path, identity = self.launch.call_args.kwargs['_replacement_omp']
+        self.assertEqual(path, str(self.stock))
+        shutil.copyfile('/bin/echo', self.stock.with_name('replacement'))
+        self.stock.with_name('replacement').replace(self.stock)
+        with self.assertRaisesRegex(ValueError, 'changed since preflight'):
+            service_env.check_builder_image(path, identity)
 
     def test_incompatible_replacement_withholds_exit(self):
         self.version = b'omp/19.4.1\n'
@@ -727,8 +737,9 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.residue = text
                 # Exercise one post-exit observation, then expire the bounded wait.
-                with patch.object(restart.time, 'monotonic', side_effect=[0, 1, 16]), \
-                        patch.object(restart.time, 'sleep'):
+                with patch.object(restart, 'time', wraps=restart.time) as clock:
+                    clock.monotonic.side_effect = [0, 1, 16]
+                    clock.sleep.return_value = None
                     with self.assertRaisesRegex(ValueError, 'timed out'):
                         self.run_restart()
                 self.assertEqual(len(self.sent), 1)
@@ -1234,8 +1245,11 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
+            kwargs['_project_lock'].dispatch = ('replacement', 'replacement-terminal')
+            state.write(self.c, 'launches', {self.slot: {
+                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}})
             state.write(self.c, 'last-launch', {
-                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}})
+                'id': 'elsewhere', 'ref': 'TASK-3', 'worktree': {'path': '/other-slot'}})
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()
@@ -1245,9 +1259,243 @@ class RetirementTests(unittest.TestCase):
             self.assertNotEqual(cli.main(), 0)
         receipt = state.read(self.c, 'retirements')[self.slot]
         self.assertEqual(receipt['launch_outcome'], 'replacement-receipt-present')
+        self.assertEqual(receipt['next_launch_id'], 'replacement')
         self.assertIn('replacement may already be running', stderr.getvalue())
         self.assertIn('do not retry launch without reconciliation', stderr.getvalue())
         self.assertNotIn('did not launch TASK-2', stderr.getvalue())
+
+    def test_new_canonical_after_reconciling_failed_replacement_clears_predecessor_park(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                return {'terminal': {'handle': 'term_replacement', 'incarnationId': 'new-inc'}}
+            if args[:2] == ('worktree', 'set'):
+                return {}
+            return self.orca(c, *args)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, '_wait_for_session_start', return_value='no exact journal'), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no exact journal'):
+                self.run_restart()
+        failed = state.read(self.c, 'launches')[self.slot]
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['next_launch_id'], failed['id'])
+        self.assertEqual(state.launch_startup(self.c, failed), 'launch_unconfirmed')
+
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}):
+            restart.dispatcher.reconcile(self.c, self.slot, failed['id'], 'replacement exited to shell')
+        latest = {**failed, 'id': 'recovered', 'at': failed['at'] + 1}
+        state.write(self.c, 'launches', {self.slot: latest})
+        self.builder.update(terminal=latest['terminal'], incarnation_id=latest['terminal_incarnation_id'],
+                            task=latest['ref'], shell_ready=False)
+        active = {'key': 'park:old', 'at': self.record['at'],
+                  'path': self.slot, 'launch_record_id': 'old', 'ref': self.record['ref'],
+                  'terminal': self.record['terminal'],
+                  'incarnation_id': self.record['terminal_incarnation_id']}
+        ledger = {'governor': {'active': active, 'episode': None, 'parked': []}}
+        governor.advance(self.c, {'inventory': self.inventory, 'quota': {'known': True, 'may_start': True}},
+                         ledger, latest['at'] + 1)
+        self.assertIsNone(ledger['governor']['active'])
+        resolution = ledger['governor']['parked'][0]['resolution']
+        self.assertEqual(resolution['next_launch_id'], latest['id'])
+        self.assertEqual(resolution['retirement']['next_launch_id'], failed['id'])
+
+    def test_retirement_diagnostic_contention_does_not_hide_primary_failure(self):
+        real_lock = state.lock
+
+        def fail_after_retirement(*args, **kwargs):
+            self.enterContext(real_lock(self.c, 'retirements'))
+            raise restart.launcher._StartupUnconfirmed(
+                'launch_unconfirmed: exact journal missing after the startup deadline; '
+                'verify the replacement is still in the exact pane before assessing its journal and '
+                'reconcile the launch receipt before retrying; startup outcome write failed',
+                {'id': 'replacement'})
+
+        def immediate(c, name, **kwargs):
+            if name == 'retirements':
+                kwargs['wait_seconds'] = 0
+            return real_lock(c, name, **kwargs)
+
+        self.launch.side_effect = fail_after_retirement
+        with patch.object(state, 'lock', side_effect=immediate):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: exact journal missing.*'
+                                        'startup outcome write failed.*do not retry launch without reconciliation.*'
+                                        'retirement diagnostic not persisted: .*retirements already running'):
+                self.run_restart()
+        self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_restart_preserves_retirement_needed_to_release_previous_pointer(self):
+        prior = {**self.record, 'id': 'earlier', 'ref': 'TASK-9'}
+        released = {'launch_id': prior['id'], 'terminal': prior['terminal'],
+                    'terminal_incarnation_id': prior['terminal_incarnation_id'], 'stage': 'shell-verified'}
+        state.write(self.c, 'last-launch', prior)
+        state.write(self.c, 'retirements', {self.slot: released})
+
+        with self.assertRaisesRegex(ValueError, 'retirement would resurrect.*earlier.*fleet reconcile'):
+            self.run_restart()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'retirements'), {self.slot: released})
+        self.launch.assert_not_called()
+
+    def test_restart_accepts_independent_release_of_previous_pointer(self):
+        for release in ('reconciled', 'superseded'):
+            with self.subTest(release=release):
+                self.c['_state'] = str(Path(self.slot) / release)
+                prior = {**self.record, 'id': 'earlier', 'ref': 'TASK-9'}
+                released = {'launch_id': prior['id'], 'terminal': prior['terminal'],
+                            'terminal_incarnation_id': prior['terminal_incarnation_id'], 'stage': 'shell-verified'}
+                state.write(self.c, 'last-launch', prior)
+                state.write(self.c, 'retirements', {self.slot: released})
+                record = self.record
+                if release == 'superseded':
+                    record = {**record, 'superseded_last_launch_id': prior['id']}
+                else:
+                    state.write(self.c, 'reconciliations', {prior['id']: {
+                        'slot': self.slot, 'launch_id': prior['id']}})
+                state.write(self.c, 'launches', {self.slot: record})
+                self.exited = False
+                self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+
+    def test_restart_journals_persistent_canonical_read_failure_after_native_acceptance(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+        read_text = Path.read_text
+        accepted = []
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                accepted.append(state.read(c, 'launch-preparations')[self.slot])
+                return {'terminal': {'handle': 'term_replacement', 'incarnationId': 'new-inc'}}
+            return self.orca(c, *args)
+
+        def read(path, *args, **kwargs):
+            if path.name == 'launches.json' and accepted:
+                raise OSError(errno.EIO, 'fixture canonical read failed')
+            return read_text(path, *args, **kwargs)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(Path, 'read_text', read), \
+                patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(ValueError, 'fixture canonical read failed.*'
+                                        'do not retry launch') as failure:
+                self.run_restart()
+        attempt, = accepted
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], attempt)
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['launch_outcome'], 'unconfirmed')
+        self.assertNotIn('next_launch_id', retirement)
+        self.assertEqual(retirement['attempted_launch_id'], attempt['launch_id'])
+        self.assertEqual(retirement['attempted_terminal'], 'term_replacement')
+        self.assertIn('fixture canonical read failed', retirement['launch_lookup_failure'])
+        self.assertIn(attempt['launch_id'], str(failure.exception))
+        self.assertIn('term_replacement', str(failure.exception))
+
+        active = {'key': 'park:old', 'at': self.record['at'],
+                  'path': self.slot, 'launch_record_id': 'old', 'ref': self.record['ref'],
+                  'terminal': self.record['terminal'],
+                  'incarnation_id': self.record['terminal_incarnation_id']}
+        ledger = {'governor': {'active': active, 'episode': None, 'parked': []}}
+        inventory = {'errors': [], 'builders': [{**self.builder, 'shell_ready': True}]}
+        with patch.object(restart.health, 'collect', return_value=inventory), \
+                patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}):
+            restart.launcher.dispatcher.reconcile(self.c, self.slot, attempt['launch_id'], 'no replacement started')
+        replacement = {**self.record, 'id': 'recovered', 'ref': 'TASK-2', 'at': retirement['at'] + 1}
+        state.write(self.c, 'launches', {self.slot: replacement})
+        inventory['builders'][0].update(task='TASK-2', shell_ready=False)
+        governor.advance(self.c, {'inventory': inventory, 'quota': {'known': True, 'may_start': True}},
+                         ledger, replacement['at'] + 1)
+        self.assertIsNone(ledger['governor']['active'])
+        self.assertEqual(ledger['governor']['parked'][0]['resolution']['next_launch_id'], 'recovered')
+
+    def test_restart_preserves_holder_cleanup_warning_when_native_create_reply_is_lost(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+        unlink = Path.unlink
+        attempts = []
+
+        def remove_holder(path, **kwargs):
+            if path.name == 'launcher-holder.json':
+                attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                if attempt.get('stage') == 'launch-attempted':
+                    raise OSError(errno.EIO, 'fixture launcher holder unlink')
+            return unlink(path, **kwargs)
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                attempts.append(state.read(c, 'launch-preparations')[self.slot])
+                raise CommandError('fixture native create reply lost')
+            return self.orca(c, *args)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(Path, 'unlink', remove_holder), \
+                patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(CommandError, 'fixture native create reply lost.*'
+                                        'do not retry launch.*fixture launcher holder unlink'):
+                self.run_restart()
+        attempt, = attempts
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], attempt)
+        self.assertEqual(attempt['stage'], 'launch-attempted')
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['launch_outcome'], 'unconfirmed')
+        self.assertIn('fixture launcher holder unlink', retirement['warnings'][0])
+        self.assertIn(retirement['warnings'][0], retirement['error'])
+
+    def test_restart_finalized_verdict_survives_late_read_and_outer_holder_failure(self):
+        real_read, unlink = state.read, Path.unlink
+        published = False
+
+        def fail_after_retirement(*args, **kwargs):
+            nonlocal published
+            published = True
+            raise restart.launcher._StartupUnconfirmed(
+                'launch_unconfirmed: exact journal missing', {'id': 'replacement'})
+
+        def read(c, name, *args):
+            if published and name == 'launches':
+                raise OSError('fixture canonical reread failure')
+            return real_read(c, name, *args)
+
+        def remove_holder(path, **kwargs):
+            if published and path.name.startswith('slot-') and path.name.endswith('-holder.json'):
+                raise OSError('fixture outer holder cleanup failure')
+            return unlink(path, **kwargs)
+
+        self.launch.side_effect = fail_after_retirement
+        with patch.object(state, 'read', read), patch.object(Path, 'unlink', remove_holder):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: exact journal missing.*'
+                                        'do not retry launch.*fixture outer holder cleanup failure'):
+                self.run_restart()
+        retired = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retired['next_launch_id'], 'replacement')
+        self.assertEqual(retired['launch_outcome'], 'replacement-receipt-present')
+        self.assertEqual(len(self.sent), 1)
 
     def test_git_diagnostics_survive_retirement_receipt_and_cli(self):
         from fleet import cli
@@ -1373,6 +1621,7 @@ class RetirementTests(unittest.TestCase):
 
     def test_replacement_cap_excludes_only_its_own_active_terminal(self):
         # Own active target fits max=1, as the successful restart test proves.
+        self.c['builder']['slots'].append('/other')
         self.inventory['builders'].append({'terminal': 'other', 'path': '/other',
                                            'connected': True, 'shell_ready': False})
         self.refused('builder cap reached')

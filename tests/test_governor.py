@@ -156,11 +156,11 @@ class GovernorTests(unittest.TestCase):
         self.history()
         self.advance()
         launches = state.read(self.c, 'launches')
-        launches['/b'].update(id='new', at=5)
+        launches['/b'].update(id='new', at=5, startup='launch_unconfirmed')
         state.write(self.c, 'launches', launches)
         state.write(self.c, 'retirements', {'/b': {
             'launch_id': 'b', 'terminal': 'b', 'terminal_incarnation_id': 'inc-b',
-            'at': 4, 'stage': 'launched', 'next_launch_id': 'new'}})
+            'at': 4, 'stage': 'launch-attempted', 'next_launch_id': 'new'}})
         self.builders[1]['shell_ready'] = True
         events = self.advance(6)
         parked = self.ledger['governor']['parked']
@@ -168,6 +168,22 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(parked[0]['resolution']['next_launch_id'], 'new')
         self.assertEqual([e['recipients'][0] for e in events if e.get('park')], ['a'])
         self.assertEqual(self.ledger['governor']['active']['launch_id'], 'a')
+
+    def test_exact_retirement_alone_or_with_older_canonical_keeps_park(self):
+        self.history()
+        self.advance()
+        launches = state.read(self.c, 'launches')
+        state.write(self.c, 'retirements', {'/b': {
+            'launch_id': 'b', 'terminal': 'b', 'terminal_incarnation_id': 'inc-b',
+            'at': 4, 'stage': 'shell-verified'}})
+        for canonical in (None, {**launches['/b'], 'id': 'other', 'at': 3}):
+            with self.subTest(canonical=canonical):
+                current = {'/a': launches['/a']}
+                if canonical:
+                    current['/b'] = canonical
+                state.write(self.c, 'launches', current)
+                self.assertFalse(any(e.get('park') for e in self.advance(6)))
+                self.assertEqual(self.ledger['governor']['active']['launch_id'], 'b')
 
     def test_incomplete_retirement_never_supersedes_unknown_identity(self):
         self.history()
@@ -328,7 +344,7 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
     def test_drill_cannot_override_real_launch_gate(self):
-        c = {**self.c, '_drill_usage_file': 'fixture', 'builder': {'max': 3}}
+        c = {**self.c, '_drill_usage_file': 'fixture', 'builder': {'max': 3, 'slots': ['/slot']}}
         s = {**self.s, 'quota': {'may_start': True}, 'real_quota': {'may_start': False, 'reason': 'usage unavailable or stale'}, 'disk': {'low': False}}
         admission = snapshot.may_start(c, s)
         self.assertFalse(admission['may_start'])

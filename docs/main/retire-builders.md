@@ -94,10 +94,10 @@ Guarded retirement accepts that only when the exact agent is done/idle and not
 interrupted; all composer, launch/session lease and foreground proofs still run.
 Present running/unknown program status and working agent state still refuse.
 
-Before `/exit`, retirement checks the minimum omp version, then rechecks the
-exact slot and idle pane. Replacement uses the checked absolute path, not the
-lane's `PATH`. This does not bind the file across an update. A busy retirement
-ledger after final proof withholds `/exit` or Ctrl-U rather than waiting.
+Before `/exit`, retirement checks the stock omp image, then rechecks the exact
+slot and idle pane. Replacement uses that image, not the lane's `PATH`; an
+update before exec withholds replacement. A busy retirement ledger after final
+proof withholds `/exit` or Ctrl-U rather than waiting.
 
 TASK-42 terminal-reply recovery is the only cleanup-input exception: after a
 strict bounded reply body (`16;8t`, cursor `row;columnR`, or standard size reply)
@@ -107,7 +107,8 @@ terminal routing. Revalidated identity/screen/process proof and a durable
 `residue_cleanup` intent precede **one Ctrl-U, no Enter**. Cleanup must then
 observe the exact clean prompt before guarded launch. Any mismatch/failure withholds launch
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
-the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
+the line, never retry Ctrl-U, `/exit` or restart. Capacity stays reserved until
+the durable clean-prompt verdict or exact Main reconciliation.
 
 ### Post-restart clipped screen
 

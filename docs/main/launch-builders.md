@@ -13,9 +13,12 @@ Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
-Unresolved receipts withhold the entire slot, including different-task launches.
-Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-Only for positively observed manual retirement, Main may run
+The builder cap counts occupied configured slots, not receipts or terminals.
+A live or unconfirmed pane or a launch hold occupies its slot once, even when
+several claims overlap. Unresolved receipts still withhold the named slot. Only
+legacy canonical receipts can release on an exact connected ready shell without
+durable retirement or reconciliation. Only for positively observed manual
+retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live/unknown/incomplete health refuses. This
 records evidence, never infers exit from missing terminals or stops processes.
@@ -121,10 +124,23 @@ Main's later launch resolves again, without inheriting the finished launch's
 override. Reviewer selection and publication gates are unchanged.
 
 
-On withheld/error: inspect reasons, state and `~/.local/state/fleet/cswenor--fleet/last-launch.json`.
-A saved receipt after partial failure forbids blind relaunch. Verify actual new
-session model/thinking and first turn (screen/session events), not just argv or
-input acceptance. Pick the next piece by plan priority, usually the same feature;
+Launch requires regular native `$HOME/.local/bin/omp` (19.4.2+, not a symlink).
+Preflight and pane exec check the same image under the stock updater lock; if it
+is busy or the image changed, Fleet refuses. Pause managed launches for manual
+or older, noncoordinating updates.
+
+After a launch error, inspect the exact slot and launch ID in
+`launch-preparations.json` and `launches.json`. Once canonical ownership exists,
+a failed convenience-pointer update or launch lock-holder cleanup does not skip
+startup verification. Before dispatch Fleet durably reserves the exact UUID and
+argv; a lost native reply leaves that reservation, so do not retry it.
+`session_started` means the matching startup journal and usable exact
+pane (also the same foreground process around the Orca lookup on Linux).
+It does not prove prompt submission or current liveness. `launch_unconfirmed`
+or an accepted receipt still marked `pending` requires reconciliation before
+reuse, not blind relaunch. Verify actual model/thinking and first turn separately.
+
+Pick the next piece by plan priority, usually the same feature;
 the same ref is allowed. Never switch to an unrelated task just to get a different
 ref. FRESH-READY requires this session's NEXT piece merged after its launch and a
 concrete next-piece handoff written after that merge; never an inherited boundary.

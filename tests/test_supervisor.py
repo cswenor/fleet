@@ -1,3 +1,4 @@
+import errno
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -63,6 +64,65 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_notice')
                 self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
                 self.assertEqual(send.call_count, 1)
+
+    def test_replacement_reservation_suppresses_stale_lane_free_question(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'_state': directory, 'repo': 'owner/project',
+                 'coordinator': {'terminal': 'main', 'run': 'run'}}
+            identity = {'id': 'old', 'slot': '/slot', 'ref': 'TASK-1',
+                        'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
+            state.write(c, 'launches', {'/slot': identity})
+            state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
+                'old': {'slot': '/slot', 'terminal': 'builder', 'settled': True, 'result': 'Published'}}}})
+            event = {'key': 'lane_free:old', 'subject': 'Lane free', 'body': 'Done', 'lane_free': identity}
+            state.write(c, 'launch-preparations', {'/slot': {'stage': 'launch-attempted',
+                        'launch_id': 'replacement', 'slot': '/slot', 'ref': 'TASK-2',
+                        'worktree': {'path': '/slot'}, 'terminal': 'builder', 'terminal_incarnation_id': 'inc'}})
+            with patch.object(supervisor, 'orca', return_value={'message': {'id': 'stale'}}) as send:
+                with self.assertRaisesRegex(CommandError, 'lane-free launch or report changed'):
+                    supervisor.enqueue(c, event, 'run:run')
+            send.assert_not_called()
+            self.assertEqual(state.read(c, 'needs-next', {}), {})
+
+    def test_late_lane_free_ledger_io_defers_only_that_notice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
+                 'status': {'url': '', 'token_env': ''}, 'builder': {'max': 0},
+                 'coordinator': {'terminal': 'main', 'run': 'run', 'wake': False}}
+            identity = {'id': 'old', 'slot': '/slot', 'ref': 'TASK-1',
+                        'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
+            state.write(c, 'launches', {'/slot': identity})
+            state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
+                'old': {'slot': '/slot', 'terminal': 'builder',
+                        'settled': True, 'result': 'Published'}}}})
+            state.write(c, 'launch-preparations', {})
+            lane_free = {'key': 'lane_free:old', 'subject': 'Lane free', 'body': 'Done',
+                         'lane_free': identity}
+            unrelated = {'key': 'unrelated', 'subject': 'Unrelated', 'body': 'Still delivered'}
+            state.write(c, 'supervisor', {'github': {}, 'sent': {},
+                        'pending': [lane_free, unrelated], 'active_alerts': {}})
+            current = sample(pr())
+            current.pop('github')
+            current['inventory']['builders'] = []
+            read_text = Path.read_text
+            holder = state.directory(c) / 'needs-next-holder.json'
+
+            def read(path, *args, **kwargs):
+                if path.name == 'launch-preparations.json' and holder.exists():
+                    raise OSError(errno.EIO, 'fixture late reservation read')
+                return read_text(path, *args, **kwargs)
+
+            with patch.object(supervisor.snapshot, 'collect', return_value=current), \
+                    patch.object(supervisor, '_lane_free_candidate', return_value=identity), \
+                    patch.object(Path, 'read_text', read), \
+                    patch.object(supervisor, 'orca', return_value={'message': {'id': 'ok'}}) as send:
+                _, result = supervisor.cycle(c)
+            self.assertEqual(result['delivery_failures'],
+                             [{'recipient': 'run:run', 'code': 'lane_free_evidence_unavailable'}])
+            self.assertEqual(state.read(c, 'supervisor')['pending'], [lane_free])
+            self.assertIsNone(state.read(c, 'needs-next'))
+            send.assert_called_once()
+            self.assertIn('Unrelated', send.call_args.args)
 
     def test_known_lane_receipt_survives_launcher_or_report_contention(self):
         for held in ('launcher', 'needs-next'):
@@ -557,7 +617,7 @@ class QuotaAlertTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.c = {'_state': directory.name, 'coordinator': {'run': 'r'}, 'hooks': {},
-                  'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3}}
+                  'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3, 'slots': ['/slot']}}
         self.s = sample(pr())
         self.s['quota'] = {'known': False, 'may_start': False, 'reason': 'usage unavailable or stale'}
         self.calls = []

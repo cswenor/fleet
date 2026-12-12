@@ -577,8 +577,17 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
-    with state.lock(c, 'launcher', operation=operation), state.slot_lock(
-            c, slot, wait_seconds=15, operation=operation):
+    startup_failure = None
+
+    def lock_cleanup_failed(name, error):
+        if startup_failure is None:
+            raise error
+        startup_failure.args = (f'{startup_failure}; slot lock cleanup failed: '
+                                + snapshot._collection_reason(error),)
+
+    with state.slot_lock(c, slot, wait_seconds=15, operation=operation,
+                         cleanup_failed=lock_cleanup_failed), launcher._LaunchHandoff() as project_lock:
+        project_lock.acquire(c, operation)
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
         tree, target = _target(c, slot)
@@ -593,6 +602,16 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         previous = retirements.get(slot, {})
         if previous.get('launch_id') == record['id']:
             raise ValueError('retirement already attempted for this launch; inspect retirement and launch receipts, never retry blindly')
+        pointer = state.read(c, 'last-launch', {})
+        pointer_id = pointer.get('id')
+        if (pointer_id and pointer_id not in (record['id'], record.get('superseded_last_launch_id'))
+                and pointer.get('worktree', {}).get('path') == slot
+                and state.launch_retired(pointer, previous)):
+            reconciliation = state.read(c, 'reconciliations', {}).get(pointer_id, {})
+            if (reconciliation.get('slot'), reconciliation.get('launch_id')) != (slot, pointer_id):
+                raise ValueError(f'retirement would resurrect the previous launch pointer {pointer_id}; '
+                                 'Main must record exact release with fleet reconcile before replacing '
+                                 'its retirement evidence; no exit sent')
         stopped = None
         if reason is not None:
             stop = state.read(c, 'stops', {}).get(record['id'], {})
@@ -626,7 +645,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             # Only this exact proven old launch is exempt; competing receipts still block.
             item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
             s['inventory']['builders'] = [b for b in s['inventory']['builders'] if b['terminal'] != target['terminal']]
-            admission = snapshot.may_start(c, s)
+            admission = snapshot.may_start(c, s, retiring=(slot, record['id']))
             if not admission['may_start']:
                 raise ValueError('; '.join(admission['reasons']))
             launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
@@ -681,9 +700,21 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                     latest['process'] != proof['process']):
                 raise ValueError('retirement evidence changed after Pad recording; input withheld')
             receipt['session'] = proof = latest
-        def journal_retirement():
-            retirements[slot] = receipt
-            state.write(c, 'retirements', retirements)
+        def journal_retirement(*, intent=False, residue_cleanup=None):
+            # Merge only this slot; others can retire after launch releases the project lock.
+            with state.lock(c, 'retirements', wait_seconds=0 if intent else 5):
+                if residue_cleanup is not None:
+                    receipt.update(retired=True, residue_cleanup=residue_cleanup)
+                current = state.read(c, 'retirements', {})
+                current[slot] = receipt
+                state.write(c, 'retirements', current)
+
+        def journal_failure():
+            try:
+                journal_retirement()
+            except (OSError, ValueError) as error:
+                return '; retirement diagnostic not persisted: ' + snapshot._collection_reason(error)
+            return ''
 
         try:
             replacement_omp = require_session_id_support(cwd=slot)
@@ -697,13 +728,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         if latest['process'] != proof['process']:
             raise ValueError('retirement evidence changed before exit; input withheld')
         receipt['session'] = proof = latest
-        with state.lock(c, 'retirements', wait_seconds=0):
-            journal_retirement()
+        journal_retirement(intent=True)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')
             receipt['stage'] = 'exit-sent'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 terminal = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']
@@ -717,7 +747,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 residue = health.shell_reply_residue(text)
                 if residue:
                     receipt['stage'] = 'shell-verified-with-residue'
-                    state.write(c, 'retirements', retirements)
+                    journal_retirement()
                     try:
                         shell = _exited_shell(proof['process'], target['terminal'])
                         # Re-read identity, process and exact residue immediately before input.
@@ -729,10 +759,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                 '\n'.join(latest_screen.get('tail', [])) != text or
                                 _exited_shell(proof['process'], target['terminal']) != shell):
                             raise ValueError('residue cleanup evidence changed')
-                        with state.lock(c, 'retirements', wait_seconds=0):
-                            receipt['retired'] = True
-                            receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
-                            journal_retirement()
+                        journal_retirement(intent=True, residue_cleanup={
+                            'stage': 'input-attempted', 'shell': shell, 'reply': residue})
                         orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '\x15')
                         clean = orca(c, 'terminal', 'read', '--terminal', target['terminal'], '--screen')['terminal']
                         current = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']
@@ -756,7 +784,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 raise ValueError('exit timed out without verified shell; inspect retirement receipt, no retry')
             receipt['retired'] = True
             receipt['stage'] = 'shell-verified'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             if reason is not None:
                 name = threads._name(ref)
                 with state.lock(c, name):
@@ -768,16 +796,21 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                        relaunch=receipt['relaunch'])
                         state.write(c, name, ledger)
             receipt['stage'] = 'launch-attempted'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             launched = launcher.launch(launch_config, ref, slot, model=model, thinking=thinking,
-                                       _locked=True, _replacement_omp=replacement_omp, **(
+                                       _project_lock=project_lock, _replacement_omp=replacement_omp, **(
                 {'_keep_uncommitted': True} if keep_uncommitted else {}))
             receipt['next_launch_id'] = launched['id']
             receipt['stage'] = 'launched'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
         except Exception as exc:
+            if isinstance(exc, launcher._StartupUnconfirmed):
+                startup_failure = exc
+                receipt['next_launch_id'] = exc.receipt['id']
             receipt['failure'] = type(exc).__name__
-            receipt['failure_reason'] = snapshot._collection_reason(exc)
+            # Launch has already sanitized the individual startup diagnostics;
+            # cropping that composite would drop the secondary storage/card error.
+            receipt['failure_reason'] = str(exc) if startup_failure is not None else snapshot._collection_reason(exc)
             for key in ('command', 'stderr'):
                 detail = getattr(exc, key, None)
                 if detail:
@@ -809,10 +842,22 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         '; preserved tracked work still requires a coordinated relaunch recovery; '
                         'normal launch refuses it, never discard or stash it')
                 receipt['recovery_command'] = recovery
-                published = state.read(c, 'last-launch', {})
-                replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
-                               published.get('worktree', {}).get('path') == slot)
-                if receipt['stage'] == 'launched' or replacement:
+                replacement = startup_failure is not None or receipt['stage'] == 'launched'
+                if project_lock.dispatch is not None:
+                    receipt['attempted_launch_id'], receipt['attempted_terminal'] = project_lock.dispatch
+                if not replacement:
+                    try:
+                        published = state.read(c, 'launches', {}).get(slot, {})
+                    except (OSError, ValueError) as error:
+                        receipt['launch_lookup_failure'] = snapshot._collection_reason(error)
+                    else:
+                        replacement = (bool(published.get('id'))
+                                       and published['id'] == receipt.get('attempted_launch_id')
+                                       and published.get('ref') == ref
+                                       and published.get('worktree', {}).get('path') == slot)
+                        if replacement:
+                            receipt['next_launch_id'] = published['id']
+                if replacement:
                     receipt['launch_outcome'] = 'replacement-receipt-present'
                     receipt['error'] = (
                         f"restart retired {record['id']} but launch {ref} completion failed: "
@@ -826,19 +871,30 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         receipt['launch_outcome'] = 'unconfirmed'
                         receipt['error'] += (
                             '; replacement may already be running; do not retry launch without reconciliation')
+                if 'launch_lookup_failure' in receipt:
+                    receipt['error'] += '; canonical launch lookup failed: ' + receipt['launch_lookup_failure']
+                    if project_lock.dispatch is not None:
+                        launch_id, terminal = project_lock.dispatch
+                        receipt['error'] += f"; launch {launch_id}; terminal {terminal or 'not returned'}"
                 for key in ('command', 'stderr'):
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"
-                state.write(c, 'retirements', retirements)
-                message = f"{receipt['error']}; {receipt['retry_guidance']}"
+                if startup_failure is None and project_lock.warnings:
+                    # Append sanitized warning entries separately from the cropped primary error.
+                    receipt['warnings'] = project_lock.warnings
+                    receipt['error'] += '; ' + '; '.join(receipt['warnings'])
+                message = f"{receipt['error']}; {receipt['retry_guidance']}" + journal_failure()
+                if startup_failure is not None:
+                    startup_failure.args = (message,)
+                    raise
                 if isinstance(exc, CommandError):
                     raise CommandError(message, code=exc.code) from exc
                 raise ValueError(message) from exc
-            state.write(c, 'retirements', retirements)
+            guidance = receipt['retry_guidance'] + journal_failure()
             if isinstance(exc, ValueError):
-                raise ValueError(f"{exc}; {receipt['retry_guidance']}") from exc
+                raise ValueError(f"{exc}; {guidance}") from exc
             if isinstance(exc, CommandError):
-                raise CommandError(f"{exc}; {receipt['retry_guidance']}", code=exc.code) from exc
-            exc.add_note(receipt['retry_guidance'])
+                raise CommandError(f"{exc}; {guidance}", code=exc.code) from exc
+            exc.add_note(guidance)
             raise
         return {'retirement': receipt, 'launch': launched}

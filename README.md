@@ -3,13 +3,12 @@
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
 and a running Orca runtime with its CLI. Builder launch and guarded replacement
-require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version on
-its filtered `PATH` before dispatch or retirement and passes the checked
-absolute path to the pane. The lane's `PATH` still serves other tools but cannot
-select a different omp. The path does not bind file identity or fence updates;
-update omp outside active launch or retirement operations. Later STOP and
-retirement verify the recorded process arguments but query the session lease
-using `omp` on the operator's current `PATH`.
+require stock omp 19.4.2 or newer for `--session-id`. Fleet checks and binds
+the regular native `$HOME/.local/bin/omp` through execution; the lane's `PATH`
+cannot select a different builder executable. See
+[launch requirements](docs/main/launch-builders.md) for updater behavior.
+Later STOP and retirement verify the recorded process arguments but query the
+session lease using `omp` on the operator's current `PATH`.
 
 ## Fleet's own project
 
@@ -252,10 +251,12 @@ the Run/Pad copies preserve the request after terminal closure. Send is enqueue,
 not proof the builder woke or read it. Saved resets require an explicit owner
 Pad DECISION **before** spending; Fleet invokes no reset/spend command.
 
-An obsolete active park becomes `superseded` only when `launches.json` records a
-newer launch in the same slot and `retirements.json` proves the exact parked
-launch/terminal/incarnation reached a verified shell before that replacement.
-Changed/unknown identity alone still blocks. Each new reserve episode blocked
+An obsolete active park becomes `superseded` only when `retirements.json` proves
+the exact parked launch/terminal/incarnation reached a verified shell and the
+slot's current canonical launch was recorded after that retirement. The current
+launch can be a later recovery or itself unconfirmed; the retirement record's
+original successor is history, not a match requirement. Changed/unknown identity
+alone still blocks. Each new reserve episode blocked
 by an older unresolved park emits one ordinary status relay.
 
 Main can queue explicit non-secret reconciliation evidence without stopping the
@@ -274,7 +275,7 @@ The supervisor records `consumed` or `ignored` under
 `governor.reconciliations[receipt_id]` in `supervisor.json`, never deletes requests,
 and reports each outcome once. A stale receipt never clears a later park, even
 for the same launch. Resolved requests move from `active` to `parked`: status
-`parked` means verified shell exit, `superseded` verified guarded replacement,
+`parked` means verified shell exit, `superseded` exact retirement and a newer canonical launch,
 and `reconciled` explicit Main evidence. This command neither stops a builder
 nor reconciles launch-slot admission; `fleet reconcile` remains separate.
 
@@ -1264,12 +1265,15 @@ rechecks fail, Fleet preserves the prepared slot and records a slot-keyed
 `launch-preparations.json` failure receipt with stage, safe state and retry
 guidance. Before builder input, recovery is inspect hooks/slot and retry
 `launch`; after a launch attempt, inspect terminal/launch receipts first.
-These preparation receipts are diagnostics, not proof of session ownership.
+Before native input, Fleet records the requested session and reserves capacity.
+A preparation receipt is not proof of session ownership. Launch receipt
+durability covers Fleet process crashes on the host, not kernel crashes or
+power loss.
 
 An unresolved launch receipt withholds its **whole slot**, even for a different
-next task. Exit proof is an exact terminal/incarnation at a verified shell, a
-matching `restart` retirement receipt that reached shell verification, or an
-explicit Main reconciliation. Never infer exit from an absent/replaced terminal.
+next task. Release requires exact verified retirement or explicit Main
+reconciliation; a legacy receipt may also release at its exact ready shell
+unless reply cleanup is unresolved. Never infer exit from an absent pane.
 From the configured Main terminal only:
 
 ```sh
@@ -1322,8 +1326,17 @@ sets reserve policy fail-closed and an empty pinned-model fallback chain; and
 sets `compaction.modelThresholds[resolved_model]` to `f200000` (fixed trigger,
 not a scaled window; see the
 [OMP threshold contract](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/config/compaction-threshold.ts)).
-The launch receipt is saved before later hooks/metadata updates: an error after
-terminal creation is **not** permission to launch again. Inspect `last-launch.json`.
+The canonical receipt precedes startup proof and later hooks. A startup outcome
+that cannot be verified or saved withholds success and attempts to reset the
+card to `todo`. An error after input is **not** permission to launch again.
+Inspect `launches.json` and the slot's preparation and startup receipts.
+If Fleet cannot read or classify the previous `last-launch.json` after Orca
+accepts the launch, it leaves that file intact and still records the new
+ownership and startup outcome. A superseded pointer may then need exact Main
+reconciliation before it stops reserving capacity. Guarded restart refuses
+before `/exit` if replacing a retirement record would remove that pointer's
+only release evidence. Reconciliation still requires verified exit evidence
+and non-live slot health; use the documented manual recovery path if needed.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.
 
 `restart NEXT --slot PATH --finished-ref OLD` is the guarded replacement for

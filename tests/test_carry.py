@@ -59,6 +59,18 @@ class CarryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'settled launch'):
             self.carry()
 
+    def test_carry_never_approves_old_live_attempt_during_or_after_ambiguous_dispatch(self):
+        with state.slot_lock(self.c, self.slot, operation='launch'):
+            with self.assertRaisesRegex(ValueError, 'slot .* busy'):
+                self.carry()
+        state.write(self.c, 'launch-preparations', {self.slot: {
+            'launch_id': 'replacement', 'ref': 'TASK-3', 'stage': 'launch-attempted', 'slot': self.slot,
+            'worktree': self.launch['worktree'], 'terminal': self.launch['terminal'],
+            'terminal_incarnation_id': self.launch['terminal_incarnation_id']}})
+        with self.assertRaisesRegex(ValueError, 'unresolved launch'):
+            self.carry()
+        self.assertEqual(state.read(self.c, 'carries', {}), {})
+
     def test_missing_or_wrong_primary_attempt_refuses_carry(self):
         for ledger in ({}, {'TASK-1': {'attempts': {'old': {'settled': False}}}},
                        {'TASK-1': {'attempts': {'one': {}}}}):

@@ -138,10 +138,19 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 New launches pass and record a fresh OMP session ID. Guarded STOP and retirement
 require it in the sole journal's filename and header, without changing the
 legacy receipt path. Launch and automatic replacement require stock omp 19.4.2
-or newer; both pass the version-checked absolute path to the lane. This does
-not bind file identity across updates. Stock execution binding, startup proof,
-reservations and admission are separate (TASK-250).
-Prompt submission proof also remains separate.
+or newer. Prompt submission proof remains separate.
+
+### TASK-250 — Startup proof and launch capacity ([PR #81](https://github.com/cswenor/fleet/pull/81))
+
+Launch and guarded replacement pin the regular stock omp image and coordinate
+with its updater through pane exec. Fleet reserves capacity before native input
+and retains the exact request if transport is ambiguous. Canonical ownership
+precedes startup proof; the per-slot outcome is independent of shared launch
+ledgers. `session_started` is exact journal and pane evidence, with bracketing
+foreground proof on Linux, not prompt submission or ongoing liveness.
+An obsolete PARK clears after exact retirement and a newer canonical slot launch,
+even if recovery skipped the first replacement in supervisor observations.
+See [launch and reconciliation](main/launch-builders.md#brief-and-launch-builders).
 
 ### TASK-229 — Deliver Orca restart notices across Runs
 
@@ -1087,12 +1096,11 @@ Final-head independent review, green CI and Main exact-head GO remain required.
 
 `thread check`/`--ack` reads atomic launches and the task ledger under the per-task
 lock, verifying native caller ownership against that snapshot.
-Acknowledgment uses a tiny shared launch-publication lock around final identity
-revalidation and ledger write; launch uses it only for final record publication.
-No native/Orca/Pad/Git I/O or subprocesses run inside it. After at most 5s,
-contention exits 4 with `launch publishing; retry` and PID/op/UTC-start metadata.
+Acknowledgment uses exact-slot launch authority for final file revalidation and
+ledger write; it never takes shared launch ledgers. After at most 5s of same-slot
+contention it exits 4 with `launch publishing; retry` and PID/op/UTC-start metadata.
 Changes refuse with `launch changed; re-run check` without acknowledging.
-Read-only checks never acquire the global launcher or publication lock.
+Read-only checks never acquire launch authority or the launcher lock.
 
 Launcher lock holders record only PID, operation and UTC start in private
 `launcher-holder.json`, removed on release. Contention exits 4 and names the

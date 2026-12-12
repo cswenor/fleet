@@ -1,8 +1,12 @@
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
+import errno
+import fcntl
 from pathlib import Path
 import json
 import os
 import shlex
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,9 +14,9 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import dispatcher, health, launcher, restart, snapshot, state
 from fleet import service_env
-from fleet.commands import CommandError
+from fleet.commands import CommandError, orca as native_orca
 
 
 class RestartTests(unittest.TestCase):
@@ -20,14 +24,18 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
-        self.omp = root / 'omp'
-        self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
-        self.omp.chmod(0o755)
-        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
         subprocess.run(['git', 'init', self.slot], check=True, capture_output=True)
+        self.omp = root / '.local/bin/omp'
+        self.omp.parent.mkdir(parents=True)
+        home = patch.object(service_env.Path, 'home', return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
+        shutil.copyfile('/bin/echo', self.omp)
+        self.omp.chmod(0o700)
+        self.version = b'omp/19.4.2\n'
         self.c = {'root': self.directory.name, '_state': str(root / 'state'), 'repo': 'owner/project',
                   'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
                   'coordinator': {'terminal': 'main', 'run': 'run'}, 'hooks': {},
@@ -46,6 +54,10 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.create_incarnation = 'new-incarnation'
+        self.startup_log = 'valid'
+        self.startup_encoding = 'utf-8'
+        self.current_branch = 'task-123'
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -58,26 +70,52 @@ class RestartTests(unittest.TestCase):
             'ref': args[2], 'parent_ref': 'PLAN-1'} if args[2] != 'PLAN-1' else {'ref': 'PLAN-1'})
         ancestry.start()
         self.addCleanup(ancestry.stop)
+        proof = patch.object(restart, '_foreground')
+        proof.start()
+        self.addCleanup(proof.stop)
 
-    def orca(self, config, *args):
+    def orca(self, config, *args, **kwargs):
         self.calls.append(args)
         if args[:2] == ('orchestration', 'run-current'):
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
         if args[:2] == ('terminal', 'show'):
-            return {'terminal': {'connected': True, 'writable': True, 'worktreeId': 'tree', 'incarnationId': self.incarnation}}
+            handle = args[args.index('--terminal') + 1]
+            incarnation = self.create_incarnation if handle == 'new-terminal' else self.incarnation
+            return {'terminal': {'handle': handle, 'connected': True, 'writable': True,
+                                 'worktreeId': 'tree', 'incarnationId': incarnation}}
         if args[:2] == ('terminal', 'read'):
             return {'terminal': {'tail': ['old omp footer', self.prompt]}}
         if args[:2] == ('terminal', 'create'):
+            self.write_startup_log(args[args.index('--command') + 1])
             self.created += 1
-            return {'terminal': {'handle': 'new-terminal'}}
+            terminal = {'handle': 'new-terminal'}
+            if self.create_incarnation is not None:
+                terminal['incarnationId'] = self.create_incarnation
+            return {'terminal': terminal}
         if args[:2] == ('terminal', 'send'):
             handle = args[args.index('--terminal') + 1]
             self.sent.append(handle)
+            self.write_startup_log(args[args.index('--text') + 1])
             self.prompt = '◑ model >'
             return {'send': {'handle': handle, 'accepted': True}}
         return {}
+
+    def write_startup_log(self, command):
+        if self.startup_log == 'absent':
+            return
+        args = shlex.split(command)
+        session_id = args[args.index('--session-id') + 1]
+        directory = Path(args[args.index('--session-dir') + 1])
+        header = {'type': 'session', 'id': session_id, 'cwd': self.slot}
+        if self.startup_log == 'wrong-id':
+            header['id'] = 'another-session'
+        events = [{'type': 'title'}, header]
+        if self.startup_log != 'no-model':
+            events.append({'type': 'model_change', 'model': 'provider/model'})
+        (directory / f'2026-01-01_{session_id}.jsonl').write_text(
+            ''.join(json.dumps(event) + '\n' for event in events), encoding=self.startup_encoding)
 
     def command(self, argv, cwd, **kwargs):
         if argv[:2] == ['git', 'ls-files']:
@@ -86,7 +124,7 @@ class RestartTests(unittest.TestCase):
 
     def reset_probe(self, *args, **kwargs):
         if args[0][1:] == ['--version']:
-            return subprocess.CompletedProcess(args[0], 0, b'omp/19.4.2\n')
+            return subprocess.CompletedProcess(args[0], 0, self.version)
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -96,48 +134,29 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value=self.current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
-    def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
-        first = self.launch()
-        self.assertEqual(first['argv'], [
-            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
-            '--config', first['overlay'], '--session-dir', first['session_dir'],
-            '--session-id', first['session_id'], '@' + first['prompt']])
-        sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
-        self.assertIn(first['session_id'], shlex.split(sent[sent.index('--text') + 1]))
-        self.c['_state'] = str(Path(self.directory.name) / 'other-launch')
-        self.prompt = 'user@host:~/slot$ '
-        second = self.launch()
-        self.assertEqual(UUID(first['session_id']).version, 4)
-        self.assertEqual(UUID(second['session_id']).version, 4)
-        self.assertNotEqual(first['session_id'], second['session_id'])
-        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
-
-    def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
-        original = self.orca
-
-        def lost_reply(c, *args):
-            result = original(c, *args)
-            if args[:2] == ('terminal', 'send'):
-                raise CommandError('lost reply after delivery')
-            return result
-
-        with patch.object(self, 'orca', side_effect=lost_reply):
-            with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
-                self.launch()
-        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
-        argv = shlex.split(send[send.index('--text') + 1])
-        preparation = state.read(self.c, 'launch-preparations')[self.slot]
-        self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
-        self.assertEqual(self.sent, ['old-shell'])
-        self.assertEqual(state.read(self.c, 'launches', {}), {})
+    def test_unusable_builder_executable_refuses_before_preparation_or_input(self):
+        self.c['hooks']['before_launch'] = ['before-launch']
+        for case, reason in (('old', 'requires omp 19.4.2 or newer'), ('script', 'native ELF or Mach-O'),
+                             ('absent', 'cannot run')):
+            with self.subTest(case=case):
+                self.version = b'omp/19.4.1\n' if case == 'old' else b'omp/19.4.2\n'
+                if case == 'script':
+                    self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+                elif case == 'absent':
+                    self.omp.unlink()
+                with patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.launch(preparation=AssertionError('branch must not be prepared'))
+                command.assert_not_called()
+                self.assertEqual((self.sent, self.created), ([], 0))
+                self.assertIsNone(state.read(self.c, 'launch-preparations'))
 
     def test_active_pane_during_stock_preflight_withholds_create(self):
         self.s['inventory']['builders'] = []
         original = self.reset_probe
-
         def probe(*args, **kwargs):
             if args[0][1:] == ['--version']:
                 self.s['inventory']['builders'].append({
@@ -148,61 +167,659 @@ class RestartTests(unittest.TestCase):
         with patch.object(self, 'reset_probe', side_effect=probe):
             with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session'):
                 self.launch()
-        self.assertEqual(self.created, 0)
-        self.assertEqual(self.sent, [])
+        self.assertEqual((self.sent, self.created), ([], 0))
 
-    def test_older_omp_version_withholds_dispatch(self):
-        older = subprocess.CompletedProcess(['omp', '--version'], 0, b'omp/19.4.1\n')
-        with patch.object(self, 'reset_probe', return_value=older):
-            with self.assertRaisesRegex(ValueError, 'requires omp 19.4.2 or newer'):
-                self.launch()
-        self.assertEqual(self.created, 0)
-        self.assertEqual(self.sent, [])
+    def test_versioned_stock_symlink_refuses_before_launch_input(self):
+        target = self.omp.rename(self.omp.with_name('omp-19.4.2'))
+        self.omp.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, 'regular file, not a symlink'):
+            self.launch(preparation=AssertionError('branch must not be prepared'))
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertIsNone(state.read(self.c, 'launch-preparations'))
 
-    def test_guarded_replacement_exec_uses_checked_path_not_lane_path(self):
-        root = Path(self.directory.name).resolve()
-        checked = root / 'main tools' / 'omp'
-        checked.parent.mkdir()
-        checked.write_text(
-            '#!/bin/sh\n'
-            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; '
-            'else printf "%s\\n" "$0"; fi\n')
-        checked.chmod(0o755)
-        stale = root / 'stale' / 'omp'
-        stale.parent.mkdir()
-        stale.write_text('#!/bin/sh\nexit 99\n')
-        stale.chmod(0o755)
-        receipt = self.launch(_locked=True, _replacement_omp=str(checked))
+    def test_unset_model_policy_preserves_default_omp_argv(self):
+        receipt = self.launch()
+        session_id = receipt['session_id']
+        self.assertEqual(str(UUID(session_id, version=4)), session_id)
+        self.assertEqual(receipt['argv'], [
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
+            '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
+            '--session-id', session_id, '@' + receipt['prompt']])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], session_id)
         send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
         command = send[send.index('--text') + 1]
-        result = subprocess.run(['/bin/sh', '-c', command],
-                                env={'PATH': f'{stale.parent}:/usr/bin:/bin'},
-                                text=True, capture_output=True, check=True)
-        self.assertEqual(receipt['argv'][0], str(checked))
-        self.assertEqual(result.stdout.strip(), str(checked))
+        self.assertEqual(shlex.split(command.removesuffix(')'))[-len(receipt['argv']):], receipt['argv'])
+        self.c['_state'] = str(Path(self.directory.name) / 'other-launch')
+        self.prompt = 'user@host:~/slot$ '
+        second = self.launch()
+        self.assertNotEqual(second['session_id'], session_id)
+        self.assertEqual(str(UUID(second['session_id'], version=4)), second['session_id'])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
 
-    def test_injected_command_uses_filtered_lane_path(self):
+    def test_accepted_command_without_matching_startup_stays_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
+        for kind in ('absent', 'wrong-id', 'no-model'):
+            with self.subTest(kind=kind):
+                self.startup_log = kind
+                self.prompt = 'user@host:~/slot$ '
+                self.calls.clear()
+                state.write(self.c, 'last-launch', {})
+                state.write(self.c, 'launches', {})
+                state.write(self.c, 'launch-preparations', {})
+                real_wait = launcher._wait_for_session_start
+                with ExitStack() as contender, patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+                    def observe(*args):
+                        contender.enter_context(state.lock(self.c, 'launch-preparations'))
+                        return real_wait(*args)
+
+                    with patch.object(launcher, '_wait_for_session_start', side_effect=observe):
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*do not retry blindly.*launches.json receipt'):
+                            self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(receipt, state.read(self.c, 'last-launch'))
+                self.assertEqual(receipt['startup'], 'pending')
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+                self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
+                                 'launch-attempted')
+                cards = [call for call in self.calls if call[:2] == ('worktree', 'set')]
+                self.assertEqual(cards, [('worktree', 'set', '--worktree', 'id:tree',
+                                          '--workspace-status', 'todo',
+                                          '--comment', 'TASK-123: builder startup unconfirmed')])
+
+    def test_failed_unconfirmed_card_update_preserves_startup_error_and_evidence(self):
+        self.startup_log = 'absent'
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+
+        def fail_card(config, *args):
+            if args[:2] == ('worktree', 'set'):
+                raise CommandError('card update rejected')
+            return original(config, *args)
+
+        with patch.object(self, 'orca', side_effect=fail_card), \
+                patch.object(self, 'command', wraps=self.command) as command, \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*worktree card update failed'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    def test_outcome_write_failure_preserves_cause_and_attempts_card_reset(self):
+        self.startup_log = 'absent'
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+
+        def fail_card(config, *args):
+            result = original(config, *args)
+            if args[:2] == ('worktree', 'set'):
+                raise CommandError('card update rejected')
+            return result
+
+        with patch.object(self, 'orca', side_effect=fail_card), \
+                patch.object(self, 'command', wraps=self.command) as command, \
+                patch.object(state, 'record_launch_startup', side_effect=OSError('outcome write failed')), \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no startup evidence.*'
+                                        'outcome write failed.*card update rejected.*do not retry blindly'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'pending')
+        self.assertEqual([row['launch_id'] for row in snapshot._pending_starts(self.c)], [receipt['id']])
+        self.assertIn(('worktree', 'set', '--worktree', 'id:tree', '--workspace-status', 'todo',
+                       '--comment', 'TASK-123: builder startup unconfirmed'), self.calls)
+        self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    def test_contended_pre_dispatch_locks_refuse_input(self):
+        for lock, message in ((state.launch_authority_name(self.slot), 'launch publishing; retry'),
+                              ('launch-preparations', 'already running')):
+            with self.subTest(lock=lock), state.lock(self.c, lock):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.launch()
+                self.assertEqual((self.sent, self.created), ([], 0))
+                self.assertIsNone(state.read(self.c, 'launches'))
+
+    def test_canonical_write_failure_retains_exact_pre_send_attempt(self):
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'launches':
+                raise OSError('canonical write failed')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'canonical write failed') as failure:
+                self.launch()
+        attempt = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertIn(f"launch {attempt['launch_id']}; terminal {self.sent[0]}", str(failure.exception))
+        self.assertIsNone(state.read(self.c, 'launches'))
+        self.assertIsNone(state.read(self.c, 'last-launch'))
+        self.assertEqual([r['id'] for r in dispatcher.unresolved(self.c, self.s['inventory'])],
+                         [attempt['launch_id']])
+        fresh = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.c['builder']['max'] = 1
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
+        self.s['inventory']['builders'][0]['shell_ready'] = False
+        self.assertIn('builder cap reached', snapshot.may_start(self.c, fresh)['reasons'])
+
+    def test_lost_native_reply_retains_exact_reservation_without_inventing_a_terminal(self):
+        for action in ('send', 'create'):
+            with self.subTest(action=action):
+                self.c['_state'] = str(Path(self.directory.name) / action)
+                self.binding = {'run': {'id': 'run_new'}} if action == 'create' else {'run': None}
+                self.prompt = 'user@host:~/slot$ '
+                real_orca = self.orca
+                first_attempt = None
+
+                def lost_reply(c, *args):
+                    nonlocal first_attempt
+                    result = real_orca(c, *args)
+                    if args[:2] == ('terminal', action):
+                        first_attempt = state.read(c, 'launch-preparations')[self.slot]
+                        raise CommandError('Orca reply timed out')
+                    return result
+
+                unlink = Path.unlink
+
+                def fail_holder(path, *args, **kwargs):
+                    if action == 'send' and path.name == 'launcher-holder.json' and not self.sent:
+                        attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                        if attempt.get('stage') == 'launch-attempted':
+                            raise OSError(errno.EIO, 'fixture launcher holder unlink')
+                    return unlink(path, *args, **kwargs)
+
+                with patch.object(self, 'orca', side_effect=lost_reply), patch.object(Path, 'unlink', fail_holder):
+                    with self.assertRaisesRegex(CommandError, 'Orca reply timed out.*do not retry blindly') as failure:
+                        self.launch()
+                if action == 'send':
+                    self.assertIn('fixture launcher holder unlink', str(failure.exception))
+                attempt = state.read(self.c, 'launch-preparations')[self.slot]
+                self.assertEqual(attempt, first_attempt)
+                handle = None if action == 'create' else 'old-shell'
+                self.assertEqual(attempt['terminal'], handle)
+                self.assertEqual(attempt['terminal_incarnation_id'], 'inc' if handle else None)
+                self.assertIn(f"launch {attempt['launch_id']}; terminal {handle or 'not returned'}",
+                              str(failure.exception))
+                cmd = next(call[-1 if action == 'create' else 5] for call in self.calls
+                           if call[:2] == ('terminal', action))
+                argv = shlex.split(cmd.removesuffix(')'))
+                self.assertEqual(attempt['argv'], argv[argv.index(str(self.omp)):])
+                self.assertEqual(attempt['session_id'], argv[argv.index('--session-id') + 1])
+                self.assertEqual(attempt['session_dir'], argv[argv.index('--session-dir') + 1])
+                self.assertEqual(attempt['prompt'], argv[-1].removeprefix('@'))
+                self.assertEqual(attempt['overlay'], argv[argv.index('--config') + 1])
+                self.assertIsNone(state.read(self.c, 'launches'))
+                self.assertEqual([r['launch_id'] for r in snapshot._pending_starts(self.c)], [attempt['launch_id']])
+                with self.assertRaisesRegex(ValueError, 'unresolved launch receipt'):
+                    self.launch()
+        self.assertEqual((self.sent, self.created), (['old-shell'], 1))
+
+    def test_dispatch_holder_unlink_failure_does_not_strand_reservation(self):
+        unlink = Path.unlink
+
+        for ledger in ('launch-preparations', 'launcher'):
+            with self.subTest(ledger=ledger):
+                self.c['_state'] = str(Path(self.directory.name) / ledger)
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def fail_after_reservation(path, *args, **kwargs):
+                    if path.name == ledger + '-holder.json':
+                        attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                        if attempt.get('stage') == 'launch-attempted':
+                            raise OSError(errno.EIO, 'fixture dispatch holder unlink')
+                    return unlink(path, *args, **kwargs)
+
+                with patch.object(Path, 'unlink', fail_after_reservation):
+                    receipt = self.launch()
+                self.assertEqual(self.sent, ['old-shell'])
+                attempt = state.read(self.c, 'launch-preparations')[self.slot]
+                self.assertEqual(attempt['launch_id'], receipt['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn(ledger + ' lock cleanup failed', receipt['warnings'][0])
+
+    def test_reservation_write_failure_withholds_native_input(self):
+        write = state.write
+
+        def fail_reservation(c, name, data):
+            if (name == 'launch-preparations'
+                    and data[self.slot].get('stage') == 'launch-attempted'):
+                raise OSError(errno.ENOSPC, 'fixture reservation write')
+            return write(c, name, data)
+
+        with patch.object(state, 'write', fail_reservation):
+            with self.assertRaisesRegex(OSError, 'fixture reservation write'):
+                self.launch()
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertIsNone(state.read(self.c, 'launches'))
+        self.assertEqual(snapshot._pending_starts(self.c), [])
+
+    def test_non_utf8_journal_is_not_startup_evidence(self):
+        self.startup_encoding = 'utf-16-be'
+        self.c['hooks']['after_launch'] = ['after-launch']
+        with patch.object(launcher, 'SESSION_START_TIMEOUT', 0), \
+                patch.object(self, 'command', wraps=self.command) as command:
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no startup evidence'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+        self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    def test_native_startup_proof_decodes_strict_utf8_independently_of_locale(self):
+        child = Path(self.directory.name) / 'orca-fixture'
+        self.c['orca'] = str(child)
+        fake_orca = self.orca
+
+        def observe(c, *args, **kwargs):
+            if self.sent and args[:2] == ('terminal', 'show'):
+                return native_orca(c, *args, **kwargs)
+            return fake_orca(c, *args, **kwargs)
+
+        for title, expected in ((r'\0303\0251', 'session_started'),
+                                (r'\0377', 'launch_unconfirmed')):
+            with self.subTest(expected=expected):
+                self.c['_state'] = str(Path(self.directory.name) / expected)
+                self.sent.clear()
+                self.calls.clear()
+                self.prompt = 'user@host:~/slot$ '
+                child.write_text(
+                    "#!/bin/sh\nprintf '%b\\n' "
+                    "'{\"ok\":true,\"result\":{\"terminal\":{\"handle\":\"old-shell\","
+                    '"connected":true,"writable":true,"worktreeId":"tree",'
+                    f'"incarnationId":"inc","title":"{title}"' + "}}}'\n")
+                child.chmod(0o700)
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(subprocess, '_text_encoding', return_value='ascii'):
+                    if expected == 'session_started':
+                        self.assertEqual(self.launch()['startup'], expected)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*UnicodeDecodeError'):
+                            self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(state.launch_startup(self.c, receipt), expected)
+                status = 'in-progress' if expected == 'session_started' else 'todo'
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', status)])
+
+    def test_auto_selection_never_prepares_a_missing_slot_with_unresolved_attempt(self):
+        missing = str(Path(self.slot) / 'removed-slot')
+        self.c['builder']['slots'] = [missing]
+        self.s['inventory'].update(builders=[], worktrees=[])
+        attempt = {'launch_id': 'previous-attempt', 'stage': 'launch-attempted', 'ref': 'TASK-999',
+                   'slot': missing, 'worktree': {'path': missing}}
+        state.write(self.c, 'launch-preparations', {missing: attempt})
+        with self.assertRaisesRegex(ValueError, 'no free configured slot'):
+            self.launch(automatic=True)
+        self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
+        self.assertEqual(state.read(self.c, 'launch-preparations')[missing], attempt)
+
+    def test_postaccept_lock_teardown_failure_still_finalizes_startup_and_card(self):
+        self.startup_log = 'absent'
+        unlink = Path.unlink
+        failed_holders = {'launch-publication-holder.json',
+                          state.launch_authority_name(self.slot) + '-holder.json'}
+
+        def fail(path, *args, **kwargs):
+            if path.name in failed_holders:
+                raise OSError('fixture launch lock teardown')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*launch-publication lock cleanup failed'
+                                        '.*fixture launch lock teardown.*launch-authority-.*lock cleanup failed'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
+    def test_positive_proof_with_unwritable_outcome_resets_card_without_success_hook(self):
+        self.c['hooks']['after_launch'] = 'fixture success hook'
+        with patch.object(state, 'record_launch_startup', side_effect=OSError('fixture outcome full')):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture outcome full'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'pending')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
+    def test_unreadable_matching_journal_reports_io_cause_and_resets_card(self):
+        open_file = Path.open
+
+        def fail(path, *args, **kwargs):
+            if path.name.endswith('.jsonl') and args == ('rb',):
+                raise OSError('fixture journal read EIO')
+            return open_file(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture journal read EIO'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
+    def test_journal_enumeration_error_finalizes_unconfirmed_and_resets_card(self):
+        scandir = os.scandir
+
+        def fail(directory):
+            if os.path.basename(os.path.normpath(directory)).startswith('sessions-'):
+                raise OSError(errno.EIO, 'fixture journal enumeration')
+            return scandir(directory)
+
+        with patch.object(os, 'scandir', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture journal enumeration'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                         [('--workspace-status', 'todo')])
+
+    def test_pointer_write_failure_does_not_skip_startup_verdict_or_card_update(self):
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'last-launch':
+                raise OSError('convenience pointer write failed')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write), \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            for outcome, card in (('session_started', 'in-progress'), ('launch_unconfirmed', 'todo')):
+                with self.subTest(outcome=outcome):
+                    self.c['_state'] = str(Path(self.directory.name) / outcome)
+                    self.calls.clear()
+                    self.prompt = 'user@host:~/slot$ '
+                    self.startup_log = 'valid' if outcome == 'session_started' else 'absent'
+                    if outcome == 'session_started':
+                        result = self.launch()
+                        self.assertEqual(result['startup'], outcome)
+                        self.assertIn('convenience pointer write failed', result['warnings'][0])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no startup evidence.*'
+                                                    'convenience pointer write failed'):
+                            self.launch()
+                    receipt = state.read(self.c, 'launches')[self.slot]
+                    self.assertEqual(receipt['terminal'], self.sent[-1])
+                    self.assertEqual(state.launch_startup(self.c, receipt), outcome)
+                    self.assertIsNone(state.read(self.c, 'last-launch'))
+                    self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                     [('--workspace-status', card)])
+
+    def test_late_pointer_read_or_classification_error_preserves_legacy_receipt(self):
+        read_text = Path.read_text
+        orphan = {'id': 'orphan', 'terminal': 'legacy', 'ref': 'TASK-999',
+                  'worktree': {'path': '/other-slot'}}
+        self.c['builder']['max'] += 1
+        for ledger in ('last-launch.json', 'retirements.json'):
+            with self.subTest(ledger=ledger):
+                self.c['_state'] = str(Path(self.directory.name) / ledger)
+                state.write(self.c, 'last-launch', orphan)
+                pointer = state.directory(self.c) / 'last-launch.json'
+                original = pointer.read_bytes()
+                self.calls.clear()
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def fail(path, *args, **kwargs):
+                    if path.name == ledger and self.sent:
+                        raise OSError(errno.EIO, f'fixture late read of {ledger}')
+                    return read_text(path, *args, **kwargs)
+
+                # Keep the classification ledger present for the file-level fault.
+                state.write(self.c, 'retirements', {})
+                with patch.object(Path, 'read_text', fail):
+                    result = self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(receipt['id'], result['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn(f'fixture late read of {ledger}', result['warnings'][0])
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(pointer.read_bytes(), original)
+                self.assertEqual({row['id'] for row in dispatcher.unresolved(self.c, self.s['inventory'])},
+                                 {receipt['id'], orphan['id']})
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', 'in-progress')])
+
+    def test_late_malformed_pointer_does_not_block_canonical_publication(self):
+        native = self.orca
+        for index, malformed in enumerate((
+                b'{"id":"old"}', b'{"id":"old","terminal":"old-pane","worktree":[]}',
+                b'{"id":42,"terminal":"old-pane","worktree":{"path":"/other"}}', b'null')):
+            with self.subTest(pointer=malformed):
+                self.c['_state'] = str(Path(self.directory.name) / str(index))
+                self.prompt = 'user@host:~/slot$ '
+                self.calls.clear()
+                pointer = state.directory(self.c) / 'last-launch.json'
+
+                def accept(c, *args, **kwargs):
+                    result = native(c, *args, **kwargs)
+                    if args[:2] == ('terminal', 'send'):
+                        pointer.write_bytes(malformed)
+                    return result
+
+                with patch.object(self, 'orca', side_effect=accept):
+                    receipt = self.launch()
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], receipt['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn('last-launch.json pointer not classified', receipt['warnings'][0])
+                self.assertEqual(pointer.read_bytes(), malformed)
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', 'in-progress')])
+
+    def test_lost_reuse_reply_keeps_one_occupied_slot_despite_stale_attribution(self):
+        builder = self.s['inventory']['builders'][0]
+        old = {'id': 'old', 'ref': 'TASK-999', 'terminal': builder['terminal'],
+               'terminal_incarnation_id': builder['incarnation_id'], 'worktree': {'path': self.slot}}
+        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=1)
+        state.write(self.c, 'last-launch', old)
+        state.write(self.c, 'launches', {self.slot: old})
+        self.s['inventory']['builders'] = [builder]
+        self.s['pending_starts'] = snapshot._pending_starts(self.c)
+        native = self.orca
+
+        def lost_reply(c, *args):
+            result = native(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('fixture native reuse reply lost')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            with self.assertRaisesRegex(CommandError, 'fixture native reuse reply lost'):
+                self.launch()
+        builder.update(shell_ready=False, launch_id='old')
+        attempt = state.read(self.c, 'launch-preparations')[self.slot]
+        observed = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.assertEqual({row['launch_id'] for row in observed['pending_starts']},
+                         {'old', attempt['launch_id']})
+        self.assertEqual(snapshot.may_start(self.c, observed)['reasons'],
+                         ['builder cap reached', 'occupied slots with ambiguous ownership: ' + self.slot])
+        self.c['builder']['max'] = 2
+        self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
+
+    def test_late_same_slot_pointer_failure_occupies_one_slot(self):
+        builder = self.s['inventory']['builders'][0]
+        old = {'id': 'old', 'ref': 'TASK-999', 'terminal': builder['terminal'],
+               'terminal_incarnation_id': builder['incarnation_id'], 'worktree': {'path': self.slot}}
+        self.c['builder'].update(slots=[self.slot, '/second-slot'], max=1)
+        state.write(self.c, 'last-launch', old)
+        state.write(self.c, 'launches', {self.slot: old})
+        self.s['inventory']['builders'] = [builder]
+        self.s['pending_starts'] = snapshot._pending_starts(self.c)
+        read_text = Path.read_text
+
+        def fail(path, *args, **kwargs):
+            if path.name == 'last-launch.json' and self.sent:
+                raise OSError(errno.EIO, 'fixture late pointer read')
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', fail):
+            new = self.launch()
+        builder.update(shell_ready=False, launch_id=new['id'])
+        observed = {**self.s, 'pending_starts': snapshot._pending_starts(self.c)}
+        self.assertEqual({row['launch_id'] for row in observed['pending_starts']},
+                         {'old', new['id']})
+        self.assertEqual(snapshot.may_start(self.c, observed)['reasons'],
+                         ['builder cap reached', 'occupied slots with ambiguous ownership: ' + self.slot])
+        self.c['builder']['max'] = 2
+        self.assertTrue(snapshot.may_start(self.c, observed)['may_start'])
+
+    def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
+        previous = self.launch()
+        self.prompt = 'user@host:~/slot$ '
+        state.write(self.c, 'reconciliations', {
+            previous['id']: {'slot': self.slot, 'launch_id': previous['id']}})
+        real_write = state.write
+
+        def write(c, key, value):
+            if key == 'last-launch':
+                raise OSError('interrupted convenience pointer write')
+            return real_write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=write):
+            result = self.launch()
+        self.assertEqual(result['startup'], 'session_started')
+        self.assertIn('interrupted convenience pointer', result['warnings'][0])
+        accepted = state.read(self.c, 'launches')[self.slot]
+        self.assertNotEqual(accepted['id'], previous['id'])
+        self.assertEqual(state.read(self.c, 'last-launch')['id'], previous['id'])
+        self.assertEqual([row['launch_id'] for row in snapshot._pending_starts(self.c)],
+                         [accepted['id']])
+        self.assertEqual([row['id'] for row in dispatcher.unresolved(self.c, self.s['inventory'])],
+                         [accepted['id']])
+
+    def test_other_slot_launch_does_not_replace_only_pointer_receipt(self):
+        orphan = {'id': 'orphan', 'terminal': 'old', 'ref': 'TASK-999',
+                  'worktree': {'path': '/other-slot'}}
+        state.write(self.c, 'last-launch', orphan)
+        self.c['builder']['max'] += 1
+        result = self.launch()
+        self.assertEqual(state.read(self.c, 'last-launch'), orphan)
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], result['id'])
+
+    def test_startup_finalizes_while_another_lane_holds_launch_ledgers(self):
+        real_wait = launcher._wait_for_session_start
+        self.c['hooks']['after_launch'] = ['after-launch']
+        with ExitStack() as contender:
+            def observe(*args):
+                contender.enter_context(state.lock(self.c, 'launch-publication'))
+                contender.enter_context(state.lock(self.c, 'launch-preparations'))
+                return real_wait(*args)
+
+            with patch.object(launcher, '_wait_for_session_start', side_effect=observe), \
+                    patch.object(self, 'command', wraps=self.command) as command:
+                result = self.launch()
+            self.assertIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(receipt, state.read(self.c, 'last-launch'))
+        self.assertEqual(receipt['startup'], 'pending')
+        self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+        self.assertEqual(result['startup'], 'session_started')
+        self.assertIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_linux_journal_without_matching_foreground_is_unconfirmed(self):
+        with patch.object(launcher.sys, 'platform', 'linux'), \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0), \
+                patch.object(restart, '_foreground', side_effect=ValueError('argv mismatch')):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground identity unknown'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertIn(('worktree', 'set', '--worktree', 'id:tree', '--workspace-status', 'todo',
+                       '--comment', 'TASK-123: builder startup unconfirmed'), self.calls)
+
+    def test_linux_startup_retries_transient_foreground_loss(self):
+        samples = [ValueError('process not ready'), {'pid': 412, 'start': '5'}, {'pid': 412, 'start': '5'}]
+        with patch.object(launcher.sys, 'platform', 'linux'), \
+                patch.object(launcher, 'time', wraps=launcher.time) as clock, \
+                patch.object(restart, '_foreground', side_effect=samples):
+            clock.sleep.return_value = None
+            self.assertEqual(self.launch()['startup'], 'session_started')
+
+    def test_macos_confirms_startup_without_linux_foreground_proof(self):
+        with patch.object(launcher.sys, 'platform', 'darwin'), \
+                patch.object(restart, '_foreground', side_effect=AssertionError('no Linux /proc')):
+            self.assertEqual(self.launch()['startup'], 'session_started')
+
+    def test_delayed_startup_publishes_ownership_before_wait_and_reports_success(self):
+        self.startup_log = 'absent'
+
+        def start(_):
+            pending = state.read(self.c, 'launches')[self.slot]
+            self.assertEqual(pending['startup'], 'pending')
+            other = {'id': 'other-lane', 'worktree': {'path': '/other-slot'}, 'startup': 'pending'}
+            with state.lock(self.c, 'launcher', operation='other-lane STOP'):
+                with state.slot_lock(self.c, '/other-slot', operation='other-lane STOP'):
+                    with self.assertRaises(state.LauncherBusy):
+                        with state.slot_lock(self.c, self.slot):
+                            self.fail('startup wait released the active slot lease')
+                with state.lock(self.c, 'launch-publication'):
+                    launcher._publish_launch(self.c, other, {})
+                launcher._record_slot(self.c, 'launch-preparations', '/other-slot', {'stage': 'launch-attempted'})
+            self.startup_log = 'valid'
+            send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+            self.write_startup_log(send[send.index('--text') + 1])
+
+        with patch.object(launcher, 'time', wraps=launcher.time) as clock:
+            clock.sleep.side_effect = start
+            receipt = self.launch()
+        self.assertEqual(receipt['startup'], 'session_started')
+        launches = state.read(self.c, 'launches')
+        self.assertEqual({**launches[self.slot], 'startup': state.launch_startup(self.c, launches[self.slot])},
+                         receipt)
+        self.assertEqual(state.read(self.c, 'last-launch'), launches['/other-slot'])
+        self.assertEqual(state.read(self.c, 'launch-preparations')['/other-slot']['stage'], 'launch-attempted')
+
+    def native_omp(self, executable, label):
+        source = executable.with_suffix('.c')
+        source.write_text(r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *env(const char *key) {
+    const char *value = getenv(key);
+    return value ? value : "";
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+        puts("omp/19.4.2");
+    } else if (argc > 3 && strcmp(argv[3], "config") == 0) {
+        char cwd[4096], path[4096];
+        if (!getcwd(cwd, sizeof cwd)) return 3;
+        snprintf(path, sizeof path, "%s.probe", argv[0]);
+        FILE *probe = fopen(path, "w");
+        if (!probe) return 4;
+        fprintf(probe, "%s\n%s\n", cwd, env("LD_LIBRARY_PATH"));
+        fclose(probe);
+        snprintf(path, sizeof path, "%s.next", argv[0]);
+        if (access(path, F_OK) == 0 && rename(path, argv[0]) != 0) return 5;
+        snprintf(path, sizeof path, "%s.unsafe", argv[0]);
+        puts(access(path, F_OK) == 0 ?
+             "{\"codexResets.autoRedeemWeekly\":{\"value\":\"yes\"},\"claudeResets.autoRedeemWeekly\":{\"value\":\"no\"}}" :
+             "{\"codexResets.autoRedeemWeekly\":{\"value\":\"no\"},\"claudeResets.autoRedeemWeekly\":{\"value\":\"no\"}}");
+    } else {
+        printf("%s\n%s\n%s\n%s\n", LABEL, env("PATH"), argv[1], env("LD_LIBRARY_PATH"));
+    }
+    return 0;
+}
+''')
+        subprocess.run(['cc', f'-DLABEL="{label}"', str(source), '-o', str(executable)],
+                       capture_output=True, check=True)
+
+    @unittest.skipUnless(shutil.which('cc'), 'native executable fixture requires cc')
+    def test_injected_command_uses_filtered_lane_path_and_exact_preflight_image(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
-            root = Path(self.directory.name)
+            root = Path(self.directory.name).resolve()
             stable = root / 'lane tools'
             stable.mkdir()
-            omp = stable / 'omp'
-            omp.write_text(
-                '#!/bin/sh\n'
-                'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
-                'if [ "$3" = config ]; then\n'
-                '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
-                '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
-                '  if [ -f "$(dirname "$0")/unsafe" ]; then\n'
-                '    echo \'{"codexResets.autoRedeemWeekly":{"value":"yes"},'
-                '"claudeResets.autoRedeemWeekly":{"value":"no"}}\'\n'
-                '  else\n'
-                f"    echo '{json.dumps(self.reset_settings)}'\n"
-                '  fi\n'
-                'else\n'
-                '  printf "%s\\n" "$PATH" "$1" "$LD_LIBRARY_PATH"\n'
-                'fi\n')
-            omp.chmod(0o755)
+            omp = self.omp
+            self.native_omp(omp, 'approved')
             first = str(root / "loader's path")
             second = str(root / 'other loader path')
             separator = ';' if sys.platform == 'linux' else ':'
@@ -215,37 +832,59 @@ class RestartTests(unittest.TestCase):
             dyld_path = str(root / 'dyld;path')
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
-                                         'PATH': f'{stable}:/usr/bin:/bin'}):
-                self.launch_with_probe(None, False, None)
+                                         'PATH': f'{stable}:/usr/bin:/bin'}), \
+                    patch.object(service_env, 'run', wraps=subprocess.run) as probe:
+                receipt = self.launch_with_probe(None, False, None)
+            self.assertEqual(receipt['argv'][0], str(omp))
+            # macOS may strip DYLD_* while starting protected system programs.
+            version_env = next(call.kwargs['env'] for call in probe.call_args_list
+                               if call.args[0] == [str(omp), '--version'])
+            self.assertEqual(version_env['LD_LIBRARY_PATH'], expected_library_path)
+            self.assertEqual(version_env['DYLD_LIBRARY_PATH'], dyld_path)
             self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            stale = root / 'old lane tools'
-            stale.mkdir()
-            (stale / 'omp').write_text('#!/bin/sh\nexit 99\n')
-            (stale / 'omp').chmod(0o755)
-            paths = f'{mount}:{root / "missing"}:.:{stale}:/usr/bin:/bin'
-            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(),
-                             [f'{stale}:/usr/bin:/bin', '--model', expected_library_path])
-            (omp.parent / 'unsafe').touch()
-            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+            # A different lane PATH binary must not replace the approved image.
+            stale = stable / 'omp'
+            stale.write_text('#!/bin/sh\nexit 99\n')
+            stale.chmod(0o700)
+            paths = f'{stable}:{mount}:{root / "missing"}:.:/usr/bin:/bin'
+            pane_env = {**os.environ, 'HOME': str(root), 'PATH': paths}
+            with omp.with_suffix('.lock').open('a+') as lock:
+                acquire = fcntl.lockf if sys.platform.startswith('linux') else fcntl.flock
+                acquire(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ['approved', f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
+                acquire(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                busy = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
+                                      capture_output=True, text=True)
+            self.assertEqual(busy.returncode, 2)
+            self.assertIn('stock omp updater lock is busy', busy.stderr)
+            self.assertEqual(busy.stdout, '')
+            omp.with_suffix('.unsafe').touch()
+            result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
             self.assertEqual(result.stdout, '')
-            (omp.parent / 'unsafe').unlink()
-            replacement = omp.with_suffix('.next')
-            replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
-            replacement.chmod(0o755)
-            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+            omp.with_suffix('.unsafe').unlink()
+            replacement = omp.with_name('omp.next')
+            self.native_omp(replacement, 'unapproved')
+            result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('omp executable changed during saved-reset check', result.stderr)
+            self.assertEqual(result.stdout, '')
+            # The same command cannot subsequently preflight the replacement.
+            result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('omp executable changed since preflight', result.stderr)
             self.assertEqual(result.stdout, '')
 
     def test_injected_command_unsets_lane_loader_exports_without_absolute_entries(self):
@@ -443,7 +1082,6 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(health.owner(self.s['inventory'], 'work'), None)
         self.assertEqual(receipt['terminal_selection']['reason'], 'ready_unbound_shell')
-        self.assertEqual(self.calls[-2][:2], ('terminal', 'send'))
         send_index = next(i for i, args in enumerate(self.calls) if args[:2] == ('terminal', 'send'))
         self.assertEqual(self.calls[send_index - 1], ('orchestration', 'run-current', '--from', 'old-shell'))
 
@@ -487,6 +1125,112 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual((self.sent, self.created), ([], 3))
 
+    def test_startup_with_changed_or_unavailable_pane_stays_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+        cases = (
+            ({'incarnationId': 'replacement'}, 'identity changed'),
+            ({'handle': 'different-terminal'}, 'identity changed'),
+            ({'worktreeId': 'different-tree'}, 'identity changed'),
+            ({'connected': False}, 'pane is unusable'),
+            ({'writable': False}, 'pane is unusable'),
+            ({'orphaned': True}, 'pane is unusable'),
+            (None, 'identity unavailable'),
+        )
+        for index, (changes, reason) in enumerate(cases):
+            with self.subTest(changes=changes):
+                self.c['_state'] = str(Path(self.directory.name) / f'state-case-{index}')
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def observe(c, *args, **kwargs):
+                    if self.sent and args[:2] == ('terminal', 'show'):
+                        if changes is None:
+                            raise CommandError('terminal lookup unavailable')
+                        result = original(c, *args, **kwargs)
+                        result['terminal'].update(changes)
+                        return result
+                    return original(c, *args, **kwargs)
+
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: Orca terminal ' + reason):
+                        self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(receipt['terminal_incarnation_id'], 'inc')
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+                self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux foreground proof')
+    def test_startup_foreground_exit_or_replacement_during_terminal_show_is_unconfirmed(self):
+        self.c['hooks']['after_launch'] = ['after-launch']
+        original = self.orca
+        before = {'pid': 412, 'start': '5', 'tty': '9', 'pgrp': '412', 'boot_id': 'boot'}
+        for index, after in enumerate((None, {**before, 'start': '6'})):
+            with self.subTest(after=after):
+                self.c['_state'] = str(Path(self.directory.name) / f'foreground-case-{index}')
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+                current = before
+
+                def observe(c, *args, **kwargs):
+                    nonlocal current
+                    if self.sent and args[:2] == ('terminal', 'show'):
+                        current = after
+                    return original(c, *args, **kwargs)
+
+                def foreground(*args):
+                    if current is None:
+                        raise ValueError('recorded OMP is no longer in the foreground')
+                    return current
+
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(restart, '_foreground', side_effect=foreground), \
+                        patch.object(self, 'command', wraps=self.command) as command:
+                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: foreground OMP process exited or changed'):
+                        self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+                self.assertNotIn(['after-launch'], [call.args[0] for call in command.call_args_list])
+
+    def test_create_without_native_incarnation_keeps_unconfirmed_receipt(self):
+        self.binding = {'run': {'id': 'bound'}}
+        self.create_incarnation = None
+
+        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: Orca did not return an exact terminal incarnation'):
+            self.launch()
+
+        self.assertEqual((self.sent, self.created), ([], 1))
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertIsNone(receipt['terminal_incarnation_id'])
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertEqual([row['launch_id'] for row in launcher.snapshot._pending_starts(self.c)],
+                         [receipt['id']])
+
+    def test_native_dispatch_does_not_hold_shared_ledgers_or_block_other_lane_admission(self):
+        self.c['builder']['slots'] = [b['path'] for b in self.s['inventory']['builders']]
+        original = self.orca
+        dispatched = False
+
+        def rpc(c, *args, **kwargs):
+            nonlocal dispatched
+            if args[:2] in (('terminal', 'read'), ('terminal', 'show'),
+                            ('orchestration', 'run-current'), ('terminal', 'send')):
+                with state.lock(c, 'launch-preparations'), state.lock(c, 'launch-publication'):
+                    if args[:2] == ('terminal', 'send'):
+                        with state.lock(c, 'launcher'), state.slot_lock(c, '/other-slot'):
+                            observed = {**self.s, 'pending_starts': snapshot._pending_starts(c)}
+                            self.assertIn('builder cap reached', snapshot.may_start(c, observed)['reasons'])
+                            dispatched = True
+            return original(c, *args, **kwargs)
+
+        with patch.object(self, 'orca', side_effect=rpc):
+            self.assertEqual(self.launch()['startup'], 'session_started')
+        self.assertTrue(dispatched)
+
     def test_retired_bound_shell_does_not_prevent_reusing_one_unbound_shell(self):
         self.s['inventory']['builders'].append(dict(self.s['inventory']['builders'][0],
             terminal='retired-bound', binding={'state': 'bound', 'run_id': 'run_old'}))
@@ -502,11 +1246,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((self.sent, self.created), ([], 0))
 
     def test_automatic_slot_selection_accepts_its_prepared_task_branch(self):
-        receipt = self.launch(automatic=True)
+        with patch.object(health, 'collect', return_value=self.s['inventory']):
+            receipt = self.launch(automatic=True)
         self.assertEqual(receipt['worktree']['path'], self.slot)
         self.assertEqual(self.sent, ['old-shell'])
 
+    def test_automatic_launch_refuses_a_slot_that_became_live_after_inventory(self):
+        self.current_branch = 'task-999'
+        self.c['hooks']['before_launch'] = ['before-launch']
+        live = deepcopy(self.s['inventory'])
+        live['builders'][0]['shell_ready'] = False
+
+        def checkout(*args):
+            self.fail('branch preparation ran before the refreshed inventory refused the slot')
+
+        with patch.object(health, 'collect', return_value=live), \
+                patch.object(self, 'command', wraps=self.command) as command:
+            with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session; finish it first'):
+                self.launch(automatic=True, preparation=checkout)
+        self.assertNotIn(['before-launch'], [call.args[0] for call in command.call_args_list])
+        self.assertEqual((self.sent, self.created), ([], 0))
+
     def test_full_live_cap_and_live_target_are_still_withheld(self):
+        self.c['builder']['slots'] = [b['path'] for b in self.s['inventory']['builders']]
         self.s['inventory']['builders'][0]['shell_ready'] = False
         with self.assertRaisesRegex(ValueError, 'builder cap reached'):
             self.launch()
@@ -566,7 +1328,8 @@ class RestartTests(unittest.TestCase):
 
     def test_hook_failure_records_prepared_slot_without_authorizing_launch(self):
         self.c['hooks']['before_launch'] = 'prepare-slot'
-        with patch.object(launcher.snapshot, 'collect', return_value=self.s), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(dispatcher, 'check_launch'), patch.object(dispatcher, 'run', return_value='task-123'), patch.object(launcher, 'run', side_effect=CommandError('hook failed')):
+        with patch.object(service_env, 'run', side_effect=self.reset_probe), \
+                patch.object(launcher.snapshot, 'collect', return_value=self.s), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(dispatcher, 'check_launch'), patch.object(dispatcher, 'run', return_value='task-123'), patch.object(launcher, 'run', side_effect=CommandError('hook failed')):
             with self.assertRaisesRegex(CommandError, 'hook failed; no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', self.slot)
         receipt = state.read(self.c, 'launch-preparations')[self.slot]
@@ -603,7 +1366,8 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(service_env, 'run', side_effect=self.reset_probe), \
+                patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
