@@ -228,11 +228,14 @@ legacy files.
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
 | Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
 
-The scratch importer requires an existing source directory. Keep the copy
-unchanged during import; concurrent filesystem mutation of the scratch source
-is out of scope. The importer rejects ambiguous JSON, noncanonical slot paths,
-and conflicting slot assignments. It writes sanitized identities and digests,
-not commands or screen contents. A repeat never changes an existing fold.
+The scratch importer requires an explicit absolute path to an existing copy,
+distinct from both configured and default live state. Keep the copy unchanged
+during import; concurrent filesystem mutation of the scratch source is out of
+scope. The importer rejects receipt symlinks, nonregular entries, ambiguous
+JSON, noncanonical slot paths, and conflicting slot assignments. Scratch locks
+and logs must not share files with other directories. It writes sanitized
+identities and digests, not commands or screen contents. A repeat never changes
+an existing fold.
 Only a fold with an import as its first event counts as a completed import.
 A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:

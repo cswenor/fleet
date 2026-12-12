@@ -15,7 +15,11 @@ class LaneImportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.a, self.b = '/work/left', '/work/right'
-        self.c = {'_state': self.root, 'builder': {'slots': [self.a, self.b], 'max': 2}}
+        self.c = {'repo': 'team/fleet', '_state': self.root, 'builder': {'slots': [self.a, self.b], 'max': 2}}
+        self.live = {**self.c, '_state': self.root / 'live'}
+
+    def import_scratch(self, path=None):
+        return lane_import.import_legacy(self.live, self.c['_state'] if path is None else path)
 
     def launch(self, identity='A', *, at=1):
         return {'id': identity, 'ref': 'TASK-1', 'at': at, 'session_id': 'uuid-' + identity,
@@ -41,7 +45,7 @@ class LaneImportTests(unittest.TestCase):
         return code, json.loads(out.getvalue()) if '--json' in args else out.getvalue()
 
     def assert_hold(self, phase='LEGACY_UNRESOLVED'):
-        result = lane_import.import_legacy(self.c)
+        result = self.import_scratch()
         self.assertEqual(result[self.a], {'phase': phase, 'seq': 1})
         lane = lanelog.read_snapshot(self.c, self.a)
         self.assertIsNone(lane.launch_id)
@@ -52,6 +56,50 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(preview['lane_log']['lanes'][0]['phase'], phase)
         return lane.evidence['claims']
 
+    def test_cannot_import_configured_live_directory_or_its_alias(self):
+        live = self.live['_state']
+        live.mkdir()
+        alias = self.root / 'alias'
+        alias.symlink_to(live, target_is_directory=True)
+        for path in (live, alias):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'live state'):
+                self.import_scratch(path)
+        self.assertFalse(list(live.iterdir()))
+
+    def test_cannot_import_default_live_root_with_configured_override(self):
+        with patch.object(Path, 'home', return_value=self.root):
+            default = self.root / '.local/state/fleet/team--fleet'
+            default.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'live state'):
+                self.import_scratch(default)
+        self.assertFalse(list(default.iterdir()))
+
+    def test_relative_scratch_path_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'absolute'):
+            self.import_scratch('scratch')
+
+    def test_dangling_or_nonregular_receipt_is_not_absent(self):
+        receipt = self.root / 'retirements.json'
+        receipt.symlink_to('not-in-copy')
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
+        receipt.unlink()
+        receipt.mkdir()
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+
+    def test_scratch_outputs_must_not_alias_live_files(self):
+        live = self.live['_state']
+        live.mkdir()
+        target = live / (state.slot_key(self.a) + '.jsonl')
+        target.touch()
+        linked = self.root / target.name
+        linked.symlink_to(target)
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
+        linked.unlink()
+        linked.hardlink_to(target)
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(target.read_bytes(), b'')
+
     def test_partial_preview_and_empty_import_work_without_live_state(self):
         with (patch('subprocess.Popen', side_effect=AssertionError('native command')),
               patch('fleet.snapshot.collect', side_effect=AssertionError('live snapshot')),
@@ -60,7 +108,7 @@ class LaneImportTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual([x['phase'] for x in result['lane_log']['lanes']], ['UNAVAILABLE'] * 2)
             self.assertFalse(list(self.root.iterdir()))
-            self.assertEqual(lane_import.import_legacy(self.c)[self.a], {'phase': 'FREE', 'seq': 1})
+            self.assertEqual(self.import_scratch()[self.a], {'phase': 'FREE', 'seq': 1})
             for cmd in ('status', 'may-start'):
                 code, result = self.preview(cmd, '--json')
                 self.assertEqual(code, 0)
@@ -171,35 +219,35 @@ class LaneImportTests(unittest.TestCase):
     def test_unlocated_park_reconciliation_cannot_prove_either_slot_empty(self):
         state.write(self.c, 'park-reconciliations', {'request': {
             'id': 'request', 'launch_id': 'A', 'park_key': 'park-window-A'}})
-        result = lane_import.import_legacy(self.c)
+        result = self.import_scratch()
         self.assertEqual([row['phase'] for row in result.values()], ['LEGACY_UNRESOLVED'] * 2)
         claim = lanelog.read_snapshot(self.c, self.b).evidence['claims']['park-reconciliations']['request']
         self.assertEqual(claim['park_key'], 'park-window-A')
 
     def test_repeated_import_does_not_replace_committed_evidence(self):
         self.launch_records()
-        first = lane_import.import_legacy(self.c)
+        first = self.import_scratch()
         path = self.root / (state.slot_key(self.a) + '.jsonl')
         contents = path.read_bytes()
         self.launch_records(self.launch('C', at=4))
-        self.assertEqual(lane_import.import_legacy(self.c), first)
+        self.assertEqual(self.import_scratch(), first)
         self.assertEqual(path.read_bytes(), contents)
 
     def test_corrupt_legacy_json_never_commits_a_free_event(self):
         (self.root / 'last-launch.json').write_text('{')
-        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
     def test_duplicate_slot_member_cannot_hide_claim_from_import(self):
         (self.root / 'launches.json').write_text(
             '{' + json.dumps(self.a) + ':' + json.dumps(self.launch()) + ',' + json.dumps(self.a) + ':{}}')
-        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
     def test_missing_source_is_not_created_or_imported_free(self):
         missing = self.root / 'not-copied'
+        self.assertEqual(self.import_scratch(missing)[self.a]['phase'], 'UNAVAILABLE')
         self.c['_state'] = missing
-        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
         self.assertFalse(missing.exists())
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
@@ -207,26 +255,26 @@ class LaneImportTests(unittest.TestCase):
         for key in (self.b, '/work/former'):
             with self.subTest(key=key):
                 state.write(self.c, 'launches', {key: self.launch()})
-                self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+                self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
                 self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
     def test_bad_slot_map_key_cannot_hide_pending_exit(self):
         for key in ('', 'relative', '/work/left/..', '/work/left/', '//work/left'):
             with self.subTest(key=key):
                 state.write(self.c, 'retirements', {key: {'launch_id': 'A', 'stage': 'exit-attempted'}})
-                self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+                self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
                 self.assertEqual(self.preview('may-start', '--json')[0], 1)
 
     def test_busy_slot_ignores_invalid_holder_diagnostics(self):
         with state.slot_lock(self.c, self.a):
             state.write(self.c, state.slot_key(self.a) + '-holder', ['bad sidecar'])
-            result = lane_import.import_legacy(self.c)
+            result = self.import_scratch()
         self.assertEqual(result[self.a], {'phase': 'UNAVAILABLE', 'reason': 'LauncherBusy'})
         self.assertEqual(result[self.b], {'phase': 'FREE', 'seq': 1})
 
     def test_malformed_slot_lock_does_not_stop_other_slots(self):
         (self.root / (state.slot_key(self.a) + '.lock')).mkdir()
-        result = lane_import.import_legacy(self.c)
+        result = self.import_scratch()
         self.assertEqual(result[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(result[self.b], {'phase': 'FREE', 'seq': 1})
 
@@ -242,20 +290,20 @@ class LaneImportTests(unittest.TestCase):
         self.launch_records()
         path = self.root / (state.slot_key(self.a) + '.jsonl')
         unchanged = path.read_bytes()
-        self.assertEqual(lane_import.import_legacy(self.c)[self.a]['phase'], 'UNAVAILABLE')
+        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
         self.assertEqual(path.read_bytes(), unchanged)
 
     def test_later_events_do_not_erase_import_origin(self):
-        lane_import.import_legacy(self.c)
+        self.import_scratch()
         self.reserve_and_cancel(1)
-        self.assertEqual(lane_import.import_legacy(self.c)[self.a], {'phase': 'FREE', 'seq': 3})
+        self.assertEqual(self.import_scratch()[self.a], {'phase': 'FREE', 'seq': 3})
         code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 0)
         self.assertEqual(result['lane_log']['lanes'][0]['last_event'], 'cancel_reservation')
 
     def test_busy_or_corrupt_log_withholds_without_repair(self):
-        lane_import.import_legacy(self.c)
+        self.import_scratch()
         with state.slot_lock(self.c, self.a):
             code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 1)
@@ -272,7 +320,7 @@ class LaneImportTests(unittest.TestCase):
         self.c['builder']['slots'] = [self.a, self.a, self.b]
         state.write(self.c, 'launches', {self.a: self.launch(), self.b: {
             **self.launch(), 'worktree': {'path': self.b, 'id': 'right'}}})
-        self.assertEqual(list(lane_import.import_legacy(self.c)), [self.a, self.b])
+        self.assertEqual(list(self.import_scratch()), [self.a, self.b])
         result = self.preview('may-start', '--json')[1]
         self.assertEqual(result['lane_log']['occupied'], 2)
         self.assertIn('builder cap reached', result['reasons'])

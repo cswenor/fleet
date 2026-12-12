@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import stat
 
 from . import lanelog, state
 
@@ -29,12 +30,22 @@ def _invalid_constant(_):
     raise ValueError('invalid legacy JSON constant')
 
 
-def _read(c, name):
+def _regular_entry(path, *, exclusive=False):
     try:
-        with (Path(c['_state']) / (name + '.json')).open(encoding='utf-8') as file:
-            value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
+        info = path.lstat()
     except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or (exclusive and info.st_nlink != 1):
+        raise ValueError(f'{path.name} is not an allowed regular file')
+    return True
+
+
+def _read(c, name):
+    path = c['_state'] / (name + '.json')
+    if not _regular_entry(path):
         return {}
+    with path.open(encoding='utf-8') as file:
+        value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
     if not isinstance(value, dict):
         raise ValueError(f'{name} is not an object')
     rows = (('', value),) if name == 'last-launch' else value.items()
@@ -121,22 +132,33 @@ def _event(rows):
     return 'import_unresolved', {'claims': claims, 'reasons': ['legacy claims require explicit reconciliation']}
 
 
-def import_legacy(c):
-    """Append one import event per slot in a scratch copy; legacy writers must be quiesced."""
+def import_legacy(c, scratch_dir):
+    """Import an explicit, quiescent scratch copy, never the configured live directory."""
+    scratch = Path(scratch_dir)
+    if not scratch.is_absolute():
+        raise ValueError('scratch directory must be absolute')
+    scratch = scratch.resolve()
+    default_live = Path.home() / '.local/state/fleet' / c['repo'].replace('/', '--')
+    if scratch in (Path(c['_state']).resolve(), default_live.resolve()):
+        raise ValueError('scratch directory must not be live state')
+    c = {**c, '_state': scratch}
     slots = dict.fromkeys(c['builder']['slots'])
     try:
-        if not Path(c['_state']).is_dir():
+        if not scratch.is_dir():
             raise FileNotFoundError('legacy source directory is absent')
     except OSError as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     result = {}
     for slot in slots:
         try:
+            key = state.slot_key(slot)
+            for suffix in ('.lock', '.jsonl'):
+                _regular_entry(scratch / (key + suffix), exclusive=True)
             with lanelog.locked(c, slot) as log:
                 current = log.snapshot()
                 if current.seq == 0:
                     kind, evidence = _event(_collect(c, slot))
-                    current = log.append(kind, {'evidence': evidence, 'observed_slot': state.slot_key(slot),
+                    current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
                                                 'observed_seq': current.seq}, expected_seq=0)
                 if not current.imported:
                     raise lanelog.LaneLogError('log does not originate from a legacy import')
