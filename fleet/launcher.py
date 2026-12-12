@@ -305,11 +305,18 @@ class _ShadowLaunch:
         self.session_id = session_id
         self.current = None
 
+    def _warn(self, step, reason):
+        try:
+            print(f"lane log: launch {self.nonce} at {self.preparation['slot']} "
+                  f"requires reconcile ({step}: {reason}); legacy launch unchanged",
+                  file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # The diagnostic sink must not change the launch outcome.
+
     def _diverged(self, step, reason):
         self.current = None
         self.preparation['lane_log_reconcile'] = {'launch_id': self.nonce, 'step': step, 'failure': reason}
-        print(f"lane log: launch {self.nonce} at {self.preparation['slot']} "
-              f"requires reconcile ({step}: {reason}); legacy launch unchanged", file=sys.stderr)
+        self._warn(step, reason)
 
     def reserve(self, stack, c, slot, ref, argv, session_dir, authority):
         if authority is None or _shadow_executable(argv[0]) != authority:
@@ -369,11 +376,19 @@ class _ShadowLaunch:
                                'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
                      **self._scope())
 
-    def observe_startup(self, slot, receipt, authority):
-        if self.current is not None:
-            scope = self._scope()
-            event, payload = _startup_observation(slot, receipt, authority)
-            self._append(event, **scope, **payload)
+    def observe_startup(self, c, slot, receipt, authority, *, caller_holds_slot):
+        scope = self._scope()
+        # The top-level command samples without either legacy lock. Restart
+        # owns both leases externally; take only one sample on that path.
+        event, payload = _startup_observation(slot, receipt, authority, timeout=0 if caller_holds_slot else 8)
+        try:
+            lease = lanelog._open_slot_log(c, slot) if caller_holds_slot else lanelog.locked(c, slot)
+            with lease as log:
+                log.append(event, {'launch_id': self.nonce, **scope, **payload}, expected_seq=scope['observed_seq'])
+        except (OSError, lanelog.LaneLogError, state.LauncherBusy) as exc:
+            # The durable accepted prefix is already a reconciliation hold. Do
+            # not overwrite project-wide legacy files after releasing their lock.
+            self._warn(event, type(exc).__name__)
 
 
 def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
@@ -386,7 +401,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'), ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+    with (ExitStack() as completion,
+          nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'),
+          ExitStack() as lease, _preparation_receipt(c, ref) as preparation):
         preparation_started_at = time.time()
         if slot:
             slot = str(Path(slot).expanduser().resolve())
@@ -666,16 +683,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             state.write(c, 'launches', launches)
         preparation['stage'] = 'launched'
         state.write(c, 'launch-preparations', preparations)
-        try:
-            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
-            if c['hooks'].get('after_launch'):
-                run(c['hooks']['after_launch'], w['path'])
-        finally:
-            if shadow.current is not None:
-                shadow.observe_startup(w['path'], receipt, authority)
-                if shadow.current is None:
-                    try:
-                        state.write(c, 'launch-preparations', preparations)
-                    except (OSError, ValueError):
-                        print(f'lane log: could not persist reconcile marker for launch {nonce}', file=sys.stderr)
+        if shadow.current is not None:
+            completion.callback(shadow.observe_startup, c, w['path'], receipt, authority, caller_holds_slot=_locked)
+        orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+        if c['hooks'].get('after_launch'):
+            run(c['hooks']['after_launch'], w['path'])
         return state.read(c, 'last-launch')

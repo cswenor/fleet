@@ -269,17 +269,22 @@ on `STARTED`.
 `STARTED` requires the exact UUID in the sole journal's filename and complete
 UTF-8 session header (which may follow OMP title metadata), the launch cwd, and
 an unchanged observed OMP executable identity. This proves journal startup, not
-prompt consumption, process custody
-or continuing liveness. This piece does not change stock executable binding;
-a path check is not an immutable executable pin. Missing, mismatched and
-unreadable journals give `UNCONFIRMED`. No extra Orca queries are made.
+prompt consumption, process custody or continuing liveness. This piece does not
+change stock executable binding; a path check is not an immutable executable pin.
+Missing, mismatched and unreadable journals give `UNCONFIRMED`. No extra Orca
+queries are made. Normal launch samples the journal after releasing its legacy
+leases, then takes a nonblocking slot lease to append at the original accepted
+sequence. A restart-owned launch takes one non-waiting sample under the caller's
+existing lease.
 
-An append error stops the shadow chain for that attempt. The launcher reports
-the exact launch and records `lane_log_reconcile` in its legacy preparation
-receipt, not in the file that could not be written. The same applies when a
-legacy-admitted successor finds a non-free shadow fold because retirement is
-not logged yet. No reset, invented release, or reuse of the previous shadow
-identity. A process crash can interrupt both writes; at cutover reconcile the
+An append error stops the shadow chain for that attempt. The launcher warns
+without making stderr a launch prerequisite. Failures through dispatch acceptance
+record `lane_log_reconcile` in the legacy preparation receipt. This also covers
+a legacy-admitted successor finding a non-free shadow fold because retirement
+is not logged yet. An uncommitted startup outcome leaves the accepted
+`DISPATCHED` prefix as the reconciliation hold; it does not rewrite legacy
+receipts after releasing their lock. No reset, invented release, or reuse of the
+previous shadow identity. A process crash can interrupt both writes; at cutover reconcile the
 complete legacy claims against the shadow prefixes rather than trusting either
 a missing marker or a `FREE` shadow fold as proof. Existing `--lane-log` scratch
 previews still require an import origin.

@@ -1,6 +1,5 @@
 from contextlib import redirect_stderr
 from copy import deepcopy
-from functools import partial
 from io import StringIO
 from pathlib import Path
 import json
@@ -95,9 +94,10 @@ class RestartTests(unittest.TestCase):
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
 
     def launch(self, snapshots=None, automatic=False, preparation=None, **selection):
-        observe = partial(launcher._startup_observation, timeout=0)
+        observe = launcher._startup_observation
         with (patch.object(service_env, 'run', side_effect=self.reset_probe),
-              patch.object(launcher, '_startup_observation', side_effect=observe)):
+              patch.object(launcher, '_startup_observation',
+                           side_effect=lambda *args, timeout: observe(*args, timeout=0))):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
@@ -252,8 +252,11 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(self.sent, ['old-shell'])
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
                 hook.assert_any_call(['after'], self.slot)
-                marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
-                self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], cut))
+                marker = state.read(self.c, 'launch-preparations')[self.slot].get('lane_log_reconcile')
+                if cut == 'started':
+                    self.assertIsNone(marker)  # Accepted prefix is the durable hold.
+                else:
+                    self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], cut))
                 self.assertIn('requires reconcile', warning.getvalue())
 
     def test_crash_at_every_launch_append_leaves_only_the_committed_prefix(self):
@@ -303,6 +306,50 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(marker['launch_id'], successor['id'])
         self.assertNotEqual(successor['session_id'], original.session_id)
         self.assertEqual(self.sent, ['old-shell', 'old-shell'])
+
+    def test_shadow_warning_failure_does_not_veto_successor(self):
+        class FullStderr(StringIO):
+            def write(self, text):
+                raise OSError('stderr filesystem full')
+
+        first = self.launch()
+        state.write(self.c, 'reconciliations',
+                    {first['id']: {'slot': self.slot, 'launch_id': first['id']}})
+        self.prompt = 'user@host:~/slot$ '
+        with redirect_stderr(FullStderr()):
+            second = self.launch()
+        self.assertEqual(self.sent, ['old-shell', 'old-shell'])
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]
+                         ['lane_log_reconcile']['launch_id'], second['id'])
+
+    def test_startup_observation_does_not_hold_legacy_launcher_lock(self):
+        def observe(slot, receipt, authority, *, timeout):
+            # A ready report in an unrelated slot uses this same immediate lock.
+            with state.lock(self.c, 'launcher', operation='unrelated ready'):
+                pass
+            with state.slot_lock(self.c, self.slot):
+                pass
+            return 'startup_unconfirmed', {'reason': 'journal not ready'}
+
+        with patch.object(launcher, '_startup_observation', side_effect=observe):
+            receipt = self.launch()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).launch_id, receipt['id'])
+
+    def test_shadow_startup_observation_cannot_replace_a_newer_verdict(self):
+        def observe(slot, receipt, authority, *, timeout):
+            with lanelog.locked(self.c, slot) as log:
+                accepted = log.snapshot()
+                log.append('startup_unconfirmed', {
+                    'launch_id': accepted.launch_id, 'observed_session_id': accepted.session_id,
+                    'observed_slot': accepted.slot, 'observed_seq': accepted.seq, 'reason': 'concurrent verdict',
+                }, expected_seq=accepted.seq)
+            return 'started', {'proof': {'source': 'older sample'}}
+
+        with patch.object(launcher, '_startup_observation', side_effect=observe), redirect_stderr(StringIO()):
+            receipt = self.launch()
+        folded = lanelog.read_snapshot(self.c, self.slot)
+        self.assertEqual((folded.phase, folded.reason, folded.launch_id),
+                         ('UNCONFIRMED', 'concurrent verdict', receipt['id']))
 
     def test_active_pane_during_stock_preflight_withholds_create(self):
         self.s['inventory']['builders'] = []
