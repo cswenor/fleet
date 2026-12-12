@@ -145,11 +145,11 @@ Legacy claims hold their lanes until explicit reconcile;
 unattributed STOP guards hold all candidates. `status --lane-log` and
 `may-start --lane-log` preview only the fold, not full admission; a pending
 dispatch or retirement withholds even partial capacity availability.
-Piece 3 exercises advisory launch writes for reservation, native dispatch and
-startup verification in an isolated scratch consumer only. Default CLI launch,
-restart and supervised dispatch do not write shadow events. Next: restart,
-retirement, PARK, readiness and supervisor on the isolated path; finally
-reconcile and remove legacy lifecycle records at cutover.
+Piece 3 exercises launch journal transitions with synthetic native receipts and
+checks those receipt fields against stock Orca. It adds no launch entry point or
+native writer. Next: design retirement, PARK, readiness and supervisor journal
+transitions; wire native launch under the exact slot lease at cutover,
+reconcile, then remove legacy lifecycle records.
 No live cutover until the log owns both reads and writes. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.
 

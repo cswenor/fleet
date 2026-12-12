@@ -251,49 +251,38 @@ check quota or protection, update caches, or repair logs. Live comparison belong
 to reconcile. Default status/admission and the existing lifecycle writers still
 use legacy state.
 
-### Launch shadow writes
+### Launch journal evidence
 
-Piece 3 gives an isolated Python consumer a private launch opt-in for the
-launch journal. Use disposable state and slots only. Default CLI launch,
-guarded restart and supervised dispatch do not use it, and there is no CLI or
-configuration toggle. Only in scratch, the log must be `FREE` and commit
-reservation plus intent under the slot lease before any native input. An
-unavailable, unwritable, invalid or non-free log withholds scratch dispatch.
-An unterminated tail also withholds scratch dispatch; launch does not repair it.
-The global launcher lock still spans native I/O; no hook is gated on `STARTED`.
+Piece 3 exercises the existing lease-held log using synthetic replies. It adds
+pure evidence classification, not a launch command, opt-in, or native writer.
+The default launcher, restart and supervised dispatch are unchanged. The live
+cutover must bind journal and native worktree to the identical slot lease.
 
-| Boundary | Shadow event | Result if interrupted before the append commits |
+| Boundary | Event | Fold before the event commits |
 |---|---|---|
-| Prepare exact argv and executable identity | `reserve` | No shadow reservation |
-| Before the single Orca create or reuse input | `dispatch_intent` | `RESERVED`; no caller input on this interrupted path |
-| After a correlated native response, before card and hooks | `dispatch_accepted` | `DISPATCHING`; cannot infer refusal or retry |
-| After legacy card/hook and a bounded local journal observation | `started` or `startup_unconfirmed` | `DISPATCHED`; no startup verdict |
+| Prepare exact launch, session and argv | `reserve` | `FREE` |
+| Record the intended target before input | `dispatch_intent` | `RESERVED` |
+| Correlate a native acknowledgement to that intent | `dispatch_accepted` | `DISPATCHING` |
+| Verify the OMP journal | `started` or `startup_unconfirmed` | `DISPATCHED` |
 
-A reuse acknowledgement must explicitly name the intended handle and process
-incarnation. An absent, malformed or mismatched reply leaves `DISPATCHING`.
-The journal alone carries the exact pending attempt: a later legacy
-preparation row cannot replace it, and a second scratch launch is refused.
-Neither earlier shell lookup nor later journal startup substitutes for
-correlated acceptance.
+A lost, malformed or mismatched reply leaves `DISPATCHING`; it is not refusal
+and does not permit a second reservation. The journal sample must have the
+expected UUID in its filename and a complete UTF-8 session header containing
+that UUID and cwd. OMP title metadata may precede the header. Missing,
+incomplete or mismatched samples yield `UNCONFIRMED`. This is not a claim of
+process custody, prompt consumption or continuing liveness. Journal discovery,
+executable checks, and native dispatch are cutover responsibilities.
 
-`STARTED` requires the exact UUID in the sole journal's filename and complete
-UTF-8 session header (which may follow OMP title metadata), the launch cwd, and
-an unchanged observed OMP executable identity. This proves journal startup, not
-prompt consumption, process custody or continuing liveness. This piece does not
-change stock executable binding; a path check is not an immutable executable pin.
-Missing, mismatched and unreadable journals give `UNCONFIRMED`. No extra Orca
-queries are made. The scratch launch samples the journal after releasing its
-legacy leases, then takes a nonblocking slot lease to append at the original
-accepted sequence. Linked log files are refused before reading or repairing
-the tail.
-
-After native input is attempted, an append error leaves the last committed
-prefix and does not change legacy receipt, card or hook behavior. An
-uncommitted startup outcome leaves `DISPATCHED`; no observer rewrites legacy
-receipts after releasing their lock. There is no reset, invented release or
-reuse of the previous identity. At cutover, reconcile complete legacy claims
-against committed journal prefixes. Existing `--lane-log` scratch previews
-still require an import origin.
+**Stock Orca receipt probe (1.4.305).** Independent disposable-terminal probes
+observed create returning `result.terminal.{handle,incarnationId,worktreeId}`;
+`worktreeId` matched the selected worktree. A shell send of `:` returned
+`result.send.{accepted,handle,prompt.processIncarnation}`; the handle matched
+the target, and `processIncarnation` matched `terminal show`'s `incarnationId`.
+The shell receipt had no top-level `send.incarnationId`. The tests retain only
+the consumed fields with synthetic identities. Read-only `terminal create
+--help` and `terminal send --help` identify the stock operations; neither
+command is invoked by the journal tests. The probes did not test incarnation
+replacement during send.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,

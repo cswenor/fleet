@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import stat
 from threading import current_thread
 
 from . import state
@@ -40,6 +39,70 @@ class Snapshot:
     @property
     def imported(self):
         return self.origin is not None and self.origin.startswith('import_')
+
+
+def _launch_observation(current):
+    return {'launch_id': current.launch_id, 'observed_slot': current.slot,
+            'observed_seq': current.seq, 'observed_session_id': current.session_id}
+
+
+def _native_launch_acceptance(current, result):
+    """Build an event payload from a correlated Orca result; no receipt is not a refusal."""
+    if current.phase != 'DISPATCHING' or not isinstance(result, dict):
+        return None
+    intent = current.intent
+    if intent['mode'] == 'create':
+        receipt = result.get('terminal')
+        worktree = intent.get('worktree')
+        if not _text(worktree) or not isinstance(receipt, dict) or receipt.get('worktreeId') != worktree:
+            return None
+        terminal, incarnation = receipt.get('handle'), receipt.get('incarnationId')
+        source = 'orca_terminal_create'
+    else:
+        receipt = result.get('send')
+        if not isinstance(receipt, dict) or receipt.get('accepted') is not True:
+            return None
+        prompt = receipt.get('prompt')
+        terminal = receipt.get('handle')
+        incarnation = prompt.get('processIncarnation') if isinstance(prompt, dict) else None
+        if terminal != intent.get('terminal') or incarnation != intent.get('incarnation'):
+            return None
+        source = 'orca_terminal_send'
+    if not _text(terminal) or not _text(incarnation):
+        return None
+    return {**_launch_observation(current), 'terminal': terminal, 'incarnation': incarnation,
+            'evidence': {'disposition': 'DISPATCH-ACCEPTED', 'slot': current.slot,
+                         'launch_id': current.launch_id, 'session_id': current.session_id,
+                         'intent_seq': current.seq, 'terminal': terminal, 'incarnation': incarnation,
+                         'proof': {'source': source}}}
+
+
+def _launch_startup_evidence(current, slot, journal, records):
+    """Classify a supplied OMP journal sample; folder/executable checks belong to the observer."""
+    if current.phase != 'DISPATCHED' or state.slot_key(slot) != current.slot:
+        raise LaneLogError('startup evidence requires accepted dispatch for this slot')
+    scope = _launch_observation(current)
+    reason = 'no complete startup journal header'
+    if journal is not None and not journal.endswith(f'_{current.session_id}.jsonl'):
+        reason = 'startup journal names a different session'
+    elif journal is not None:
+        for record in records:
+            if not record.endswith(b'\n'):
+                break
+            try:
+                header = json.loads(record.decode('utf-8'))
+            except (ValueError, RecursionError):
+                reason = 'startup journal unreadable'
+                break
+            if isinstance(header, dict) and header.get('type') == 'title':
+                continue
+            if (isinstance(header, dict) and header.get('type') == 'session'
+                    and header.get('id') == current.session_id and header.get('cwd') == slot):
+                return 'started', {**scope, 'proof': {'source': 'omp_session_header',
+                                                      'journal': journal, 'session_id': current.session_id}}
+            reason = 'startup journal header does not match launch'
+            break
+    return 'startup_unconfirmed', {**scope, 'reason': reason}
 
 
 # Sources, destination (None restores retiring_from), required payload keys.
@@ -362,11 +425,8 @@ class _LockedLog:
         with open(self._file.fileno(), 'rb', closefd=False) as reader:
             return _scan(reader, self._slot)
 
-    def snapshot(self, *, require_complete=False):
-        current, committed = self._read()
-        if require_complete and self._file.tell() != committed:
-            raise LaneLogError('uncommitted lane log tail; reconcile before dispatch')
-        return current
+    def snapshot(self):
+        return self._read()[0]
 
     def append(self, kind, payload, *, expected_seq):
         current, committed = self._read()
@@ -393,18 +453,9 @@ def locked(c, slot, wait_seconds=0):
 
     No fork without exec while a slot lease is held.
     """
-    with state.slot_lock(c, slot, wait_seconds, track_holder=False), _open_slot_log(c, slot) as log:
-        yield log
-
-
-@contextmanager
-def _open_slot_log(c, slot):
-    """Open under a slot lease already held by the caller."""
-    key = state.slot_key(slot)
-    path = state.directory(c) / (key + '.jsonl')
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'a+b', buffering=0) as file:
-        identity = os.fstat(fd)
-        if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
-            raise LaneLogError('lane log must be a regular file with exactly one link')
-        yield _LockedLog(file, key)
+    with state.slot_lock(c, slot, wait_seconds, track_holder=False):
+        key = state.slot_key(slot)
+        path = state.directory(c) / (key + '.jsonl')
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
+        with os.fdopen(fd, 'a+b', buffering=0) as file:
+            yield _LockedLog(file, key)

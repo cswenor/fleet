@@ -10,7 +10,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import dispatcher, health, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -71,13 +71,12 @@ class RestartTests(unittest.TestCase):
             return {'terminal': {'tail': ['old omp footer', self.prompt]}}
         if args[:2] == ('terminal', 'create'):
             self.created += 1
-            return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created-inc', 'worktreeId': 'tree'}}
+            return {'terminal': {'handle': 'new-terminal'}}
         if args[:2] == ('terminal', 'send'):
             handle = args[args.index('--terminal') + 1]
             self.sent.append(handle)
             self.prompt = '◑ model >'
-            return {'send': {'handle': handle, 'accepted': True,
-                             'prompt': {'processIncarnation': self.incarnation}}}
+            return {'send': {'handle': handle, 'accepted': True}}
         return {}
 
     def command(self, argv, cwd, **kwargs):
@@ -93,10 +92,7 @@ class RestartTests(unittest.TestCase):
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
 
     def launch(self, snapshots=None, automatic=False, preparation=None, **selection):
-        observe = launcher._startup_observation
-        with (patch.object(service_env, 'run', side_effect=self.reset_probe),
-              patch.object(launcher, '_startup_observation',
-                           side_effect=lambda *args, timeout: observe(*args, timeout=0))):
+        with patch.object(service_env, 'run', side_effect=self.reset_probe):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
@@ -130,292 +126,13 @@ class RestartTests(unittest.TestCase):
 
         with patch.object(self, 'orca', side_effect=lost_reply):
             with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
-                self.launch(_scratch_lane_log=True)
+                self.launch()
         send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
         argv = shlex.split(send[send.index('--text') + 1])
         preparation = state.read(self.c, 'launch-preparations')[self.slot]
         self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(state.read(self.c, 'launches', {}), {})
-        folded = lanelog.read_snapshot(self.c, self.slot)
-        self.assertEqual(folded.phase, 'DISPATCHING')
-        self.assertEqual(folded.session_id, preparation['session_id'])
-        self.prompt = 'user@host:~/slot$ '
-        with self.assertRaisesRegex(ValueError, 'scratch lane remains DISPATCHING'):
-            self.launch(_scratch_lane_log=True)
-        self.assertEqual(self.sent, ['old-shell'])
-        self.assertEqual(lanelog.read_snapshot(self.c, self.slot), folded)
-
-    def test_scratch_malformed_create_reply_preserves_pending_acceptance(self):
-        self.s['inventory']['builders'] = []
-        native = self.shadow_probe('create')
-
-        def malformed(c, *args):
-            result = native(c, *args)
-            return {'terminal': {}} if args[:2] == ('terminal', 'create') else result
-
-        with patch.object(self, 'orca', side_effect=malformed), self.assertRaisesRegex(KeyError, 'handle'):
-            self.launch(_scratch_lane_log=True)
-        self.assertEqual(self.created, 1)
-        self.assertEqual(state.read(self.c, 'launches', {}), {})
-        folded = lanelog.read_snapshot(self.c, self.slot)
-        self.assertEqual(folded.phase, 'DISPATCHING')
-        prep = state.read(self.c, 'launch-preparations')[self.slot]
-        self.assertEqual(prep['stage'], 'launch-attempted')
-        self.assertEqual(folded.session_id, prep['session_id'])
-
-    def shadow_probe(self, transport, journal=None):
-        original = self.orca
-
-        def probe(c, *args):
-            if args[:2] != ('terminal', transport):
-                return original(c, *args)
-            # The lease must still be held; inspect its already-committed prefix
-            # directly here rather than attempting to reacquire the lock.
-            with self.assertRaises(state.LauncherBusy), state.read_slot_lock(c, self.slot):
-                pass
-            path = Path(c['_state']) / (state.slot_key(self.slot) + '.jsonl')
-            with path.open('rb') as file:
-                folded = lanelog.fold(file)
-            self.assertEqual(folded.phase, 'DISPATCHING')
-            self.assertEqual(folded.intent['mode'], 'reuse' if transport == 'send' else 'create')
-            if journal is not None:
-                journal(folded, Path(folded.request['journal_dir']) / f'log_{folded.session_id}.jsonl')
-            return original(c, *args)
-
-        return probe
-
-    def write_startup_header(self, folded, path):
-        path.write_text('{"type":"title","title":"scratch"}\n'
-                        + json.dumps({'type': 'session', 'id': folded.session_id, 'cwd': self.slot}) + '\n')
-
-    def test_shadow_records_create_and_reuse_with_exact_startup(self):
-        for transport in ('send', 'create'):
-            with self.subTest(transport=transport):
-                self.c['_state'] = str(Path(self.directory.name) / transport)
-                if transport == 'create':
-                    self.s['inventory']['builders'] = []
-                with patch.object(self, 'orca', side_effect=self.shadow_probe(transport, self.write_startup_header)):
-                    receipt = self.launch(_scratch_lane_log=True)
-                folded = lanelog.read_snapshot(self.c, self.slot)
-                self.assertEqual((folded.phase, folded.seq), ('STARTED', 4))
-                self.assertEqual((folded.launch_id, folded.session_id, folded.terminal, folded.incarnation),
-                                 (receipt['id'], receipt['session_id'], receipt['terminal'],
-                                  receipt['terminal_incarnation_id']))
-                self.assertEqual(folded.request['argv'], receipt['argv'])
-                self.assertEqual(folded.proof['session_id'], receipt['session_id'])
-
-    def test_scratch_reuse_without_exact_acceptance_keeps_only_intent(self):
-        for result in (None, {'send': {'handle': 'old-shell', 'accepted': True}},
-                       {'send': {'handle': 'old-shell', 'accepted': True,
-                                 'prompt': {'processIncarnation': 'replacement'}}}):
-            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
-                self.c['_state'] = directory
-                self.c['hooks']['after_launch'] = ['after']
-                self.prompt = 'user@host:~/slot$ '
-                self.sent.clear()
-                native = self.shadow_probe('send', self.write_startup_header)
-
-                def reply(c, *args):
-                    response = native(c, *args)
-                    return result if args[:2] == ('terminal', 'send') else response
-
-                with (patch.object(self, 'orca', side_effect=reply),
-                      patch.object(self, 'command', wraps=self.command) as hook):
-                    receipt = self.launch(_scratch_lane_log=True)
-                self.assertEqual(self.sent, ['old-shell'])
-                self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
-                self.assertEqual(receipt['receipt'], result)
-                hook.assert_any_call(['after'], self.slot)
-                folded = lanelog.read_snapshot(self.c, self.slot)
-                self.assertEqual((folded.phase, folded.launch_id), ('DISPATCHING', receipt['id']))
-
-    def test_startup_errors_do_not_change_legacy_receipt_or_hook(self):
-        def removal(folded, path):
-            path.parent.rmdir()
-
-        def invalid_utf8(folded, path):
-            path.write_bytes(b'\xff\n')
-
-        def wrong_id(folded, path):
-            path.write_text(json.dumps({'type': 'session', 'id': 'other', 'cwd': self.slot}) + '\n')
-
-        def read_error(folded, path):
-            path.mkdir()
-
-        def replaced_executable(folded, path):
-            self.write_startup_header(folded, path)
-            replacement = self.omp.with_suffix('.next')
-            replacement.write_bytes(self.omp.read_bytes())
-            replacement.chmod(0o755)
-            replacement.replace(self.omp)
-
-        for journal in (removal, invalid_utf8, wrong_id, read_error, replaced_executable):
-            with self.subTest(case=journal.__name__):
-                self.c['_state'] = str(Path(self.directory.name) / journal.__name__)
-                self.prompt = 'user@host:~/slot$ '
-                self.c['hooks']['after_launch'] = ['after']
-                command = self.command
-                with (patch.object(self, 'orca', side_effect=self.shadow_probe('send', journal)),
-                      patch.object(self, 'command', side_effect=command) as hook):
-                    receipt = self.launch(_scratch_lane_log=True)
-                self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
-                hook.assert_any_call(['after'], self.slot)
-                folded = lanelog.read_snapshot(self.c, self.slot)
-                self.assertEqual(folded.phase, 'UNCONFIRMED')
-
-    def test_scratch_append_failure_fences_native_dispatch(self):
-        append = lanelog._LockedLog.append
-
-        def fail_at(log, event, payload, **kw):
-            if event == cut:
-                raise OSError('disk write failed')
-            return append(log, event, payload, **kw)
-
-        for cut, phase in [('reserve', 'FREE'), ('dispatch_intent', 'RESERVED'),
-                           ('dispatch_accepted', 'DISPATCHING'), ('started', 'DISPATCHED')]:
-            with self.subTest(cut=cut):
-                self.c['_state'] = str(Path(self.directory.name) / cut)
-                self.sent.clear()
-                self.prompt = 'user@host:~/slot$ '
-                self.c['hooks']['after_launch'] = ['after']
-                native = self.orca
-
-                def accepted(c, *args):
-                    if args[:2] == ('terminal', 'send'):
-                        # The legacy launcher creates one private directory even if the shadow write fails.
-                        session_dir, = Path(c['_state']).glob('sessions-*')
-                        session_id = shlex.split(args[args.index('--text') + 1])
-                        session_id = session_id[session_id.index('--session-id') + 1]
-                        (session_dir / f'log_{session_id}.jsonl').write_text(json.dumps(
-                            {'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
-                    return native(c, *args)
-
-                with (patch.object(lanelog._LockedLog, 'append', fail_at),
-                      patch.object(self, 'orca', side_effect=accepted),
-                      patch.object(self, 'command', wraps=self.command) as hook):
-                    if cut in ('reserve', 'dispatch_intent'):
-                        with self.assertRaisesRegex(OSError, 'disk write failed'):
-                            self.launch(_scratch_lane_log=True)
-                        self.assertEqual(self.sent, [])
-                        self.assertEqual(state.read(self.c, 'launches', {}), {})
-                    else:
-                        receipt = self.launch(_scratch_lane_log=True)
-                        self.assertEqual(self.sent, ['old-shell'])
-                        self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
-                        hook.assert_any_call(['after'], self.slot)
-                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
-
-    def test_crash_at_every_launch_append_leaves_only_the_committed_prefix(self):
-        append = lanelog._LockedLog.append
-
-        def crash(log, event, payload, **kw):
-            if event == cut and not committed:
-                raise SystemExit(90)
-            result = append(log, event, payload, **kw)
-            if event == cut:
-                raise SystemExit(90)
-            return result
-
-        for seq, (cut, before, after) in enumerate([
-            ('reserve', 'FREE', 'RESERVED'),
-            ('dispatch_intent', 'RESERVED', 'DISPATCHING'),
-            ('dispatch_accepted', 'DISPATCHING', 'DISPATCHED'),
-            ('started', 'DISPATCHED', 'STARTED'),
-        ]):
-            for committed in (False, True):
-                with self.subTest(cut=cut, committed=committed):
-                    self.c['_state'] = str(Path(self.directory.name) / f'{cut}-{committed}')
-                    self.prompt = 'user@host:~/slot$ '
-                    self.sent.clear()
-                    with (patch.object(lanelog._LockedLog, 'append', crash),
-                          patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)),
-                          self.assertRaises(SystemExit)):
-                        self.launch(_scratch_lane_log=True)
-                    folded = lanelog.read_snapshot(self.c, self.slot)
-                    self.assertEqual((folded.phase, folded.seq),
-                                     (after if committed else before, seq + committed))
-                    self.assertEqual(self.sent, ['old-shell'] if seq >= 2 else [])
-                    self.assertEqual(bool(state.read(self.c, 'launches', {})), seq == 3)
-
-    def test_scratch_launch_refuses_uncommitted_reservation_tail(self):
-        state.write(self.c, 'reconciliations', {})
-        path = Path(self.c['_state']) / (state.slot_key(self.slot) + '.jsonl')
-        tail = b'{"type":"reserve","pay'
-        path.write_bytes(tail)
-        with self.assertRaisesRegex(ValueError, 'uncommitted lane log tail'):
-            self.launch(_scratch_lane_log=True)
-        self.assertEqual(self.sent, [])
-        self.assertEqual(self.created, 0)
-        self.assertEqual(path.read_bytes(), tail)
-
-    def test_scratch_successor_cannot_dispatch_on_nonfree_fold(self):
-        with patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)):
-            self.launch(_scratch_lane_log=True)
-        original = lanelog.read_snapshot(self.c, self.slot)
-        # Ordinary legacy release; there is no corresponding retirement writer yet.
-        state.write(self.c, 'reconciliations',
-                    {original.launch_id: {'slot': self.slot, 'launch_id': original.launch_id}})
-        self.prompt = 'user@host:~/slot$ '
-        with self.assertRaisesRegex(ValueError, 'scratch lane remains STARTED'):
-            self.launch(_scratch_lane_log=True)
-        self.assertEqual(lanelog.read_snapshot(self.c, self.slot), original)
-        self.assertEqual(self.sent, ['old-shell'])
-
-    def test_shadow_refuses_linked_legacy_ledger(self):
-        for kind in ('symlink', 'hardlink'):
-            with self.subTest(kind=kind):
-                self.c['_state'] = str(Path(self.directory.name) / kind)
-                state.write(self.c, 'reconciliations', {'historical': {'closed': True}})
-                directory = Path(self.c['_state'])
-                ledger = directory / 'reconciliations.json'
-                original = ledger.read_bytes()
-                log = directory / (state.slot_key(self.slot) + '.jsonl')
-                if kind == 'symlink':
-                    log.symlink_to(ledger)
-                else:
-                    os.link(ledger, log)
-                self.prompt = 'user@host:~/slot$ '
-                with self.assertRaises(OSError if kind == 'symlink' else ValueError):
-                    self.launch(_scratch_lane_log=True)
-                self.assertEqual(ledger.read_bytes(), original)
-                self.assertEqual(self.sent, [])
-
-    def test_default_launch_does_not_create_shadow_artifacts(self):
-        with patch.object(launcher, '_shadow_executable', side_effect=AssertionError('unexpected shadow probe')):
-            receipt = self.launch()
-        self.assertEqual(state.read(self.c, 'launches')[self.slot], receipt)
-        self.assertEqual(self.sent, ['old-shell'])
-        self.assertFalse((Path(self.c['_state']) / (state.slot_key(self.slot) + '.jsonl')).exists())
-
-    def test_startup_observation_does_not_hold_legacy_launcher_lock(self):
-        def observe(slot, receipt, authority, *, timeout):
-            # A ready report in an unrelated slot uses this same immediate lock.
-            with state.lock(self.c, 'launcher', operation='unrelated ready'):
-                pass
-            with state.slot_lock(self.c, self.slot):
-                pass
-            return 'startup_unconfirmed', {'reason': 'journal not ready'}
-
-        with patch.object(launcher, '_startup_observation', side_effect=observe):
-            receipt = self.launch(_scratch_lane_log=True)
-        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).launch_id, receipt['id'])
-
-    def test_shadow_startup_observation_cannot_replace_a_newer_verdict(self):
-        def observe(slot, receipt, authority, *, timeout):
-            with lanelog.locked(self.c, slot) as log:
-                accepted = log.snapshot()
-                log.append('startup_unconfirmed', {
-                    'launch_id': accepted.launch_id, 'observed_session_id': accepted.session_id,
-                    'observed_slot': accepted.slot, 'observed_seq': accepted.seq, 'reason': 'concurrent verdict',
-                }, expected_seq=accepted.seq)
-            return 'started', {'proof': {'source': 'older sample'}}
-
-        with patch.object(launcher, '_startup_observation', side_effect=observe):
-            receipt = self.launch(_scratch_lane_log=True)
-        folded = lanelog.read_snapshot(self.c, self.slot)
-        self.assertEqual((folded.phase, folded.reason, folded.launch_id),
-                         ('UNCONFIRMED', 'concurrent verdict', receipt['id']))
 
     def test_active_pane_during_stock_preflight_withholds_create(self):
         self.s['inventory']['builders'] = []
