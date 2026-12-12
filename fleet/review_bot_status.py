@@ -1,5 +1,6 @@
 """Observe runtime identity, health and App metadata without exposing credentials."""
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError
@@ -107,30 +108,30 @@ def _deliveries(client):
     return output
 
 
-def _hold_label_state(github, root, name):
+def _hold_label_state(github, repo, root, name):
     action = _hold_label(github, root, name)
     if action != 'create':
         return 'present' if action == 'keep' else action
 
-    # A targeted 404 can hide access failures. Only a complete label listing proves absence.
-    wanted = name.casefold()
-    seen = set()
-    observed = 'missing'
-    for page in range(1, 101):
-        labels = github.request('GET', f'{root}/labels?per_page=100&page={page}')
-        if not isinstance(labels, list) or len(labels) > 100:
-            return 'unknown'
-        for label in labels:
-            if not isinstance(label, dict) or not isinstance(label.get('name'), str) or not label['name']:
-                return 'unknown'
-            key = label['name'].casefold()
-            if key in seen:
-                return 'unknown'
-            seen.add(key)
-            if key == wanted:
-                observed = 'archived' if label.get('archived_at') else 'present'
-        if len(labels) < 100:
-            return observed
+    # REST 404 can hide access failures. Confirm absence in one repository-bound response.
+    owner, repository = repo.split('/')
+    response = github.request('POST', '/graphql', {
+        'query': '''query($owner: String!, $repo: String!, $label: String!) {
+            repository(owner: $owner, name: $repo) {
+                id nameWithOwner label(name: $label) { name }
+            }
+        }''',
+        'variables': {'owner': owner, 'repo': repository, 'label': name},
+    })
+    if not isinstance(response, dict) or response.get('errors', []) != []:
+        return 'unknown'
+    data = response.get('data')
+    target = data.get('repository') if isinstance(data, dict) else None
+    if (isinstance(target, dict) and isinstance(target.get('id'), str) and target['id']
+            and isinstance(target.get('nameWithOwner'), str)
+            and target['nameWithOwner'].casefold() == repo.casefold()
+            and 'label' in target and target['label'] is None):
+        return 'missing'
     return 'unknown'
 
 
@@ -249,8 +250,8 @@ def status(c, *, github=None):
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
     name = c.get('publication', {}).get('hold_label', 'hold')
     try:
-        label_state = _hold_label_state(github or GitHub.owner(), root, name)
-    except ValueError:
+        label_state = _hold_label_state(github or GitHub.owner(), c['repo'], root, name)
+    except (ValueError, HTTPException):
         label_state = 'unknown'
     result['hold_label'] = {'name': name, 'state': label_state,
                             'observed_at': datetime.now(timezone.utc).isoformat()}

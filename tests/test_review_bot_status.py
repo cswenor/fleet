@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 import json
 import unittest
 from unittest.mock import Mock, call, patch
@@ -197,21 +198,25 @@ class StatusTests(unittest.TestCase):
                       'status_code': 200, 'delivered_at': '2026-11-12T18:00:00Z'}]
 
         repository = {'id': 45, 'full_name': 'example/project'}
-        first_page = [{'name': f'label-{i}'} for i in range(100)]
-        for label, pages, state in (
-            ({'name': 'Do Not Merge'}, [], 'present'),
-            ({'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'}, [], 'archived'),
-            (APIError(503), [], 'unknown'),
-            (APIError(404), [[]], 'missing'),
-            (APIError(404), [APIError(403)], 'unknown'),
-            (APIError(404), [first_page, APIError(503)], 'unknown'),
-            (APIError(404), [first_page, first_page], 'unknown'),
-            (APIError(404), [first_page, [{'name': 'Do Not Merge'}]], 'present'),
-            (APIError(404), [first_page, []], 'missing'),
+        target = {'id': 'R_example', 'nameWithOwner': 'Example/Project', 'label': None}
+        absent = {'data': {'repository': target}}
+        for label, graphql, state in (
+            ({'name': 'Do Not Merge'}, None, 'present'),
+            ({'name': 'Do Not Merge', 'archived_at': '2026-11-11T00:00:00Z'}, None, 'archived'),
+            (APIError(503), None, 'unknown'),
+            (IncompleteRead(b'partial'), None, 'unknown'),
+            (APIError(404), absent, 'missing'),
+            (APIError(404), APIError(403), 'unknown'),
+            (APIError(404), IncompleteRead(b'partial'), 'unknown'),
+            (APIError(404), {**absent, 'errors': [{'message': 'denied'}]}, 'unknown'),
+            (APIError(404), {'data': {'repository': None}}, 'unknown'),
+            (APIError(404), {'data': {'repository': {'id': 'R_example', 'nameWithOwner': 'example/project'}}}, 'unknown'),
+            (APIError(404), {'data': {'repository': {**target, 'nameWithOwner': 'example/other'}}}, 'unknown'),
+            (APIError(404), {'data': {'repository': {**target, 'label': {'name': 'Do Not Merge'}}}}, 'unknown'),
         ):
-            with self.subTest(state=state, label=label, pages=len(pages)):
+            with self.subTest(state=state, label=label, graphql=graphql):
                 owner = Mock()
-                owner.request.side_effect = [repository, label, *pages]
+                owner.request.side_effect = [repository, label] + ([graphql] if graphql is not None else [])
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
                       patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
@@ -226,17 +231,24 @@ class StatusTests(unittest.TestCase):
                             if state in ('missing', 'archived') else [])
                 self.assertEqual(result['healthy'], not blockers)
                 self.assertEqual(result['blockers'], blockers)
-                self.assertEqual(owner.request.call_args_list, [
+                reads = owner.request.call_args_list
+                self.assertEqual(reads[:2], [
                     call('GET', '/repos/example/project'),
                     call('GET', '/repos/example/project/labels/do%20not%20merge'),
-                    *(call('GET', f'/repos/example/project/labels?per_page=100&page={page}')
-                      for page in range(1, len(pages) + 1)),
                 ])
+                self.assertEqual(len(reads), 2 if graphql is None else 3)
+                if graphql is not None:
+                    method, path, body = reads[-1].args
+                    self.assertEqual((method, path), ('POST', '/graphql'))
+                    self.assertEqual(body['variables'], {'owner': 'example', 'repo': 'project', 'label': 'do not merge'})
 
     def test_missing_hold_label_is_reported_without_app_or_delivery_evidence(self):
         c = self.config()
         owner = Mock()
-        owner.request.side_effect = [APIError(404), []]
+        owner.request.side_effect = [
+            APIError(404),
+            {'data': {'repository': {'id': 'R_example', 'nameWithOwner': 'example/project', 'label': None}}},
+        ]
         with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', side_effect=ValueError),
               patch('fleet.review_bot_status.health', side_effect=ValueError),
               patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
