@@ -571,9 +571,17 @@ def _enqueue(c, event, recipient):
             identity = event['lane_free']
             if recipient != 'run:' + c['coordinator']['run']:
                 raise ValueError('lane-free notice must target the coordinator Run')
-            prep = state.read(c, 'launch-preparations', {}).get(identity['slot'], {})
-            if not _ready_candidate(c, identity) or state.unresolved_launch_attempt(
-                    prep, identity, state.read(c, 'reconciliations', {})):
+            if not _ready_candidate(c, identity):
+                raise CommandError('lane-free launch or report changed')
+            try:
+                prep = state.read(c, 'launch-preparations', {}).get(identity['slot'], {})
+                unresolved = state.unresolved_launch_attempt(
+                    prep, identity, state.read(c, 'reconciliations', {}))
+            except OSError as error:
+                raise CommandError(
+                    'lane-free reservation evidence unavailable: ' + snapshot._collection_reason(error),
+                    code='lane_free_evidence_unavailable') from error
+            if unresolved:
                 raise CommandError('lane-free launch or report changed')
             notices = state.read(c, 'needs-next', {})
             notice = notices.get(identity['id'])
