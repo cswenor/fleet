@@ -138,15 +138,23 @@ def _finalize_startup(c, receipt, failure):
 def _publish_launch(c, receipt, preparation):
     """Publish canonical ownership and mark acceptance before updating the pointer."""
     launches = state.read(c, 'launches', {})
-    last = state.read(c, 'last-launch', {})
-    orphan = state.last_launch_orphan(c, launches, last)
     slot = receipt['worktree']['path']
-    if last and orphan is None and last['worktree']['path'] == slot:
-        # A crash before updating last-launch must not resurrect the replaced receipt.
-        receipt['superseded_last_launch_id'] = last['id']
+    warning = None
+    try:
+        last = state.read(c, 'last-launch', {})
+        orphan = state.last_launch_orphan(c, launches, last)
+        if last and orphan is None and last['worktree']['path'] == slot:
+            # A crash before updating last-launch must not resurrect the replaced receipt.
+            receipt['superseded_last_launch_id'] = last['id']
+    except (OSError, ValueError) as exc:
+        # Auxiliary I/O must not block ownership after native acceptance.
+        # Without the old pointer's identity, leave it untouched and release no hold.
+        warning = 'last-launch.json pointer not classified: ' + snapshot._collection_reason(exc)
     launches[slot] = receipt
     state.write(c, 'launches', launches)
     preparation['stage'] = 'accepted'
+    if warning is not None:
+        return warning
     if orphan is None:
         try:
             state.write(c, 'last-launch', receipt)

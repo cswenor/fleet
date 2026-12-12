@@ -3,13 +3,12 @@
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
 and a running Orca runtime with its CLI. Builder launch and guarded replacement
-require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version on
-its filtered `PATH` before dispatch or retirement and passes the checked
-absolute path to the pane. The lane's `PATH` still serves other tools but cannot
-select a different omp. The path does not bind file identity or fence updates;
-update omp outside active launch or retirement operations. Later STOP and
-retirement verify the recorded process arguments but query the session lease
-using `omp` on the operator's current `PATH`.
+require stock omp 19.4.2 or newer for `--session-id`. Fleet checks and binds
+the regular native `$HOME/.local/bin/omp` through execution; the lane's `PATH`
+cannot select a different builder executable. See
+[launch requirements](docs/main/launch-builders.md) for updater behavior.
+Later STOP and retirement verify the recorded process arguments but query the
+session lease using `omp` on the operator's current `PATH`.
 
 ## Fleet's own project
 
@@ -1329,6 +1328,10 @@ The canonical receipt precedes startup proof and later hooks. A startup outcome
 that cannot be verified or saved withholds success and attempts to reset the
 card to `todo`. An error after input is **not** permission to launch again.
 Inspect `launches.json` and the slot's preparation and startup receipts.
+If Fleet cannot read or classify the previous `last-launch.json` after Orca
+accepts the launch, it leaves that file intact and still records the new
+ownership and startup outcome. A superseded pointer may then need Main
+reconciliation before it stops reserving capacity.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.
 
 `restart NEXT --slot PATH --finished-ref OLD` is the guarded replacement for

@@ -534,6 +534,41 @@ class RestartTests(unittest.TestCase):
                     self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
                                      [('--workspace-status', card)])
 
+    def test_late_pointer_read_or_classification_error_preserves_legacy_receipt(self):
+        read_text = Path.read_text
+        orphan = {'id': 'orphan', 'terminal': 'legacy', 'ref': 'TASK-999',
+                  'worktree': {'path': '/other-slot'}}
+        self.c['builder']['max'] += 1
+        for ledger in ('last-launch.json', 'retirements.json'):
+            with self.subTest(ledger=ledger):
+                self.c['_state'] = str(Path(self.directory.name) / ledger)
+                state.write(self.c, 'last-launch', orphan)
+                pointer = state.directory(self.c) / 'last-launch.json'
+                original = pointer.read_bytes()
+                self.calls.clear()
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def fail(path, *args, **kwargs):
+                    if path.name == ledger and self.sent:
+                        raise OSError(errno.EIO, f'fixture late read of {ledger}')
+                    return read_text(path, *args, **kwargs)
+
+                # Keep the classification ledger present for the file-level fault.
+                state.write(self.c, 'retirements', {})
+                with patch.object(Path, 'read_text', fail):
+                    result = self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(receipt['id'], result['id'])
+                self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+                self.assertIn(f'fixture late read of {ledger}', result['warnings'][0])
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(pointer.read_bytes(), original)
+                self.assertEqual({row['id'] for row in dispatcher.unresolved(self.c, self.s['inventory'])},
+                                 {receipt['id'], orphan['id']})
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', 'in-progress')])
+
     def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
         previous = self.launch()
         self.prompt = 'user@host:~/slot$ '
