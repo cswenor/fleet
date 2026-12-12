@@ -37,7 +37,7 @@ def _proof(c, launch, previous=None):
     session = headers[0]['id']
     if 'session_id' in launch and session != launch['session_id']:
         raise ValueError('stop session log header does not match the recorded session ID')
-    lease = json_run([restart._recorded_executable(launch), 'session', 'lease', '--json', '--', session], c['root'])
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
     if lease.get('held') != [session] or lease.get('unknown') != []:
         raise ValueError('stop session lease unproven')
     proof = {'session': session, 'path': str(log), 'pane': pane,

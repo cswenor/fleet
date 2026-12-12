@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 from subprocess import SubprocessError, run
 import sys
@@ -25,6 +26,7 @@ def builder_environment():
     env = {**os.environ, 'PATH': service_path()}
     for key in LOADER_ENV_KEYS:
         value = env.pop(key, '')
+        # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
         entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
                    else value.split(':'))
         if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
@@ -97,55 +99,34 @@ def read_environment(path):
 
 
 def _executable_identity(path):
-    info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError('stock omp executable must be a regular file, not a symlink')
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _native_omp(executable):
-    fd = os.open(executable, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return False
-        magic = os.read(fd, 4)
-    finally:
-        os.close(fd)
-    return magic in (b'\x7fELF', b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe',
-                     b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe',
-                     b'\xbe\xba\xfe\xca', b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca')
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def require_session_id_support(*, cwd):
-    executable = str(Path.home() / '.local/bin/omp')
+    """Check the version on the filtered PATH, not the identity of the eventual pane executable."""
     try:
-        identity = _executable_identity(executable)
-        if not _native_omp(executable):
-            raise ValueError('~/.local/bin/omp must be a native ELF or Mach-O omp binary')
-        version = run([executable, '--version'], cwd=cwd,
-                      env=builder_environment(), capture_output=True,
-                      check=True, timeout=5).stdout.decode('ascii').strip()
-        if _executable_identity(executable) != identity:
-            raise ValueError('stock omp executable changed during preflight; retry from fresh preflight')
+        version = run(['omp', '--version'], cwd=cwd, env=builder_environment(),
+                      capture_output=True, check=True, timeout=5).stdout.decode('ascii').strip()
     except (OSError, SubprocessError, UnicodeError):
-        raise ValueError('cannot run ~/.local/bin/omp; requires omp 19.4.2 or newer') from None
+        raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer') from None
     match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
     minimum = (19, 4, 2)
     if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
             or (actual == minimum and match[4])):
-        raise ValueError('~/.local/bin/omp requires omp 19.4.2 or newer')
-    return executable, identity
+        raise ValueError('requires omp 19.4.2 or newer')
 
 
 def main():
-    if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 4:
-        argv = sys.argv[3:]
-        env = builder_environment()
-        executable = argv[0]
+    if sys.argv[1:2] == ['--exec-builder'] and len(sys.argv) >= 3:
+        argv = sys.argv[2:]
+        env = {**os.environ, 'PATH': service_path()}
+        executable = shutil.which(argv[0], path=env['PATH'])
         try:
-            identity = tuple(map(int, sys.argv[2].split(',')))
-            if _executable_identity(executable) != identity:
-                raise ValueError('launch withheld: stock omp executable changed after preflight')
+            if not executable:
+                raise OSError
+            executable = os.path.realpath(executable)
+            identity = _executable_identity(executable)
             check_saved_resets(argv[argv.index('--config') + 1], env=env, executable=executable)
             if _executable_identity(executable) != identity:
                 raise ValueError('launch withheld: omp executable changed during saved-reset check')
@@ -154,7 +135,7 @@ def main():
             print(exc, file=sys.stderr)
             return 2
         except OSError:
-            print('stock builder executable unavailable', file=sys.stderr)
+            print('builder executable unavailable on filtered PATH', file=sys.stderr)
             return 2
     # argv contains only a file path and executable/CLI arguments, never values.
     try:

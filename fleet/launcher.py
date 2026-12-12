@@ -13,8 +13,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import (LOADER_ENV_KEYS, _executable_identity, builder_environment,
-                          check_saved_resets, require_session_id_support)
+from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -340,7 +339,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        executable, executable_identity = require_session_id_support(cwd=w['path'])
+        require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -469,17 +468,17 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         probe_env = builder_environment()
         loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
                          for key in LOADER_ENV_KEYS if key in probe_env)
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         session_id = str(uuid4())
-        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+        argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
-             '--exec-builder', ','.join(map(str, executable_identity)), *argv])
+             '--exec-builder', *argv])
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
@@ -501,12 +500,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        try:
-            unchanged = _executable_identity(executable) == executable_identity
-        except (OSError, ValueError):
-            unchanged = False
-        if not unchanged:
-            raise ValueError('stock omp executable changed or is unavailable after preflight; launch withheld')
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})

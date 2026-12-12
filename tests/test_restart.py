@@ -21,12 +21,6 @@ class RetirementTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.slot = str(root)
-        self.omp = root / '.local/bin/omp'
-        self.omp.parent.mkdir(parents=True)
-        self.omp.write_bytes(b'\x7fELF')
-        home = patch.object(service_env.Path, 'home', return_value=root)
-        home.start()
-        self.addCleanup(home.stop)
         self.version = b'omp/19.4.2\n'
         version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
         version.start()
@@ -174,7 +168,7 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] in ('omp', str(self.omp)):
+        if argv[0] == 'omp':
             return {'held': ['session'], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
@@ -575,14 +569,9 @@ class RetirementTests(unittest.TestCase):
         self.refused('already assigned')
 
     def test_incompatible_replacement_withholds_exit(self):
-        for body, version, reason in (
-                (b'#!/bin/sh\n', b'omp/19.4.2\n', 'must be a native ELF or Mach-O'),
-                (b'\x7fELF', b'omp/19.4.1\n', 'requires omp 19.4.2 or newer')):
-            with self.subTest(reason=reason):
-                self.omp.write_bytes(body)
-                self.version = version
-                self.refused(reason)
-                self.assertEqual(state.read(self.c, 'retirements', {}), {})
+        self.version = b'omp/19.4.1\n'
+        self.refused('requires omp 19.4.2 or newer')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
     def test_active_second_pane_during_stock_preflight_withholds_exit(self):
         def probe_version(*args, **kwargs):
@@ -635,12 +624,10 @@ class RetirementTests(unittest.TestCase):
         other.touch()
         self.refused('session log absent or ambiguous')
         other.unlink()
-        self.argv = [str(self.omp), *self.argv[1:-1], '--session-id', 'session', self.argv[-1]]
+        self.argv[-1:-1] = ['--session-id', 'session']
         self.record['argv'] = self.argv
         state.write(self.c, 'launches', {self.slot: self.record})
         (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
-        (self.process / 'exe').unlink()
-        (self.process / 'exe').symlink_to(self.omp)
         self.assertEqual(self.run_restart()['retirement']['session']['id'], 'session')
 
     def test_reply_residue_is_cleared_once_before_launch(self):

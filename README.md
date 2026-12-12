@@ -3,9 +3,10 @@
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
 and a running Orca runtime with its CLI. Builder launch and guarded replacement
-require stock omp 19.4.2 or newer, installed as a regular native file at
-`$HOME/.local/bin/omp` (not a symlink or shim). Pause launches before manually
-replacing or rolling back that binary.
+require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version on
+its filtered `PATH` before dispatch or retirement. This prerequisite check
+does not identify the executable the pane will run or coordinate with
+self-updates; update omp outside active launch or retirement operations.
 
 ## Fleet's own project
 

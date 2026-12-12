@@ -20,13 +20,6 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
-        home = patch.object(service_env.Path, 'home', return_value=root)
-        home.start()
-        self.addCleanup(home.stop)
-        self.omp = root / '.local/bin/omp'
-        self.omp.parent.mkdir(parents=True)
-        self.omp.write_bytes(b'\x7fELF')
-        self.omp.chmod(0o755)
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
@@ -105,7 +98,7 @@ class RestartTests(unittest.TestCase):
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         first = self.launch()
         self.assertEqual(first['argv'], [
-            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
+            'omp', '--model', 'provider/model', '--thinking', 'medium',
             '--config', first['overlay'], '--session-dir', first['session_dir'],
             '--session-id', first['session_id'], '@' + first['prompt']])
         sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
@@ -154,17 +147,10 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(self.sent, [])
 
-    def test_stock_executable_changed_by_saved_reset_probe_withholds_dispatch(self):
-        original = self.reset_probe
-
-        def replace(*args, **kwargs):
-            result = original(*args, **kwargs)
-            if args[0][1:] != ['--version']:
-                self.omp.write_bytes(b'\x7fELF replacement')
-            return result
-
-        with patch.object(self, 'reset_probe', side_effect=replace):
-            with self.assertRaisesRegex(ValueError, 'stock omp executable changed or is unavailable after preflight'):
+    def test_older_omp_version_withholds_dispatch(self):
+        older = subprocess.CompletedProcess(['omp', '--version'], 0, b'omp/19.4.1\n')
+        with patch.object(self, 'reset_probe', return_value=older):
+            with self.assertRaisesRegex(ValueError, 'requires omp 19.4.2 or newer'):
                 self.launch()
         self.assertEqual(self.created, 0)
         self.assertEqual(self.sent, [])
@@ -174,7 +160,7 @@ class RestartTests(unittest.TestCase):
             root = Path(self.directory.name)
             stable = root / 'lane tools'
             stable.mkdir()
-            omp = self.omp
+            omp = stable / 'omp'
             omp.write_text(
                 '#!/bin/sh\n'
                 'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
@@ -203,8 +189,7 @@ class RestartTests(unittest.TestCase):
             dyld_path = str(root / 'dyld;path')
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
-                                         'PATH': f'{stable}:/usr/bin:/bin'}), \
-                    patch.object(service_env, '_native_omp', return_value=True):
+                                         'PATH': f'{stable}:/usr/bin:/bin'}):
                 self.launch_with_probe(None, False, None)
             self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
@@ -231,11 +216,6 @@ class RestartTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('omp executable changed during saved-reset check', result.stderr)
-            self.assertEqual(result.stdout, '')
-            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn('stock omp executable changed after preflight', result.stderr)
             self.assertEqual(result.stdout, '')
 
     def test_injected_command_unsets_lane_loader_exports_without_absolute_entries(self):
