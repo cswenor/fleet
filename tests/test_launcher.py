@@ -1,5 +1,6 @@
 from contextlib import contextmanager, ExitStack
 from copy import deepcopy
+import errno
 import fcntl
 from pathlib import Path
 import json
@@ -399,14 +400,14 @@ class RestartTests(unittest.TestCase):
                          [('--workspace-status', 'todo')])
 
     def test_journal_enumeration_error_finalizes_unconfirmed_and_resets_card(self):
-        glob = Path.glob
+        scandir = os.scandir
 
-        def fail(directory, pattern, *args, **kwargs):
-            if pattern == '*.jsonl':
-                raise OSError('fixture journal enumeration')
-            return glob(directory, pattern, *args, **kwargs)
+        def fail(directory):
+            if os.path.basename(os.path.normpath(directory)).startswith('sessions-'):
+                raise OSError(errno.EIO, 'fixture journal enumeration')
+            return scandir(directory)
 
-        with patch.object(Path, 'glob', fail):
+        with patch.object(os, 'scandir', fail), patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
             with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*fixture journal enumeration'):
                 self.launch()
         receipt = state.read(self.c, 'launches')[self.slot]

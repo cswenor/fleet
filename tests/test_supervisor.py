@@ -64,6 +64,25 @@ class DeliveryTests(unittest.TestCase):
                 self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
                 self.assertEqual(send.call_count, 1)
 
+    def test_replacement_reservation_suppresses_stale_lane_free_question(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'_state': directory, 'repo': 'owner/project',
+                 'coordinator': {'terminal': 'main', 'run': 'run'}}
+            identity = {'id': 'old', 'slot': '/slot', 'ref': 'TASK-1',
+                        'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
+            state.write(c, 'launches', {'/slot': identity})
+            state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
+                'old': {'slot': '/slot', 'terminal': 'builder', 'settled': True, 'result': 'Published'}}}})
+            event = {'key': 'lane_free:old', 'subject': 'Lane free', 'body': 'Done', 'lane_free': identity}
+            state.write(c, 'launch-preparations', {'/slot': {'stage': 'launch-attempted',
+                        'launch_id': 'replacement', 'slot': '/slot', 'ref': 'TASK-2',
+                        'worktree': {'path': '/slot'}, 'terminal': 'builder', 'terminal_incarnation_id': 'inc'}})
+            with patch.object(supervisor, 'orca', return_value={'message': {'id': 'stale'}}) as send:
+                with self.assertRaisesRegex(CommandError, 'lane-free launch or report changed'):
+                    supervisor.enqueue(c, event, 'run:run')
+            send.assert_not_called()
+            self.assertEqual(state.read(c, 'needs-next', {}), {})
+
     def test_known_lane_receipt_survives_launcher_or_report_contention(self):
         for held in ('launcher', 'needs-next'):
             with self.subTest(held=held), tempfile.TemporaryDirectory() as directory:

@@ -571,7 +571,9 @@ def _enqueue(c, event, recipient):
             identity = event['lane_free']
             if recipient != 'run:' + c['coordinator']['run']:
                 raise ValueError('lane-free notice must target the coordinator Run')
-            if not _ready_candidate(c, identity):
+            prep = state.read(c, 'launch-preparations', {}).get(identity['slot'], {})
+            if not _ready_candidate(c, identity) or state.unresolved_launch_attempt(
+                    prep, identity, state.read(c, 'reconciliations', {})):
                 raise CommandError('lane-free launch or report changed')
             notices = state.read(c, 'needs-next', {})
             notice = notices.get(identity['id'])

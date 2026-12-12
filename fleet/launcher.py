@@ -56,11 +56,16 @@ def _wait_for_session_start(c, receipt):
     journal_seen = False
     journal_error = None
     process = None
+    suffix = f'_{session_id}.jsonl'
     while True:
-        logs = list(directory.glob('*.jsonl'))
-        if len(logs) == 1 and logs[0].name.endswith(f'_{session_id}.jsonl'):
+        # Path.glob suppresses scan errors on Python 3.13+.
+        with os.scandir(directory) as entries:
+            logs = (entry.name for entry in entries if entry.name.endswith('.jsonl'))
+            journal = next(logs, None)
+            sole_match = journal is not None and journal.endswith(suffix) and next(logs, None) is None
+        if sole_match:
             try:
-                with logs[0].open('rb') as stream:
+                with (directory / journal).open('rb') as stream:
                     started = _session_started(map(json.loads, stream), session_id, slot)
             except OSError as exc:
                 journal_error = exc
