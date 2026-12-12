@@ -43,8 +43,10 @@ uncommitted suffix before appending. A malformed complete record, unknown event,
 sequence gap or illegal transition fails closed; none is silently skipped.
 
 `fold` consumes binary JSONL and returns a snapshot; `locked` supplies a scoped
-reader/writer for a slot. Append requires the sequence the caller observed. A stale
-sequence or wrong `launch_id` cannot change the log. A missing or empty log folds
+reader/writer for the thread holding the slot lease. Do not share it between threads.
+Duplicate JSON object members are rejected, including in payloads. Append requires
+the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
+change the log. A missing or empty log folds
 to `FREE` at sequence zero: before cutover that is **not** evidence of successful
 import. Import explicitly marks every configured slot, including known-free slots.
 
@@ -68,7 +70,13 @@ all payloads include `launch_id`, matching the current attempt except on `reserv
 `ref`, `session_id`, `terminal`, `incarnation`, `reason`, and `resume_note` are
 non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JSON
 objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
-startup). Use sanitized receipts; never store prompts, secrets, or raw environments.
+startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
+(string) and `authority` (object identifying the approved executable); live callers
+validate the executable and proof. Dispatch `intent.mode` is `create` or `reuse`;
+`reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.
+Retirement `intent.mode` is `exit`,
+or `clear_residue` for the separate bounded line cleanup. Use sanitized receipts;
+never store prompts, secrets, or raw environments.
 
 | From | Event | To | Additional payload / precondition |
 |---|---|---|---|
@@ -85,7 +93,10 @@ startup). Use sanitized receipts; never store prompts, secrets, or raw environme
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
 | `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
-| `RETIRING` | `retired` | `RETIRED` | `evidence`: exact verified exit |
+| `RETIRING` | `retired` | `RETIRED` | `evidence`: exact verified exit without unresolved shell cleanup |
+| `RETIRING` | `retire_cleanup_intent` | `CLEANING_RESIDUE` | `intent`, `evidence`: exact exit and guarded shell residue before one Ctrl-U |
+| `CLEANING_RESIDUE` | `residue_cleaned` | `RETIRED` | `evidence`: same clean shell after cleanup |
+| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | `evidence`: exact clean shell and no pending cleanup input; no resend |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: exact proof no exit occurred or remains pending |
 | `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | `evidence`: exact verified exit |
 | `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
@@ -100,9 +111,11 @@ state machine checks identity on continuation, not historical ID uniqueness.
 `DISPATCHING` retains the reservation and dispatch intent. `DISPATCHED` names the
 accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed
 startup check. Neither is permission to target a builder or send a guarded exit.
-`RETIRING` keeps the exit intent and the prior phase for an exact abort;
-`RETIRED` records exit but is still occupied until `release`. An exact ready shell
-can suppress stale notices without releasing capacity. A PARK receipt remains in
+`RETIRING` keeps the exit intent and the prior phase for an exact abort.
+`CLEANING_RESIDUE` distinguishes proved exit from possibly applied Ctrl-U;
+it authorizes neither a retry nor a release on a shell sighting. `RETIRED`
+records exit with any residue resolved but is still occupied until `release`.
+An exact ready shell can suppress stale notices without releasing capacity. A PARK receipt remains in
 the fold after retirement and release until a later launch is durably accepted.
 Reservations, failed dispatches and shell observations do not clear it. An
 accepted successor clears it even if startup or the hook fails, without waiting
@@ -125,7 +138,7 @@ identity should reach a known release boundary before cutover.
 | `launches.json` | Evidence of canonical acceptance; validate exact attempt before recording `reconcile_legacy_accepted`. Keep startup proof separate. |
 | `last-launch.json` | Alias only when it is demonstrably the same or a released/superseded claim. A conflicting or unclassifiable pointer goes into `import_unresolved`; no pointer in the new design. |
 | `launch-preparations.json` and pre-send reservation records (including unmerged #81 receipts) | No-input preparations are not accepted launches. Pending input intent, including legacy `launch-attempted` with UUID but no launch ID, goes into `import_unresolved`. New writers use `reserve` and `dispatch_intent`; incomplete identity is not retry permission. |
-| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit or uncorrelated retirement is unresolved. New events use `retire_intent`, `retired`, `reconcile_retired` and `release`; successor IDs are not release evidence. |
+| `retirements.json`, `reconciliations.json` | Carry exact intent/exit/release evidence into import. A pending exit, pending Ctrl-U or uncorrelated retirement is unresolved. New events distinguish each input and outcome separately; successor IDs are not release evidence. |
 | `parks.json`, `park-reconciliations.json` | Pushed-WIP and settlement receipts are evidence for `parked`, not independent occupation. Preserve outstanding PARK evidence in an unresolved import until disposition is proven. The importer must not drop a valid resume note when adopting a parked lane. |
 | `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |

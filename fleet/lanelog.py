@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from threading import current_thread
 
 from . import state
 
@@ -50,6 +51,9 @@ _TRANSITIONS = {
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
     'retired': (('RETIRING',), 'RETIRED', 'launch_id evidence'),
+    'retire_cleanup_intent': (('RETIRING',), 'CLEANING_RESIDUE', 'launch_id intent evidence'),
+    'residue_cleaned': (('CLEANING_RESIDUE',), 'RETIRED', 'launch_id evidence'),
+    'reconcile_residue_cleaned': (('CLEANING_RESIDUE',), 'RETIRED', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
     'reconcile_retired': (
         ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING'),
@@ -61,6 +65,32 @@ _TRANSITIONS = {
     'reconcile_legacy_free': (('LEGACY_UNRESOLVED',), 'FREE', 'evidence'),
 }
 _OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park'}
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def _validate_action(kind, payload):
+    if 'request' in payload:
+        request = payload['request']
+        argv = request.get('argv')
+        authority = request.get('authority')
+        if (not isinstance(argv, list) or not argv or not all(_text(arg) for arg in argv)
+                or not _text(request.get('journal_dir'))
+                or not isinstance(authority, dict) or not authority):
+            raise LaneLogError('request requires argv, journal_dir and authority')
+    if 'intent' not in payload:
+        return
+    intent = payload['intent']
+    mode = intent.get('mode')
+    if kind == 'dispatch_intent':
+        if mode not in ('create', 'reuse'):
+            raise LaneLogError('dispatch intent requires create or reuse mode')
+        if mode == 'reuse' and not all(_text(intent.get(key)) for key in ('terminal', 'incarnation')):
+            raise LaneLogError('reuse requires exact terminal and incarnation')
+    elif mode != ('exit' if kind == 'retire_intent' else 'clear_residue'):
+        raise LaneLogError(f'invalid {kind} mode')
 
 
 def _apply(current, event):
@@ -94,6 +124,11 @@ def _apply(current, event):
         if payload['launch_id'] != current.launch_id:
             raise LaneLogError('event names a different launch')
 
+    _validate_action(kind, payload)
+    if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
+        if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):
+            raise LaneLogError('acceptance does not match the reused terminal incarnation')
+
     park = payload.get('park', current.park)
     if 'park' in payload and (
         park.keys() != {'launch_id', 'resume_note'}
@@ -121,8 +156,18 @@ def _invalid_constant(value):
     raise LaneLogError(f'invalid JSON constant: {value}')
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise LaneLogError(f'duplicate event member: {key}')
+        result[key] = value
+    return result
+
+
 def _decode(line):
-    return json.loads(line.decode('utf-8'), parse_constant=_invalid_constant)
+    return json.loads(line.decode('utf-8'), parse_constant=_invalid_constant,
+                      object_pairs_hook=_unique_object)
 
 
 def _scan(lines):
@@ -146,8 +191,11 @@ def fold(lines):
 class _LockedLog:
     def __init__(self, file):
         self._file = file
+        self._owner = current_thread()
 
     def _read(self):
+        if current_thread() is not self._owner:
+            raise LaneLogError('lane log must be used on the thread holding the slot lease')
         self._file.seek(0)
         with open(self._file.fileno(), 'rb', closefd=False) as reader:
             return _scan(reader)
@@ -175,7 +223,7 @@ class _LockedLog:
 
 @contextmanager
 def locked(c, slot, wait_seconds=0):
-    """Read and append under the existing slot lease; no diagnostic sidecar needed."""
+    """Read and append on the thread holding the existing slot lease."""
     with state.slot_lock(c, slot, wait_seconds, track_holder=False):
         path = state.directory(c) / (state.slot_key(slot) + '.jsonl')
         fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)

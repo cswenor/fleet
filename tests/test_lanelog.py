@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
@@ -11,7 +12,8 @@ from fleet import lanelog, state
 
 
 IDENTITY = {'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A',
-            'request': {'argv': ['omp', '--session-id', 'uuid-A']}}
+            'request': {'argv': ['omp', '--session-id', 'uuid-A'], 'journal_dir': '/journals',
+                        'authority': {'executable': '/bin/omp'}}}
 ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
@@ -30,6 +32,8 @@ PREFIXES = {
     'RETIRING': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent'),
     'parked-retiring': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked',
                         'retire_intent'),
+    'CLEANING_RESIDUE': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
+                         'retire_cleanup_intent'),
     'RETIRED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
                 'retired'),
     'LEGACY_UNRESOLVED': ('import_unresolved',),
@@ -53,6 +57,10 @@ CASES = {
     'retire_intent': ({'launch_id': 'A', 'intent': {'mode': 'exit'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),
     'retired': (EXACT, {'RETIRING': 'RETIRED', 'parked-retiring': 'RETIRED'}),
+    'retire_cleanup_intent': (EXACT | {'intent': {'mode': 'clear_residue'}},
+                              {'RETIRING': 'CLEANING_RESIDUE', 'parked-retiring': 'CLEANING_RESIDUE'}),
+    'residue_cleaned': (EXACT, {'CLEANING_RESIDUE': 'RETIRED'}),
+    'reconcile_residue_cleaned': (EXACT, {'CLEANING_RESIDUE': 'RETIRED'}),
     'reconcile_retirement_aborted': (EXACT, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
     'reconcile_retired': (EXACT, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
                                                'RETIRING', 'parked-retiring'), 'RETIRED')),
@@ -108,7 +116,8 @@ class LaneLogTests(unittest.TestCase):
                             self.assertEqual(self.path.read_bytes(), data)
 
     def test_every_byte_cut_keeps_last_complete_event_and_can_append(self):
-        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'retired', 'release')
+        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'retire_cleanup_intent', 'residue_cleaned',
+                 'release')
         committed = b''
         for seq, kind in enumerate(kinds, 1):
             line = record(seq, kind)
@@ -143,6 +152,34 @@ class LaneLogTests(unittest.TestCase):
                     with self.assertRaisesRegex(lanelog.LaneLogError, 'invalid lane record 2'):
                         lane.append('dispatch_intent', CASES['dispatch_intent'][0], expected_seq=1)
                 self.assertEqual(self.path.read_bytes(), prefix + line + b'uncommitted')
+
+    def test_complete_record_with_conflicting_identities_cannot_release(self):
+        data = log_bytes(PREFIXES['RETIRED'])
+        line = record(7, 'release').replace(b'"launch_id": "A"', b'"launch_id": "B", "launch_id": "A"')
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'duplicate event member: launch_id'):
+            fold(data + line)
+
+    def test_reservation_and_intent_require_minimum_recovery_fields(self):
+        with lanelog.locked(self.config, self.slot) as lane:
+            for field in ('argv', 'journal_dir', 'authority'):
+                with self.subTest(field=field):
+                    request = {key: value for key, value in IDENTITY['request'].items() if key != field}
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'request requires'):
+                        lane.append('reserve', IDENTITY | {'request': request}, expected_seq=0)
+            lane.append('reserve', IDENTITY, expected_seq=0)
+            for intent in ({'terminal': 'pane'}, {'mode': 'reuse', 'terminal': 'pane'}):
+                with self.subTest(intent=intent), self.assertRaises(lanelog.LaneLogError):
+                    lane.append('dispatch_intent', {'launch_id': 'A', 'intent': intent}, expected_seq=1)
+            self.assertEqual((lane.snapshot().seq, lane.snapshot().phase), (1, 'RESERVED'))
+
+    def test_writer_cannot_be_shared_with_a_second_thread(self):
+        with lanelog.locked(self.config, self.slot) as lane, ThreadPoolExecutor(1) as pool:
+            lane.append('reserve', IDENTITY, expected_seq=0)
+            other = pool.submit(lane.append, 'dispatch_intent', CASES['dispatch_intent'][0],
+                                expected_seq=1)
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'thread holding the slot lease'):
+                other.result(timeout=5)
+            self.assertEqual((lane.snapshot().phase, lane.snapshot().seq), ('RESERVED', 1))
 
     def test_stale_sequence_and_wrong_attempt_cannot_change_current_launch(self):
         with lanelog.locked(self.config, self.slot) as lane:
@@ -194,8 +231,12 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             self.assertIsNone(before.terminal)  # Reuse target is not accepted ownership.
             with self.assertRaises(lanelog.LaneLogError):
                 lane.append('reserve', IDENTITY | {'launch_id': 'B'}, expected_seq=2)
-            lane.append('reconcile_dispatch_accepted', ACCEPTED | EXACT, expected_seq=2)
-            self.assertEqual(lane.snapshot().terminal, 'pane')
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'does not match the reused terminal'):
+                lane.append('reconcile_dispatch_accepted', ACCEPTED | EXACT, expected_seq=2)
+            lane.append('reconcile_dispatch_accepted', EXACT | {
+                'terminal': 'old-pane', 'incarnation': 'same-incarnation',
+            }, expected_seq=2)
+            self.assertEqual(lane.snapshot().terminal, 'old-pane')
 
     def test_accepted_identity_and_startup_survive_unwritable_holder_metadata(self):
         holder = self.root / (state.slot_key(self.slot) + '-holder.json')
