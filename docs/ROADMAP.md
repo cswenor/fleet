@@ -148,6 +148,8 @@ and retains the exact request if transport is ambiguous. Canonical ownership
 precedes startup proof; the per-slot outcome is independent of shared launch
 ledgers. `session_started` is exact journal and pane evidence, with bracketing
 foreground proof on Linux, not prompt submission or ongoing liveness.
+An obsolete PARK clears after exact retirement and a newer canonical slot launch,
+even if recovery skipped the first replacement in supervisor observations.
 See [launch and reconciliation](main/launch-builders.md#brief-and-launch-builders).
 
 ### TASK-229 — Deliver Orca restart notices across Runs

@@ -251,10 +251,12 @@ the Run/Pad copies preserve the request after terminal closure. Send is enqueue,
 not proof the builder woke or read it. Saved resets require an explicit owner
 Pad DECISION **before** spending; Fleet invokes no reset/spend command.
 
-An obsolete active park becomes `superseded` only when `launches.json` records a
-newer launch in the same slot and `retirements.json` proves the exact parked
-launch/terminal/incarnation reached a verified shell before that replacement.
-Changed/unknown identity alone still blocks. Each new reserve episode blocked
+An obsolete active park becomes `superseded` only when `retirements.json` proves
+the exact parked launch/terminal/incarnation reached a verified shell and the
+slot's current canonical launch was recorded after that retirement. The current
+launch can be a later recovery or itself unconfirmed; the retirement record's
+original successor is history, not a match requirement. Changed/unknown identity
+alone still blocks. Each new reserve episode blocked
 by an older unresolved park emits one ordinary status relay.
 
 Main can queue explicit non-secret reconciliation evidence without stopping the
@@ -273,7 +275,7 @@ The supervisor records `consumed` or `ignored` under
 `governor.reconciliations[receipt_id]` in `supervisor.json`, never deletes requests,
 and reports each outcome once. A stale receipt never clears a later park, even
 for the same launch. Resolved requests move from `active` to `parked`: status
-`parked` means verified shell exit, `superseded` verified guarded replacement,
+`parked` means verified shell exit, `superseded` exact retirement and a newer canonical launch,
 and `reconciled` explicit Main evidence. This command neither stops a builder
 nor reconciles launch-slot admission; `fleet reconcile` remains separate.
 

@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, service_env, state
+from fleet import governor, restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -1264,6 +1264,52 @@ class RetirementTests(unittest.TestCase):
         self.assertIn('do not retry launch without reconciliation', stderr.getvalue())
         self.assertNotIn('did not launch TASK-2', stderr.getvalue())
 
+    def test_new_canonical_after_reconciling_failed_replacement_clears_predecessor_park(self):
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+
+        def orca(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                return {'terminal': {'handle': 'term_replacement', 'incarnationId': 'new-inc'}}
+            if args[:2] == ('worktree', 'set'):
+                return {}
+            return self.orca(c, *args)
+
+        def replace(*args, **kwargs):
+            self.builder.update(shell_ready=True, incarnation_id='incarnation')
+            return self.real_launch(*args, **kwargs)
+
+        self.launch.side_effect = replace
+        with patch.object(restart.launcher, 'orca', side_effect=orca), \
+                patch.object(restart.launcher, '_wait_for_session_start', return_value='no exact journal'), \
+                patch.object(restart.launcher, 'check_builder_resets'), \
+                patch.object(restart.launcher, '_untracked', return_value=([], 0)):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no exact journal'):
+                self.run_restart()
+        failed = state.read(self.c, 'launches')[self.slot]
+        retirement = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retirement['next_launch_id'], failed['id'])
+        self.assertEqual(state.launch_startup(self.c, failed), 'launch_unconfirmed')
+
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}):
+            restart.dispatcher.reconcile(self.c, self.slot, failed['id'], 'replacement exited to shell')
+        latest = {**failed, 'id': 'recovered', 'at': failed['at'] + 1}
+        state.write(self.c, 'launches', {self.slot: latest})
+        self.builder.update(terminal=latest['terminal'], incarnation_id=latest['terminal_incarnation_id'],
+                            task=latest['ref'], shell_ready=False)
+        active = {'key': 'park:old', 'at': self.record['at'],
+                  'path': self.slot, 'launch_record_id': 'old', 'ref': self.record['ref'],
+                  'terminal': self.record['terminal'],
+                  'incarnation_id': self.record['terminal_incarnation_id']}
+        ledger = {'governor': {'active': active, 'episode': None, 'parked': []}}
+        governor.advance(self.c, {'inventory': self.inventory, 'quota': {'known': True, 'may_start': True}},
+                         ledger, latest['at'] + 1)
+        self.assertIsNone(ledger['governor']['active'])
+        resolution = ledger['governor']['parked'][0]['resolution']
+        self.assertEqual(resolution['next_launch_id'], latest['id'])
+        self.assertEqual(resolution['retirement']['next_launch_id'], failed['id'])
+
     def test_retirement_diagnostic_contention_does_not_hide_primary_failure(self):
         real_lock = state.lock
 
@@ -1363,7 +1409,6 @@ class RetirementTests(unittest.TestCase):
         self.assertIn(attempt['launch_id'], str(failure.exception))
         self.assertIn('term_replacement', str(failure.exception))
 
-        from fleet import governor
         active = {'key': 'park:old', 'at': self.record['at'],
                   'path': self.slot, 'launch_record_id': 'old', 'ref': self.record['ref'],
                   'terminal': self.record['terminal'],

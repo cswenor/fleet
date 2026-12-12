@@ -34,7 +34,7 @@ def same_attempt(c, active, builders):
 
 
 def _superseding_launch(c, active):
-    """Only a newer guarded launch plus exact verified retirement proves replacement."""
+    """Exact verified retirement plus a newer canonical launch proves replacement."""
     launch = state.read(c, 'launches', {}).get(active['path'], {})
     retirement = state.read(c, 'retirements', {}).get(active['path'], {})
     times = (active['at'], retirement.get('at'), launch.get('at'))
@@ -47,9 +47,7 @@ def _superseding_launch(c, active):
             or retirement.get('stage') not in ('shell-verified', 'launch-attempted', 'launched')
             or not all(isinstance(t, (int, float)) and not isinstance(t, bool)
                        and math.isfinite(t) for t in times)
-            or not times[0] <= times[1] < times[2]
-            or (retirement.get('next_launch_id') is not None
-                and retirement['next_launch_id'] != launch['id'])):
+            or not times[0] <= times[1] < times[2]):
         return None
     return {'next_launch_id': launch['id'], 'launch_at': launch['at'],
             'retirement': retirement}
@@ -136,7 +134,8 @@ def advance(c, s, ledger, now=None):
             g['parked'].append(active)
             g['active'] = None
             report(active['key'] + ':superseded', 'Fleet park superseded: ' + active['ref'],
-                   f"{active['ref']} retired before guarded replacement launch {replacement['next_launch_id']}; obsolete park resolved.")
+                   f"{active['ref']} retired before newer canonical launch {replacement['next_launch_id']}; "
+                   "obsolete park resolved.")
         elif exited:
             active['status'] = 'parked'
             g['parked'].append(active)

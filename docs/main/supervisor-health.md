@@ -2,9 +2,11 @@
 
 ## Quota and PARK
 
-Settled canonical attempts are not PARK candidates. A verified retirement plus
-newer guarded slot launch supersedes an obsolete park; unknown incarnation alone
-still blocks. Each new blocked quota episode relays once as ordinary status.
+Settled canonical attempts are not PARK candidates. Exact verified retirement
+plus a newer canonical launch in the same slot supersedes an obsolete PARK.
+That launch can be unconfirmed or later than the original replacement. Unknown
+incarnation alone still blocks. Each new blocked quota episode relays once as
+ordinary status.
 To resolve an active park explicitly, from Main's configured terminal:
 `fleet --config CONFIG park-reconcile --launch EXACT_ID --evidence 'non-secret proof'`.
 The private append-only receipt takes effect on the next supervisor cycle.
