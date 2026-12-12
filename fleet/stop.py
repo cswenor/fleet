@@ -29,18 +29,18 @@ def _proof(c, launch, previous=None):
         raise ValueError('stop terminal identity changed')
     if len(agents) != 1 or agents[0].get('agentType') != 'omp':
         raise ValueError('stop requires one exact-pane OMP agent')
-    logs = list(Path(launch.get('session_dir', '')).glob('*.jsonl')) if launch.get('session_dir') else []
-    if len(logs) != 1:
-        raise ValueError('stop session log absent or ambiguous')
-    events = [json.loads(line) for line in logs[0].read_bytes().splitlines()]
+    log = restart._session_log(launch, purpose='stop')
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
     headers = [event for event in events if event.get('type') == 'session']
     if len(headers) != 1 or headers[0].get('cwd') != slot or not headers[0].get('id'):
         raise ValueError('stop session does not belong to this slot')
     session = headers[0]['id']
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', session], c['root'])
+    if 'session_id' in launch and session != launch['session_id']:
+        raise ValueError('stop session log header does not match the recorded session ID')
+    lease = json_run([restart._recorded_executable(launch), 'session', 'lease', '--json', '--', session], c['root'])
     if lease.get('held') != [session] or lease.get('unknown') != []:
         raise ValueError('stop session lease unproven')
-    proof = {'session': session, 'path': str(logs[0]), 'pane': pane,
+    proof = {'session': session, 'path': str(log), 'pane': pane,
              'process': restart._foreground(c, launch, slot, handle)}
     if previous is not None and proof != previous:
         raise ValueError('stop target process/session/pane changed; input withheld')

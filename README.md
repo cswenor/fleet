@@ -2,7 +2,10 @@
 
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
-and a running Orca runtime with its CLI.
+and a running Orca runtime with its CLI. Builder launch and guarded replacement
+require stock omp 19.4.2 or newer, installed as a regular native file at
+`$HOME/.local/bin/omp` (not a symlink or shim). Pause launches before manually
+replacing or rolling back that binary.
 
 ## Fleet's own project
 
@@ -206,8 +209,11 @@ only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
-status extension. Retirement checks OLD receipt argv even after configuration
-changes; the NEW launch uses current config. Legacy identity requires the exact
+status extension. Each new launch also passes and records a fresh `--session-id`.
+Guarded STOP and retirement require the only journal's filename and header to
+match that ID; legacy receipts keep their existing journal checks. Retirement
+checks OLD receipt argv even after configuration changes; the NEW launch uses
+current config. Legacy identity requires the exact
 nonce-scoped `sessions-ID` and `omp-ID.yml` arguments, terminal routing and all
 existing foreground/idle proofs, without matching current model/thinking.
 Absent/ambiguous artifacts refuse; recovery is positively verified idle `/exit`,

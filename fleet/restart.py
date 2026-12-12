@@ -10,6 +10,7 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
+from .service_env import _executable_identity, require_session_id_support
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -64,6 +65,17 @@ def _final_stop(events):
 
 
 
+def _recorded_executable(record):
+    argv = record.get('argv')
+    if argv is None:
+        return 'omp'
+    if (not isinstance(argv, list) or len(argv) < 2
+            or not all(isinstance(arg, str) and arg and '\0' not in arg for arg in argv)
+            or (argv[0] != 'omp' and (not Path(argv[0]).is_absolute() or Path(argv[0]).name != 'omp'))):
+        raise ValueError('old launch receipt has invalid recorded argv; input withheld')
+    return argv[0]
+
+
 def _foreground(c, record, slot, handle):
     """Bind the one private launch directory to a live foreground Linux OMP."""
     if not sys.platform.startswith('linux') or not PROC.is_dir():
@@ -72,6 +84,7 @@ def _foreground(c, record, slot, handle):
     if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
         raise ValueError('launch lacks foreground process binding')
     argv = record.get('argv')
+    executable = _recorded_executable(record)
     if argv is None:
         nonce = record.get('id')
         if (not isinstance(nonce, str) or not nonce.isdecimal()
@@ -82,9 +95,6 @@ def _foreground(c, record, slot, handle):
                              'verified idle /exit + reconcile + launch; retirement withheld')
         expected = None
         extension = c['builder'].get('orca_status_extension')
-    elif (not isinstance(argv, list) or len(argv) < 2 or argv[0] != 'omp'
-          or not all(isinstance(arg, str) and arg for arg in argv)):
-        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
     else:
         expected = argv[1:]
         extension = record.get('orca_status_extension')
@@ -95,7 +105,7 @@ def _foreground(c, record, slot, handle):
     for proc in PROC.glob('[0-9]*'):
         try:
             argv = [part.decode() for part in (proc / 'cmdline').read_bytes().split(b'\0') if part]
-            if not argv or Path(argv[0]).name != 'omp':
+            if not argv or (Path(argv[0]).name != 'omp' if executable == 'omp' else argv[0] != executable):
                 continue
             if expected is None:
                 args = argv[1:]
@@ -378,14 +388,23 @@ def _target(c, slot):
     return trees[0], target
 
 
-def _session(record, slot, previous=None, *, stopped=None):
+def _session_log(record, *, purpose):
     directory = record.get('session_dir')
-    if not directory:
-        raise ValueError('launch record has no session directory; manual reconciliation required')
-    logs = list(Path(directory).glob('*.jsonl'))
+    # A switched session can share the same argv. Never select one of several logs.
+    logs = list(Path(directory).glob('*.jsonl')) if directory else []
     if len(logs) != 1:
-        raise ValueError('launch session log absent or ambiguous')
-    data = logs[0].read_bytes()
+        raise ValueError(f'{purpose} session log absent or ambiguous')
+    log = logs[0]
+    if 'session_id' in record and not log.name.endswith(f"_{record['session_id']}.jsonl"):
+        raise ValueError(f'{purpose} session log filename does not match the recorded session ID')
+    return log
+
+
+def _session(record, slot, previous=None, *, stopped=None):
+    if not record.get('session_dir'):
+        raise ValueError('launch record has no session directory; manual reconciliation required')
+    log = _session_log(record, purpose='launch')
+    data = log.read_bytes()
     try:
         events = [json.loads(line) for line in data.splitlines()]
     except (ValueError, UnicodeError) as e:
@@ -393,11 +412,13 @@ def _session(record, slot, previous=None, *, stopped=None):
     headers = [e for e in events if e.get('type') == 'session']
     if len(headers) != 1 or headers[0].get('cwd') != slot:
         raise ValueError('session log does not belong to this slot')
+    if 'session_id' in record and headers[0].get('id') != record['session_id']:
+        raise ValueError('session log header does not match the recorded session ID')
     if stopped is None:
         _final_stop(events)
     elif stopped.get('session') != headers[0].get('id'):
         raise ValueError('stop journal belongs to a different session')
-    proof = {'path': str(logs[0]), 'id': headers[0]['id'],
+    proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
     for event in events:
         if event.get('type') == 'model_change':
@@ -483,7 +504,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
+    lease = json_run([_recorded_executable(record), 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
     proof['process'] = _foreground(c, record, tree['path'], handle)
@@ -658,8 +679,27 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                     latest['process'] != proof['process']):
                 raise ValueError('retirement evidence changed after Pad recording; input withheld')
             receipt['session'] = proof = latest
-        retirements[slot] = receipt
-        state.write(c, 'retirements', retirements)
+        def journal_retirement():
+            retirements[slot] = receipt
+            state.write(c, 'retirements', retirements)
+
+        try:
+            executable, replacement_identity = require_session_id_support(cwd=slot)
+        except ValueError as exc:
+            raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
+        latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
+            {'stopped': stopped} if stopped is not None else {}))
+        if latest['process'] != proof['process']:
+            raise ValueError('retirement evidence changed before exit; input withheld')
+        receipt['session'] = proof = latest
+        try:
+            replacement_unchanged = _executable_identity(executable) == replacement_identity
+        except (OSError, ValueError):
+            replacement_unchanged = False
+        if not replacement_unchanged:
+            raise ValueError('replacement omp executable changed or is unavailable; input withheld; retry from fresh preflight')
+        with state.lock(c, 'retirements', wait_seconds=0):
+            journal_retirement()
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')
@@ -690,9 +730,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                 '\n'.join(latest_screen.get('tail', [])) != text or
                                 _exited_shell(proof['process'], target['terminal']) != shell):
                             raise ValueError('residue cleanup evidence changed')
-                        receipt['retired'] = True
-                        receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
-                        state.write(c, 'retirements', retirements)
+                        with state.lock(c, 'retirements', wait_seconds=0):
+                            receipt['retired'] = True
+                            receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
+                            journal_retirement()
                         orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '\x15')
                         clean = orca(c, 'terminal', 'read', '--terminal', target['terminal'], '--screen')['terminal']
                         current = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']

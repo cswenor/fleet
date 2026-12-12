@@ -107,6 +107,23 @@ class StopTests(unittest.TestCase):
         records = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['launch']['steering']
         return next(iter(records.values()))
 
+    def test_stop_refuses_sole_journal_with_wrong_filename(self):
+        self.launch['session_id'] = 'session'
+        state.write(self.c, 'launches', {self.slot: self.launch})
+        with self.assertRaisesRegex(ValueError, 'filename does not match the recorded session ID'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
+
+    def test_stop_refuses_sole_journal_with_wrong_header(self):
+        self.launch['session_id'] = 'session'
+        state.write(self.c, 'launches', {self.slot: self.launch})
+        self.log.rename(self.log.with_name('probe_session.jsonl'))
+        self.log = self.log.with_name('probe_session.jsonl')
+        self.log.write_text(json.dumps({'type': 'session', 'id': 'other', 'cwd': self.slot}) + '\n')
+        with self.assertRaisesRegex(ValueError, 'header does not match the recorded session ID'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
+
     def test_stop_clears_multiline_draft_and_persists_unacked_instruction(self):
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])

@@ -133,6 +133,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Remaining work and concrete acceptance
 
+### TASK-226 — Mint a session ID for every builder launch
+
+New launches pass and record a fresh OMP session ID. Guarded STOP and retirement
+require it in the sole journal's filename and header, without changing the
+legacy receipt path. Launch and automatic replacement require stock
+`$HOME/.local/bin/omp` 19.4.2 or newer. Startup proof, reservations and admission
+are separate (TASK-250); prompt submission proof also remains separate.
+
 ### TASK-229 — Deliver Orca restart notices across Runs
 
 Blocked preflights notify only the initiating Main's Run. Completion notices

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import subprocess
 from unittest.mock import patch
+from uuid import UUID
 import yaml
 from fleet import dispatcher, health, launcher, snapshot, state
 from fleet import service_env
@@ -19,6 +20,13 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
+        home = patch.object(service_env.Path, 'home', return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
+        self.omp = root / '.local/bin/omp'
+        self.omp.parent.mkdir(parents=True)
+        self.omp.write_bytes(b'\x7fELF')
+        self.omp.chmod(0o755)
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
@@ -80,6 +88,8 @@ class RestartTests(unittest.TestCase):
         return ''
 
     def reset_probe(self, *args, **kwargs):
+        if args[0][1:] == ['--version']:
+            return subprocess.CompletedProcess(args[0], 0, b'omp/19.4.2\n')
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -92,21 +102,31 @@ class RestartTests(unittest.TestCase):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
-    def test_unset_model_policy_preserves_default_omp_argv(self):
-        receipt = self.launch()
-        self.assertEqual(receipt['argv'], [
-            'omp', '--model', 'provider/model', '--thinking', 'medium',
-            '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
-            '@' + receipt['prompt']])
+    def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
+        first = self.launch()
+        self.assertEqual(first['argv'], [
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
+            '--config', first['overlay'], '--session-dir', first['session_dir'],
+            '--session-id', first['session_id'], '@' + first['prompt']])
+        sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        self.assertIn(first['session_id'], shlex.split(sent[sent.index('--text') + 1]))
+        self.c['_state'] = str(Path(self.directory.name) / 'other-launch')
+        self.prompt = 'user@host:~/slot$ '
+        second = self.launch()
+        self.assertEqual(UUID(first['session_id']).version, 4)
+        self.assertEqual(UUID(second['session_id']).version, 4)
+        self.assertNotEqual(first['session_id'], second['session_id'])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
             root = Path(self.directory.name)
             stable = root / 'lane tools'
             stable.mkdir()
-            omp = stable / 'omp'
+            omp = self.omp
             omp.write_text(
                 '#!/bin/sh\n'
+                'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
                 'if [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
@@ -132,9 +152,10 @@ class RestartTests(unittest.TestCase):
             dyld_path = str(root / 'dyld;path')
             with patch.dict(os.environ, {'LD_LIBRARY_PATH': library_path,
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
-                                         'PATH': f'{stable}:/usr/bin:/bin'}):
+                                         'PATH': f'{stable}:/usr/bin:/bin'}), \
+                    patch.object(service_env, '_native_omp', return_value=True):
                 self.launch_with_probe(None, False, None)
-            self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
+            self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
@@ -145,20 +166,25 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
                              [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
-            (stable / 'unsafe').touch()
+            (omp.parent / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
             self.assertEqual(result.stdout, '')
-            (stable / 'unsafe').unlink()
-            replacement = stable / 'omp.next'
+            (omp.parent / 'unsafe').unlink()
+            replacement = omp.with_suffix('.next')
             replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
             replacement.chmod(0o755)
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('omp executable changed during saved-reset check', result.stderr)
+            self.assertEqual(result.stdout, '')
+            result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('stock omp executable changed after preflight', result.stderr)
             self.assertEqual(result.stdout, '')
 
     def test_injected_command_unsets_lane_loader_exports_without_absolute_entries(self):

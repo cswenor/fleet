@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, state
+from fleet import restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -21,6 +21,16 @@ class RetirementTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.slot = str(root)
+        self.omp = root / '.local/bin/omp'
+        self.omp.parent.mkdir(parents=True)
+        self.omp.write_bytes(b'\x7fELF')
+        home = patch.object(service_env.Path, 'home', return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
+        self.version = b'omp/19.4.2\n'
+        version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
+        version.start()
+        self.addCleanup(version.stop)
         self.c = {'root': self.slot, '_state': str(root / 'state'), 'repo': 'owner/repo',
                   'pad_workspace': 'project', 'builder': {'slots': [self.slot], 'max': 1,
                                                         'model': 'provider/model', 'resolved_model': 'provider/model',
@@ -164,7 +174,7 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] == 'omp':
+        if argv[0] in ('omp', str(self.omp)):
             return {'held': ['session'], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
@@ -563,6 +573,45 @@ class RetirementTests(unittest.TestCase):
             **self.builder, 'path': '/other-slot', 'terminal': 'other',
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
+
+    def test_incompatible_replacement_withholds_exit(self):
+        for body, version, reason in (
+                (b'#!/bin/sh\n', b'omp/19.4.2\n', 'must be a native ELF or Mach-O'),
+                (b'\x7fELF', b'omp/19.4.1\n', 'requires omp 19.4.2 or newer')):
+            with self.subTest(reason=reason):
+                self.omp.write_bytes(body)
+                self.version = version
+                self.refused(reason)
+                self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_contended_retirement_intent_withholds_exit(self):
+        with state.lock(self.c, 'retirements', wait_seconds=0):
+            self.refused('retirements already running')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_restart_requires_sole_journal_with_exact_recorded_session(self):
+        self.record['session_id'] = 'session'
+        state.write(self.c, 'launches', {self.slot: self.record})
+        self.refused('filename does not match the recorded session ID')
+        matching = self.log.with_name('probe_session.jsonl')
+        self.log.rename(matching)
+        self.log = matching
+        self.events[0]['id'] = 'other'
+        self.write_log()
+        self.refused('header does not match the recorded session ID')
+        self.events[0]['id'] = 'session'
+        self.write_log()
+        other = self.log.with_name('another.jsonl')
+        other.touch()
+        self.refused('session log absent or ambiguous')
+        other.unlink()
+        self.argv = [str(self.omp), *self.argv[1:-1], '--session-id', 'session', self.argv[-1]]
+        self.record['argv'] = self.argv
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        (self.process / 'exe').unlink()
+        (self.process / 'exe').symlink_to(self.omp)
+        self.assertEqual(self.run_restart()['retirement']['session']['id'], 'session')
 
     def test_reply_residue_is_cleared_once_before_launch(self):
         self.residue = '16;8t'
