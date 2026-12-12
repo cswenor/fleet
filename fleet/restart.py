@@ -241,6 +241,13 @@ def _finished_completion(c, ref, record):
     raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
 
 
+_AUTHORITY_MARGIN = timedelta(seconds=60)
+
+
+def _after_completion_boundary(event, boundary, *, log_mode):
+    return event >= boundary + _AUTHORITY_MARGIN if log_mode else event > boundary
+
+
 def _new_merge_boundaries(c, ref, launched, *, branch=None):
     boundary = (launched - timedelta(days=1)).date().isoformat()
     pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
@@ -252,7 +259,7 @@ def _new_merge_boundaries(c, ref, launched, *, branch=None):
             continue
         if pattern.search(pr['title'] + '\n' + (pr['body'] or '')):
             merged = _timestamp(pr['mergedAt'])
-            if merged > launched:
+            if _after_completion_boundary(merged, launched, log_mode=branch is not None):
                 yield merged, {'finished_ref': ref, 'pr': pr['url']}
 
 
@@ -329,7 +336,8 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False,
             if concrete and not handoff.sub('', body[task_ref.end():]).strip(' \t\r\n:;,.!-'):
                 continue
         for boundary, proof in boundaries:
-            if _timestamp(comment.get('created_at')) > boundary:
+            if _after_completion_boundary(_timestamp(comment.get('created_at')), boundary,
+                                          log_mode=require_declaration):
                 return {**proof, 'handoff': comment['id']}
     return None
 
@@ -470,6 +478,12 @@ def _session(record, slot, previous=None, *, stopped=None):
     return proof
 
 
+def _require_live_session(c, session_id):
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', session_id], c['root'])
+    if lease.get('held') != [session_id] or lease.get('unknown') != []:
+        raise ValueError('recorded session is no longer positively owned by a live omp process')
+
+
 def _terminal_predates_runtime(c, record, tree, handle):
     """Best-effort local chronology for diagnostics only, never input authority."""
     try:
@@ -535,9 +549,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
-    if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
-        raise ValueError('recorded session is no longer positively owned by a live omp process')
+    _require_live_session(c, proof['id'])
     proof['process'] = _foreground(c, record, tree['path'], handle)
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')

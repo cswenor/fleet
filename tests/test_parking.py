@@ -128,12 +128,16 @@ class ParkingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'TASK-1 resume:'):
             parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
         self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
+        with self.assertRaisesRegex(ValueError, '60 seconds'):
+            parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
+        self.comments[0]['created_at'] = '2026-01-01T00:01:00Z'
         branch, head, _, _ = parking._evidence(c, 'TASK-1', self.launch, self.slot, 'resume', self.attempt)
         self.assertEqual((branch, head), (self.branch, self.head))
 
     def test_log_mode_tracked_edit_during_pad_lookup_refuses_park(self):
         c = dict(self.c, lane_log='log')
         self.comments[0]['body'] = 'TASK-1 resume: continue validating the staged CLI behavior'
+        self.comments[0]['created_at'] = '2026-01-01T00:01:00Z'
 
         def lookup(*args):
             self.dirty = ' M tracked.py'

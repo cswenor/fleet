@@ -17,6 +17,20 @@ def _check_terminal(row, caller, slot, lane):
         raise ValueError('thread terminal ownership is unknown or changed')
 
 
+def _current_session(c, lane, slot, caller):
+    authority = lane.request.get('authority', {})
+    identity = authority.get('file_identity')
+    argv = lane.request['argv']
+    if (authority.get('executable') != argv[0] or not isinstance(identity, list)
+            or len(identity) != 4 or any(type(value) is not int for value in identity)):
+        raise ValueError('launch lacks the approved OMP executable identity')
+    record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': lane.request['journal_dir'],
+              'executable_identity': tuple(identity), 'pty_process': 'exec-omp'}
+    restart._session_log(record, purpose='thread')
+    restart._require_live_session(c, lane.session_id)
+    restart._foreground(c, record, slot, caller)
+
+
 def _open(c, ref, slot, launch, ledger, name, binding):
     branch = run(['git', 'branch', '--show-current'], slot).strip()
     if not branch or branch != launch['branch']:
@@ -136,6 +150,9 @@ def _completion(c, ref, next_ref, launch, task, attempt, lane):
         at = report.get('handoff_boundary')
         if at is None or report.get('scope') != _scope(lane):
             raise ValueError('no-PR handoff boundary is missing; retry the same thread result')
+        if not restart._after_completion_boundary(restart._launch_time({'at': investigated['at']}),
+                                                   restart._launch_time(launch), log_mode=True):
+            raise ValueError('no-PR settlement must be at least 60 seconds after launch')
         boundaries = [(restart._launch_time({'at': at}), investigated)]
     else:
         boundaries = restart._new_merge_boundaries(c, ref, restart._launch_time(launch),
@@ -148,7 +165,7 @@ def _completion(c, ref, next_ref, launch, task, attempt, lane):
                                          require_declaration=True)
         if not handoff:
             raise ValueError(f'ready requires a later handoff on {next_ref} starting with '
-                             f'"{ref} handoff: <next step>"')
+                             f'"{ref} handoff: <next step>", at least 60 seconds after completion')
         return handoff
     for _, proof in boundaries:
         return proof
@@ -213,6 +230,9 @@ def execute(c, args):
             raise ValueError('parked launch cannot open or settle another attempt')
         _check_terminal(orca(c, 'terminal', 'show', '--terminal', caller)['terminal'], caller, slot, lane)
         threads._require_unbound(c, caller)
+        _current_session(c, lane, slot, caller)
+        if run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], c['root']).strip() != 'yes':
+            raise ValueError('log-mode threads require an NTP-synchronized Fleet host')
         binding = {'slot': slot, 'terminal': caller, 'session_id': lane.session_id, 'incarnation': lane.incarnation,
                    'delivery': {'run': c['coordinator']['run'], 'pad_workspace': c['pad_workspace']}}
         launch = {'id': lane.launch_id, 'at': lane.accepted_at, 'terminal': caller,
@@ -236,6 +256,9 @@ def execute(c, args):
             elif command == 'result':
                 if 'park' in attempt:
                     raise ValueError('finish the prepared PARK report with thread parked')
+                no_pr = restart._no_pr_reason(args.body)
+                if no_pr and time.time() < lane.accepted_at + restart._AUTHORITY_MARGIN.total_seconds():
+                    raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
                 report = attempt.setdefault('result_report', {
                     'status': 'prepared', 'scope': _scope(lane), 'body': args.body})
                 if report['body'] != args.body:
@@ -243,7 +266,7 @@ def execute(c, args):
                 _deliver(c, save, ref, task['id'], attempt, report, _scope(lane), kind='status',
                          subject=f'{ref}: result', label='Result report')
                 _settle(attempt, report, save)
-                if restart._no_pr_reason(report['body']) and 'handoff_boundary' not in report:
+                if no_pr and 'handoff_boundary' not in report:
                     # Sample only after canonical settlement is durable; Pad writers
                     # do not take the slot lease. A retry may stamp a later boundary.
                     report['handoff_boundary'] = time.time()

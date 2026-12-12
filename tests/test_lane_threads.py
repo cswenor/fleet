@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,13 +21,23 @@ class LaneThreadTests(unittest.TestCase):
         self.journal = Path(temp, slot + '.jsonl')
         self.row = {'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'tree',
                     'worktreePath': self.slot, 'connected': True, 'writable': True}
-        with lanelog.locked(self.c, self.slot) as log:
+        journal_dir = Path(temp, 'session')
+        journal_dir.mkdir()
+        (journal_dir / 'fixture_uuid.jsonl').touch()
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) - timedelta(minutes=5)
+
+        with patch.object(lanelog, 'datetime', Clock), lanelog.locked(self.c, self.slot) as log:
             log.append('import_free', {'observed_slot': slot, 'observed_seq': 0, 'evidence': {
                 'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid', 'request': {
-                'argv': ['/bin/omp', '--session-id', 'uuid'], 'journal_dir': temp, 'worktree': 'tree',
-                'branch': 'task-1', 'pty_process': 'exec-omp', 'authority': {'executable': '/bin/omp'},
+                'argv': ['/bin/omp', '--session-id', 'uuid'], 'journal_dir': str(journal_dir), 'worktree': 'tree',
+                'branch': 'task-1', 'pty_process': 'exec-omp',
+                'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
             }}, expected_seq=1)
             lane = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
                 'mode': 'create', 'slot': slot, 'worktree': 'tree', 'session_id': 'uuid',
@@ -40,7 +50,9 @@ class LaneThreadTests(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', ORCA_TERMINAL_HANDLE='pane'))
         self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
         self.enterContext(patch('fleet.lane_threads.orca', return_value={'terminal': self.row}))
-        self.enterContext(patch('fleet.lane_threads.run', return_value='task-1\n'))
+        self.clock_sync = 'yes'
+        self.enterContext(patch('fleet.lane_threads.run', side_effect=self.local_command))
+        self.enterContext(patch('fleet.restart._foreground'))
         self.enterContext(patch('fleet.lane_threads.resolve_model', return_value={
             '_model_selection': {'model_description': 'Sol medium'},
         }))
@@ -51,6 +63,7 @@ class LaneThreadTests(unittest.TestCase):
         self.merges = self.enterContext(patch('fleet.restart._merged_prs', return_value=[]))
         self.comments = []
         self.pad_status = 'done'
+        self.active_session = 'uuid'
         self.enterContext(patch('fleet.restart.json_run', side_effect=self.pad_read))
         # Invalid legacy files make accidental reads as well as writes fail this fixture.
         self.legacy = [Path(temp, name + '.json') for name in (
@@ -75,7 +88,12 @@ class LaneThreadTests(unittest.TestCase):
             self.assertEqual(self.fold().phase, 'PARKED')
         return {'message': {'id': f'msg_{self.send.call_count}'}}
 
+    def local_command(self, argv, cwd):
+        return self.clock_sync if argv[0] == 'timedatectl' else 'task-1\n'
+
     def pad_read(self, argv, root):
+        if argv[:3] == ['omp', 'session', 'lease']:
+            return {'held': [argv[-1]] if argv[-1] == self.active_session else [], 'unknown': []}
         return self.comments if argv[4] == 'comments' else {'fields': {'status': self.pad_status}}
 
     def command(self, command, ref='TASK-1', **kwargs):
@@ -110,14 +128,14 @@ class LaneThreadTests(unittest.TestCase):
     def test_cannot_read_or_replay_ready_from_another_delivery_context(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
-        self.verify_after(result['handoff_boundary'] + 1)
+        self.verify_after(result['handoff_boundary'] + 60)
         configs = [dict(self.c, coordinator={'run': 'other-run'}),
                    dict(self.c, pad_workspace='another-pad')]
         for c in configs:
-            with self.subTest(config=c), patch('fleet.restart.json_run') as pad_read:
+            with self.subTest(config=c), patch('fleet.restart.json_run', wraps=self.pad_read) as reader:
                 with self.assertRaisesRegex(ValueError, 'delivery context'):
                     lane_threads.execute(c, SimpleNamespace(thread_command='ready', ref='TASK-1'))
-                pad_read.assert_not_called()
+                reader.assert_called_once_with(['omp', 'session', 'lease', '--json', '--', 'uuid'], self.c['root'])
         receipt = self.command('ready')
         for c in configs:
             with self.subTest(config=c):
@@ -125,6 +143,30 @@ class LaneThreadTests(unittest.TestCase):
                     lane_threads.execute(c, SimpleNamespace(thread_command='ready', ref='TASK-1'))
         self.assertEqual(self.command('ready'), receipt)
         self.assertEqual(self.send.call_count, 2)
+
+    def test_same_pane_without_exact_live_session_cannot_settle(self):
+        self.command('open')
+        self.active_session = 'other-uuid'
+        with self.assertRaisesRegex(ValueError, 'positively owned'):
+            self.settle()
+        self.send.assert_not_called()
+
+    def test_unsynchronized_clock_cannot_record_a_thread(self):
+        self.clock_sync = 'no'
+        with self.assertRaisesRegex(ValueError, 'NTP-synchronized'):
+            self.command('open')
+        self.pad.assert_not_called()
+
+    def test_early_no_pr_result_does_not_send(self):
+        self.command('open')
+        at = self.base.accepted_at
+        result = 'Finished\nNo-PR: investigated the log'
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 59)):
+            with self.assertRaisesRegex(ValueError, 'wait at least 60 seconds'):
+                self.settle(result)
+        self.send.assert_not_called()
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 60)):
+            self.assertTrue(self.settle(result)['recorded'])
 
     def test_run_bound_before_lease_cannot_open(self):
         actual_lock = lanelog.locked
@@ -168,31 +210,31 @@ class LaneThreadTests(unittest.TestCase):
         result = 'Finished\nNo-PR: investigated the log'
         at = self.base.accepted_at
         self.pad.side_effect = OSError('Pad offline')
-        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 1)):
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 61)):
             with self.assertRaisesRegex(OSError, 'Pad offline'):
                 self.settle(result)
-        self.verify_after(at + 2)
+        self.verify_after(at + 152)
         self.pad.side_effect = None
-        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 3)):
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 153)):
             self.settle(result)
         with self.assertRaisesRegex(ValueError, 'later handoff'):
             self.command('ready')
-        self.verify_after(at + 4)
+        self.verify_after(at + 213)
         self.assertTrue(self.command('ready')['recorded'])
         self.assertEqual(self.send.call_count, 2)
 
     def test_no_pr_handoff_during_settlement_save_is_stale(self):
         opened = self.command('open')
         write = state.write
-        clock = self.base.accepted_at + 1
+        clock = self.base.accepted_at + 61
 
         def overlap(c, key, value):
             nonlocal clock
             if key == 'threads-TASK-1':
                 attempt = value['TASK-1']['attempts'][opened['attempt']]
                 if attempt['settled'] and not self.comments:
-                    self.verify_after(clock + 1)
-                    clock += 2
+                    self.verify_after(clock + 61)
+                    clock += 62
             write(c, key, value)
 
         with patch.object(state, 'write', side_effect=overlap), \
@@ -200,7 +242,7 @@ class LaneThreadTests(unittest.TestCase):
             self.settle('Finished\nNo-PR: investigated the log')
         with self.assertRaisesRegex(ValueError, 'later handoff'):
             self.command('ready')
-        self.verify_after(clock + 1)
+        self.verify_after(clock + 60)
         self.assertTrue(self.command('ready')['recorded'])
 
     def test_interrupted_no_pr_boundary_requires_result_retry_and_fresh_handoff(self):
@@ -215,18 +257,18 @@ class LaneThreadTests(unittest.TestCase):
                 raise OSError('stopped after settlement')
 
         with patch.object(state, 'write', side_effect=interrupt), \
-                patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 1)):
+                patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 61)):
             with self.assertRaisesRegex(OSError, 'stopped after settlement'):
                 self.settle(result)
-        self.verify_after(at + 2)
+        self.verify_after(at + 152)
         for command in ('ready', 'needs-next'):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'handoff boundary'):
                 self.command(command)
-        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 3)):
+        with patch.object(lane_threads, 'time', SimpleNamespace(time=lambda: at + 153)):
             self.settle(result)
         with self.assertRaisesRegex(ValueError, 'later handoff'):
             self.command('ready')
-        self.verify_after(at + 4)
+        self.verify_after(at + 213)
         self.assertTrue(self.command('ready')['recorded'])
         self.assertEqual(self.send.call_count, 2)
 
@@ -284,11 +326,15 @@ class LaneThreadTests(unittest.TestCase):
         self.merges.return_value = [pr | {'mergedAt': self.when(at)}]
         with self.assertRaisesRegex(ValueError, 'new merge'):
             self.command('ready')
-        self.merges.return_value = [pr | {'mergedAt': self.when(at + 1)}]
-        self.verify_after(at + 1)
+        self.merges.return_value = [pr | {'mergedAt': self.when(at + 30)}]
+        self.verify_after(at + 300)
+        with self.assertRaisesRegex(ValueError, 'new merge'):
+            self.command('ready')
+        self.merges.return_value = [pr | {'mergedAt': self.when(at + 90)}]
+        self.verify_after(at + 120)
         with self.assertRaisesRegex(ValueError, 'later handoff'):
             self.command('ready')
-        self.verify_after(at + 2)
+        self.verify_after(at + 150)
         self.assertEqual(self.command('ready')['pr'], pr['url'])
         self.assertEqual(self.command('ready')['message_id'], 'msg_2')
         with self.assertRaisesRegex(ValueError, 'different next report'):
@@ -301,9 +347,9 @@ class LaneThreadTests(unittest.TestCase):
         self.settle()
         at = self.base.accepted_at
         pr = {'title': 'TASK-1 result', 'body': '', 'url': 'https://example.test/1',
-              'mergedAt': self.when(at + 1), 'headRepository': {'nameWithOwner': self.c['repo']},
+              'mergedAt': self.when(at + 90), 'headRepository': {'nameWithOwner': self.c['repo']},
               'headRefName': 'earlier-branch'}
-        self.verify_after(at + 2)
+        self.verify_after(at + 152)
         self.merges.return_value = [pr]
         with self.assertRaisesRegex(ValueError, 'new merge'):
             self.command('ready')
@@ -315,13 +361,13 @@ class LaneThreadTests(unittest.TestCase):
         self.comments[0]['body'] = 'TASK-1 handoff pending; waiting for Main'
         with self.assertRaisesRegex(ValueError, 'later handoff'):
             self.command('ready')
-        self.verify_after(at + 2)
+        self.verify_after(at + 152)
         self.assertEqual(self.command('ready')['pr'], pr['url'])
 
     def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
-        self.verify_after(result['handoff_boundary'] + 1)
+        self.verify_after(result['handoff_boundary'] + 60)
         self.pad_status = 'in-progress'
         with self.assertRaisesRegex(ValueError, 'Pad done'):
             self.command('ready')

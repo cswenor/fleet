@@ -313,8 +313,10 @@ conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. No editor or Git activity in the lane
-worktree during a PARK or ready command. Violations of this quiescence contract
-are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+worktree during a PARK or ready command. Keep the Fleet host NTP-synchronized
+throughout disposable probes; check `timedatectl show -p NTPSynchronized --value`
+reports `yes` before launch. The thread commands also check it. Violations of
+this contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
 replacement only (the updater renames a new file into place), never in-place
 writes. The bootstrap reopens the same approved inode; it does not share the
 launcher's descriptor. Each process pins its own descriptor for its probes or
@@ -360,12 +362,19 @@ From the exact unbound exec-only probe terminal, `thread open` and `thread
 result` provide the canonical attempt required by `thread parked`, `thread
 ready`, and `thread needs-next`. These commands verify the exact slot, launch,
 session, terminal and incarnation under the slot lease, then lock only that
-task ledger. Slot path and native Run binding are checked under the lease.
+task ledger. Slot path, native Run binding, live OMP session lease, and exact
+foreground process ownership are checked under the slot lease. The startup
+receipt alone is not evidence that the conversation is still active.
 Reuse the Run and Pad workspace recorded by `thread open`; mismatches refuse
 before completion proof, delivery, or a retry. These commands do not read
 or write legacy lifecycle state. Accepted dispatch
 time is the launch boundary for merged PRs, no-PR results and PARK notes.
 Questions, reopen, carry, and supervisor-driven notices are not enabled.
+In log mode, a merge, resume note or no-PR settlement must be at least
+60 seconds after launch. A ready handoff must be at least 60 seconds after
+the merge or the no-PR handoff boundary. Wait a minute before creating each
+event; waiting after an early comment or merge does not make it qualifying.
+This margin covers clock uncertainty under the synchronized-host contract.
 
 | Boundary | Durable record | After interruption |
 |---|---|---|

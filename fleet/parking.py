@@ -65,7 +65,7 @@ def _untracked_inventory(slot):
 
 
 def _evidence(c, ref, launch, slot, resume_note, attempt):
-    from .restart import _launch_time, _timestamp
+    from .restart import _after_completion_boundary, _launch_time, _timestamp
     launched = _launch_time(launch)
     log_mode = c.get('lane_log') == 'log'
     actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
@@ -93,6 +93,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     if log_mode:
         if not threads._declares_step(notes[0]['body'], ref, 'resume'):
             raise ValueError(f'log-mode resume note must start with "{ref} resume: <next step>"')
+        if not _after_completion_boundary(_timestamp(notes[0]['created_at']), launched, log_mode=True):
+            raise ValueError('log-mode resume note must be written at least 60 seconds after launch')
         # Snapshot locally after remote and Pad I/O, under the journal lease.
         # The operator keeps the checkout quiescent through the PARK append.
         if (run(['git', 'branch', '--show-current'], slot).strip() != branch
