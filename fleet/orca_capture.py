@@ -9,7 +9,7 @@ import re
 import stat
 import time
 import sys
-from .state import launch_retired, launch_startup, unresolved_launch_attempt
+from .state import unresolved_launch_attempt
 from .commands import CommandError, orca, run
 from .config import load
 from .process_identity import omp_executable
@@ -161,32 +161,16 @@ def _read_launch_ledger(c, name):
     return ledger
 
 
-def _launch_ledger_gap(c, slots, processes):
+def _launch_ledger_gap(c, slots):
     if not slots:
         return None
     launches = _read_launch_ledger(c, 'launches')
     preparations = _read_launch_ledger(c, 'launch-preparations')
     relevant = slots & preparations.keys()
-    pending = slots & {slot for slot, receipt in launches.items()
-                       if receipt.get('startup') == 'pending'}
-    reconciliations = _read_launch_ledger(c, 'reconciliations') if relevant or pending else {}
+    reconciliations = _read_launch_ledger(c, 'reconciliations') if relevant else {}
     if any(unresolved_launch_attempt(preparations[slot], launches.get(slot, {}), reconciliations)
            for slot in relevant):
         return 'unresolved_launch_attempt'
-    if pending:
-        retirements = _read_launch_ledger(c, 'retirements')
-        live = {(row['cwd'], row['argv_sha256']) for row in processes
-                if row['identity_stable'] and row['kind'] == 'agent'}
-        for slot in pending:
-            receipt = launches[slot]
-            reconciled = reconciliations.get(receipt['id'], {})
-            if ((reconciled.get('slot'), reconciled.get('launch_id')) == (slot, receipt['id'])
-                    or launch_retired(receipt, retirements.get(slot, {}))
-                    or launch_startup(c, receipt, read_ledger=_read_launch_ledger) == 'session_started'):
-                continue
-            command = b'\0'.join(os.fsencode(arg) for arg in receipt['argv']) + b'\0'
-            if (slot, hashlib.sha256(command).hexdigest()) not in live:
-                return 'accepted_launch_without_observed_process'
     return None
 
 
@@ -374,7 +358,7 @@ def collect(c, services, *, run_ids=()):
     paths = {t.get('worktreePath') for t in terminals} | slots | {c['root']}
     processes, proc_errors, proc_diagnostics = _processes(paths)
     try:
-        ledger_gap = _launch_ledger_gap(c, slots, processes)
+        ledger_gap = _launch_ledger_gap(c, slots)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         ledger_gap = 'unavailable'
     if ledger_gap:
