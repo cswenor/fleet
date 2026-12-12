@@ -58,6 +58,17 @@ def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track
                 display_name=f'slot {slot}', track_holder=track_holder)
 
 
+@contextmanager
+def read_slot_lock(c, slot):
+    """Share an existing slot lease without creating a lock or writing diagnostics."""
+    with (Path(c['_state']) / (slot_key(slot) + '.lock')).open('rb') as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LauncherBusy(f'slot {slot} busy') from exc
+        yield
+
+
 def _busy(c, name, display_name=None):
     if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
         return ValueError(f'fleet {name} already running')

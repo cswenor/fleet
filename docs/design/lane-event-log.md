@@ -236,12 +236,15 @@ Piece 2 imports only an isolated copy of quiesced legacy state via the internal
 lease, records sanitized claim identities and digests, and collects a new
 observation after the import before adopting an exact canonical acceptance.
 An imported acceptance does not assert startup. A clean shell is not release
-evidence for an existing claim. Preview reads commit nothing, do not repair logs,
-and never authorize an action. `fleet status --lane-log` and
-`fleet may-start --lane-log` render the private copy's folds (add `--json` for
-structured output). Unclassified, busy, missing or corrupt logs and incomplete
-inventory withhold preview admission; the count is of known non-free slots.
-Default status/admission and all lifecycle writers still use legacy state.
+evidence for an existing claim. A completed restart is historical even after a
+later launch; a replacement intent requires correlated acceptance. Pending claims
+retain original worktree and session identities and the recorded cleanup stage.
+`fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
+per-slot phase, last committed event and sequence, and the known non-free count
+(add `--json` for structured output). An unresolved, busy, missing or corrupt
+log withholds the partial capacity result. The preview does not contact Orca,
+check quota or protection, update caches, or repair logs. Live comparison belongs
+to reconcile. Default status/admission and all lifecycle writers use legacy state.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,

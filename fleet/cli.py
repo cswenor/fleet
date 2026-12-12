@@ -179,6 +179,13 @@ def main():
                 print(json.dumps(install_central(c, args.environment_file)))
             return 0
         c = load(args.config)
+        if getattr(args, 'lane_log', False):
+            from . import lane_preview
+            result = lane_preview.collect(c)
+            print(json.dumps(result, indent=2) if args.json else lane_preview.render(result, args.command))
+            if args.command == 'may-start':
+                return 0 if result['lane_capacity_available'] else 1
+            return 1 if result['lane_log']['errors'] else 0
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)
@@ -317,25 +324,14 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        if getattr(args, 'lane_log', False):
-            s = snapshot.collect(c, shared_github=args.command == 'status', lane_log=True)
-        else:
-            s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):
             print(json.dumps({'github_requests': s.get('github_requests', {})}), file=sys.stderr)
         if args.command == 'may-start':
             result = snapshot.may_start(c, s)
-            if args.lane_log and not args.json:
-                from . import lane_preview
-                lines = ['Lane-log preview would allow a start' if result['may_start'] else
-                         'Lane-log preview withholds a start']
-                lines.extend(lane_preview.render(result['lane_log']))
-                lines.extend('WITHHELD: ' + reason for reason in result['reasons'])
-                print('\n'.join(lines))
-            else:
-                print(json.dumps(result))
+            print(json.dumps(result))
             return 0 if result['may_start'] else 1
         print(json.dumps(s, indent=2) if args.json else snapshot.render(s))
         return 0 if not s['errors'] else 1

@@ -448,6 +448,9 @@ def collect(c, now=None, *, observe_only=False):
         detail = {}
         try:
             detail = orca(c, 'terminal', 'read', '--terminal', t['handle'], '--screen')['terminal']
+            if observe_only and (not isinstance(tail := detail.get('tail'), list)
+                                 or not all(isinstance(line, str) for line in tail)):
+                detail = {}
             text = '\n'.join(detail.get('tail', []))
         except RuntimeError:
             errors.append('terminal read unavailable: ' + t['handle'])

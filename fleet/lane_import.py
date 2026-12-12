@@ -91,6 +91,10 @@ def _summary(row):
     summary = {key: row[key] for key in fields if _text(row.get(key))}
     if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
         summary.setdefault('session_id', session['id'])
+    if isinstance(tree := row.get('worktree'), dict):
+        for key in ('id', 'path'):
+            if _text(tree.get(key)):
+                summary['worktree_' + key] = tree[key]
     if isinstance(cleanup := row.get('residue_cleanup'), dict) and _text(cleanup.get('stage')):
         summary['cleanup_stage'] = cleanup['stage']
     summary['digest'] = sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()
@@ -128,14 +132,18 @@ def _pending(slot, rows):
               or stage not in ('shell-verified', 'launch-attempted', 'launched')
               or retirement.get('retired') is not True):
             reasons.append('legacy exit or residue is unresolved')
-        elif stage in ('launch-attempted', 'launched') and not (
-            launch and _launch_path(launch) == slot and launch.get('id') != retirement.get('launch_id')
-            and launch.get('ref') == retirement.get('next_ref')
-            and _text(launch.get('id'))
-            and (retirement.get('next_launch_id') == launch['id']
-                 or (stage == 'launch-attempted' and accepted
-                     and all(_time(value) for value in (retirement.get('at'), prep.get('started_at'), launch.get('at')))
-                     and retirement['at'] <= prep['started_at'] <= launch['at']))
+        elif stage == 'launched':
+            # The legacy writer publishes this together with its successful successor ID.
+            # Later ordinary launches do not supersede that historical outcome.
+            if (not _text(retirement.get('launch_id')) or not _text(retirement.get('next_launch_id'))
+                    or retirement['next_launch_id'] == retirement['launch_id']):
+                reasons.append('completed replacement lacks a recorded successor')
+        elif stage == 'launch-attempted' and not (
+            accepted and prep.get('slot') == slot and prep.get('worktree') == launch.get('worktree')
+            and launch['id'] != retirement.get('launch_id') and launch['ref'] == retirement.get('next_ref')
+            and retirement.get('next_launch_id') in (None, launch['id'])
+            and all(_time(value) for value in (retirement.get('at'), prep.get('started_at'), launch.get('at')))
+            and retirement['at'] <= prep['started_at'] <= launch['at']
         ):
             reasons.append('replacement dispatch has no matching acceptance')
     return reasons

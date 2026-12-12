@@ -33,6 +33,7 @@ class Snapshot:
     input_resolution: dict | None = None
     shell: dict | None = None
     park: dict | None = None
+    last_event: str | None = None
 
 
 # Sources, destination (None restores retiring_from), required payload keys.
@@ -227,7 +228,7 @@ def _apply(current, event):
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         _validate_import_resolution(current, evidence, slot)
-        return replace(current, seq=seq, phase=destination, input_resolution=evidence)
+        return replace(current, seq=seq, phase=destination, input_resolution=evidence, last_event=kind)
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
         _validate_exact(current, evidence)
@@ -266,14 +267,14 @@ def _apply(current, event):
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
-                        shell=payload.get('shell'), park=park)
+                        shell=payload.get('shell'), park=park, last_event=kind)
 
     if kind == 'reserve':
-        return Snapshot(seq, slot=slot, phase=destination, park=park, **payload)
+        return Snapshot(seq, slot=slot, phase=destination, park=park, last_event=kind, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
-        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park,
+        seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if 'proof' in payload:
@@ -333,10 +334,8 @@ def fold(lines):
 def read_snapshot(c, slot):
     """Read an existing log under its slot lease without creating or repairing it."""
     key = state.slot_key(slot)
-    if not (Path(c['_state']) / (key + '.jsonl')).is_file():
-        raise FileNotFoundError
-    with state.slot_lock(c, slot, track_holder=False):
-        with (state.directory(c) / (key + '.jsonl')).open('rb') as file:
+    with state.read_slot_lock(c, slot):
+        with (Path(c['_state']) / (key + '.jsonl')).open('rb') as file:
             return _scan(file, key)[0]
 
 

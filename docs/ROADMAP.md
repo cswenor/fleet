@@ -140,7 +140,8 @@ state machine. The [design and reducer](design/lane-event-log.md) define
 lock-held transitions, pending native intents, process-crash recovery, and
 capacity by non-free slot. Piece 1 adds the core without changing callers.
 Piece 2 adds an internal scratch import and opt-in `status --lane-log` /
-`may-start --lane-log` previews. Next: launch writers; then restart, retirement,
+`may-start --lane-log` previews of the fold only, not full admission.
+Next: launch writers; then restart, retirement,
 PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
 records. No live cutover until the log owns both reads and writes. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.

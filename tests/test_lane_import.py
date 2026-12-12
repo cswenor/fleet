@@ -59,10 +59,6 @@ class LaneImportTests(unittest.TestCase):
         out = StringIO()
         with (patch('sys.argv', ['fleet', command, '--lane-log', *args]),
               patch.object(cli, 'load', return_value=self.c),
-              patch('fleet.health.collect', return_value=self.inventory),
-              patch('fleet.health.coordinator', return_value={}),
-              patch('fleet.snapshot._github', return_value={}),
-              patch('fleet.quota.collect', return_value={'may_start': True}),
               redirect_stdout(out)):
             code = cli.main()
         return code, json.loads(out.getvalue()) if '--json' in args else out.getvalue()
@@ -70,12 +66,12 @@ class LaneImportTests(unittest.TestCase):
     def test_explicit_free_and_read_only_missing_logs(self):
         code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 1)
-        self.assertFalse(result['may_start'])
+        self.assertFalse(result['lane_capacity_available'])
         self.assertEqual([x['phase'] for x in result['lane_log']['lanes']], ['UNAVAILABLE'] * 2)
         self.assertFalse(list(Path(self.c['_state']).glob('slot-*')))
         self.assertEqual(self.run_import()[self.a], {'phase': 'FREE', 'seq': 1})
         self.assertEqual(self.preview('may-start', '--json')[0], 0)
-        self.assertIn('would allow', self.preview('may-start')[1])
+        self.assertIn('Lane capacity available', self.preview('may-start')[1])
         self.assertIn('/work/left: FREE', self.preview('status')[1])
         self.assertEqual(self.preview('status', '--json')[1]['lane_log']['occupied'], 0)
 
@@ -100,19 +96,56 @@ class LaneImportTests(unittest.TestCase):
             {'source': 'screen', 'tail': ['Working...']}, incarnation='inc-replacement'))
         self.assertEqual(result[self.a]['phase'], 'LEGACY_UNRESOLVED')
 
-    def test_stock_unavailable_screen_withholds_even_when_occupied_lane_counts(self):
+    def test_unavailable_or_incomplete_native_screen_cannot_adopt(self):
         self.configure_launch()
-        self.inventory['builders'][0]['shell_ready'] = False
-        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
         captured = json.loads(Path(__file__).with_name('fixtures').joinpath(
             'orca-screen-unavailable.json').read_text())
-        right_shell = self.inventory['builders'][1]
-        self.inventory = self.native_inventory(captured['screen'])
-        self.inventory['builders'].append(right_shell)
-        code, result = self.preview('may-start', '--json')
-        self.assertEqual(result['lane_log']['occupied'], 1)
-        self.assertEqual(code, 1)
-        self.assertIn('terminal inventory incomplete', result['reasons'])
+        for screen in (captured['screen'], {'source': 'screen'}, {'source': 'screen', 'tail': [None]}):
+            with self.subTest(screen=screen):
+                result = self.run_import(lambda _: self.native_inventory(screen))
+                self.assertEqual(result[self.a]['phase'], 'LEGACY_UNRESOLVED')
+
+    def test_completed_restart_does_not_require_immediate_successor_as_current(self):
+        self.configure_launch(self.receipt(launch_id='C'))
+        self.retirement(stage='launched', next_launch_id='B', next_ref='TASK-2', at=1)
+        state.write(self.c, 'reconciliations', {'B': {
+            'slot': self.a, 'launch_id': 'B', 'at': 2, 'evidence': 'positive exit proof'}})
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+
+    def test_replacement_intent_does_not_trust_id_without_accepted_dispatch(self):
+        receipt = self.configure_launch(self.receipt(launch_id='B'))
+        receipt['receipt']['send']['accepted'] = False
+        self.configure_launch(receipt)
+        self.retirement(stage='launch-attempted', next_launch_id='B', next_ref='TASK-1', at=1)
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
+
+    def test_replacement_intent_can_use_exact_durable_successor_acceptance(self):
+        launch = self.configure_launch(self.receipt(launch_id='B'))
+        self.preparation(worktree=launch['worktree'], started_at=2)
+        self.retirement(stage='launch-attempted', next_ref='TASK-1', at=1)
+        self.inventory['builders'][0]['shell_ready'] = False
+        self.assertEqual(self.run_import()[self.a]['phase'], 'DISPATCHED')
+
+    def test_partial_preview_works_with_network_and_shared_cache_disabled(self):
+        self.run_import()
+        with (patch('fleet.snapshot.collect', side_effect=AssertionError('live snapshot')),
+              patch('fleet.state.write', side_effect=AssertionError('cache write')),
+              patch('subprocess.Popen', side_effect=AssertionError('native command'))):
+            for cmd in ('status', 'may-start'):
+                code, result = self.preview(cmd, '--json')
+                self.assertEqual(code, 0)
+                self.assertNotIn('may_start', result)
+                self.assertNotIn('inventory', result)
+                self.assertEqual(result['lane_log']['lanes'][0]['last_event'], 'import_free')
+                self.assertEqual(result['lane_log']['lanes'][0]['seq'], 1)
+        lock = Path(self.c['_state'], state.slot_key(self.a) + '.lock')
+        lock.unlink()
+        self.assertEqual(self.preview('may-start', '--json')[0], 1)
+        self.assertFalse(lock.exists())
+        self.assertIn('lane-log capacity preview (partial; full admission unchanged)',
+                      self.preview('may-start')[1])
 
     def test_historical_reconciliation_does_not_veto_exact_successor(self):
         self.configure_launch(self.receipt(launch_id='successor'))
@@ -159,12 +192,15 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(self.run_import()[self.a]['seq'], 2)
 
     def test_ambiguous_dispatch_preserves_uuid_even_at_ready_shell(self):
-        self.preparation(session='only-uuid')
+        self.preparation(session='only-uuid', worktree={'id': 'old-tree', 'path': self.a})
         result = self.run_import()
         self.assertEqual(result[self.a]['phase'], 'LEGACY_INPUT_PENDING')
         lane = lanelog.read_snapshot(self.c, self.a)
         self.assertIsNone(lane.launch_id)
-        self.assertEqual(lane.evidence['claims']['launch-preparations']['session_id'], 'only-uuid')
+        claim = lane.evidence['claims']['launch-preparations']
+        self.assertEqual(claim['session_id'], 'only-uuid')
+        self.assertEqual(claim['worktree_id'], 'old-tree')
+        self.assertEqual(claim['worktree_path'], self.a)
         self.assertIn('legacy native input is unresolved', self.preview('status')[1])
         self.assertIn('LEGACY_INPUT_PENDING', self.preview('may-start')[1])
 
@@ -176,13 +212,12 @@ class LaneImportTests(unittest.TestCase):
         self.inventory['builders'][0]['shell_ready'] = False
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_INPUT_PENDING')
 
-    def test_multiple_ready_shells_withhold_without_charging_another_lane(self):
-        self.run_import()
+    def test_multiple_ready_shells_do_not_prove_free_at_import(self):
         self.inventory['builders'].append({**self.inventory['builders'][0], 'terminal': 'another-shell'})
+        self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
         code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 1)
-        self.assertIn('multiple shell observations', ' '.join(result['reasons']))
-        self.assertEqual(result['lane_log']['occupied'], 0)
+        self.assertEqual(result['lane_log']['occupied'], 1)
 
     def test_ready_shell_does_not_release_conflicting_pointer(self):
         self.configure_launch(pointer=False)
@@ -243,14 +278,14 @@ class LaneImportTests(unittest.TestCase):
         path.write_bytes(corrupt)
         code, result = self.preview('status', '--json')
         self.assertEqual(code, 1)
-        self.assertIn('lane log unreadable', ' '.join(result['errors']))
+        self.assertIn('lane log unreadable', ' '.join(result['lane_log']['errors']))
         self.assertEqual(path.read_bytes(), corrupt)
 
     def test_incomplete_inventory_or_no_positive_free_observation_withholds(self):
         self.inventory['builders'] = [self.inventory['builders'][1]]
         self.assertEqual(self.run_import()[self.a]['phase'], 'LEGACY_UNRESOLVED')
-        self.inventory['worktrees'].pop()
-        self.assertIn('terminal inventory incomplete', self.preview('may-start')[1])
+        self.inventory['builders'].clear()
+        self.assertIn('legacy ownership is unresolved', self.preview('may-start')[1])
         self.assertEqual(self.preview('status', '--json')[0], 1)
 
     def test_historical_park_is_preserved_with_pending_successor(self):
