@@ -29,6 +29,22 @@ def _session_started(events, session_id, slot):
     return False
 
 
+def _startup_failure(c, receipt):
+    session_id = receipt['session_id']
+    slot = receipt['worktree']['path']
+    if not _wait_for_session_start(Path(receipt['session_dir']), session_id, slot):
+        return (f'no startup evidence for omp session {session_id} after {SESSION_START_TIMEOUT:g}s; '
+                'verify the pane uses omp 19.4.2+')
+    if sys.platform.startswith('linux'):
+        from .restart import _foreground
+        try:
+            _foreground(c, receipt, slot, receipt['terminal'])
+        except ValueError:
+            return (f'cannot verify the recorded foreground process for omp session {session_id}; '
+                    'builder.omp must exec omp directly without a forwarding shim')
+    return None
+
+
 def _wait_for_session_start(directory, session_id, slot):
     deadline = time.monotonic() + SESSION_START_TIMEOUT
     while True:
@@ -604,12 +620,11 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                                terminal_incarnation_id=receipt['terminal_incarnation_id'])
             _publish_launch(c, receipt)
         (own_project_lock if _project_lock is None else _project_lock).close()
-        started = _wait_for_session_start(session_dir, session_id, w['path'])
-        startup = 'session_started' if started else 'launch_unconfirmed'
+        failure = _startup_failure(c, receipt)
+        startup = 'launch_unconfirmed' if failure else 'session_started'
         state.record_launch_startup(c, receipt, startup)
-        if not started:
-            raise ValueError(f'launch_unconfirmed: no startup evidence for omp session {session_id} '
-                             f'after {SESSION_START_TIMEOUT:g}s; verify the pane uses omp 19.4.2+')
+        if failure:
+            raise ValueError('launch_unconfirmed: ' + failure)
         preparation['stage'] = 'launched'
         _record_slot(c, 'launch-preparations', w['path'], preparation)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')

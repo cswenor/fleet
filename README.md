@@ -3,8 +3,9 @@
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`,
 omp 19.4.2+ (`--session-id`), and a running Orca runtime with its CLI.
-Set `builder.omp` to the absolute path of the executable on the builder host
-if it is not at `$HOME/.local/bin/omp`. Fleet checks that binary before starting
+Set `builder.omp` to the absolute path of the native executable (or a symlink
+to it) on the builder host if it is not at `$HOME/.local/bin/omp`. Forwarding
+shims are not supported. Fleet checks that binary before starting
 a builder or retiring one for replacement. Guarded STOP and retirement query
 the session lease using the executable recorded at launch; legacy receipts keep
 using `omp` from `PATH`. Monitoring does not require `builder.omp` to be installed.
@@ -212,7 +213,9 @@ records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New launches pass and record a unique `--session-id`; stop and retirement require
 the sole session journal's filename and header to match it. Launch waits up to
-90 seconds for that session's first model event in its journal. Fleet keeps the
+90 seconds for that session's first model event in its journal. Linux also
+requires the live foreground process to match the recorded argv; macOS checks
+the journal only and does not support guarded retirement. Fleet keeps the
 accepted receipt and separately records the exact launch's `session_started` or
 `launch_unconfirmed` outcome. An unconfirmed launch exits nonzero; reconcile the
 receipts instead of retrying blindly.
@@ -1290,6 +1293,7 @@ only observed, non-secret evidence. Wrong/stale IDs cannot clear another attempt
 
 Launch checks fresh quota, free disk, active-session cap, and slot occupancy.
 A verified shell is not an active builder, but a recorded launch still reserves capacity until retirement or reconciliation. After a manual exit, run `fleet reconcile` to clear the reservation.
+An ambiguous terminal create may count both its unresolved attempt and the live terminal until Fleet can correlate them; unknown identity withholds capacity rather than risking over-admission.
 An existing slot reuses its single verified **unbound** ready shell after fresh
 readiness/identity/binding checks; bound or unknown-binding shells are bypassed
 for a new terminal in the same slot. The launch receipt records

@@ -11,7 +11,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import dispatcher, health, launcher, restart, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -59,6 +59,9 @@ class RestartTests(unittest.TestCase):
             'ref': args[2], 'parent_ref': 'PLAN-1'} if args[2] != 'PLAN-1' else {'ref': 'PLAN-1'})
         ancestry.start()
         self.addCleanup(ancestry.stop)
+        proof = patch.object(restart, '_foreground')
+        proof.start()
+        self.addCleanup(proof.stop)
 
     def orca(self, config, *args):
         self.calls.append(args)
@@ -294,6 +297,20 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
         self.assertEqual(result['startup'], 'session_started')
         self.assertIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_linux_journal_without_matching_foreground_is_unconfirmed(self):
+        with patch.object(launcher.sys, 'platform', 'linux'), \
+                patch.object(restart, '_foreground', side_effect=ValueError('argv mismatch')):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*builder.omp must exec omp directly'):
+                self.launch()
+        receipt = state.read(self.c, 'launches')[self.slot]
+        self.assertEqual(state.launch_startup(self.c, receipt), 'launch_unconfirmed')
+        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_macos_keeps_journal_only_startup(self):
+        with patch.object(launcher.sys, 'platform', 'darwin'), \
+                patch.object(restart, '_foreground', side_effect=AssertionError('no Linux /proc')):
+            self.assertEqual(self.launch()['startup'], 'session_started')
 
     def test_delayed_startup_publishes_ownership_before_wait_and_reports_success(self):
         self.startup_log = 'absent'
