@@ -83,6 +83,7 @@ cleanliness, rules availability and branch checkout feasibility before journalin
 old session untouched. It verifies the same-incarnation shell, then rechecks normal
 launch gates under one lock. Hooks and concurrent changes can still cause a later
 refusal. Inspect `retirements.json` and launch receipts on any partial error.
+`restart` retires only an eligible finished, idle builder; an unconfirmed replacement reports `launch_unconfirmed` rather than success, keeps the receipts, and requires Main to verify the slot is empty before relaunching.
 After verified retirement and no replacement launch, fix admission and run
 `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**. No recreated
 terminal is needed; never retry retirement blindly.

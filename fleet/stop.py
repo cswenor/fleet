@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import time
 import uuid
+from contextlib import ExitStack
 
 from . import health, launcher, restart, state, steering, threads
 from .commands import json_run, orca
@@ -78,8 +79,9 @@ def stop(c, ref, reason, timeout=120):
         raise ValueError('stop config path must be printable on one line')
     check_command = shlex.join(['fleet', '--config', config_path, 'thread', 'check', ref])
     caller = steering._main(c)
-    with state.lock(c, 'launcher', operation='thread stop'), state.lock(c, threads._name(ref)):
+    with state.lock(c, 'launcher', operation='thread stop'), state.lock(c, threads._name(ref)), ExitStack() as lane:
         ledger, task, launch, attempt = steering._target(c, ref)
+        lane.enter_context(state.slot_lock(c, launch['worktree']['path'], operation='thread stop'))
         records = attempt.setdefault('steering', {})
         stops = state.read(c, 'stops', {})
         if launch['id'] in stops:

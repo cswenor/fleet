@@ -642,8 +642,9 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.residue = text
                 # Exercise one post-exit observation, then expire the bounded wait.
-                with patch.object(restart.time, 'monotonic', side_effect=[0, 1, 16]), \
-                        patch.object(restart.time, 'sleep'):
+                with patch.object(restart, 'time', wraps=restart.time) as clock:
+                    clock.monotonic.side_effect = [0, 1, 16]
+                    clock.sleep.return_value = None
                     with self.assertRaisesRegex(ValueError, 'timed out'):
                         self.run_restart()
                 self.assertEqual(len(self.sent), 1)
@@ -1149,8 +1150,9 @@ class RetirementTests(unittest.TestCase):
     def test_post_launch_hook_failure_preserves_replacement_outcome_warning(self):
         from fleet import cli
         def fail_after_publication(*args, **kwargs):
-            state.write(self.c, 'last-launch', {
-                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}})
+            launcher = restart.launcher
+            launcher._publish_launch(self.c, {
+                'id': 'replacement', 'ref': 'TASK-2', 'worktree': {'path': self.slot}}, accepted=True)
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()

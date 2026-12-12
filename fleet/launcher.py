@@ -1,5 +1,5 @@
 """Explicit guarded fresh launches; reuse only a terminal at a verified shell prompt."""
-from contextlib import contextmanager, nullcontext, ExitStack
+from contextlib import contextmanager, ExitStack
 from collections import deque
 from pathlib import Path
 import json
@@ -46,13 +46,21 @@ def _wait_for_session_start(directory, session_id, slot):
         time.sleep(min(0.25, remaining))
 
 
-def _publish_launch(c, receipt):
-    state.write(c, 'last-launch', receipt)
+def _publish_launch(c, receipt, *, accepted=False):
     # Acknowledgments serialize against publication, not against native I/O.
     with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
+        if accepted or state.read(c, 'last-launch', {}).get('id') == receipt['id']:
+            state.write(c, 'last-launch', receipt)
         launches = state.read(c, 'launches', {})
         launches[receipt['worktree']['path']] = receipt
         state.write(c, 'launches', launches)
+
+
+def _record_slot(c, ledger, slot, receipt):
+    with state.lock(c, 'launch-publication', wait_seconds=5, operation=ledger):
+        records = state.read(c, ledger, {})
+        records[slot] = receipt
+        state.write(c, ledger, records)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -121,9 +129,7 @@ def _preparation_receipt(c, ref):
             detail = getattr(exc, key, None)
             if detail:
                 preparation[key] = detail
-        preparations = state.read(c, 'launch-preparations', {})
-        preparations[preparation['slot']] = preparation
-        state.write(c, 'launch-preparations', preparations)
+        _record_slot(c, 'launch-preparations', preparation['slot'], preparation)
         message = f"{preparation['failure_reason']}; {guidance} (launch-preparations receipt)"
         for key in ('command', 'stderr'):
             if key in preparation:
@@ -288,23 +294,25 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False):
+def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None, _keep_uncommitted=False):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
-    if _keep_uncommitted and not _locked:
+    if _keep_uncommitted and _project_lock is None:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     if c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'), ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+    with ExitStack() as own_project_lock, ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+        if _project_lock is None:
+            own_project_lock.enter_context(state.lock(c, 'launcher', operation='launch'))
         preparation_started_at = time.time()
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
-            if not _locked:
-                lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+            if _project_lock is None:
+                lease.enter_context(state.slot_lock(c, slot, operation='launch'))
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
@@ -333,8 +341,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = chosen is not None and Path(chosen).is_dir()
-        if not _locked and chosen and not slot:
-            lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
+        if _project_lock is None and chosen and not slot:
+            lease.enter_context(state.slot_lock(c, chosen, operation='launch'))
         shells = []
         skipped = []
         if existing:
@@ -356,8 +364,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             missing = chosen or next((p for p in slots if not Path(p).exists()), None)
             if not missing:
                 raise ValueError('no free configured slot')
-            if not _locked and not chosen:
-                lease.enter_context(state.slot_lock(c, missing, wait_seconds=15, operation='launch'))
+            if _project_lock is None and not chosen:
+                lease.enter_context(state.slot_lock(c, missing, operation='launch'))
             preparation.update(slot=missing, stage='preparation-attempted', action='worktree-create')
             if c['hooks'].get('before_launch'):
                 run(c['hooks']['before_launch'], c['root'])
@@ -546,9 +554,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
-        preparations = state.read(c, 'launch-preparations', {})
-        preparations[w['path']] = preparation
-        state.write(c, 'launch-preparations', preparations)
+        _record_slot(c, 'launch-preparations', w['path'], preparation)
         if handle is not None:
             reason = 'ready_unbound_shell'
             result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
@@ -569,7 +575,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
         # Publish ownership before waiting: a fast builder may open its thread now.
-        _publish_launch(c, receipt)
+        _publish_launch(c, receipt, accepted=True)
+        (own_project_lock if _project_lock is None else _project_lock).close()
         started = _wait_for_session_start(session_dir, session_id, w['path'])
         receipt['startup'] = 'session_started' if started else 'launch_unconfirmed'
         _publish_launch(c, receipt)
@@ -577,8 +584,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             raise ValueError(f'launch_unconfirmed: no startup evidence for omp session {session_id} '
                              f'after {SESSION_START_TIMEOUT:g}s; verify the pane uses omp 19.4.2+')
         preparation['stage'] = 'launched'
-        state.write(c, 'launch-preparations', preparations)
+        _record_slot(c, 'launch-preparations', w['path'], preparation)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
-        return state.read(c, 'last-launch')
+        return receipt

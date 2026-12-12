@@ -149,6 +149,14 @@ class RestartTests(unittest.TestCase):
         def start(_):
             pending = state.read(self.c, 'launches')[self.slot]
             self.assertEqual(pending['startup'], 'pending')
+            other = {'id': 'other-lane', 'worktree': {'path': '/other-slot'}, 'startup': 'pending'}
+            with state.lock(self.c, 'launcher', operation='other-lane STOP'):
+                with state.slot_lock(self.c, '/other-slot', operation='other-lane STOP'):
+                    with self.assertRaises(state.LauncherBusy):
+                        with state.slot_lock(self.c, self.slot):
+                            self.fail('startup wait released the active slot lease')
+                launcher._publish_launch(self.c, other, accepted=True)
+                launcher._record_slot(self.c, 'launch-preparations', '/other-slot', {'stage': 'launch-attempted'})
             self.startup_log = 'valid'
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             self.write_startup_log(send[send.index('--text') + 1])
@@ -156,7 +164,10 @@ class RestartTests(unittest.TestCase):
         with patch.object(launcher.time, 'sleep', side_effect=start):
             receipt = self.launch()
         self.assertEqual(receipt['startup'], 'session_started')
-        self.assertEqual(state.read(self.c, 'launches')[self.slot], receipt)
+        launches = state.read(self.c, 'launches')
+        self.assertEqual(launches[self.slot], receipt)
+        self.assertEqual(state.read(self.c, 'last-launch'), launches['/other-slot'])
+        self.assertEqual(state.read(self.c, 'launch-preparations')['/other-slot']['stage'], 'launch-attempted')
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:

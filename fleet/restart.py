@@ -1,4 +1,5 @@
 """Retire one proven finished idle session, never interrupt or retry uncertain input."""
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -572,8 +573,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
-    with state.lock(c, 'launcher', operation=operation), state.slot_lock(
-            c, slot, wait_seconds=15, operation=operation):
+    with ExitStack() as project_lock, ExitStack() as lane:
+        project_lock.enter_context(state.lock(c, 'launcher', operation=operation))
+        lane.enter_context(state.slot_lock(c, slot, operation=operation))
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
         tree, target = _target(c, slot)
@@ -676,13 +678,15 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                     latest['process'] != proof['process']):
                 raise ValueError('retirement evidence changed after Pad recording; input withheld')
             receipt['session'] = proof = latest
-        retirements[slot] = receipt
-        state.write(c, 'retirements', retirements)
+        def journal_retirement():
+            launcher._record_slot(c, 'retirements', slot, receipt)
+
+        journal_retirement()
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')
             receipt['stage'] = 'exit-sent'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 terminal = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']
@@ -696,7 +700,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 residue = health.shell_reply_residue(text)
                 if residue:
                     receipt['stage'] = 'shell-verified-with-residue'
-                    state.write(c, 'retirements', retirements)
+                    journal_retirement()
                     try:
                         shell = _exited_shell(proof['process'], target['terminal'])
                         # Re-read identity, process and exact residue immediately before input.
@@ -710,7 +714,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                             raise ValueError('residue cleanup evidence changed')
                         receipt['retired'] = True
                         receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
-                        state.write(c, 'retirements', retirements)
+                        journal_retirement()
                         orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '\x15')
                         clean = orca(c, 'terminal', 'read', '--terminal', target['terminal'], '--screen')['terminal']
                         current = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']
@@ -734,7 +738,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 raise ValueError('exit timed out without verified shell; inspect retirement receipt, no retry')
             receipt['retired'] = True
             receipt['stage'] = 'shell-verified'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             if reason is not None:
                 name = threads._name(ref)
                 with state.lock(c, name):
@@ -746,13 +750,13 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                        relaunch=receipt['relaunch'])
                         state.write(c, name, ledger)
             receipt['stage'] = 'launch-attempted'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             launched = launcher.launch(launch_config, ref, slot, model=model, thinking=thinking,
-                                       _locked=True, **(
+                                       _project_lock=project_lock, **(
                 {'_keep_uncommitted': True} if keep_uncommitted else {}))
             receipt['next_launch_id'] = launched['id']
             receipt['stage'] = 'launched'
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
         except Exception as exc:
             receipt['failure'] = type(exc).__name__
             receipt['failure_reason'] = snapshot._collection_reason(exc)
@@ -787,7 +791,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         '; preserved tracked work still requires a coordinated relaunch recovery; '
                         'normal launch refuses it, never discard or stash it')
                 receipt['recovery_command'] = recovery
-                published = state.read(c, 'last-launch', {})
+                published = state.read(c, 'launches', {}).get(slot, {})
                 replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
                                published.get('worktree', {}).get('path') == slot)
                 if receipt['stage'] == 'launched' or replacement:
@@ -807,12 +811,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 for key in ('command', 'stderr'):
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"
-                state.write(c, 'retirements', retirements)
+                journal_retirement()
                 message = f"{receipt['error']}; {receipt['retry_guidance']}"
                 if isinstance(exc, CommandError):
                     raise CommandError(message, code=exc.code) from exc
                 raise ValueError(message) from exc
-            state.write(c, 'retirements', retirements)
+            journal_retirement()
             if isinstance(exc, ValueError):
                 raise ValueError(f"{exc}; {receipt['retry_guidance']}") from exc
             if isinstance(exc, CommandError):
