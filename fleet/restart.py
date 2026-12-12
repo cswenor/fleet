@@ -310,7 +310,7 @@ class _NoPRWithheld(ValueError):
 
 
 def _no_pr_reason(result):
-    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
+    marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', result, re.M | re.I)
               if isinstance(result, str) else None)
     return marker[1] if marker else None
 

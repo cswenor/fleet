@@ -355,6 +355,21 @@ class LaneThreadTests(unittest.TestCase):
         self._settle_no_pr_with_independent_merge()
         self.assertEqual(self.command('needs-next')['completion']['pr'], 'https://example.test/1')
 
+    def test_crlf_result_supports_ready_without_changing_the_body(self):
+        self.command('open')
+        body = 'Finished\r\nNo-PR: investigated the log\r\nEvidence above'
+        result = self.settle(body)
+        self.assertEqual(result['body'], body)
+        self.verify_after(result['handoff_boundary'] + 60)
+        self.assertEqual(self.command('ready')['completion']['evidence'], 'investigated the log')
+        self.merges.assert_not_called()
+
+    def test_crlf_result_supports_needs_next_without_a_handoff(self):
+        self.command('open')
+        self.settle('Finished\r\nNo-PR: investigated the log\r\n')
+        self.assertEqual(self.command('needs-next')['completion']['evidence'], 'investigated the log')
+        self.merges.assert_not_called()
+
     def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
         self.command('open')
         result = self.settle('Finished\nNo-PR: investigated the log')
