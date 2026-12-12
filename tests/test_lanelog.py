@@ -18,16 +18,20 @@ ACCEPTED = {'launch_id': 'A', 'terminal': 'pane', 'incarnation': 'incarnation'}
 EXACT = {'launch_id': 'A', 'evidence': {'receipt': 'exact'}}
 
 
-def retirement(shell_state, launch='A', **shell_fields):
-    return {'launch_id': launch, 'evidence': {
-        'exit': {'session_id': f'uuid-{launch}', 'proof': {'exited_pid': 42}},
-        'shell': {'terminal': 'pane', 'incarnation': 'incarnation',
-                  'state': shell_state, 'proof': {'observation': 'exact'}} | shell_fields,
-    }}
+def retirement(shell_state, launch='A', *, disposition='EXITED'):
+    evidence = {'receipt': {'session_id': f'uuid-{launch}', 'terminal': 'pane',
+                            'incarnation': 'incarnation', 'disposition': disposition,
+                            'proof': {'native': 'exact'}}}
+    if shell_state:
+        evidence['shell'] = {'terminal': 'pane', 'incarnation': 'incarnation',
+                             'state': shell_state, 'proof': {'observation': 'exact'}}
+    return {'launch_id': launch, 'evidence': evidence}
 
 
 EXITED = retirement('CLEAN')
-RESIDUE = retirement('RESIDUE', line_sha256='0' * 64)
+RESIDUE = retirement('RESIDUE')
+ABORTED = retirement(None, disposition='EXIT-NOT-APPLIED')
+NEVER_STARTED = retirement('CLEAN', disposition='NEVER-STARTED')
 PROVEN = {'launch_id': 'A', 'proof': {'journal': 'uuid-A'}}
 PARK = {'launch_id': 'A', 'resume_note': 'pad-comment'}
 
@@ -44,8 +48,8 @@ PREFIXES = {
     'RETIRING': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent'),
     'parked-retiring': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked',
                         'retire_intent'),
-    'CLEANING_RESIDUE': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
-                         'retire_cleanup_intent'),
+    'RESIDUE': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
+                'exit_with_residue'),
     'RETIRED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent',
                 'retired'),
     'LEGACY_UNRESOLVED': ('import_unresolved',),
@@ -71,17 +75,16 @@ CASES = {
     'startup_unconfirmed': ({'launch_id': 'A', 'reason': 'journal enumeration: EIO'},
                             {'DISPATCHED': 'UNCONFIRMED'}),
     'reconcile_started': (PROVEN, {'DISPATCHED': 'STARTED', 'UNCONFIRMED': 'STARTED'}),
+    'reconcile_never_started': (NEVER_STARTED, {'DISPATCHED': 'FREE', 'UNCONFIRMED': 'FREE'}),
     'parked': (PARK, {'STARTED': 'PARKED'}),
     'retire_intent': ({'launch_id': 'A', 'intent': {'mode': 'exit'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),
     'retired': (EXITED, {'RETIRING': 'RETIRED', 'parked-retiring': 'RETIRED'}),
-    'retire_cleanup_intent': (RESIDUE | {'intent': {'mode': 'clear_residue'}},
-                              {'RETIRING': 'CLEANING_RESIDUE', 'parked-retiring': 'CLEANING_RESIDUE'}),
-    'residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
-    'reconcile_residue_cleaned': (EXITED, {'CLEANING_RESIDUE': 'RETIRED'}),
-    'reconcile_retirement_aborted': (EXACT, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
+    'exit_with_residue': (RESIDUE, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
+                                                'RETIRING', 'parked-retiring'), 'RESIDUE')),
+    'reconcile_retirement_aborted': (ABORTED, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
     'reconcile_retired': (EXITED, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
-                                               'RETIRING', 'parked-retiring'), 'RETIRED')),
+                                               'RETIRING', 'parked-retiring', 'RESIDUE'), 'RETIRED')),
     'release': ({'launch_id': 'A'}, {'RETIRED': 'FREE'}),
     'reconcile_legacy_accepted': (IDENTITY | ACCEPTED | EXACT, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
     'reconcile_legacy_parked': (IDENTITY | ACCEPTED | EXACT | PROVEN | PARK,
@@ -134,7 +137,7 @@ class LaneLogTests(unittest.TestCase):
                             self.assertEqual(self.path.read_bytes(), data)
 
     def test_every_byte_cut_keeps_last_complete_event_and_can_append(self):
-        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'retire_cleanup_intent', 'residue_cleaned',
+        kinds = (*PREFIXES['PARKED'], 'retire_intent', 'exit_with_residue', 'reconcile_retired',
                  'release')
         committed = b''
         for seq, kind in enumerate(kinds, 1):
@@ -187,45 +190,47 @@ class LaneLogTests(unittest.TestCase):
 
     def test_exit_without_clean_or_closed_shell_cannot_release_after_crash(self):
         prefix = log_bytes(PREFIXES['RETIRING'])
-        cleanup = record(6, 'retire_cleanup_intent')
-        exit_only = {'launch_id': 'A', 'evidence': {'exit': EXITED['evidence']['exit']}}
-        for data, seq, event in ((prefix + cleanup[:-1], 5, 'reconcile_retired'),
-                                 (prefix + cleanup, 6, 'reconcile_residue_cleaned')):
-            with self.subTest(event=event):
+        residue = record(6, 'exit_with_residue')
+        exit_only = {'launch_id': 'A', 'evidence': {'receipt': EXITED['evidence']['receipt']}}
+        for data, seq in ((prefix + residue[:-1], 5), (prefix + residue, 6)):
+            with self.subTest(seq=seq):
                 self.path.write_bytes(data)
                 with lanelog.locked(self.config, self.slot) as lane:
-                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact shell'):
-                        lane.append(event, exit_only, expected_seq=seq)
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact EXITED'):
+                        lane.append('reconcile_retired', exit_only, expected_seq=seq)
                     with self.assertRaisesRegex(lanelog.LaneLogError, 'is not allowed'):
                         lane.append('release', {'launch_id': 'A'}, expected_seq=seq)
                     proof = EXITED if seq == 5 else retirement('WITNESSED-CLOSED')
-                    lane.append(event, proof, expected_seq=seq)
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'unknown event type'):
+                        lane.append('retire_cleanup_intent', RESIDUE, expected_seq=seq)
+                    lane.append('reconcile_retired', proof, expected_seq=seq)
                     self.assertEqual(lane.snapshot().phase, 'RETIRED')
 
     def test_retirement_evidence_is_fenced_to_current_session_and_shell(self):
         for origin, kind, good in (
-            ('RETIRING', 'retire_cleanup_intent', RESIDUE),
+            ('RETIRING', 'exit_with_residue', RESIDUE),
             ('RETIRING', 'retired', EXITED),
             ('RETIRING', 'reconcile_retired', EXITED),
-            ('CLEANING_RESIDUE', 'residue_cleaned', EXITED),
-            ('CLEANING_RESIDUE', 'reconcile_residue_cleaned', EXITED),
+            ('RESIDUE', 'reconcile_retired', EXITED),
+            ('DISPATCHED', 'reconcile_never_started', NEVER_STARTED),
+            ('UNCONFIRMED', 'reconcile_never_started', NEVER_STARTED),
+            ('RETIRING', 'reconcile_retirement_aborted', ABORTED),
         ):
             evidence = good['evidence']
-            receipt, shell = evidence['exit'], evidence['shell']
-            invalid = [
-                {'receipt': 'generic'},
-                evidence | {'exit': receipt | {'session_id': 'prior-session'}},
-                evidence | {'shell': shell | {'incarnation': 'prior-incarnation'}},
-                evidence | {'shell': shell | {'terminal': 'other-pane'}},
-                evidence | {'shell': shell | {'proof': {}}},
-            ]
-            if kind == 'retire_cleanup_intent':
-                invalid.extend((EXITED['evidence'],
-                                evidence | {'shell': shell | {'line_sha256': None}},
-                                evidence | {'shell': shell | {'line_sha256': 'raw screen text'}}))
-            else:
-                invalid.append(RESIDUE['evidence'])
-            if kind in ('retired', 'residue_cleaned'):
+            receipt = evidence['receipt']
+            invalid = [{'receipt': 'generic'}, *(evidence | {'receipt': receipt | {key: value}}
+                       for key, value in (('session_id', 'prior-session'),
+                                          ('terminal', 'other-pane'),
+                                          ('incarnation', 'prior-incarnation'),
+                                          ('proof', {}), ('disposition', 'STILL-PENDING')))]
+            if 'shell' in evidence:
+                shell = evidence['shell']
+                invalid.extend(evidence | {'shell': shell | {key: value}} for key, value in (
+                    ('incarnation', 'prior-incarnation'), ('terminal', 'other-pane'), ('proof', {}),
+                    ('state', 'CLEAN' if kind == 'exit_with_residue' else 'RESIDUE')))
+            if kind in ('reconcile_never_started', 'reconcile_retirement_aborted'):
+                invalid.append(EXITED['evidence'])
+            if kind == 'retired':
                 invalid.append(retirement('WITNESSED-CLOSED')['evidence'])
             data = log_bytes(PREFIXES[origin])
             self.path.write_bytes(data)
@@ -235,6 +240,17 @@ class LaneLogTests(unittest.TestCase):
                         lane.append(kind, CASES[kind][0] | {'evidence': payload},
                                     expected_seq=len(PREFIXES[origin]))
             self.assertEqual(self.path.read_bytes(), data)
+
+    def test_never_started_can_release_without_an_exit_receipt(self):
+        for origin, state in (('DISPATCHED', 'WITNESSED-CLOSED'), ('UNCONFIRMED', 'CLEAN')):
+            with self.subTest(origin=origin):
+                prefix = PREFIXES[origin]
+                self.path.write_bytes(log_bytes(prefix))
+                with lanelog.locked(self.config, self.slot) as lane:
+                    proof = retirement(state, disposition='NEVER-STARTED')
+                    result = lane.append('reconcile_never_started', proof, expected_seq=len(prefix))
+                    self.assertEqual((result.phase, result.launch_id), ('FREE', None))
+                    self.assertEqual(result.evidence, proof['evidence'])
 
     def test_complete_record_with_conflicting_identities_cannot_release(self):
         data = log_bytes(PREFIXES['RETIRED'])

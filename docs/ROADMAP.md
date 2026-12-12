@@ -144,6 +144,12 @@ PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
 records. No live cutover until the log owns both reads and writes. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.
 
+Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,
+drop automatic post-exit Ctrl-U. Residue keeps the lane occupied; restart and
+retire tell the operator to clear the pane and run reconcile. Only positive
+clean-shell or witnessed-close evidence completes retirement. Piece 1 encodes
+the rule without changing today's commands.
+
 ### TASK-226 — Mint a session ID for every builder launch
 
 New launches pass and record a fresh OMP session ID. Guarded STOP and retirement

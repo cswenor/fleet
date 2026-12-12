@@ -77,9 +77,8 @@ startup). `request` must include non-empty `argv` (array of strings), `journal_d
 (string) and `authority` (object identifying the approved executable); live callers
 validate the executable and proof. Dispatch `intent.mode` is `create` or `reuse`;
 `reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.
-Retirement `intent.mode` is `exit`,
-or `clear_residue` for the separate bounded line cleanup. Use sanitized receipts;
-never store prompts, secrets, or raw environments.
+Retirement `intent.mode` is `exit`. Use sanitized receipts; never store prompts,
+secrets, or raw environments.
 
 | From | Event | To | Additional payload / precondition |
 |---|---|---|---|
@@ -96,33 +95,38 @@ never store prompts, secrets, or raw environments.
 | `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
+| `DISPATCHED`, `UNCONFIRMED` | `reconcile_never_started` | `FREE` | `NEVER-STARTED` and `CLEAN` or `WITNESSED-CLOSED`; no exit |
 | `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
-| `RETIRING` | `retired` | `RETIRED` | retirement evidence: `CLEAN` |
-| `RETIRING` | `retire_cleanup_intent` | `CLEANING_RESIDUE` | `intent`, retirement evidence: `RESIDUE`; before one Ctrl-U |
-| `CLEANING_RESIDUE` | `residue_cleaned` | `RETIRED` | retirement evidence: `CLEAN` |
-| `CLEANING_RESIDUE` | `reconcile_residue_cleaned` | `RETIRED` | retirement evidence: `CLEAN` or `WITNESSED-CLOSED`; no resend |
-| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: exact proof no exit occurred or remains pending |
-| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `reconcile_retired` | `RETIRED` | retirement evidence: `CLEAN` or `WITNESSED-CLOSED` |
+| `RETIRING` | `retired` | `RETIRED` | `EXITED` and `CLEAN` |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `exit_with_residue` | `RESIDUE` | `EXITED` and `RESIDUE`; observation only |
+| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `EXIT-NOT-APPLIED`; no shell receipt |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING`, `RESIDUE` | `reconcile_retired` | `RETIRED` | `EXITED` and `CLEAN` or `WITNESSED-CLOSED` |
 | `RETIRED` | `release` | `FREE` | release the exact retired identity; no native action |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: all recorded holds exactly resolved; optional `park` |
 
-**Retirement evidence contract:** Every post-exit edge in the table requires
-`evidence.exit` with the exact folded `session_id` and a non-empty `proof` object.
-`evidence.shell` must match the folded `terminal` and `incarnation` and include
-a non-empty `proof` object and the edge's allowed `state`:
-- `RESIDUE`: a verified shell with a supported reply suffix. Record a SHA-256
-  digest of the exact guarded line in `line_sha256`, not the raw line.
-- `CLEAN`: the exact shell is positively clean; no retirement/cleanup input is pending.
-- `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
-  absent from inventory; no retirement/cleanup input is pending.
+**Exact evidence contract:** The edges with evidence classes above require
+`evidence.receipt` with the folded `session_id`, `terminal` and `incarnation`,
+a non-empty `proof` object, and the specified `disposition`:
 
-The reducer checks the receipt shape, matching identities and evidence class.
-The native caller validates proof and the bounded Ctrl-U guard before input.
-Exit alone is insufficient even if the command died before observing or recording
-residue.
+| Disposition | Positive proof required | Allowed shell observations |
+|---|---|---|
+| `EXITED` | The exact session exited; no exit input remains pending | `RESIDUE` to record residue, `CLEAN` for direct completion, `CLEAN` or `WITNESSED-CLOSED` for reconciliation |
+| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply | None |
+| `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending | `CLEAN` or `WITNESSED-CLOSED` |
+
+When allowed, `evidence.shell` is required with the folded `terminal` and
+`incarnation`, a non-empty `proof` object and one of these `state` values:
+- `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
+- `CLEAN`: the exact shell is positively clean.
+- `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
+  absent from inventory.
+
+The reducer checks receipt shape, matching identities and evidence classes.
+Callers validate the proof. Exit alone is insufficient even if the command died
+before observing or recording residue.
 
 Legacy input resolution requires `evidence.disposition` of `not_applied` or
 `applied_and_settled`, plus a non-empty `proof` object covering all pending input.
@@ -138,9 +142,12 @@ state machine checks identity on continuation, not historical ID uniqueness.
 accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed
 startup check. Neither is permission to target a builder or send a guarded exit.
 `RETIRING` keeps the exit intent and the prior phase for an exact abort.
-`CLEANING_RESIDUE` distinguishes proved exit from possibly applied Ctrl-U;
-it authorizes neither a retry nor a release on a shell sighting. `RETIRED`
-records exit with any residue resolved but is still occupied until `release`.
+`RESIDUE` records a proved exit with an occupied pane. Main ruling
+`msg_10131e4e9c16` intentionally removes automatic post-exit Ctrl-U: no edge
+authorizes Fleet to type into the pane after exit. Once migrated, restart and
+retire must refuse in `RESIDUE`, telling the operator to clear the pane and run
+reconcile. A later positive `CLEAN` or `WITNESSED-CLOSED` observation can complete
+retirement. `RETIRED` remains occupied until `release`.
 An exact ready shell can suppress stale notices without releasing capacity. A PARK receipt remains in
 the fold after retirement and release until a later launch is durably accepted.
 Reservations, failed dispatches and shell observations do not clear it. An

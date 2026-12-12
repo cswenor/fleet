@@ -4,7 +4,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
-import re
 from threading import current_thread
 
 from . import state
@@ -37,6 +36,7 @@ class Snapshot:
 _LAUNCH = 'launch_id ref session_id request'
 _ACCEPTANCE = 'terminal incarnation'
 _LEGACY_ACCEPTANCE = f'{_LAUNCH} {_ACCEPTANCE} evidence'
+_POST_DISPATCH = ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING')
 _TRANSITIONS = {
     'import_free': (('FREE',), 'FREE', 'evidence'),
     'import_unresolved': (('FREE',), 'LEGACY_UNRESOLVED', 'evidence'),
@@ -52,16 +52,13 @@ _TRANSITIONS = {
     'started': (('DISPATCHED',), 'STARTED', 'launch_id proof'),
     'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
     'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
+    'reconcile_never_started': (('DISPATCHED', 'UNCONFIRMED'), 'FREE', 'launch_id evidence'),
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
     'retired': (('RETIRING',), 'RETIRED', 'launch_id evidence'),
-    'retire_cleanup_intent': (('RETIRING',), 'CLEANING_RESIDUE', 'launch_id intent evidence'),
-    'residue_cleaned': (('CLEANING_RESIDUE',), 'RETIRED', 'launch_id evidence'),
-    'reconcile_residue_cleaned': (('CLEANING_RESIDUE',), 'RETIRED', 'launch_id evidence'),
+    'exit_with_residue': (_POST_DISPATCH, 'RESIDUE', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
-    'reconcile_retired': (
-        ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING'),
-        'RETIRED', 'launch_id evidence'),
+    'reconcile_retired': ((*_POST_DISPATCH, 'RESIDUE'), 'RETIRED', 'launch_id evidence'),
     'release': (('RETIRED',), 'FREE', 'launch_id'),
     'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
     'reconcile_legacy_parked': (
@@ -70,12 +67,12 @@ _TRANSITIONS = {
 }
 _OBJECT_FIELDS = {'request', 'intent', 'proof', 'evidence', 'park'}
 _RECONCILED_SHELL = ('CLEAN', 'WITNESSED-CLOSED')
-_RETIREMENT_EVIDENCE = {
-    'retire_cleanup_intent': ('RESIDUE',),
-    'retired': ('CLEAN',),
-    'residue_cleaned': ('CLEAN',),
-    'reconcile_retired': _RECONCILED_SHELL,
-    'reconcile_residue_cleaned': _RECONCILED_SHELL,
+_EXACT_EVIDENCE = {
+    'exit_with_residue': ('EXITED', ('RESIDUE',)),
+    'retired': ('EXITED', ('CLEAN',)),
+    'reconcile_retired': ('EXITED', _RECONCILED_SHELL),
+    'reconcile_retirement_aborted': ('EXIT-NOT-APPLIED', ()),
+    'reconcile_never_started': ('NEVER-STARTED', _RECONCILED_SHELL),
 }
 
 
@@ -101,31 +98,32 @@ def _validate_action(kind, payload):
             raise LaneLogError('dispatch intent requires create or reuse mode')
         if mode == 'reuse' and not all(_text(intent.get(key)) for key in ('terminal', 'incarnation')):
             raise LaneLogError('reuse requires exact terminal and incarnation')
-    elif mode != ('exit' if kind == 'retire_intent' else 'clear_residue'):
+    elif mode != 'exit':
         raise LaneLogError(f'invalid {kind} mode')
 
 
-def _validate_retirement(current, evidence, allowed_shell_states):
-    exit_receipt = evidence.get('exit')
-    if not isinstance(exit_receipt, dict) or exit_receipt.get('session_id') != current.session_id:
-        raise LaneLogError('retirement requires an exact session exit receipt')
-    exit_proof = exit_receipt.get('proof')
-    if not isinstance(exit_proof, dict) or not exit_proof:
-        raise LaneLogError('retirement requires exact exit proof')
+def _validate_exact_evidence(current, evidence, disposition, allowed_shell_states):
+    fields = {'receipt', 'shell'} if allowed_shell_states else {'receipt'}
+    receipt = evidence.get('receipt')
+    if (evidence.keys() != fields or not isinstance(receipt, dict)
+            or receipt.get('disposition') != disposition
+            or receipt.get('session_id') != current.session_id
+            or receipt.get('terminal') != current.terminal
+            or receipt.get('incarnation') != current.incarnation
+            or not isinstance(receipt.get('proof'), dict) or not receipt['proof']):
+        raise LaneLogError(f'exact {disposition} receipt required')
+    if not allowed_shell_states:
+        return
 
-    shell = evidence.get('shell')
+    shell = evidence['shell']
     if (not isinstance(shell, dict) or shell.get('terminal') != current.terminal
             or shell.get('incarnation') != current.incarnation):
-        raise LaneLogError('retirement requires the exact shell terminal and incarnation')
+        raise LaneLogError('exact shell terminal and incarnation required')
     if shell.get('state') not in allowed_shell_states:
-        raise LaneLogError('shell observation cannot establish this retirement transition')
+        raise LaneLogError('shell observation cannot establish this transition')
     proof = shell.get('proof')
     if not isinstance(proof, dict) or not proof:
-        raise LaneLogError('retirement requires shell observation proof')
-    if shell['state'] == 'RESIDUE':
-        digest = shell.get('line_sha256')
-        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
-            raise LaneLogError('residue cleanup requires the exact guarded line digest')
+        raise LaneLogError('shell observation proof required')
 
 
 def _apply(current, event):
@@ -166,8 +164,8 @@ def _apply(current, event):
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         return replace(current, seq=seq, phase=destination, input_resolution=evidence)
-    if kind in _RETIREMENT_EVIDENCE:
-        _validate_retirement(current, payload['evidence'], _RETIREMENT_EVIDENCE[kind])
+    if kind in _EXACT_EVIDENCE:
+        _validate_exact_evidence(current, payload['evidence'], *_EXACT_EVIDENCE[kind])
     if current.phase == 'DISPATCHING' and 'terminal' in payload and current.intent['mode'] == 'reuse':
         if any(payload[key] != current.intent[key] for key in ('terminal', 'incarnation')):
             raise LaneLogError('acceptance does not match the reused terminal incarnation')
