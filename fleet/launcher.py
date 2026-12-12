@@ -82,20 +82,24 @@ def _publish_launch(c, receipt):
         state.write(c, 'last-launch', receipt)
 
 
+def _record_slot_locked(c, ledger, slot, receipt):
+    records = state.read(c, ledger, {})
+    if ledger == 'launch-preparations':
+        prior = records.get(slot, {})
+        if prior.get('launch_id') and prior['launch_id'] != receipt.get('launch_id'):
+            unresolved = state.unresolved_launch_attempt(
+                prior, state.read(c, 'launches', {}).get(slot, {}),
+                state.read(c, 'reconciliations', {}))
+            if unresolved is not None:
+                raise ValueError(f"slot has unresolved launch attempt {unresolved['id']}; "
+                                 'reconcile it before preparing another launch')
+    records[slot] = receipt
+    state.write(c, ledger, records)
+
+
 def _record_slot(c, ledger, slot, receipt):
     with state.lock(c, ledger, wait_seconds=5):
-        records = state.read(c, ledger, {})
-        if ledger == 'launch-preparations':
-            prior = records.get(slot, {})
-            if prior.get('launch_id') and prior['launch_id'] != receipt.get('launch_id'):
-                unresolved = state.unresolved_launch_attempt(
-                    prior, state.read(c, 'launches', {}).get(slot, {}),
-                    state.read(c, 'reconciliations', {}))
-                if unresolved is not None:
-                    raise ValueError(f"slot has unresolved launch attempt {unresolved['id']}; "
-                                     'reconcile it before preparing another launch')
-        records[slot] = receipt
-        state.write(c, ledger, records)
+        _record_slot_locked(c, ledger, slot, receipt)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -578,30 +582,30 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         handle = None
         terminal = None
         reason = 'no_ready_shell'
-        if shells:
-            candidate = shells[0]['terminal']
-            terminal = orca(c, 'terminal', 'show', '--terminal', candidate)['terminal']
-            latest = orca(c, 'terminal', 'read', '--terminal', candidate, '--screen')['terminal']
-            if (not terminal.get('connected') or terminal.get('orphaned') or
-                    not terminal.get('writable') or terminal.get('worktreeId') != w['id'] or
-                    not shells[0].get('incarnation_id') or terminal.get('incarnationId') != shells[0]['incarnation_id'] or
-                    not health.shell_ready(latest)):
-                raise ValueError('slot terminal is no longer a ready shell; launch withheld')
-            # Recheck immediately before sending: collection is not a reuse lease.
-            binding = health.binding(c, candidate)
-            if binding['state'] == 'none':
-                handle = candidate
-            else:
-                skipped.append({'terminal': candidate, 'binding': binding})
         authority = state.launch_authority_name(w['path'])
-        # Refuse before input if receipt ownership or the launch ledger is busy.
+        # Acquire all potentially blocking locks before the final native shell check.
         with state.lock(c, authority, operation='launch'), state.lock(c, 'launch-publication', operation='launch'):
-            attempt = {**preparation, 'ref': ref, 'stage': 'launch-attempted',
-                       'started_at': preparation_started_at, 'launch_id': nonce,
-                       'terminal': handle,
-                       'terminal_incarnation_id': terminal.get('incarnationId') if handle is not None else None}
-            _record_slot(c, 'launch-preparations', w['path'], attempt)
-            preparation.update(attempt)
+            with state.lock(c, 'launch-preparations', wait_seconds=5):
+                if shells:
+                    candidate = shells[0]['terminal']
+                    terminal = orca(c, 'terminal', 'show', '--terminal', candidate)['terminal']
+                    latest = orca(c, 'terminal', 'read', '--terminal', candidate, '--screen')['terminal']
+                    if (not terminal.get('connected') or terminal.get('orphaned') or
+                            not terminal.get('writable') or terminal.get('worktreeId') != w['id'] or
+                            not shells[0].get('incarnation_id') or terminal.get('incarnationId') != shells[0]['incarnation_id'] or
+                            not health.shell_ready(latest)):
+                        raise ValueError('slot terminal is no longer a ready shell; launch withheld')
+                    binding = health.binding(c, candidate)
+                    if binding['state'] == 'none':
+                        handle = candidate
+                    else:
+                        skipped.append({'terminal': candidate, 'binding': binding})
+                attempt = {**preparation, 'ref': ref, 'stage': 'launch-attempted',
+                           'started_at': preparation_started_at, 'launch_id': nonce,
+                           'terminal': handle,
+                           'terminal_incarnation_id': terminal.get('incarnationId') if handle is not None else None}
+                _record_slot_locked(c, 'launch-preparations', w['path'], attempt)
+                preparation.update(attempt)
             if handle is not None:
                 reason = 'ready_unbound_shell'
                 result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')

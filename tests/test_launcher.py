@@ -1,4 +1,4 @@
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -659,6 +659,22 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(receipt['terminal_selection']['reason'], reason)
                 self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual((self.sent, self.created), ([], 3))
+
+    def test_binding_changes_during_pre_send_ledger_wait(self):
+        real_lock = state.lock
+
+        @contextmanager
+        def lock(c, name, **kwargs):
+            with real_lock(c, name, **kwargs) as result:
+                if name == 'launch-preparations':
+                    self.binding = {'run': {'id': 'new-run'}}
+                yield result
+
+        with patch.object(state, 'lock', side_effect=lock):
+            receipt = self.launch()
+
+        self.assertEqual((self.sent, self.created), ([], 1))
+        self.assertEqual(receipt['terminal_selection']['reason'], 'run_bound')
 
     def test_retired_bound_shell_does_not_prevent_reusing_one_unbound_shell(self):
         self.s['inventory']['builders'].append(dict(self.s['inventory']['builders'][0],
