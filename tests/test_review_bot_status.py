@@ -207,7 +207,7 @@ class StatusTests(unittest.TestCase):
         ):
             with self.subTest(state=state, repo=repo):
                 owner = Mock()
-                owner.request.side_effect = [repo, label]
+                owner.request.side_effect = [label, repo]
                 with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status.docker', self.daemon()),
                       patch('fleet.review_bot_status.health', return_value=(200, valid)),
                       patch('fleet.review_bot_status.app_client'), patch('fleet.review_bot_status.verify_app'),
@@ -218,9 +218,20 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(result['healthy'], not blockers)
                 self.assertEqual(result['blockers'], blockers)
                 self.assertEqual(owner.request.call_args_list, [
-                    call('GET', '/repos/example/project'),
                     call('GET', '/repos/example/project/labels/do%20not%20merge'),
+                    call('GET', '/repos/example/project'),
                 ])
+
+    def test_missing_hold_label_is_reported_without_app_or_delivery_evidence(self):
+        c = self.config()
+        owner = Mock()
+        owner.request.side_effect = [APIError(404), {'id': 45, 'full_name': 'example/project'}]
+        with (patch('fleet.review_bot_status.verify_pin'), patch('fleet.review_bot_status._containers', side_effect=ValueError),
+              patch('fleet.review_bot_status.health', side_effect=ValueError),
+              patch('fleet.review_bot_status.app_client', side_effect=ValueError)):
+            result = status(c, github=owner)
+        self.assertEqual(result['hold_label'], {'name': 'hold', 'state': 'missing'})
+        self.assertIn("configured hold label 'hold' is missing", result['blockers'])
 
     def test_unconfigured_status_has_no_external_effects(self):
         with patch('fleet.review_bot_status.docker', side_effect=AssertionError('Docker access')):

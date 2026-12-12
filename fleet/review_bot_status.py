@@ -132,6 +132,12 @@ def status(c, *, github=None):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
     ruleset_configured = bool(bot.get('ruleset'))
     root = '/repos/' + c['repo']
+    name = c.get('publication', {}).get('hold_label', 'hold')
+    try:
+        github = github or GitHub.owner()
+        action = _hold_label(github, root, name)
+    except ValueError:
+        action = 'unknown'
     repository = None
     trusted_revision = None
     if ruleset_configured:
@@ -150,6 +156,12 @@ def status(c, *, github=None):
                     trusted_revision = revision
         except ValueError:
             result['blockers'].append('trusted-main Review Bot inputs could not be verified with operator authentication')
+    elif action == 'create':
+        # Confirm repository visibility after a label 404, even without App delivery evidence.
+        try:
+            repository = github.request('GET', root)
+        except ValueError:
+            pass
     try:
         result['containers'] = _containers(c)
         if not all(item['healthy'] for item in result['containers'].values()):
@@ -188,7 +200,7 @@ def status(c, *, github=None):
             if role == 'review':
                 try:
                     result['deliveries'] = _deliveries(client)
-                    if not ruleset_configured:
+                    if not ruleset_configured and action != 'create':
                         github = github or GitHub.owner()
                         repository = github.request('GET', root)
                     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
@@ -219,12 +231,8 @@ def status(c, *, github=None):
                     or current.get('default_branch') != 'main'):
                 raise ValueError('repository evidence changed')
         except ValueError:
+            repository = None
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
-    name = c.get('publication', {}).get('hold_label', 'hold')
-    try:
-        action = _hold_label(github or GitHub.owner(), root, name)
-    except ValueError:
-        action = 'unknown'
     if action == 'create':
         # GitHub can also return 404 for an inaccessible repository.
         action = ('missing' if isinstance(repository, dict)
