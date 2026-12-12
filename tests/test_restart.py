@@ -1268,7 +1268,8 @@ class RetirementTests(unittest.TestCase):
             raise restart.launcher._StartupUnconfirmed(
                 'launch_unconfirmed: exact journal missing after the startup deadline; '
                 'verify the replacement is still in the exact pane before assessing its journal and '
-                'reconcile the launch receipt before retrying; startup outcome write failed')
+                'reconcile the launch receipt before retrying; startup outcome write failed',
+                {'id': 'replacement'})
 
         def immediate(c, name, **kwargs):
             if name == 'retirements':
@@ -1282,6 +1283,36 @@ class RetirementTests(unittest.TestCase):
                                         'retirement diagnostic not persisted: .*retirements already running'):
                 self.run_restart()
         self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_restart_finalized_verdict_survives_late_read_and_outer_holder_failure(self):
+        real_read, unlink = state.read, Path.unlink
+        published = False
+
+        def fail_after_retirement(*args, **kwargs):
+            nonlocal published
+            published = True
+            raise restart.launcher._StartupUnconfirmed(
+                'launch_unconfirmed: exact journal missing', {'id': 'replacement'})
+
+        def read(c, name, *args):
+            if published and name == 'launches':
+                raise OSError('fixture canonical reread failure')
+            return real_read(c, name, *args)
+
+        def remove_holder(path, **kwargs):
+            if published and path.name.startswith('slot-') and path.name.endswith('-holder.json'):
+                raise OSError('fixture outer holder cleanup failure')
+            return unlink(path, **kwargs)
+
+        self.launch.side_effect = fail_after_retirement
+        with patch.object(state, 'read', read), patch.object(Path, 'unlink', remove_holder):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: exact journal missing.*'
+                                        'do not retry launch.*fixture outer holder cleanup failure'):
+                self.run_restart()
+        retired = state.read(self.c, 'retirements')[self.slot]
+        self.assertEqual(retired['next_launch_id'], 'replacement')
+        self.assertEqual(retired['launch_outcome'], 'replacement-receipt-present')
         self.assertEqual(len(self.sent), 1)
 
     def test_git_diagnostics_survive_retirement_receipt_and_cli(self):

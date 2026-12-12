@@ -78,7 +78,7 @@ def _stock_image(executable, approved=None):
     if executable != _stock_omp() or not os.path.isabs(executable):
         raise ValueError('launch withheld: expected stock ~/.local/bin/omp')
     # Stock omp's updater locks the resolved target's persistent .lock sidecar.
-    # Linux POSIX record locks conflict with its OFD locks; macOS uses flock.
+    # Fleet readers coexist but exclude the stock writer (Linux OFD, macOS flock).
     lock_path = Path(executable).parent.resolve() / 'omp.lock'
     lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
@@ -86,7 +86,7 @@ def _stock_image(executable, approved=None):
             raise ValueError('launch withheld: unsafe stock omp update lock')
         try:
             acquire = fcntl.lockf if sys.platform.startswith('linux') else fcntl.flock
-            acquire(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.EAGAIN):
                 raise

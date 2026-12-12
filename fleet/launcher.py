@@ -21,7 +21,10 @@ SESSION_START_TIMEOUT = 90
 
 
 class _StartupUnconfirmed(ValueError):
-    """A primary startup failure whose independently reported details must survive."""
+    """A primary startup failure after canonical acceptance."""
+    def __init__(self, message, receipt):
+        super().__init__(message)
+        self.receipt = receipt
 
 
 def _session_started(events, session_id, slot):
@@ -719,7 +722,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             details.extend(warnings)
             details.append(f"do not retry blindly; inspect launches.json receipt {nonce}, "
                            f"terminal {receipt['terminal']} and per-slot startup outcome")
-            raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details))
+            raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details), receipt)
         state.record_launch_startup(c, receipt, startup)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):

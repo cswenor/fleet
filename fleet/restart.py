@@ -578,7 +578,16 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
-    with state.slot_lock(c, slot, wait_seconds=15, operation=operation), ExitStack() as project_lock:
+    startup_failure = None
+
+    def lock_cleanup_failed(name, error):
+        if startup_failure is None:
+            raise error
+        startup_failure.args = (f'{startup_failure}; slot lock cleanup failed: '
+                                + snapshot._collection_reason(error),)
+
+    with state.slot_lock(c, slot, wait_seconds=15, operation=operation,
+                         cleanup_failed=lock_cleanup_failed), ExitStack() as project_lock:
         project_lock.enter_context(state.lock(c, 'launcher', operation=operation))
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
@@ -786,11 +795,13 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             receipt['stage'] = 'launched'
             journal_retirement()
         except Exception as exc:
+            if isinstance(exc, launcher._StartupUnconfirmed):
+                startup_failure = exc
+                receipt['next_launch_id'] = exc.receipt['id']
             receipt['failure'] = type(exc).__name__
             # Launch has already sanitized the individual startup diagnostics;
             # cropping that composite would drop the secondary storage/card error.
-            receipt['failure_reason'] = (str(exc) if isinstance(exc, launcher._StartupUnconfirmed)
-                                         else snapshot._collection_reason(exc))
+            receipt['failure_reason'] = str(exc) if startup_failure is not None else snapshot._collection_reason(exc)
             for key in ('command', 'stderr'):
                 detail = getattr(exc, key, None)
                 if detail:
@@ -822,10 +833,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                         '; preserved tracked work still requires a coordinated relaunch recovery; '
                         'normal launch refuses it, never discard or stash it')
                 receipt['recovery_command'] = recovery
-                published = state.read(c, 'launches', {}).get(slot, {})
-                replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
-                               published.get('worktree', {}).get('path') == slot)
-                if receipt['stage'] == 'launched' or replacement:
+                replacement = startup_failure is not None or receipt['stage'] == 'launched'
+                if not replacement:
+                    published = state.read(c, 'launches', {}).get(slot, {})
+                    replacement = (published.get('id') != record['id'] and published.get('ref') == ref and
+                                   published.get('worktree', {}).get('path') == slot)
+                if replacement:
                     receipt['launch_outcome'] = 'replacement-receipt-present'
                     receipt['error'] = (
                         f"restart retired {record['id']} but launch {ref} completion failed: "
@@ -843,6 +856,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"
                 message = f"{receipt['error']}; {receipt['retry_guidance']}" + journal_failure()
+                if startup_failure is not None:
+                    startup_failure.args = (message,)
+                    raise
                 if isinstance(exc, CommandError):
                     raise CommandError(message, code=exc.code) from exc
                 raise ValueError(message) from exc

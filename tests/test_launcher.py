@@ -605,19 +605,20 @@ int main(int argc, char **argv) {
             stale.chmod(0o700)
             paths = f'{stable}:{mount}:{root / "missing"}:.:/usr/bin:/bin'
             pane_env = {**os.environ, 'HOME': str(root), 'PATH': paths}
-            with omp.with_suffix('.lock').open('a') as lock:
+            with omp.with_suffix('.lock').open('a+') as lock:
                 acquire = fcntl.lockf if sys.platform.startswith('linux') else fcntl.flock
+                acquire(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ['approved', f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
                 acquire(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 busy = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
                                       capture_output=True, text=True)
             self.assertEqual(busy.returncode, 2)
             self.assertIn('stock omp updater lock is busy', busy.stderr)
             self.assertEqual(busy.stdout, '')
-            result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(),
-                             ['approved', f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
             omp.with_suffix('.unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env=pane_env,
                                     capture_output=True, text=True)
