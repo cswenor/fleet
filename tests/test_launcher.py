@@ -135,6 +135,8 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'launches', {}), {})
 
     def _log_mode(self, slot=None):
+        if sys.platform != 'linux':
+            self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
         slot = slot or self.slot
         key = state.slot_key(slot)
@@ -299,6 +301,104 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.sent, ['old-shell'])
         self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
+
+    def test_launch_refuses_legacy_slot_symlink_substitution_after_leasing(self):
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+        subprocess.run(['git', 'init', str(target)], check=True, capture_output=True)
+        (target / 'RULES.md').write_text('rules')
+
+        def collect(_c):
+            slot = Path(self.slot)
+            if not slot.is_symlink():
+                slot.rename(slot.with_suffix('.original'))
+                slot.symlink_to(target, target_is_directory=True)
+            return self.s
+
+        with self.assertRaisesRegex(ValueError, 'requested slot is not in builder.slots'):
+            self.launch(snapshots=collect)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_refuses_live_duplicate_observed_in_another_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        self.s['inventory']['builders'].append({
+            'terminal': 'manual-omp', 'path': other, 'task': 'TASK-123', 'connected': True,
+        })
+        with self.assertRaisesRegex(ValueError, 'TASK-123 already assigned.*active builder'):
+            self.launch()
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
+        self._log_mode()
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'send'):
+                prompt, = Path(c['_state']).glob('prompt-*.txt')
+                text = prompt.read_text()
+                self.assertNotIn('thread open', text)
+                self.assertNotIn('Publish this task', text)
+                self.assertIn('disposable startup probe', text)
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'descriptor-pinned OMP is Linux-only')
+    def test_log_launch_bootstrap_refuses_same_version_executable_replacement(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.executed')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; exit 0; fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+        replacement.chmod(0o755)
+        original = self.orca
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'send'):
+                replacement.replace(self.omp)
+                command = args[args.index('--text') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 2)
+                self.assertIn(b'executable changed', native.stderr)
+                raise CommandError('replacement could not execute')
+            return original(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            with self.assertRaisesRegex(ValueError, 'acceptance unknown'):
+                self.launch()
+        self.assertFalse(marker.exists())
+
+    def test_log_launch_executes_pinned_file_after_update_during_bootstrap_probe(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.approved')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text('#!/bin/sh\nexit 99\n')
+        replacement.chmod(0o755)
+        self.omp.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = config ]; then\n'
+            f'  mv {shlex.quote(str(replacement))} {shlex.quote(str(self.omp))}\n'
+            f'  printf "%s\\n" \'{json.dumps(self.reset_settings)}\'\n'
+            '  exit 0\n'
+            'fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'send'):
+                command = args[args.index('--text') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertTrue(marker.exists())
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
 
     def test_log_admission_counts_reserved_slots_even_without_native_terminals(self):
         self._log_mode()

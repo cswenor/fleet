@@ -13,7 +13,8 @@ import yaml
 from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
+from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
+                          require_session_id_support)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -291,7 +292,8 @@ def _exact_tree(inventory, path):
     return matches[0]
 
 
-def _observe_startup(fold, slot, session_dir, *, wait_seconds=5):
+def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
+    # Stock OMP can emit a session timestamp before its journal reaches disk.
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
@@ -318,14 +320,15 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=5):
     return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
 
 
-def _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir, handle, terminal, dispatch):
+def _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir, executable_id, handle,
+                     terminal, dispatch):
     path = w['path']
     intent = {'mode': 'create' if handle is None else 'reuse',
               'slot': state.slot_key(path), 'session_id': session_id, 'worktree': w['id']}
     if handle is not None:
         intent.update(terminal=handle, incarnation=terminal['incarnationId'])
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
-               'branch': w['branch'], 'authority': {'executable': argv[0]}}
+               'branch': w['branch'], 'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
@@ -383,9 +386,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         inventory = s.get('inventory', {})
         occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
         slots = c['builder']['slots']
-        chosen = slot or next((p for p in slots if p not in occupied and Path(p).is_dir()
-                               and (folds[p].phase == 'FREE' if logged else
-                                    not dispatcher.receipt_reasons(c, inventory, p))), None)
+        chosen = str(Path(slot).expanduser().resolve()) if slot else next(
+            (p for p in slots if p not in occupied and Path(p).is_dir()
+             and (folds[p].phase == 'FREE' if logged else
+                  not dispatcher.receipt_reasons(c, inventory, p))), None)
+        if logged and slot is not None and chosen != slot:
+            raise ValueError('slot path changed before preparation; launch withheld')
         if chosen and chosen not in slots:
             raise ValueError('requested slot is not in builder.slots')
         admission = snapshot.may_start(c, s)
@@ -461,7 +467,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        executable = _replacement_omp or require_session_id_support(cwd=w['path'])
+        if logged:
+            executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
+        else:
+            executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -513,7 +522,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         publish_instruction = (
             'Publish through the auto-merge release policy below, not project self-merge rules.'
             if auto_merge else 'Self-publish according to project rules.')
-        prompt = f'''Pad-Ref: {ref}
+        prompt = ('This is a disposable startup probe, not a task assignment. Do not use tools, '
+                  'open a Fleet thread, change files or send messages. Reply only: startup probe ready.'
+                  if logged else f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.
 {c['_model_selection']['model_description']}
 Prepared task branch: {branch}. Publish this task from this branch.
@@ -545,8 +556,8 @@ Plan fresh-context handoffs at clean commit or major review boundaries. The sess
 If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.
 On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
-'''
-        if auto_merge:
+''')
+        if auto_merge and not logged:
             release = publication.get('release', 'main')
             if release == 'none':
                 release_policy = f'''After independent review of the final current head, post its PASS with the full exact head SHA on the PR. Immediately after that exact-head PASS is posted, the builder must arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
@@ -592,7 +603,12 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         probe_env = builder_environment()
         loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
                          for key in LOADER_ENV_KEYS if key in probe_env)
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
+        if logged:
+            with pin_executable(executable, executable_id) as fd:
+                check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable,
+                                   executable_fd=fd)
+        else:
+            check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
@@ -600,9 +616,10 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         session_id = str(uuid4())
         argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
+        bootstrap = (['--exec-pinned-builder', json.dumps(executable_id)] if logged else ['--exec-builder'])
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
-             '--exec-builder', *argv])
+             *bootstrap, *argv])
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
@@ -634,7 +651,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                         '--command', command)
         if logged:
             outcome = _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir,
-                                       handle, terminal, dispatch)
+                                       executable_id, handle, terminal, dispatch)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

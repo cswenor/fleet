@@ -290,8 +290,11 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. In the launch-only build, use `log` **only** on a disposable
 project with a verified import and registered Orca worktrees at the configured,
-canonical slot paths. Other operations refuse rather than fall back to legacy;
-explicit `status --lane-log` and `may-start --lane-log` remain read-only previews.
+canonical slot paths. Launch requires Linux descriptor-based execution; it
+checks and executes the same OMP file identity even if the pathname is replaced.
+A successful launch sends a probe prompt, not a task assignment. Other operations
+refuse rather than fall back to legacy; explicit `status --lane-log` and
+`may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
 Admission counts non-free folds and refuses a competing ref or unresolved native
