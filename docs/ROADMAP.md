@@ -146,8 +146,9 @@ unattributed STOP guards hold all candidates. `status --lane-log` and
 `may-start --lane-log` preview only the fold, not full admission; a pending
 dispatch or retirement withholds even partial capacity availability.
 Piece 3 checks the journal's launch evidence against stock Orca. The first
-cutover slice adds journal-backed launch in disposable projects only
-(`lane_log: log`; default `legacy`). It does not dual-write or fall back.
+cutover slice adds journal-backed, create-only launch in disposable projects
+(`lane_log: log`; default `legacy`). It leaves existing panes untouched and
+refuses unjournaled active terminals. It does not dual-write or fall back.
 Next: migrate retirement/release, PARK/readiness, reconcile and supervisor
 before any live project flip. Then remove legacy lifecycle records. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.

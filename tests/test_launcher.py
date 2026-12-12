@@ -149,7 +149,8 @@ class RestartTests(unittest.TestCase):
 
     def _native_logged_start(self, c, *args):
         stock = type(self).orca(self, c, *args)
-        if args[:2] not in (('terminal', 'create'), ('terminal', 'send')):
+        self.assertNotEqual(args[:2], ('terminal', 'send'))
+        if args[:2] != ('terminal', 'create'):
             return stock
         with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot):
             self.fail('native dispatch did not hold the exact slot lease')
@@ -160,24 +161,24 @@ class RestartTests(unittest.TestCase):
             pending = lanelog.fold(records)
         self.assertEqual(pending.phase, 'DISPATCHING')
         self.assertEqual(pending.intent['worktree'], 'tree')
-        command = shlex.split(args[args.index('--text' if self.sent else '--command') + 1])
+        self.assertEqual(pending.intent['mode'], 'create')
+        command = shlex.split(args[args.index('--command') + 1])
         session = command[command.index('--session-id') + 1]
         self.assertEqual(session, pending.session_id)
         journal = Path(pending.request['journal_dir']) / f'log_{session}.jsonl'
         journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
-        if self.sent:
-            return {'send': {**stock['send'], 'prompt': {'processIncarnation': self.incarnation}}}
         return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
 
-    def test_log_launch_reuses_exact_slot_and_never_touches_legacy_receipts(self):
+    def test_log_launch_creates_next_to_ready_shell_without_touching_legacy_receipts(self):
         path = self._log_mode()
         # A conflicting legacy file must not even be opened.
         legacy = Path(self.c['_state']) / 'launches.json'
         legacy.write_bytes(b'not valid JSON')
         with patch.object(self, 'orca', side_effect=self._native_logged_start):
             receipt = self.launch(automatic=True)
-        self.assertEqual(self.sent, ['old-shell'])
-        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['phase'], 'STARTED')
         records = [json.loads(line) for line in path.read_bytes().splitlines()]
         self.assertEqual([r['type'] for r in records], [
@@ -196,23 +197,21 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['terminal_incarnation_id'], 'created')
 
-    def test_log_launch_never_resends_on_lost_malformed_or_replaced_reply(self):
+    def test_log_launch_never_recreates_on_lost_malformed_or_wrong_worktree_reply(self):
         path = self._log_mode()
         seed = path.read_bytes()
         original = self.orca
         replies = (CommandError('lost reply'),
-                   {'send': {'handle': 'old-shell', 'accepted': True}},
-                   {'send': {'handle': 'old-shell', 'accepted': True,
-                             'prompt': {'processIncarnation': 'replacement'}}})
+                   {'terminal': {'handle': 'new-terminal', 'worktreeId': 'tree'}},
+                   {'terminal': {'handle': 'new-terminal', 'incarnationId': 'new', 'worktreeId': 'wrong-tree'}})
         for bad in replies:
             with self.subTest(reply=bad):
                 path.write_bytes(seed)
-                self.sent.clear()
-                self.prompt = 'user@host:~/slot$ '
+                self.created = 0
 
                 def dispatch(c, *args):
                     result = original(c, *args)
-                    if args[:2] == ('terminal', 'send'):
+                    if args[:2] == ('terminal', 'create'):
                         if isinstance(bad, Exception):
                             raise bad
                         return bad
@@ -221,10 +220,10 @@ class RestartTests(unittest.TestCase):
                 with patch.object(self, 'orca', side_effect=dispatch):
                     with self.assertRaisesRegex(ValueError, 'do not retry'):
                         self.launch()
-                    self.prompt = 'user@host:~/slot$ '
                     with self.assertRaisesRegex(ValueError, 'DISPATCHING'):
                         self.launch()
-                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, 1)
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
 
     def test_log_launch_stops_on_each_interrupted_commit(self):
@@ -236,9 +235,8 @@ class RestartTests(unittest.TestCase):
                 ('dispatch_accepted', 'DISPATCHING', True), ('started', 'DISPATCHED', True)):
             with self.subTest(event=interrupted):
                 path.write_bytes(seed)
-                self.sent.clear()
+                self.created = 0
                 self.calls.clear()
-                self.prompt = 'user@host:~/slot$ '
 
                 def crash(log, kind, payload, *, expected_seq):
                     if kind == interrupted:
@@ -250,7 +248,8 @@ class RestartTests(unittest.TestCase):
                     with self.assertRaisesRegex(OSError, 'interrupted append'):
                         self.launch()
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
-                self.assertEqual(self.sent, ['old-shell'] if dispatched else [])
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, int(dispatched))
                 self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
 
     def test_log_launch_refuses_linked_wrong_slot_and_torn_imports(self):
@@ -298,7 +297,7 @@ class RestartTests(unittest.TestCase):
               patch.object(launcher, '_observe_startup', side_effect=wrong_cwd)):
             with self.assertRaisesRegex(ValueError, 'startup unconfirmed'):
                 self.launch()
-        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(self.created, 1)
         self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
 
@@ -319,23 +318,46 @@ class RestartTests(unittest.TestCase):
             self.launch(snapshots=collect)
         self.assertEqual(self.sent, [])
 
-    def test_log_launch_refuses_live_duplicate_observed_in_another_slot(self):
+    def test_log_launch_refuses_automatic_slot_substitution_before_preparation(self):
+        self._log_mode()
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+
+        def collect(_c):
+            slot = Path(self.slot)
+            slot.rename(slot.with_suffix('.original'))
+            slot.symlink_to(target, target_is_directory=True)
+            return self.s
+
+        with patch.object(launcher, '_prepare_branch') as prepare:
+            with self.assertRaisesRegex(ValueError, 'slot path changed before preparation'):
+                self.launch(snapshots=collect, automatic=True)
+            prepare.assert_not_called()
+        self.assertEqual(self.created, 0)
+
+    def test_log_launch_refuses_unjournaled_active_pane_despite_stale_labels(self):
         self._log_mode()
         other = str(Path(self.slot).with_name('other-slot'))
         self.c['builder']['slots'].append(other)
         self._log_mode(other)
-        self.s['inventory']['builders'].append({
-            'terminal': 'manual-omp', 'path': other, 'task': 'TASK-123', 'connected': True,
+        changed = deepcopy(self.s)
+        changed['inventory']['builders'].append({
+            'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation',
+            'path': other, 'task': 'TASK-456', 'title': 'Shell', 'connected': True,
         })
-        with self.assertRaisesRegex(ValueError, 'TASK-123 already assigned.*active builder'):
-            self.launch()
-        self.assertEqual(self.sent, [])
+        for initial in (changed, self.s):
+            with self.subTest(initial_activity=initial is changed):
+                with self.assertRaisesRegex(ValueError, 'unjournaled active terminal'):
+                    self.launch([initial, changed])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
     def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
         self._log_mode()
 
         def dispatch(c, *args):
-            if args[:2] == ('terminal', 'send'):
+            if args[:2] == ('terminal', 'create'):
                 prompt, = Path(c['_state']).glob('prompt-*.txt')
                 text = prompt.read_text()
                 self.assertNotIn('thread open', text)
@@ -360,9 +382,9 @@ class RestartTests(unittest.TestCase):
         original = self.orca
 
         def dispatch(c, *args):
-            if args[:2] == ('terminal', 'send'):
+            if args[:2] == ('terminal', 'create'):
                 replacement.replace(self.omp)
-                command = args[args.index('--text') + 1]
+                command = args[args.index('--command') + 1]
                 native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
                 self.assertEqual(native.returncode, 2)
                 self.assertIn(b'executable changed', native.stderr)
@@ -390,8 +412,8 @@ class RestartTests(unittest.TestCase):
             f'touch {shlex.quote(str(marker))}\n')
 
         def dispatch(c, *args):
-            if args[:2] == ('terminal', 'send'):
-                command = args[args.index('--text') + 1]
+            if args[:2] == ('terminal', 'create'):
+                command = args[args.index('--command') + 1]
                 native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
                 self.assertEqual(native.returncode, 0, native.stderr)
                 self.assertTrue(marker.exists())

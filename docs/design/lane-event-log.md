@@ -298,12 +298,14 @@ refuse rather than fall back to legacy; explicit `status --lane-log` and
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
 Admission counts non-free folds and refuses a competing ref or unresolved native
-input. Native inventory can veto dispatch but does not grant durable ownership.
+input. An active terminal in any configured slot must match that slot's journaled
+terminal and incarnation; branch and title labels cannot authorize it.
 The project admission lock ends at reservation. Under the same exact slot lease,
-Fleet commits the dispatch intent with the selected worktree and, for reuse, the
-exact terminal incarnation. It issues one native request. Only a reply tied to
-that intent permits `dispatch_accepted`. The matching OMP journal must then
-establish startup before updating the card or invoking `after_launch`.
+Fleet commits a create intent with the selected worktree, then creates a new pane.
+Existing panes are never sent input in log mode. Reuse requires a native
+conditional-delivery primitive that verifies the recipient at delivery.
+Only a reply tied to the create intent permits `dispatch_accepted`. The matching
+OMP journal must establish startup before updating the card or invoking `after_launch`.
 
 Do not flip a live project before retirement/release, PARK/readiness, reconcile
 and supervisor all support `log`. Main owns the project flip: quiesce writers,

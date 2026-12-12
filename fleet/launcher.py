@@ -283,6 +283,18 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
     return folds
 
 
+def _veto_unowned_activity(inventory, folds):
+    for builder in inventory.get('builders', []):
+        path = builder['path']
+        if path not in folds or not health.active(builder):
+            continue
+        lane = folds[path]
+        if (not lane.terminal or not lane.incarnation or
+                builder.get('terminal') != lane.terminal or
+                builder.get('incarnation_id') != lane.incarnation):
+            raise ValueError(f'launch withheld: unjournaled active terminal in slot {path}')
+
+
 def _exact_tree(inventory, path):
     trees = inventory['worktrees']
     matches = [w for w in trees if w['path'] == path]
@@ -320,24 +332,24 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
     return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
 
 
-def _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir, executable_id, handle,
-                     terminal, dispatch):
+def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
+                     command):
     path = w['path']
-    intent = {'mode': 'create' if handle is None else 'reuse',
-              'slot': state.slot_key(path), 'session_id': session_id, 'worktree': w['id']}
-    if handle is not None:
-        intent.update(terminal=handle, incarnation=terminal['incarnationId'])
+    intent = {'mode': 'create', 'slot': state.slot_key(path),
+              'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
                'branch': w['branch'], 'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
-        current = _lane_admission(c, ref, path, selected=path, writer=log)[path]
+        folds = _lane_admission(c, ref, path, selected=path, writer=log)
+        _veto_unowned_activity(inventory, folds)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
-                                          'request': request}, expected_seq=current.seq)
+                                          'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
     try:
-        result = orca(c, *dispatch)
+        result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
+                      '--command', command)
     except (CommandError, OSError) as exc:
         raise ValueError(f'launch {nonce} dispatch acceptance unknown ({type(exc).__name__}); '
                          'inspect the lane log; do not retry') from None
@@ -384,14 +396,14 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
+        if logged:
+            _veto_unowned_activity(inventory, folds)
         occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
         slots = c['builder']['slots']
-        chosen = str(Path(slot).expanduser().resolve()) if slot else next(
+        chosen = (slot if logged else str(Path(slot).expanduser().resolve())) if slot else next(
             (p for p in slots if p not in occupied and Path(p).is_dir()
              and (folds[p].phase == 'FREE' if logged else
                   not dispatcher.receipt_reasons(c, inventory, p))), None)
-        if logged and slot is not None and chosen != slot:
-            raise ValueError('slot path changed before preparation; launch withheld')
         if chosen and chosen not in slots:
             raise ValueError('requested slot is not in builder.slots')
         admission = snapshot.may_start(c, s)
@@ -416,6 +428,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             if not existing:
                 raise ValueError('log mode requires an existing Orca worktree in the configured slot')
             log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
+            if Path(chosen).resolve() != Path(chosen):
+                raise ValueError('slot path changed before preparation; launch withheld')
             current = _imported_lane(log, chosen)
             if current.phase != 'FREE':
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
@@ -431,15 +445,15 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 if len(matches) != 1:
                     raise ValueError('slot must map to exactly one Orca worktree')
                 w = matches[0]
-            ready_shells = [b for b in inventory['builders'] if b['path'] == chosen and b['connected'] and b.get('shell_ready')]
-            for shell in ready_shells:
-                binding = shell.get('binding', {'state': 'unknown', 'run_id': None})
-                if binding['state'] == 'none':
-                    shells.append(shell)
-                else:
-                    skipped.append({'terminal': shell['terminal'], 'binding': binding})
-            if len(shells) > 1:
-                raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
+                ready_shells = [b for b in inventory['builders'] if b['path'] == chosen and b['connected'] and b.get('shell_ready')]
+                for shell in ready_shells:
+                    binding = shell.get('binding', {'state': 'unknown', 'run_id': None})
+                    if binding['state'] == 'none':
+                        shells.append(shell)
+                    else:
+                        skipped.append({'terminal': shell['terminal'], 'binding': binding})
+                if len(shells) > 1:
+                    raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
             # Creation only when an explicitly configured slot path is absent. Name must match.
             missing = chosen or next((p for p in slots if not Path(p).exists()), None)
@@ -476,16 +490,18 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
-        if logged and _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
-            raise ValueError('slot worktree identity changed during preparation; launch withheld')
-        if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
-            raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
-        if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
-            raise ValueError('slot terminal incarnation is unknown; launch withheld')
-        before = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in inventory['builders'] if b['path'] == w['path'])
-        after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
-        if before != after:
-            raise ValueError('slot terminal identity changed during preparation; launch withheld')
+        if logged:
+            if _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
+                raise ValueError('slot worktree identity changed during preparation; launch withheld')
+        else:
+            if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
+                raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
+            if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
+                raise ValueError('slot terminal incarnation is unknown; launch withheld')
+            before = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in inventory['builders'] if b['path'] == w['path'])
+            after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
+            if before != after:
+                raise ValueError('slot terminal identity changed during preparation; launch withheld')
         dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
@@ -623,6 +639,17 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
                    f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
+        if logged:
+            outcome = _dispatch_logged(c, log, w, fresh['inventory'], ref, nonce, session_id, argv,
+                                       session_dir, executable_id, command)
+            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
+                 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+            if c['hooks'].get('after_launch'):
+                run(c['hooks']['after_launch'], w['path'])
+            return {'id': outcome.launch_id, 'ref': ref, 'branch': branch, 'worktree': w,
+                    'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
+                    'session_id': outcome.session_id, 'session_dir': str(session_dir),
+                    'phase': outcome.phase, 'seq': outcome.seq}
         handle = None
         terminal = None
         reason = 'no_ready_shell'
@@ -649,17 +676,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
             dispatch = ('terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
                         '--command', command)
-        if logged:
-            outcome = _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir,
-                                       executable_id, handle, terminal, dispatch)
-            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
-                 'in-progress', '--comment', ref + ': fresh pinned builder launched')
-            if c['hooks'].get('after_launch'):
-                run(c['hooks']['after_launch'], w['path'])
-            return {'id': outcome.launch_id, 'ref': ref, 'branch': branch, 'worktree': w,
-                    'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
-                    'session_id': outcome.session_id, 'session_dir': str(session_dir),
-                    'phase': outcome.phase, 'seq': outcome.seq}
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})

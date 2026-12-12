@@ -273,12 +273,7 @@ def check_launch(c, ref, inventory, slot, *, retiring=None):
     statuses = status_policy(c)
     reasons = eligibility(c, item, statuses, continuing=True)
     reasons.extend(dependencies(c, ref, statuses))
-    if c.get('lane_log') == 'log':
-        # The fold owns durable assignments; observed activity can still veto.
-        live_claims = ((b['task'], b['path'], 'active builder')
-                       for b in inventory.get('builders', []) if b.get('task') and health.active(b))
-        reasons.extend(duplicate_reasons(ref, live_claims, slot))
-    else:
+    if c.get('lane_log') != 'log':
         reasons.extend(duplicate_reasons(ref, assignments(c, inventory, retiring=retiring), slot))
         reasons.extend(receipt_reasons(c, inventory, slot, retiring=retiring))
     if reasons:
