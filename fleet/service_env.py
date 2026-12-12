@@ -41,7 +41,10 @@ def check_saved_resets(overlay, *, cwd=None, env, executable):
     prefix = 'launch withheld: saved-reset guard: '
     try:
         response = run([executable, '--config', str(overlay), 'config', 'list', '--json'],
-                       cwd=cwd, env=env, capture_output=True, check=True, timeout=15)
+                       cwd=cwd, env=env, capture_output=True, check=True, timeout=15,
+                       encoding='utf-8')
+    except UnicodeDecodeError:
+        raise ValueError(prefix + 'invalid omp config JSON') from None
     except (OSError, SubprocessError):
         raise ValueError(prefix + 'omp config list failed or timed out') from None
     try:

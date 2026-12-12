@@ -61,14 +61,15 @@ class GhError(CommandError):
         super().__init__(f'GitHub {self.endpoint}: {detail}' + (f': {reason}' if reason else ''),
                          code='github_request_failed')
 
-def _execute(argv, cwd=None, timeout=60, *, text=True, env=None, github_identity='stock'):
+def _execute(argv, cwd=None, timeout=60, *, text=True, encoding=None, env=None, github_identity='stock'):
     from . import github_usage
     traced = argv[0] == 'gh' and github_usage.enabled()
     kwargs = {'env': env} if env is not None else {}
     if traced:
         kwargs['env'] = {**(env if env is not None else os.environ), 'GH_DEBUG': 'api'}
     try:
-        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=text, timeout=timeout, **kwargs)
+        p = subprocess.run(argv, cwd=cwd, capture_output=True, text=text, encoding=encoding,
+                           timeout=timeout, **kwargs)
     except (OSError, subprocess.TimeoutExpired) as e:
         if traced and isinstance(e, subprocess.TimeoutExpired):
             github_usage.trace(e.stderr, identity=github_identity)
@@ -117,8 +118,8 @@ def run(argv, cwd=None, timeout=60, *, text=True):
 
 def json_run(argv, cwd=None):
     try:
-        return json.loads(run(argv, cwd))
-    except json.JSONDecodeError as e:
+        return json.loads(run(argv, cwd, text=False).decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise CommandError('invalid command JSON') from e
 
 _ORCHESTRATION_CAPABILITIES = {}
@@ -163,7 +164,7 @@ def orca(c, *args, timeout=60):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise CommandError('Orca command deadline expired')
-    p = _execute([c['orca'], *args, '--json'], c['root'], timeout=remaining)
+    p = _execute([c['orca'], *args, '--json'], c['root'], timeout=remaining, encoding='utf-8')
     try:
         data = json.loads(p.stdout)
     except (ValueError, TypeError) as e:

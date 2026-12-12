@@ -16,7 +16,7 @@ from uuid import UUID
 import yaml
 from fleet import dispatcher, health, launcher, restart, snapshot, state
 from fleet import service_env
-from fleet.commands import CommandError
+from fleet.commands import CommandError, orca as native_orca
 
 
 class RestartTests(unittest.TestCase):
@@ -340,6 +340,76 @@ class RestartTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unresolved launch receipt'):
                     self.launch()
         self.assertEqual((self.sent, self.created), (['old-shell'], 1))
+
+    def test_preparation_holder_unlink_failure_does_not_strand_reservation(self):
+        unlink = Path.unlink
+
+        def fail_after_reservation(path, *args, **kwargs):
+            if path.name == 'launch-preparations-holder.json':
+                attempt = state.read(self.c, 'launch-preparations', {}).get(self.slot, {})
+                if attempt.get('stage') == 'launch-attempted':
+                    raise OSError(errno.EIO, 'fixture preparation holder unlink')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', fail_after_reservation):
+            receipt = self.launch()
+        self.assertEqual(self.sent, ['old-shell'])
+        attempt = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertEqual(attempt['launch_id'], receipt['id'])
+        self.assertEqual(state.launch_startup(self.c, receipt), 'session_started')
+        self.assertIn('fixture preparation holder unlink', receipt['warnings'][0])
+
+    def test_reservation_write_failure_withholds_native_input(self):
+        write = state.write
+
+        def fail_reservation(c, name, data):
+            if (name == 'launch-preparations'
+                    and data[self.slot].get('stage') == 'launch-attempted'):
+                raise OSError(errno.ENOSPC, 'fixture reservation write')
+            return write(c, name, data)
+
+        with patch.object(state, 'write', fail_reservation):
+            with self.assertRaisesRegex(OSError, 'fixture reservation write'):
+                self.launch()
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertIsNone(state.read(self.c, 'launches'))
+        self.assertEqual(snapshot._pending_starts(self.c), [])
+
+    def test_native_startup_proof_decodes_strict_utf8_independently_of_locale(self):
+        child = Path(self.directory.name) / 'orca-fixture'
+        self.c['orca'] = str(child)
+        fake_orca = self.orca
+
+        def observe(c, *args, **kwargs):
+            if self.sent and args[:2] == ('terminal', 'show'):
+                return native_orca(c, *args, **kwargs)
+            return fake_orca(c, *args, **kwargs)
+
+        for title, expected in ((r'\0303\0251', 'session_started'),
+                                (r'\0377', 'launch_unconfirmed')):
+            with self.subTest(expected=expected):
+                self.c['_state'] = str(Path(self.directory.name) / expected)
+                self.sent.clear()
+                self.calls.clear()
+                self.prompt = 'user@host:~/slot$ '
+                child.write_text(
+                    "#!/bin/sh\nprintf '%b\\n' "
+                    "'{\"ok\":true,\"result\":{\"terminal\":{\"handle\":\"old-shell\","
+                    '"connected":true,"writable":true,"worktreeId":"tree",'
+                    f'"incarnationId":"inc","title":"{title}"' + "}}}'\n")
+                child.chmod(0o700)
+                with patch.object(self, 'orca', side_effect=observe), \
+                        patch.object(subprocess, '_text_encoding', return_value='ascii'):
+                    if expected == 'session_started':
+                        self.assertEqual(self.launch()['startup'], expected)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: .*UnicodeDecodeError'):
+                            self.launch()
+                receipt = state.read(self.c, 'launches')[self.slot]
+                self.assertEqual(state.launch_startup(self.c, receipt), expected)
+                status = 'in-progress' if expected == 'session_started' else 'todo'
+                self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                 [('--workspace-status', status)])
 
     def test_auto_selection_never_prepares_a_missing_slot_with_unresolved_attempt(self):
         missing = str(Path(self.slot) / 'removed-slot')

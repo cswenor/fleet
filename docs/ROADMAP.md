@@ -140,7 +140,7 @@ require it in the sole journal's filename and header, without changing the
 legacy receipt path. Launch and automatic replacement require stock omp 19.4.2
 or newer. Prompt submission proof remains separate.
 
-### TASK-250 — Prove startup and reserve launch capacity
+### TASK-250 — Startup proof and launch capacity ([PR #81](https://github.com/cswenor/fleet/pull/81))
 
 Launch and guarded replacement pin the regular stock omp image and coordinate
 with its updater through pane exec. Fleet reserves capacity before native input

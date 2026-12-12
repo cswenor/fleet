@@ -128,7 +128,7 @@ def _finalize_startup(c, receipt, failure):
     try:
         orca(c, 'worktree', 'set', '--worktree', 'id:' + worktree,
              '--workspace-status', 'todo' if details else 'in-progress', '--comment', f'{ref}: {comment}')
-    except (OSError, CommandError) as exc:
+    except (OSError, CommandError, UnicodeDecodeError) as exc:
         if not details:
             raise
         details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
@@ -435,10 +435,13 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _project_lock=None,
         preparation_started_at = time.time()
         warnings = []
 
+        def warn_lock_cleanup(name, error):
+            warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
+
         def lock_cleanup_failed(name, error):
             if preparation.get('stage') != 'accepted':
                 raise error
-            warnings.append(name + ' lock cleanup failed: ' + snapshot._collection_reason(error))
+            warn_lock_cleanup(name, error)
 
         if slot:
             slot = str(Path(slot).expanduser().resolve())
@@ -703,9 +706,10 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                        'argv': argv, 'session_id': session_id, 'session_dir': str(session_dir),
                        'prompt': str(prompt_path), 'overlay': str(overlay), 'omp_identity': identity}
             # Never wait on a shared lock after the final shell observation.
-            with state.lock(c, 'launch-preparations'):
+            # Only holder cleanup is advisory; a failed write still prevents input.
+            with state.lock(c, 'launch-preparations', cleanup_failed=warn_lock_cleanup):
                 _record_slot_locked(c, 'launch-preparations', w['path'], attempt)
-            preparation.update(attempt)
+                preparation.update(attempt)
             (own_project_lock if _project_lock is None else _project_lock).close()
             if handle is not None:
                 reason = 'ready_unbound_shell'
@@ -736,6 +740,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             failure = _wait_for_session_start(c, receipt)
         except OSError as exc:
             failure = 'startup proof I/O failed: ' + snapshot._collection_reason(exc)
+        except UnicodeDecodeError as exc:
+            failure = 'startup proof output was not valid UTF-8: ' + snapshot._collection_reason(exc)
         if details := _finalize_startup(c, receipt, failure):
             lease.close()
             details.extend(warnings)
