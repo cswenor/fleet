@@ -51,12 +51,12 @@ def _read(scratch, name):
             return {}
         if not isinstance(active, dict) or not _slot_path(active.get('path')):
             raise ValueError('supervisor PARK request has no valid slot')
-        return {active['path']: active}
+        value = {active['path']: active}
     rows = (('', value),) if name == 'last-launch' else value.items()
     for key, row in rows:
         if not isinstance(row, dict):
             raise ValueError(f'{name} contains a malformed receipt')
-        declared = _declared_slot(row)
+        declared = _declared_slot(row, worktree_is_id=name == 'supervisor')
         if name in _SLOT_FILES:
             if not _slot_path(key):
                 raise ValueError(f'{name} contains an invalid slot key')
@@ -70,8 +70,10 @@ def _slot_path(value):
             and '\0' not in value and os.path.normpath(value) == value)
 
 
-def _declared_slot(row):
+def _declared_slot(row, *, worktree_is_id=False):
     slot, tree = row.get('slot'), row.get('worktree')
+    if worktree_is_id and _text(tree):
+        tree = None
     if tree is not None and not isinstance(tree, dict):
         raise ValueError('invalid legacy worktree')
     path = tree.get('path') if tree else None
@@ -102,7 +104,7 @@ def _collect(sources, slot):
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
         rows[name] = {key: row for key, row in sources[name].items()
-                      if _declared_slot(row) in (None, slot)}
+                      if row and _declared_slot(row) in (None, slot)}
     return rows
 
 
@@ -111,7 +113,7 @@ def _summary(row):
     # prompts, arbitrary evidence prose or environments.
     fields = ('id', 'launch_id', 'next_launch_id', 'session_id', 'ref', 'terminal', 'slot',
               'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note',
-              'attempt', 'message_id', 'park_key', 'finished_ref', 'next_ref')
+              'attempt', 'message_id', 'park_key', 'launch_record_id', 'finished_ref', 'next_ref')
     summary = {key: row[key] for key in fields if _text(row.get(key))}
     if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
         summary.setdefault('session_id', session['id'])

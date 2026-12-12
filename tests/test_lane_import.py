@@ -276,6 +276,7 @@ class LaneImportTests(unittest.TestCase):
         state.write(self.c, 'supervisor', {
             'governor': {'active': {'ref': 'TASK-9', 'path': self.a, 'terminal': 'term-left',
                                     'worktree': 'tree-left', 'incarnation_id': 'inc-park',
+                                    'launch_id': 'term-left:TASK-9', 'launch_record_id': 'record-A',
                                     'key': 'park-window-A', 'status': 'requested'}},
             'inventory': {'builders': [{'path': self.b, 'connected': True}]},
         })
@@ -284,7 +285,23 @@ class LaneImportTests(unittest.TestCase):
         self.assertEqual(claim['terminal'], 'term-left')
         self.assertEqual(claim['terminal_incarnation_id'], 'inc-park')
         self.assertEqual(claim['park_key'], 'park-window-A')
+        self.assertEqual((claim['launch_id'], claim['launch_record_id']), ('term-left:TASK-9', 'record-A'))
         self.assertEqual(lanelog.read_snapshot(self.c, self.b).phase, 'FREE')
+
+    def test_conflicting_active_park_paths_do_not_import_either_slot(self):
+        for extra in ({'slot': self.b}, {'worktree': {'path': self.b}}):
+            with self.subTest(extra=extra):
+                state.write(self.c, 'supervisor', {
+                    'governor': {'active': {'path': self.a, 'key': 'park-window-A', **extra}},
+                })
+                self.assertEqual([x['phase'] for x in self.import_scratch().values()],
+                                 ['UNAVAILABLE', 'UNAVAILABLE'])
+                self.assertFalse(list(self.root.glob('slot-*')))
+
+    def test_empty_receipt_values_are_not_slotless_occupancy(self):
+        for name in ('reconciliations', 'parks', 'park-reconciliations'):
+            state.write(self.c, name, {'old-launch': {}})
+        self.assertEqual([x['phase'] for x in self.import_scratch().values()], ['FREE', 'FREE'])
 
     def test_park_claim_holds_regardless_of_thread_settlement(self):
         for settled, result in ((False, None), (True, 'Main authorized relaunch'), (True, 'PARKED')):
