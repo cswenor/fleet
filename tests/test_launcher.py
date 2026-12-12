@@ -161,9 +161,15 @@ class RestartTests(unittest.TestCase):
                 state.write(self.c, 'last-launch', {})
                 state.write(self.c, 'launches', {})
                 state.write(self.c, 'launch-preparations', {})
-                with patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
-                    with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*do not retry blindly'):
-                        self.launch()
+                real_wait = launcher._wait_for_session_start
+                with ExitStack() as contender, patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+                    def observe(*args):
+                        contender.enter_context(state.lock(self.c, 'launch-preparations'))
+                        return real_wait(*args)
+
+                    with patch.object(launcher, '_wait_for_session_start', side_effect=observe):
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed.*do not retry blindly.*launches.json receipt'):
+                            self.launch()
                 receipt = state.read(self.c, 'launches')[self.slot]
                 self.assertEqual(receipt, state.read(self.c, 'last-launch'))
                 self.assertEqual(receipt['startup'], 'pending')
@@ -284,15 +290,19 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'last-launch'), orphan)
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], result['id'])
 
-    def test_startup_finalizes_while_another_lane_holds_launch_ledger(self):
+    def test_startup_finalizes_while_another_lane_holds_launch_ledgers(self):
         real_wait = launcher._wait_for_session_start
+        self.c['hooks']['after_launch'] = ['after-launch']
         with ExitStack() as contender:
             def observe(*args):
                 contender.enter_context(state.lock(self.c, 'launch-publication'))
+                contender.enter_context(state.lock(self.c, 'launch-preparations'))
                 return real_wait(*args)
 
-            with patch.object(launcher, '_wait_for_session_start', side_effect=observe):
+            with patch.object(launcher, '_wait_for_session_start', side_effect=observe), \
+                    patch.object(self, 'command', wraps=self.command) as command:
                 result = self.launch()
+            self.assertIn(['after-launch'], [call.args[0] for call in command.call_args_list])
 
         receipt = state.read(self.c, 'launches')[self.slot]
         self.assertEqual(receipt, state.read(self.c, 'last-launch'))

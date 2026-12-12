@@ -157,25 +157,30 @@ def _preparation_receipt(c, ref):
     except Exception as exc:
         if not preparation:
             raise
-        attempted = preparation.get('stage') in ('launch-attempted', 'launched')
+        attempted = preparation.get('stage') == 'launch-attempted'
+        accepted = (attempted and state.read(c, 'launches', {}).get(preparation['slot'], {}).get('id')
+                    == preparation['launch_id'])
         guidance = ('inspect launch and terminal receipts; do not retry blindly' if attempted else
                     'no builder input sent; inspect prepared slot and hooks, then retry fleet launch '
                     'for this ref and slot after admission recovers')
-        preparation['safe_state'] = 'inspect-session' if attempted else 'no-builder-input-sent'
-        preparation.update(at=time.time(), ref=ref, failure=type(exc).__name__,
-                           failure_reason=snapshot._collection_reason(exc), retry_guidance=guidance)
-        for key in ('command', 'stderr'):
-            detail = getattr(exc, key, None)
-            if detail:
-                preparation[key] = detail
-        _record_slot(c, 'launch-preparations', preparation['slot'], preparation)
-        message = f"{preparation['failure_reason']}; {guidance} (launch-preparations receipt)"
+        failure_reason = snapshot._collection_reason(exc)
+        receipt_name = 'launches.json receipt and per-slot startup outcome' if accepted else 'launch-preparations receipt'
+        if not accepted:
+            preparation['safe_state'] = 'inspect-session' if attempted else 'no-builder-input-sent'
+            preparation.update(at=time.time(), ref=ref, failure=type(exc).__name__,
+                               failure_reason=failure_reason, retry_guidance=guidance)
+            for key in ('command', 'stderr'):
+                detail = getattr(exc, key, None)
+                if detail:
+                    preparation[key] = detail
+            _record_slot(c, 'launch-preparations', preparation['slot'], preparation)
+        message = f'{failure_reason}; {guidance} ({receipt_name})'
         if attempted:
             terminal = preparation.get('terminal') or 'not returned; inspect the slot'
             message += f"; launch {preparation['launch_id']}; terminal {terminal}"
         for key in ('command', 'stderr'):
-            if key in preparation:
-                message += f"; {key}: {preparation[key]}"
+            if detail := getattr(exc, key, None):
+                message += f'; {key}: {detail}'
         if isinstance(exc, state.LauncherBusy) and not attempted:
             raise state.LauncherBusy(message) from exc
         if isinstance(exc, ValueError):
@@ -185,10 +190,10 @@ def _preparation_receipt(c, ref):
         if isinstance(exc, CommandError):
             error = CommandError(message, code=exc.code)
             for key in ('command', 'stderr'):
-                if key in preparation:
-                    setattr(error, key, preparation[key])
+                if detail := getattr(exc, key, None):
+                    setattr(error, key, detail)
             raise error from exc
-        exc.add_note(guidance + ' (launch-preparations receipt)')
+        exc.add_note(f'{guidance} ({receipt_name})')
         raise
 
 
@@ -634,8 +639,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         state.record_launch_startup(c, receipt, startup)
         if failure:
             raise ValueError('launch_unconfirmed: ' + failure)
-        preparation['stage'] = 'launched'
-        _record_slot(c, 'launch-preparations', w['path'], preparation)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])

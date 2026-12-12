@@ -1273,13 +1273,14 @@ Before sending builder input, Fleet records the exact launch attempt in
 `launch-preparations.json`. If no accepted receipt survives, this attempt
 withholds the slot and reserves capacity until Main positively verifies exit
 and reconciles that launch ID. It does not authorize builder ownership or input.
+After acceptance, consult the launch receipt and its per-slot startup outcome;
+Fleet does not update the pre-send record.
 
 An unresolved launch receipt withholds its **whole slot**, even for a different
-next task. Exit proof is an exact terminal/incarnation at a verified shell, a
-matching `restart` retirement receipt that reached shell verification, or an
-explicit Main reconciliation. A shell frame alone does not clear a pending or
-unconfirmed startup receipt; Main must positively verify the exit and reconcile
-it. Never infer exit from an absent/replaced terminal.
+next task. A launch with recorded startup is resolved only by matching guarded
+retirement evidence or explicit Main reconciliation. For a legacy receipt
+without startup evidence, a verified shell in the exact terminal incarnation
+can also prove exit. Never infer exit from an absent/replaced terminal.
 From the configured Main terminal only:
 
 ```sh
