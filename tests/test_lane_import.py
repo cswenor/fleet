@@ -299,7 +299,7 @@ class LaneImportTests(unittest.TestCase):
                 self.assertFalse(list(self.root.glob('slot-*')))
 
     def test_empty_receipt_values_are_not_slotless_occupancy(self):
-        for name in ('reconciliations', 'parks', 'park-reconciliations'):
+        for name in ('reconciliations', 'parks', 'park-reconciliations', 'stops'):
             state.write(self.c, name, {'old-launch': {}})
         self.assertEqual([x['phase'] for x in self.import_scratch().values()], ['FREE', 'FREE'])
 
@@ -321,6 +321,18 @@ class LaneImportTests(unittest.TestCase):
                     self.assertEqual(park['message_id'], 'msg_park')
                 finally:
                     self.c = c
+
+    def test_unlocated_stop_guard_holds_every_slot_without_a_launch_receipt(self):
+        row = {'ref': 'TASK-1', 'token': 'stop-A', 'at': 1}
+        state.write(self.c, 'stops', {'launch-A': row})
+        claims = self.assert_hold('LEGACY_INPUT_PENDING')
+        self.assertEqual(claims['stops'], {'launch-A': {
+            'ref': 'TASK-1', 'token': 'stop-A', 'digest': lane_import.sha256(
+                json.dumps(row, sort_keys=True).encode('ascii')).hexdigest(),
+        }})
+        other = lanelog.read_snapshot(self.c, self.b)
+        self.assertEqual(other.phase, 'LEGACY_INPUT_PENDING')
+        self.assertEqual(other.evidence['claims'], claims)
 
     def test_unlocated_park_reconciliation_cannot_prove_either_slot_empty(self):
         state.write(self.c, 'park-reconciliations', {'request': {
@@ -407,6 +419,43 @@ class LaneImportTests(unittest.TestCase):
         code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 0)
         self.assertEqual(result['lane_log']['lanes'][0]['last_event'], 'cancel_reservation')
+
+    def test_native_pending_input_withholds_even_with_another_free_slot(self):
+        self.import_scratch()
+        slot = state.slot_key(self.a)
+        launch = {'launch_id': 'A'}
+        native = {'slot': slot, 'session_id': 'uuid'}
+        target = {'terminal': 'left-terminal', 'incarnation': 'left-incarnation'}
+        observation = {'observed_slot': slot, 'observed_session_id': 'uuid'}
+
+        def assert_preview(phase, seq, kind):
+            code, result = self.preview('may-start', '--json')
+            self.assertEqual(code, 1)
+            self.assertFalse(result['lane_capacity_available'])
+            self.assertEqual(result['lane_log']['occupied'], 1)
+            left, right = result['lane_log']['lanes']
+            self.assertEqual((left['phase'], left['seq'], left['last_event']), (phase, seq, kind))
+            self.assertEqual(right['phase'], 'FREE')
+            self.assertIn('Lane capacity withheld', self.preview('may-start')[1])
+
+        with lanelog.locked(self.c, self.a) as log:
+            log.append('reserve', launch | {'ref': 'TASK-1', 'session_id': 'uuid',
+                       'request': {'argv': ['omp', '--session-id', 'uuid'], 'journal_dir': '/s',
+                                   'authority': {'proof': 1}}}, expected_seq=1)
+            log.append('dispatch_intent', launch | {'intent': native | {'mode': 'create'}}, expected_seq=2)
+        assert_preview('DISPATCHING', 3, 'dispatch_intent')
+
+        with lanelog.locked(self.c, self.a) as log:
+            log.append('dispatch_accepted', launch | target | observation | {'observed_seq': 3,
+                       'evidence': launch | native | target | {'intent_seq': 3,
+                       'disposition': 'DISPATCH-ACCEPTED', 'proof': {'native': 'exact'}}}, expected_seq=3)
+            log.append('started', launch | observation | {'observed_seq': 4,
+                       'proof': {'journal': 'uuid'}}, expected_seq=4)
+        self.assertTrue(self.preview('may-start', '--json')[1]['lane_capacity_available'])
+
+        with lanelog.locked(self.c, self.a) as log:
+            log.append('retire_intent', launch | {'intent': native | target | {'mode': 'exit'}}, expected_seq=5)
+        assert_preview('RETIRING', 6, 'retire_intent')
 
     def test_busy_or_corrupt_log_withholds_without_repair(self):
         self.import_scratch()

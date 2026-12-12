@@ -9,7 +9,7 @@ from . import lanelog, state
 
 
 _SLOT_FILES = ('launches', 'launch-preparations', 'retirements', 'supervisor')
-_RECEIPT_FILES = ('reconciliations', 'parks', 'park-reconciliations')
+_RECEIPT_FILES = ('reconciliations', 'parks', 'park-reconciliations', 'stops')
 _RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)
 
 
@@ -88,6 +88,8 @@ def _unknown_slots(sources, slots):
     unknown = {key for name in _SLOT_FILES for key, row in sources[name].items()
                if row and key not in slots}
     for name in ('last-launch', *_RECEIPT_FILES):
+        if name == 'stops':
+            continue  # The launch-wide guard has no slot attribution.
         records = (sources[name],) if name == 'last-launch' else sources[name].values()
         for row in records:
             declared = _declared_slot(row)
@@ -104,7 +106,7 @@ def _collect(sources, slot):
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
         rows[name] = {key: row for key, row in sources[name].items()
-                      if row and _declared_slot(row) in (None, slot)}
+                      if row and (name == 'stops' or _declared_slot(row) in (None, slot))}
     return rows
 
 
@@ -113,7 +115,8 @@ def _summary(row):
     # prompts, arbitrary evidence prose or environments.
     fields = ('id', 'launch_id', 'next_launch_id', 'session_id', 'ref', 'terminal', 'slot',
               'terminal_incarnation_id', 'stage', 'safe_state', 'resume_note',
-              'attempt', 'message_id', 'park_key', 'launch_record_id', 'finished_ref', 'next_ref')
+              'attempt', 'message_id', 'park_key', 'launch_record_id', 'finished_ref', 'next_ref',
+              'token')
     summary = {key: row[key] for key in fields if _text(row.get(key))}
     if isinstance(session := row.get('session'), dict) and _text(session.get('id')):
         summary.setdefault('session_id', session['id'])
@@ -150,6 +153,8 @@ def _event(rows):
     cleanup = retirement.get('residue_cleanup')
     if isinstance(cleanup, dict) and cleanup.get('stage') == 'input-attempted':
         reasons.append('legacy Ctrl-U input needs explicit reconciliation')
+    if rows['stops']:
+        reasons.append('legacy STOP guard has unclassified input and no slot attribution')
     if reasons:
         return 'import_pending_input', {'claims': claims, 'reasons': reasons}
     return 'import_unresolved', {'claims': claims, 'reasons': ['legacy claims require explicit reconciliation']}
@@ -190,7 +195,7 @@ def import_legacy(c, scratch_dir):
     except OSError as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     try:
-        sources = {name: _read(scratch, name) for name in (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)}
+        sources = {name: _read(scratch, name) for name in _RECORD_FILES}
     except (OSError, ValueError, RecursionError) as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     if unknown := _unknown_slots(sources, slots):

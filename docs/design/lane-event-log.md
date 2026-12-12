@@ -224,6 +224,7 @@ legacy files.
 | `launch-preparations.json` | Preserve original worktree and session identities. `launch-attempted` gets a pending-input label, not a launch ID or retry permission. |
 | `retirements.json`, `reconciliations.json` | Preserve recorded identities and stage. Pending exit, replacement, or Ctrl-U gets a pending-input label; a claimed release stays occupied until reconcile. |
 | `parks.json`, `park-reconciliations.json` | Preserve claims and resume notes without verifying settlement. A receipt with no slot stays a claim on all slots it cannot be excluded from. |
+| `stops.json` | Preserve each non-empty launch-wide guard as unclassified input for every slot. No slot attribution or settlement is inferred from task journals or other files. |
 | `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
 | `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
 | `supervisor.json` governor `active` | Retain a durable PARK request for its exact slot as unresolved. Cached inventory is not imported. |
@@ -242,8 +243,9 @@ The previews do not require Orca installed or accept nonregular lock or log file
 A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.
 `fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
 per-slot phase, last committed event and sequence, and the known non-free count
-(add `--json` for structured output). An unresolved, busy, missing or corrupt
-log withholds the partial capacity result. The preview does not contact Orca,
+(add `--json` for structured output). Unresolved imports, pending native intents
+(`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
+partial capacity result. The preview does not contact Orca,
 check quota or protection, update caches, or repair logs. Live comparison belongs
 to reconcile. Default status/admission and all lifecycle writers use legacy state.
 
