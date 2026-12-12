@@ -82,6 +82,18 @@ def _validate_action(current, slot, kind, payload):
                 or not _text(request.get('journal_dir'))
                 or not isinstance(authority, dict) or not authority):
             raise LaneLogError('request requires argv, journal_dir and authority')
+        session_option = False
+        for index, arg in enumerate(argv):
+            if arg == '--':
+                break
+            if arg == '--session-id':
+                if session_option or index + 1 == len(argv) or argv[index + 1] != payload['session_id']:
+                    raise LaneLogError('request argv must name exactly the reserved session')
+                session_option = True
+            elif arg.startswith('--session-id='):
+                raise LaneLogError('request argv must name exactly the reserved session')
+        if not session_option:
+            raise LaneLogError('request argv must name exactly the reserved session')
     if 'intent' not in payload:
         return
     intent = payload['intent']
@@ -118,7 +130,9 @@ def _validate_exact(current, observation):
 def _validate_import_resolution(current, evidence, slot):
     # Every import is the first event; pending-input resolution retains its evidence.
     if (evidence.get('slot') != slot or type(evidence.get('import_seq')) is not int
-            or evidence['import_seq'] != 1 or evidence.get('claims') != current.evidence):
+            or evidence['import_seq'] != 1
+            or json.dumps(evidence.get('claims'), sort_keys=True)
+            != json.dumps(current.evidence, sort_keys=True)):
         raise LaneLogError('legacy resolution must name the exact pending import and claims')
 
 

@@ -475,6 +475,29 @@ class LaneLogTests(unittest.TestCase):
                     append_fixture(lane, 'dispatch_intent', {'launch_id': 'A', 'intent': intent}, expected_seq=1)
             self.assertEqual((lane.snapshot().seq, lane.snapshot().phase), (1, 'RESERVED'))
 
+    def test_reservation_and_adoption_reject_wrong_session_invocations(self):
+        for kind, good, prefix in (
+            ('reserve', IDENTITY, b''),
+            ('reconcile_legacy_accepted', ADOPTION, log_bytes(PREFIXES['LEGACY_UNRESOLVED'])),
+        ):
+            seq = 1 if prefix else 0
+            self.path.write_bytes(prefix)
+            for argv in (
+                ['omp', '--session-id', 'uuid-B'],
+                ['omp', '--session-id', 'uuid-A', '--session-id', 'uuid-B'],
+                ['omp', '--session-id', 'uuid-A', '--session-id=uuid-B'],
+                ['omp', '--', '--session-id', 'uuid-A'],
+                ['omp'],
+            ):
+                with self.subTest(kind=kind, argv=argv):
+                    payload = good | {'request': good['request'] | {'argv': argv}}
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exactly the reserved session'):
+                        fold(prefix + record(seq + 1, kind, payload))
+                    with lanelog.locked(self.config, self.slot) as lane:
+                        with self.assertRaisesRegex(lanelog.LaneLogError, 'exactly the reserved session'):
+                            append_fixture(lane, kind, payload, expected_seq=seq)
+                        self.assertEqual(lane.snapshot().seq, seq)
+
     def test_writer_cannot_be_shared_with_a_second_thread(self):
         with lanelog.locked(self.config, self.slot) as lane, ThreadPoolExecutor(1) as pool:
             lane.append('reserve', IDENTITY, expected_seq=0)
@@ -657,17 +680,22 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             self.assertEqual((lane.snapshot().phase, lane.snapshot().park), ('FREE', PARK))
 
     def test_legacy_free_requires_proof_for_the_complete_claim_set(self):
-        claims = {'aliases': ['stale-A'], 'possibly_occupied': ['B']}
+        claims = {'aliases': ['stale-A'], 'possibly_occupied': [{'launch_id': 'B', 'retired': True}]}
         prefix = record(1, 'import_unresolved', {'evidence': claims})
         self.path.write_bytes(prefix)
-        incomplete = resolves_import(LEGACY_FREE, {'aliases': ['stale-A']})
-        with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
-            fold(prefix + record(2, 'reconcile_legacy_free', incomplete))
         with lanelog.locked(self.config, self.slot) as lane:
-            with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
-                append_fixture(lane, 'reconcile_legacy_free', incomplete, expected_seq=1)
-            self.assertEqual(lane.snapshot().phase, 'LEGACY_UNRESOLVED')
-            resolved = resolves_import(LEGACY_FREE, claims)
+            for other_claims in (
+                {'aliases': ['stale-A']},
+                claims | {'possibly_occupied': [{'launch_id': 'B', 'retired': 1}]},
+            ):
+                with self.subTest(claims=other_claims):
+                    incomplete = resolves_import(LEGACY_FREE, other_claims)
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
+                        fold(prefix + record(2, 'reconcile_legacy_free', incomplete))
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'exact pending import and claims'):
+                        append_fixture(lane, 'reconcile_legacy_free', incomplete, expected_seq=1)
+                    self.assertEqual(lane.snapshot().phase, 'LEGACY_UNRESOLVED')
+            resolved = resolves_import(LEGACY_FREE, dict(reversed(tuple(claims.items()))))
             self.assertEqual(append_fixture(lane, 'reconcile_legacy_free', resolved,
                                             expected_seq=1).phase, 'FREE')
 

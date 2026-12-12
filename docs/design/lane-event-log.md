@@ -80,8 +80,10 @@ all payloads include `launch_id`, matching the current attempt except on `reserv
 non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JSON
 objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
 startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
-(string) and `authority` (object identifying the approved executable); live callers
-validate the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
+(string) and `authority` (object identifying the approved executable). The exact
+invocation includes one `--session-id SESSION` option before any `--`, with
+`SESSION` matching the reserved or adopted `session_id`. Live callers validate
+the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
 Both dispatch and retirement intents carry the exact `slot` key and `session_id`.
 `reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.
 Retirement `intent.mode` is `exit` and includes the folded `terminal` and
