@@ -151,6 +151,9 @@ error, or partial patch or policy read cannot support an eligible verdict.
 Require a successful read of each listed applicable `SKILL.md` (both when
 docs, policy, or contracts change; otherwise `code-review` only). An unlisted
 skill uses the prompt; a failed read of a listed one is not fallback.
+Before accepting a verdict, Main checks that the review request recorded in the
+session JSONL includes every invariant in the current brief; if any is missing,
+rerun the review.
 
 Before changing code for a finding, ask **Question Zero**: what concrete harm
 can occur? Require the literal sequence, evidence the system allows it, and a
