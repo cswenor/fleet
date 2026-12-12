@@ -960,11 +960,14 @@ fewer than 100 validated rows proves completeness, while capped/malformed data
 blocks. History count is informational. Concurrent consumption can look like loss;
 Mains must reconcile native Delivery receipts separately.
 
-Outcome notifications use native `question` from the initiating Main identity
-to every project Run, retaining message-ID receipts. Enqueue is not proof of
+Outcome notifications use native `question` from the initiating Main identity.
+A blocked preflight notifies only that Main's Run. Completion notifies the
+project Runs; duplicate Run IDs block preflight. An exception is reported in
+the journal and command result, not sent as a notice. Enqueue is not proof of
 wake/read. Missing/ambiguous receipts or a timed-out restart require manual
 reconciliation, not duplicate sends or restarts. Resume only the unchanged plan
-after inspecting its private journal; never delete state to force retry.
+after inspecting its private journal; never delete state to force retry. If
+preflight remains blocked on an older journal, reconcile from the original checkout.
 After sending results, read-only polling confirms complete zero-pending Run
 inventories, or names undrained/unknown Mains in `attention_required` after
 `consumption_timeout_seconds` (default 120, range 1..600). Empty pending is not
