@@ -1,0 +1,187 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fleet import lane_threads, lanelog, state
+
+
+class LaneThreadTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.slot = str(Path(temp).resolve())
+        self.c = {'_state': temp, 'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'},
+                  'root': temp, 'pad_workspace': 'test', 'lane_log': 'log'}
+        slot = state.slot_key(self.slot)
+        self.journal = Path(temp, slot + '.jsonl')
+        self.row = {'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'tree',
+                    'worktreePath': self.slot, 'connected': True, 'writable': True}
+        with lanelog.locked(self.c, self.slot) as log:
+            log.append('import_free', {'observed_slot': slot, 'observed_seq': 0, 'evidence': {
+                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
+            }}, expected_seq=0)
+            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid', 'request': {
+                'argv': ['/bin/omp', '--session-id', 'uuid'], 'journal_dir': temp, 'worktree': 'tree',
+                'branch': 'task-1', 'pty_process': 'exec-omp', 'authority': {'executable': '/bin/omp'},
+            }}, expected_seq=1)
+            lane = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
+                'mode': 'create', 'slot': slot, 'worktree': 'tree', 'session_id': 'uuid',
+            }}, expected_seq=2)
+            lane = log.append('dispatch_accepted', lanelog._native_launch_acceptance(
+                lane, {'terminal': self.row}), expected_seq=3)
+            log.append('started', {**lanelog._launch_observation(lane),
+                                   'proof': {'source': 'journal'}}, expected_seq=4)
+        self.base = self.fold()
+        self.enterContext(patch('fleet.lane_threads.threads.identity', return_value='pane'))
+        self.enterContext(patch('fleet.lane_threads.orca', return_value={'terminal': self.row}))
+        self.enterContext(patch('fleet.lane_threads.run', return_value='task-1\n'))
+        self.enterContext(patch('fleet.lane_threads.resolve_model', return_value={
+            '_model_selection': {'model_description': 'Sol medium'},
+        }))
+        self.pad = self.enterContext(patch('fleet.lane_threads.threads.pad'))
+        self.send = self.enterContext(patch('fleet.lane_threads.request', side_effect=self.deliver))
+        self.wip = self.enterContext(patch('fleet.lane_threads.parking._evidence',
+                                           return_value=('task-1', 'a' * 40, ['untouched'], 1)))
+        self.merges = self.enterContext(patch('fleet.restart._merged_prs', return_value=[]))
+        self.comments = []
+        self.pad_status = 'done'
+        self.enterContext(patch('fleet.restart.json_run', side_effect=self.pad_read))
+        # Invalid legacy files make accidental reads as well as writes fail this fixture.
+        self.legacy = [Path(temp, name + '.json') for name in (
+            'launches', 'last-launch', 'retirements', 'reconciliations', 'parks', 'needs-next')]
+        for path in self.legacy:
+            path.write_text('not json')
+        self.addCleanup(self.assert_legacy_intact)
+
+    def assert_legacy_intact(self):
+        for path in self.legacy:
+            self.assertEqual(path.read_text(), 'not json')
+
+    def fold(self):
+        with self.journal.open('rb') as lines:
+            return lanelog.fold(lines)
+
+    def deliver(self, c, *args):
+        with self.assertRaises(state.LauncherBusy):
+            with lanelog.locked(c, self.slot, existing=True):
+                self.fail('send must hold the slot lease')
+        if 'TASK-1: PARKED' in args:
+            self.assertEqual(self.fold().phase, 'PARKED')
+        return {'message': {'id': f'msg_{self.send.call_count}'}}
+
+    def pad_read(self, argv, root):
+        return self.comments if argv[4] == 'comments' else {'fields': {'status': self.pad_status}}
+
+    def command(self, command, ref='TASK-1', **kwargs):
+        return lane_threads.execute(self.c, SimpleNamespace(thread_command=command, ref=ref, **kwargs))
+
+    def park(self):
+        return self.command('parked', resume_note='resume')
+
+    def settle(self, body='done'):
+        return self.command('result', body=body)
+
+    def verify_after(self, moment):
+        self.comments[:] = [{'id': 'handoff', 'created_at': self.when(moment),
+                             'body': 'TASK-1 handoff: continue the probe'}]
+
+    @staticmethod
+    def when(stamp):
+        return datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+
+    def test_exact_attempt_and_live_incarnation_required(self):
+        with self.assertRaisesRegex(ValueError, 'exact canonical attempt'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'primary journal launch'):
+            self.command('open', 'TASK-2')
+        self.command('open')
+        self.row['incarnationId'] = 'another'
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            self.park()
+        self.send.assert_not_called()
+        self.assertEqual(self.fold(), self.base)
+
+    def test_park_before_send_and_next_only_after_settlement(self):
+        self.command('open')
+        self.pad.side_effect = OSError('Pad offline')
+        with self.assertRaisesRegex(OSError, 'Pad offline'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'to be settled'):
+            self.command('needs-next')
+        self.pad.side_effect = None
+        parked = self.park()
+        self.assertEqual(parked['message_id'], 'msg_1')
+        self.assertEqual(parked['scope']['seq'], self.base.seq + 1)
+        self.assertEqual(parked['untracked_files'], ['untouched'])
+        self.wip.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'cannot send FRESH-READY'):
+            self.command('ready')
+        report = self.command('needs-next')
+        self.assertEqual(report['completion']['park']['message_id'], 'msg_1')
+        self.assertEqual(self.command('needs-next')['message_id'], 'msg_2')
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.fold().phase, 'PARKED')
+
+    def test_before_park_append_rechecks_wip(self):
+        self.command('open')
+        with patch.object(lanelog._LockedLog, 'append', side_effect=OSError('before append')):
+            with self.assertRaisesRegex(OSError, 'before append'):
+                self.park()
+        self.assertEqual(self.fold(), self.base)
+        self.send.assert_not_called()
+        self.wip.side_effect = ValueError('no longer pushed')
+        with self.assertRaisesRegex(ValueError, 'no longer pushed'):
+            self.park()
+        self.wip.side_effect = None
+        self.assertTrue(self.park()['settled'])
+
+    def test_lost_park_reply_holds_and_never_resends(self):
+        self.command('open')
+        self.send.side_effect = OSError('lost reply')
+        with self.assertRaisesRegex(OSError, 'lost reply'):
+            self.park()
+        self.assertEqual(self.fold().phase, 'PARKED')
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.park()
+        self.send.assert_called_once()
+
+    def test_ready_requires_new_merge_and_later_handoff(self):
+        self.command('open')
+        self.settle()
+        at = self.base.accepted_at
+        pr = {'title': 'TASK-1 result', 'body': None, 'url': 'https://example.test/1'}
+        self.verify_after(at + 3)
+        self.merges.return_value = [pr | {'mergedAt': self.when(at)}]
+        with self.assertRaisesRegex(ValueError, 'new merge'):
+            self.command('ready')
+        self.merges.return_value = [pr | {'mergedAt': self.when(at + 1)}]
+        self.verify_after(at + 1)
+        with self.assertRaisesRegex(ValueError, 'later handoff'):
+            self.command('ready')
+        self.verify_after(at + 2)
+        self.assertEqual(self.command('ready')['pr'], pr['url'])
+        self.assertEqual(self.command('ready')['message_id'], 'msg_2')
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.command('needs-next')
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.fold(), self.base)
+
+    def test_no_pr_and_ambiguous_ready_exclude_other_next_report(self):
+        self.command('open')
+        result = self.settle('Finished\nNo-PR: investigated the log')
+        self.verify_after(result['at'] + 1)
+        self.pad_status = 'in-progress'
+        with self.assertRaisesRegex(ValueError, 'Pad done'):
+            self.command('ready')
+        self.pad_status = 'done'
+        self.send.side_effect = OSError('lost reply')
+        with self.assertRaisesRegex(OSError, 'lost reply'):
+            self.command('ready')
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.command('ready')
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.command('needs-next')
+        self.assertEqual(self.send.call_count, 2)
+        self.merges.assert_not_called()

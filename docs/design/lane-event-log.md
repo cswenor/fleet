@@ -291,8 +291,9 @@ replacement during send.
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` closes finished probes. Other operations refuse
-rather than fall back to legacy; explicit `status --lane-log` and
+a task assignment. `retire` releases finished probes. The five task commands
+below support disposable completion; other operations refuse rather than fall
+back to legacy. Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -309,7 +310,7 @@ The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
 Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
-Quiescent operator precondition: during lease-held log-mode launch and retirement,
+Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. Concurrent manual mutations outside this
 contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
@@ -351,6 +352,31 @@ The reducer retains shell residue and release transitions for manual recovery
 of legacy-style panes; `retire` does not send input to those panes. Log-mode
 reconcile is not available in this slice. For a held disposable lane, keep the
 log as evidence and do not retry retirement.
+
+### PARK and readiness
+
+From the exact unbound exec-only probe terminal, `thread open` and `thread
+result` provide the canonical attempt required by `thread parked`, `thread
+ready`, and `thread needs-next`. These commands verify the exact slot, launch,
+session, terminal and incarnation under the slot lease, then lock only that
+task ledger. They do not read or write legacy lifecycle state. Accepted dispatch
+time is the launch boundary for merged PRs, no-PR results and PARK notes.
+Questions, reopen, carry, and supervisor-driven notices are not enabled.
+
+| Boundary | Durable record | After interruption |
+|---|---|---|
+| Pushed WIP and post-launch resume note verified | Prepared PARK receipt in the exact task attempt | If still `STARTED`, recheck the evidence before appending |
+| Observed PARK committed | `PARKED` (still occupied), before native report | Resume the same report; do not revalidate or replace durably committed WIP evidence |
+| Before sending a result, PARK status or next question | Exact attempt and lane sequence in a `sending` task receipt | Unknown delivery; never resend |
+| Native message ID known | `sent` receipt | Retry only Pad recording and any remaining canonical settlement |
+
+`ready` requires a merge after accepted dispatch or Pad done and an exact
+settled `No-PR:` result; the next handoff must be strictly later than that
+completion. `needs-next` omits the handoff requirement and also accepts a
+`PARKED` fold with a fully recorded, settled report. The two next reports share
+one delivery intent per launch, even if the first delivery is ambiguous.
+PARK cannot authorize FRESH-READY, release, or replacement. Retiring a parked
+probe awaits reconciliation; do not activate log mode on live lanes.
 
 Do not flip a live project before retirement/release, PARK/readiness, reconcile
 and supervisor all support `log`. Main owns the project flip: quiesce writers,

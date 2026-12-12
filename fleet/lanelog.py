@@ -35,6 +35,7 @@ class Snapshot:
     park: dict | None = None
     last_event: str | None = None
     origin: str | None = None
+    accepted_at: float | None = None
 
     @property
     def imported(self):
@@ -347,6 +348,8 @@ def _apply(current, event):
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
+    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+        changes['accepted_at'] = stamp.timestamp()
     if 'proof' in payload:
         changes['reason'] = None
     if destination == 'RETIRING':

@@ -236,37 +236,48 @@ def _finished_completion(c, ref, record):
     investigation = _investigation_completion(c, ref, record)
     if investigation:
         return investigation
-    boundary = (launched - timedelta(days=1)).date().isoformat()
-    pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
-    for pr in _merged_prs(c, ref, '>=' + boundary):
-        if (pattern.search(pr['title'] + '\n' + (pr['body'] or ''))
-                and _timestamp(pr['mergedAt']) > launched):
-            return {'finished_ref': ref, 'pr': pr['url']}
+    for _, proof in _new_merge_boundaries(c, ref, launched):
+        return proof
     raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
 
 
-def _investigation_completion(c, finished, record, evidence=None):
+def _new_merge_boundaries(c, ref, launched):
+    boundary = (launched - timedelta(days=1)).date().isoformat()
+    pattern = re.compile(r'(?<![\w-])' + re.escape(ref) + r'(?![\w-])')
+    for pr in _merged_prs(c, ref, '>=' + boundary):
+        if pattern.search(pr['title'] + '\n' + (pr['body'] or '')):
+            merged = _timestamp(pr['mergedAt'])
+            if merged > launched:
+                yield merged, {'finished_ref': ref, 'pr': pr['url']}
+
+
+def _investigation_completion(c, finished, record, evidence=None, *, journal_attempt=None):
     if not record.get('id'):
         if evidence is not None:
             raise ValueError('no-PR completion requires an exact launch ID')
         return None
-    task = state.read(c, threads._name(finished), {}).get(finished, {})
-    attempt = task.get('attempts', {}).get(record['id'], {})
+    if journal_attempt is None:
+        task = state.read(c, threads._name(finished), {}).get(finished, {})
+        attempt = task.get('attempts', {}).get(record['id'], {})
+    else:
+        task, attempt = journal_attempt
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
         marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
                   if isinstance(result, str) else None)
-        receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
-        recorded = receipt.get('completion', {})
         if marker:
             evidence = marker[1]
-        elif (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
-              and recorded.get('actor') == c['coordinator']['terminal']
-              and recorded.get('result') == result and recorded.get('evidence')):
-            evidence = recorded['evidence']
-        else:
+        elif journal_attempt is not None:
             return None
+        else:
+            receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
+            recorded = receipt.get('completion', {})
+            if not (receipt.get('launch_id') == record['id'] and recorded.get('kind') == 'investigation'
+                    and recorded.get('actor') == c['coordinator']['terminal']
+                    and recorded.get('result') == result and recorded.get('evidence')):
+                return None
+            evidence = recorded['evidence']
     if (not task.get('id') or attempt.get('settled') is not True
             or not result or attempt.get('terminal') != record['terminal']
             or attempt.get('slot') != record['worktree']['path']):
