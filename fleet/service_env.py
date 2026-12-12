@@ -104,9 +104,13 @@ def _executable_identity(path):
 
 
 def require_session_id_support(*, cwd):
-    """Check the version on the filtered PATH, not the identity of the eventual pane executable."""
+    """Return a compatible absolute path, without claiming executable identity."""
+    env = builder_environment()
+    executable = shutil.which('omp', path=env['PATH'])
+    if executable is None:
+        raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer')
     try:
-        version = run(['omp', '--version'], cwd=cwd, env=builder_environment(),
+        version = run([executable, '--version'], cwd=cwd, env=env,
                       capture_output=True, check=True, timeout=5).stdout.decode('ascii').strip()
     except (OSError, SubprocessError, UnicodeError):
         raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer') from None
@@ -115,6 +119,7 @@ def require_session_id_support(*, cwd):
     if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
             or (actual == minimum and match[4])):
         raise ValueError('requires omp 19.4.2 or newer')
+    return executable
 
 
 def main():

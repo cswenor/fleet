@@ -168,7 +168,7 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] == 'omp':
+        if argv[0] in ('omp', '/checked-tools/omp'):
             return {'held': ['session'], 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
@@ -568,6 +568,14 @@ class RetirementTests(unittest.TestCase):
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
 
+    def test_restart_passes_the_path_checked_by_version_preflight(self):
+        compatible = '/main-tools/omp'
+        with patch.object(service_env.shutil, 'which', return_value=compatible), \
+                patch.object(service_env, 'run', wraps=service_env.run) as probe:
+            self.run_restart()
+        self.assertEqual(probe.call_args.args[0], [compatible, '--version'])
+        self.assertEqual(self.launch.call_args.kwargs['_replacement_omp'], compatible)
+
     def test_incompatible_replacement_withholds_exit(self):
         self.version = b'omp/19.4.1\n'
         self.refused('requires omp 19.4.2 or newer')
@@ -624,6 +632,7 @@ class RetirementTests(unittest.TestCase):
         other.touch()
         self.refused('session log absent or ambiguous')
         other.unlink()
+        self.argv[0] = '/checked-tools/omp'
         self.argv[-1:-1] = ['--session-id', 'session']
         self.record['argv'] = self.argv
         state.write(self.c, 'launches', {self.slot: self.record})

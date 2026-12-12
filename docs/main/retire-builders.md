@@ -95,9 +95,9 @@ interrupted; all composer, launch/session lease and foreground proofs still run.
 Present running/unknown program status and working agent state still refuse.
 
 Before `/exit`, retirement checks the minimum omp version, then rechecks the
-exact slot and idle pane. The version check does not bind the eventual
-executable. A busy retirement ledger after final proof withholds `/exit` or
-Ctrl-U rather than waiting.
+exact slot and idle pane. Replacement uses the checked absolute path, not the
+lane's `PATH`. This does not bind the file across an update. A busy retirement
+ledger after final proof withholds `/exit` or Ctrl-U rather than waiting.
 
 TASK-42 terminal-reply recovery is the only cleanup-input exception: after a
 strict bounded reply body (`16;8t`, cursor `row;columnR`, or standard size reply)

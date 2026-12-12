@@ -249,7 +249,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False):
+def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
+           _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
@@ -339,7 +340,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        require_session_id_support(cwd=w['path'])
+        if _replacement_omp is None:
+            require_session_id_support(cwd=w['path'])
+        executable = _replacement_omp or 'omp'
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -468,13 +471,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         probe_env = builder_environment()
         loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
                          for key in LOADER_ENV_KEYS if key in probe_env)
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
         session_id = str(uuid4())
-        argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
                 '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),

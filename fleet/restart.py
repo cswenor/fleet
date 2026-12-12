@@ -65,6 +65,17 @@ def _final_stop(events):
 
 
 
+def _recorded_executable(record):
+    argv = record.get('argv')
+    if argv is None:
+        return 'omp'
+    if (not isinstance(argv, list) or len(argv) < 2
+            or not all(isinstance(arg, str) and arg for arg in argv)
+            or (argv[0] != 'omp' and (not Path(argv[0]).is_absolute() or Path(argv[0]).name != 'omp'))):
+        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
+    return argv[0]
+
+
 def _foreground(c, record, slot, handle):
     """Bind the one private launch directory to a live foreground Linux OMP."""
     if not sys.platform.startswith('linux') or not PROC.is_dir():
@@ -73,6 +84,7 @@ def _foreground(c, record, slot, handle):
     if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
         raise ValueError('launch lacks foreground process binding')
     argv = record.get('argv')
+    executable = _recorded_executable(record)
     if argv is None:
         nonce = record.get('id')
         if (not isinstance(nonce, str) or not nonce.isdecimal()
@@ -83,9 +95,6 @@ def _foreground(c, record, slot, handle):
                              'verified idle /exit + reconcile + launch; retirement withheld')
         expected = None
         extension = c['builder'].get('orca_status_extension')
-    elif (not isinstance(argv, list) or len(argv) < 2 or argv[0] != 'omp'
-          or not all(isinstance(arg, str) and arg for arg in argv)):
-        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
     else:
         expected = argv[1:]
         extension = record.get('orca_status_extension')
@@ -96,7 +105,7 @@ def _foreground(c, record, slot, handle):
     for proc in PROC.glob('[0-9]*'):
         try:
             argv = [part.decode() for part in (proc / 'cmdline').read_bytes().split(b'\0') if part]
-            if not argv or Path(argv[0]).name != 'omp':
+            if not argv or (Path(argv[0]).name != 'omp' if executable == 'omp' else argv[0] != executable):
                 continue
             if expected is None:
                 args = argv[1:]
@@ -497,7 +506,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
               agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
     proof = _session(record, tree['path'], previous, stopped=stopped)
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
+    lease = json_run([_recorded_executable(record), 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
     proof['process'] = _foreground(c, record, tree['path'], handle)
@@ -677,7 +686,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             state.write(c, 'retirements', retirements)
 
         try:
-            require_session_id_support(cwd=slot)
+            replacement_omp = require_session_id_support(cwd=slot)
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         latest_tree, latest_target = _target(c, slot)
@@ -761,7 +770,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             receipt['stage'] = 'launch-attempted'
             state.write(c, 'retirements', retirements)
             launched = launcher.launch(launch_config, ref, slot, model=model, thinking=thinking,
-                                       _locked=True, **(
+                                       _locked=True, _replacement_omp=replacement_omp, **(
                 {'_keep_uncommitted': True} if keep_uncommitted else {}))
             receipt['next_launch_id'] = launched['id']
             receipt['stage'] = 'launched'

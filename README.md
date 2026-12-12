@@ -4,9 +4,10 @@ Per-project Orca + omp fleet supervision. Generic project configuration; no mode
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
 and a running Orca runtime with its CLI. Builder launch and guarded replacement
 require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version on
-its filtered `PATH` before dispatch or retirement. This prerequisite check
-does not identify the executable the pane will run or coordinate with
-self-updates; update omp outside active launch or retirement operations.
+its filtered `PATH` before dispatch or retirement. Guarded replacement passes
+the checked absolute path to the pane so the lane's `PATH` cannot select an older
+copy. The path is not a file identity and does not fence self-updates; update
+omp outside active launch or retirement operations.
 
 ## Fleet's own project
 

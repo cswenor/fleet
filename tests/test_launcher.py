@@ -155,6 +155,28 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(self.sent, [])
 
+    def test_guarded_replacement_exec_uses_checked_path_not_lane_path(self):
+        root = Path(self.directory.name).resolve()
+        checked = root / 'main tools' / 'omp'
+        checked.parent.mkdir()
+        checked.write_text(
+            '#!/bin/sh\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; '
+            'else printf "%s\\n" "$0"; fi\n')
+        checked.chmod(0o755)
+        stale = root / 'stale' / 'omp'
+        stale.parent.mkdir()
+        stale.write_text('#!/bin/sh\nexit 99\n')
+        stale.chmod(0o755)
+        receipt = self.launch(_locked=True, _replacement_omp=str(checked))
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        command = send[send.index('--text') + 1]
+        result = subprocess.run(['/bin/sh', '-c', command],
+                                env={'PATH': f'{stale.parent}:/usr/bin:/bin'},
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(receipt['argv'][0], str(checked))
+        self.assertEqual(result.stdout.strip(), str(checked))
+
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
             root = Path(self.directory.name)
