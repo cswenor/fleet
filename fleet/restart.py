@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -131,6 +132,28 @@ def _foreground(c, record, slot, handle):
         raise ValueError('recorded session has no unique matching foreground OMP process; '
                          'argv must match the old launch receipt exactly, with only its recorded Orca status extension permitted; retirement withheld')
     return owners[0]
+
+
+def _session_process(c, record, slot, handle, log):
+    process = _foreground(c, record, slot, handle)
+    if 'session_id' not in record:
+        return process
+    # An OMP lease is host-wide, and the foreground argv keeps its original
+    # ID after /fork. OMP closes the old journal's append writer on switch.
+    proc = PROC / str(process['pid'])
+    journal = Path(log).resolve()
+    for fd in (proc / 'fd').glob('[0-9]*'):
+        try:
+            if fd.readlink() != journal:
+                continue
+            flags = next(
+                (int(line.split()[1], 8) for line in (proc / 'fdinfo' / fd.name).read_text().splitlines()
+                 if line.startswith('flags:')), 0)
+            if flags & os.O_APPEND and flags & os.O_ACCMODE and fd.readlink() == journal:
+                return process
+        except FileNotFoundError:
+            continue
+    raise ValueError('foreground OMP is not proven to be appending to the recorded session journal')
 
 
 def _timestamp(value):
@@ -498,7 +521,7 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
     lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')
-    proof['process'] = _foreground(c, record, tree['path'], handle)
+    proof['process'] = _session_process(c, record, tree['path'], handle, proof['path'])
     if stopped is not None and stopped.get('process') != proof['process']:
         raise ValueError('stop journal belongs to a different process')
     return proof

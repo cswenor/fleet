@@ -125,13 +125,32 @@ class StopTests(unittest.TestCase):
         self.launch['session_id'] = session_id
         state.write(self.c, 'launches', {self.slot: self.launch})
         self.lease['held'] = [session_id]
+        self.proc = Path(self.slot) / 'proc'
+        fd = self.proc / str(self.process['pid']) / 'fd'
+        fd.mkdir(parents=True)
+        self.fd = fd / '7'
+        info = fd.parent / 'fdinfo'
+        info.mkdir()
+        (info / self.fd.name).write_text('flags:\t02102001\n')
+        proc = patch.object(emergency.restart, 'PROC', self.proc)
+        proc.start()
+        self.addCleanup(proc.stop)
         return session_id, Path(self.slot) / f'2026-01-01_{session_id}.jsonl'
 
     def test_pinned_session_stops_with_unrelated_log_in_same_directory(self):
         session_id, log = self.pin_session()
         log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        self.fd.symlink_to(log)
         receipt = self.run_stop()
         self.assertEqual(self.inputs, [('\x1b', False), ('\x03', False), (receipt['body'], True)])
+
+    def test_pinned_session_refuses_fork_even_if_original_lease_is_held(self):
+        session_id, log = self.pin_session()
+        log.write_text(json.dumps({'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
+        self.fd.symlink_to(self.log)
+        with self.assertRaisesRegex(ValueError, 'not proven to be appending'):
+            self.run_stop()
+        self.assertEqual(self.inputs, [])
 
     def test_pinned_session_refuses_unrelated_or_mislabeled_log(self):
         _, log = self.pin_session()

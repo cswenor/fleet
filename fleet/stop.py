@@ -41,7 +41,7 @@ def _proof(c, launch, previous=None):
     if lease.get('held') != [session] or lease.get('unknown') != []:
         raise ValueError('stop session lease unproven')
     proof = {'session': session, 'path': str(log), 'pane': pane,
-             'process': restart._foreground(c, launch, slot, handle)}
+             'process': restart._session_process(c, launch, slot, handle, log)}
     if previous is not None and proof != previous:
         raise ValueError('stop target process/session/pane changed; input withheld')
     return proof, agents[0]
