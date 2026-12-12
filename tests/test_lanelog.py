@@ -87,7 +87,7 @@ PREFIXES = {
     'LEGACY_INPUT_PENDING': ('import_pending_input',),
 }
 CASES = {
-    'import_free': ({'evidence': {'legacy': 'empty'}}, {'empty': 'FREE'}),
+    'import_free': (LEGACY_FREE, {'empty': 'FREE'}),
     'import_unresolved': ({'evidence': {'legacy': {'session_id': 'no-known-launch-id'}}},
                           {'empty': 'LEGACY_UNRESOLVED'}),
     'import_pending_input': ({'evidence': {'legacy': {'exit': 'attempted', 'session_id': 'uuid-A'}}},
@@ -107,7 +107,8 @@ CASES = {
                             {'DISPATCHED': 'UNCONFIRMED'}),
     'reconcile_started': (PROVEN, {'DISPATCHED': 'STARTED', 'UNCONFIRMED': 'STARTED'}),
     'parked': (PARK, {'STARTED': 'PARKED'}),
-    'retire_intent': ({'launch_id': 'A', 'intent': {'mode': 'exit'}},
+    'retire_intent': ({'launch_id': 'A', 'intent': {
+        'mode': 'exit', 'terminal': 'pane', 'incarnation': 'incarnation'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),
     'settled_outcome': (EXITED, dict.fromkeys(('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED',
                                               'RETIRING', 'parked-retiring'), 'SETTLED')),
@@ -121,6 +122,9 @@ CASES = {
 
 
 def observed(payload, seq, kind=None, *, slot=SLOT_A):
+    if 'intent' in payload:
+        return payload | {'intent': {'slot': slot, 'session_id': f'uuid-{payload["launch_id"]}'}
+                          | payload['intent']}
     scope = {'observed_slot': slot, 'observed_seq': seq}
     if 'shell' in payload:
         return payload | {'shell': payload['shell'] | scope}
@@ -286,7 +290,8 @@ class LaneLogTests(unittest.TestCase):
         key_b = state.slot_key(slot_b)
         request = IDENTITY['request'] | {'argv': ['omp', '--session-id', 'different']}
         prefix = record(1, 'reserve', IDENTITY | {'session_id': 'different', 'request': request}, slot=key_b)
-        prefix += record(2, 'dispatch_intent', slot=key_b)
+        prefix += record(2, 'dispatch_intent', CASES['dispatch_intent'][0] | {
+            'intent': {'mode': 'create', 'session_id': 'different'}}, slot=key_b)
         path_b = self.root / (key_b + '.jsonl')
         path_b.write_bytes(prefix)
         foreign = observed(NO_DISPATCH, 2, 'reconcile_no_dispatch')
@@ -324,8 +329,13 @@ class LaneLogTests(unittest.TestCase):
 
     def test_legacy_exit_cannot_use_the_never_occupied_resolution(self):
         prefix = log_bytes(PREFIXES['LEGACY_UNRESOLVED'])
-        self.path.write_bytes(prefix)
         exited = {'evidence': EXITED['evidence'] | {'shell': CLEAN['shell']}}
+        with self.assertRaisesRegex(lanelog.LaneLogError, 'NO-LEGACY-OCCUPANCY'):
+            fold(record(1, 'import_free', exited))
+        with lanelog.locked(self.config, self.slot) as lane:
+            with self.assertRaisesRegex(lanelog.LaneLogError, 'NO-LEGACY-OCCUPANCY'):
+                append_fixture(lane, 'import_free', exited, expected_seq=0)
+        self.path.write_bytes(prefix)
         with self.assertRaisesRegex(lanelog.LaneLogError, 'NO-LEGACY-OCCUPANCY'):
             fold(prefix + record(2, 'reconcile_legacy_free', exited))
         with lanelog.locked(self.config, self.slot) as lane:
@@ -364,7 +374,7 @@ class LaneLogTests(unittest.TestCase):
             lane.append('reserve', IDENTITY | {'launch_id': 'B', 'session_id': 'uuid-B',
                         'request': IDENTITY['request'] | {'argv': ['omp', '--session-id', 'uuid-B']}},
                         expected_seq=7)
-            lane.append('dispatch_intent', {'launch_id': 'B', 'intent': {
+            append_fixture(lane, 'dispatch_intent', {'launch_id': 'B', 'intent': {
                 'mode': 'reuse', 'terminal': 'pane', 'incarnation': 'incarnation'}}, expected_seq=8)
             append_fixture(lane, 'dispatch_accepted', accepted('B'), expected_seq=9)
             cached = observed(shell_observation('CLEAN', 'B'), 10)
@@ -378,12 +388,31 @@ class LaneLogTests(unittest.TestCase):
             result = append_fixture(lane, 'release', shell_observation('CLEAN', 'B'), expected_seq=12)
             self.assertEqual(result.phase, 'FREE')
 
+    def test_native_intents_cannot_target_a_different_slot_or_attempt(self):
+        for origin, kind, mismatches in (
+            ('RESERVED', 'dispatch_intent', {'slot': state.slot_key('/lane-b'), 'session_id': 'uuid-B'}),
+            ('PARKED', 'retire_intent', {'slot': state.slot_key('/lane-b'), 'session_id': 'uuid-B',
+                                         'terminal': 'other-pane', 'incarnation': 'prior'}),
+        ):
+            prefix = PREFIXES[origin]
+            self.path.write_bytes(log_bytes(prefix))
+            valid = CASES[kind][0]
+            for key, value in mismatches.items():
+                with self.subTest(kind=kind, key=key):
+                    bad = valid | {'intent': valid['intent'] | {key: value}}
+                    with self.assertRaisesRegex(lanelog.LaneLogError, 'intent must name'):
+                        fold(log_bytes(prefix) + record(len(prefix) + 1, kind, bad))
+                    with lanelog.locked(self.config, self.slot) as lane:
+                        with self.assertRaisesRegex(lanelog.LaneLogError, 'intent must name'):
+                            append_fixture(lane, kind, bad, expected_seq=len(prefix))
+                        self.assertEqual(lane.snapshot().phase, origin)
+
     def test_abort_receipt_for_prior_intent_cannot_abort_a_later_exit(self):
         self.path.write_bytes(log_bytes(PREFIXES['parked-retiring']))
         with lanelog.locked(self.config, self.slot) as lane:
             old = abort_receipt(6)
             append_fixture(lane, 'reconcile_retirement_aborted', old, expected_seq=6)
-            result = lane.append('retire_intent', CASES['retire_intent'][0], expected_seq=7)
+            result = append_fixture(lane, 'retire_intent', CASES['retire_intent'][0], expected_seq=7)
             self.assertIsNone(result.evidence)
             for stale in (old, ABORTED, abort_receipt('8')):
                 with self.assertRaisesRegex(lanelog.LaneLogError, 'pending exit intent sequence'):
@@ -420,7 +449,7 @@ class LaneLogTests(unittest.TestCase):
             lane.append('reserve', IDENTITY, expected_seq=0)
             for intent in ({'terminal': 'pane'}, {'mode': 'reuse', 'terminal': 'pane'}):
                 with self.subTest(intent=intent), self.assertRaises(lanelog.LaneLogError):
-                    lane.append('dispatch_intent', {'launch_id': 'A', 'intent': intent}, expected_seq=1)
+                    append_fixture(lane, 'dispatch_intent', {'launch_id': 'A', 'intent': intent}, expected_seq=1)
             self.assertEqual((lane.snapshot().seq, lane.snapshot().phase), (1, 'RESERVED'))
 
     def test_writer_cannot_be_shared_with_a_second_thread(self):
@@ -465,6 +494,7 @@ from fleet import lanelog
 with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
     lane.append('reserve', json.loads(sys.argv[3]), expected_seq=0)
     lane.append('dispatch_intent', {'launch_id': 'A', 'intent': {'mode': 'reuse',
+                'slot': lane.snapshot().slot, 'session_id': 'uuid-A',
                 'terminal': 'old-pane', 'incarnation': 'same-incarnation'}}, expected_seq=1)
     Path(sys.argv[1], 'simulated-native-input').touch()
     os._exit(42)
@@ -532,7 +562,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                         self.assertEqual((result.evidence, result.shell, result.input_resolution),
                                          (None, None, None))
                         self.assertEqual(lane.snapshot(), result)
-                        result = lane.append('dispatch_intent',
+                        result = append_fixture(lane, 'dispatch_intent',
                                              CASES['dispatch_intent'][0] | {'launch_id': launch},
                                              expected_seq=seq + 1)
                         self.assertEqual(result.park, expected_park)
@@ -575,7 +605,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
             self.assertEqual(result.evidence['legacy']['exit'], 'attempted')
             self.assertEqual(result.input_resolution['disposition'], 'not_applied')
             append_fixture(lane, 'reconcile_legacy_parked', CASES['reconcile_legacy_parked'][0], expected_seq=2)
-            result = lane.append('retire_intent', CASES['retire_intent'][0], expected_seq=3)
+            result = append_fixture(lane, 'retire_intent', CASES['retire_intent'][0], expected_seq=3)
             self.assertEqual((result.phase, result.park), ('RETIRING', PARK))
 
     def test_legacy_adoption_rejects_proof_or_park_note_for_another_attempt(self):
@@ -604,7 +634,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
         parked = fold(prefix + record(2, 'reconcile_legacy_parked'))
         self.assertEqual((parked.phase, parked.park, parked.proof),
                          ('PARKED', PARK, ADOPTION_PARKED['proof']))
-        for data in (record(1, 'import_free', {'evidence': EXACT['evidence'], 'park': PARK}),
+        for data in (record(1, 'import_free', LEGACY_FREE | {'park': PARK}),
                      prefix + record(2, 'reconcile_legacy_free',
                                      LEGACY_FREE | {'park': PARK})):
             result = fold(data)

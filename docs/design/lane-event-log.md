@@ -81,14 +81,16 @@ non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JS
 objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
 startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
 (string) and `authority` (object identifying the approved executable); live callers
-validate the executable and proof. Dispatch `intent.mode` is `create` or `reuse`;
+validate the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
+Both dispatch and retirement intents carry the exact `slot` key and `session_id`.
 `reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.
-Retirement `intent.mode` is `exit`. Use sanitized receipts; never store prompts,
-secrets, or raw environments.
+Retirement `intent.mode` is `exit` and includes the folded `terminal` and
+`incarnation`. Use sanitized receipts; never store prompts, secrets, or raw
+environments.
 
 | From | Event | To | Additional payload / precondition |
 |---|---|---|---|
-| `FREE` at seq 0 | `import_free` | `FREE` | `evidence`: all legacy claims resolved; optional `park` |
+| `FREE` at seq 0 | `import_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` or `LEGACY-RELEASED` and non-empty `proof`; optional `park` |
 | `FREE` at seq 0 | `import_unresolved` | `LEGACY_UNRESOLVED` | `evidence`: conflicting or incomplete legacy claims with no potentially pending input |
 | `FREE` at seq 0 | `import_pending_input` | `LEGACY_INPUT_PENDING` | `evidence`: legacy claims including any pending or unclassified native input, with original identities |
 | `LEGACY_INPUT_PENDING` | `resolve_legacy_input` | `LEGACY_UNRESOLVED` | `evidence`: disposition and proof that all imported pending input is settled |
@@ -164,6 +166,8 @@ occupied attempt (for example, a stale alias). For an occupied or exited
 attempt, adopt the exact identity, commit `settled_outcome`, then obtain a
 fresh shell observation for `release`. Without positive proof either way, the
 slot stays occupied.
+`LEGACY-RELEASED` applies only at import and requires an already completed
+legacy release, not just legacy exit proof plus a current clean shell.
 
 Only legacy free events accept `park`, an outstanding historical PARK receipt with
 `launch_id` and `resume_note`. The reservation caller mints a fresh launch ID; the

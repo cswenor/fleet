@@ -73,7 +73,7 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
-def _validate_action(kind, payload):
+def _validate_action(current, slot, kind, payload):
     if 'request' in payload:
         request = payload['request']
         argv = request.get('argv')
@@ -85,14 +85,17 @@ def _validate_action(kind, payload):
     if 'intent' not in payload:
         return
     intent = payload['intent']
+    if intent.get('slot') != slot or intent.get('session_id') != current.session_id:
+        raise LaneLogError('intent must name the exact slot and session')
     mode = intent.get('mode')
     if kind == 'dispatch_intent':
         if mode not in ('create', 'reuse'):
             raise LaneLogError('dispatch intent requires create or reuse mode')
         if mode == 'reuse' and not all(_text(intent.get(key)) for key in ('terminal', 'incarnation')):
             raise LaneLogError('reuse requires exact terminal and incarnation')
-    elif mode != 'exit':
-        raise LaneLogError(f'invalid {kind} mode')
+    elif (mode != 'exit' or intent.get('terminal') != current.terminal
+          or intent.get('incarnation') != current.incarnation):
+        raise LaneLogError('exit intent must name the exact terminal and incarnation')
 
 
 def _validate_observation(current, observation, slot):
@@ -155,7 +158,7 @@ def _apply(current, event):
         if payload['launch_id'] != current.launch_id:
             raise LaneLogError('event names a different launch')
 
-    _validate_action(kind, payload)
+    _validate_action(current, slot, kind, payload)
     if kind in ('reconcile_legacy_accepted', 'reconcile_legacy_parked'):
         evidence = payload['evidence']
         identity = ('launch_id', 'ref', 'session_id', 'terminal', 'incarnation')
@@ -172,13 +175,16 @@ def _apply(current, event):
                 or any(evidence.get(key) != payload[key] for key in ('launch_id', 'terminal', 'incarnation'))
                 or not isinstance(evidence.get('proof'), dict) or not evidence['proof']):
             raise LaneLogError('acceptance evidence must name the reserved session and accepted terminal')
-    if kind in ('reconcile_no_dispatch', 'reconcile_legacy_free'):
-        disposition = ('DISPATCH-NOT-APPLIED' if kind == 'reconcile_no_dispatch'
-                       else 'NO-LEGACY-OCCUPANCY')
+    if kind in ('reconcile_no_dispatch', 'reconcile_legacy_free', 'import_free'):
+        dispositions = {
+            'reconcile_no_dispatch': ('DISPATCH-NOT-APPLIED',),
+            'reconcile_legacy_free': ('NO-LEGACY-OCCUPANCY',),
+            'import_free': ('NO-LEGACY-OCCUPANCY', 'LEGACY-RELEASED'),
+        }[kind]
         evidence = payload['evidence']
-        if (evidence.keys() != {'disposition', 'proof'} or evidence['disposition'] != disposition
+        if (evidence.keys() != {'disposition', 'proof'} or evidence['disposition'] not in dispositions
                 or not isinstance(evidence['proof'], dict) or not evidence['proof']):
-            raise LaneLogError(f'{kind} requires {disposition} with proof')
+            raise LaneLogError(f'{kind} requires {" or ".join(dispositions)} with proof')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
