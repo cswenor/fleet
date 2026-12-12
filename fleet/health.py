@@ -452,7 +452,7 @@ def collect(c, now=None):
         ready = (t.get('connected', False) and not t.get('orphaned') and
                  t.get('writable', False) and shell_ready(detail))
         ui = omp_ui(text)
-        launch = _launch(c, t, w['path'])
+        launch = None if c.get('lane_log') == 'log' else _launch(c, t, w['path'])
         launch_at = launch.get('at') if launch else None
         if (isinstance(launch_at, bool) or not isinstance(launch_at, (int, float))
                 or not math.isfinite(launch_at) or launch_at <= 0):

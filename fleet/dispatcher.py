@@ -273,8 +273,9 @@ def check_launch(c, ref, inventory, slot, *, retiring=None):
     statuses = status_policy(c)
     reasons = eligibility(c, item, statuses, continuing=True)
     reasons.extend(dependencies(c, ref, statuses))
-    reasons.extend(duplicate_reasons(ref, assignments(c, inventory, retiring=retiring), slot))
-    reasons.extend(receipt_reasons(c, inventory, slot, retiring=retiring))
+    if c.get('lane_log') != 'log':
+        reasons.extend(duplicate_reasons(ref, assignments(c, inventory, retiring=retiring), slot))
+        reasons.extend(receipt_reasons(c, inventory, slot, retiring=retiring))
     if reasons:
         raise ValueError('launch withheld: ' + '; '.join(reasons))
     return item

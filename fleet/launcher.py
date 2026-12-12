@@ -10,7 +10,7 @@ import sys
 import time
 from uuid import uuid4
 import yaml
-from . import dispatcher, health, publication as publication_guard, snapshot, state
+from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
 from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
@@ -182,8 +182,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
-    previous = state.read(c, 'launches', {}).get(slot, {})
-    same_ref = previous.get('ref') == ref
+    same_ref = (c.get('lane_log') != 'log' and
+                state.read(c, 'launches', {}).get(slot, {}).get('ref') == ref)
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
     if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
@@ -249,6 +249,108 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
+def _imported_lane(log, path):
+    folded = log.snapshot()
+    if not folded.imported:
+        raise ValueError(f'launch withheld: slot {path} has no committed lane import')
+    return folded
+
+
+def _lane_admission(c, ref, requested, *, selected=None, writer=None):
+    """Classify every configured lane; never count a missing or busy log as free."""
+    folds = {}
+    for path in c['builder']['slots']:
+        if Path(path).resolve() != Path(path):
+            raise ValueError(f'launch withheld: slot path is no longer canonical: {path}')
+        try:
+            if path == selected:
+                folds[path] = _imported_lane(writer, path)
+            else:
+                with lanelog.locked(c, path, existing=True) as other:
+                    folds[path] = _imported_lane(other, path)
+        except FileNotFoundError:
+            raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
+    if requested is not None and folds[requested].phase != 'FREE':
+        raise ValueError(f'launch withheld: slot {requested} is {folds[requested].phase}')
+    if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
+           for f in folds.values()):
+        raise ValueError('launch withheld: a lane has unresolved ownership or native input')
+    if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
+        raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
+        raise ValueError('launch withheld: builder cap reached in the lane log')
+    return folds
+
+
+def _exact_tree(inventory, path):
+    trees = inventory['worktrees']
+    matches = [w for w in trees if w['path'] == path]
+    if (len(matches) != 1 or not matches[0].get('id') or
+            sum(w['id'] == matches[0]['id'] for w in trees) != 1):
+        raise ValueError('slot must map to exactly one Orca worktree')
+    return matches[0]
+
+
+def _observe_startup(fold, slot, session_dir, *, wait_seconds=5):
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            journals = tuple(session_dir.glob('*.jsonl'))
+            if len(journals) > 1:
+                reason = 'multiple startup journals'
+                break
+            if journals:
+                path = journals[0]
+                fd = state.open_private_regular(path, os.O_RDONLY)
+                with os.fdopen(fd, 'rb') as records:
+                    observation = lanelog._launch_startup_evidence(fold, slot, path.name, records)
+                if observation[0] == 'started':
+                    return observation
+            else:
+                observation = lanelog._launch_startup_evidence(fold, slot, None, ())
+        except (OSError, ValueError):
+            reason = 'startup journal unavailable'
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return observation
+        time.sleep(min(remaining, 0.1))
+    return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
+
+
+def _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir, handle, terminal, dispatch):
+    path = w['path']
+    intent = {'mode': 'create' if handle is None else 'reuse',
+              'slot': state.slot_key(path), 'session_id': session_id, 'worktree': w['id']}
+    if handle is not None:
+        intent.update(terminal=handle, incarnation=terminal['incarnationId'])
+    request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
+               'branch': w['branch'], 'authority': {'executable': argv[0]}}
+    # Only the admission scan and reservation need the project lock. The exact
+    # slot lease survives independently through native dispatch and startup.
+    with state.lock(c, 'lane-admission', track_holder=False):
+        current = _lane_admission(c, ref, path, selected=path, writer=log)[path]
+        reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
+                                          'request': request}, expected_seq=current.seq)
+    pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
+    try:
+        result = orca(c, *dispatch)
+    except (CommandError, OSError) as exc:
+        raise ValueError(f'launch {nonce} dispatch acceptance unknown ({type(exc).__name__}); '
+                         'inspect the lane log; do not retry') from None
+    acceptance = lanelog._native_launch_acceptance(pending, result)
+    if acceptance is None:
+        raise ValueError(f'launch {nonce} dispatch reply does not match its intent; '
+                         'inspect the lane log; do not retry')
+    accepted = log.append('dispatch_accepted', acceptance, expected_seq=pending.seq)
+    kind, evidence = _observe_startup(accepted, path, session_dir)
+    observed = log.append(kind, evidence, expected_seq=accepted.seq)
+    if observed.phase != 'STARTED':
+        raise ValueError(f'launch {nonce} accepted but startup unconfirmed: {observed.reason}; '
+                         'inspect the lane log; do not retry')
+    return observed
+
+
 def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
            _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
@@ -259,26 +361,35 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'), ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+    logged = c.get('lane_log') == 'log'
+    if logged and _locked:
+        raise ValueError('guarded replacement is not available in log mode')
+    lock = nullcontext() if _locked or logged else state.lock(c, 'launcher', operation='launch')
+    prepare = nullcontext({}) if logged else _preparation_receipt(c, ref)
+    with lock, ExitStack() as lease, prepare as preparation:
         preparation_started_at = time.time()
+        log = None
+        if slot and logged and str(Path(slot).expanduser()) != str(Path(slot).expanduser().resolve()):
+            raise ValueError('log mode requires the exact canonical slot path')
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
-            if not _locked:
+            if not _locked and not logged:
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+        folds = _lane_admission(c, ref, slot) if logged else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
         occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
         slots = c['builder']['slots']
-        chosen = str(Path(slot).expanduser().resolve()) if slot else next(
-            (p for p in slots if p not in occupied and Path(p).is_dir()
-             and not dispatcher.receipt_reasons(c, inventory, p)), None)
+        chosen = slot or next((p for p in slots if p not in occupied and Path(p).is_dir()
+                               and (folds[p].phase == 'FREE' if logged else
+                                    not dispatcher.receipt_reasons(c, inventory, p))), None)
         if chosen and chosen not in slots:
             raise ValueError('requested slot is not in builder.slots')
         admission = snapshot.may_start(c, s)
-        if s.get('inventory') and not s['inventory'].get('errors'):
+        if not logged and s.get('inventory') and not s['inventory'].get('errors'):
             requested = chosen
             admission['reasons'].extend(dispatcher.duplicate_reasons(
                 ref, dispatcher.assignments(c, s['inventory']), requested))
@@ -295,15 +406,25 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = chosen is not None and Path(chosen).is_dir()
-        if not _locked and chosen and not slot:
+        if logged:
+            if not existing:
+                raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+            log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
+            current = _imported_lane(log, chosen)
+            if current.phase != 'FREE':
+                raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
+        elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
         skipped = []
         if existing:
-            matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
-            if len(matches) != 1:
-                raise ValueError('slot must map to exactly one Orca worktree')
-            w = matches[0]
+            if logged:
+                w = _exact_tree(inventory, chosen)
+            else:
+                matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
+                if len(matches) != 1:
+                    raise ValueError('slot must map to exactly one Orca worktree')
+                w = matches[0]
             ready_shells = [b for b in inventory['builders'] if b['path'] == chosen and b['connected'] and b.get('shell_ready')]
             for shell in ready_shells:
                 binding = shell.get('binding', {'state': 'unknown', 'run_id': None})
@@ -346,6 +467,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
+        if logged and _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
+            raise ValueError('slot worktree identity changed during preparation; launch withheld')
         if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
             raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
         if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
@@ -501,18 +624,31 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
+        if handle is not None:
+            reason = 'ready_unbound_shell'
+            dispatch = ('terminal', 'send', '--terminal', handle, '--text', command, '--enter')
+        else:
+            if skipped:
+                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
+            dispatch = ('terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
+                        '--command', command)
+        if logged:
+            outcome = _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir,
+                                       handle, terminal, dispatch)
+            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
+                 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+            if c['hooks'].get('after_launch'):
+                run(c['hooks']['after_launch'], w['path'])
+            return {'id': outcome.launch_id, 'ref': ref, 'branch': branch, 'worktree': w,
+                    'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
+                    'session_id': outcome.session_id, 'session_dir': str(session_dir),
+                    'phase': outcome.phase, 'seq': outcome.seq}
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)
-        if handle is not None:
-            reason = 'ready_unbound_shell'
-            result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
-        else:
-            if skipped:
-                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
+        result = orca(c, *dispatch)
         # Persist receipt before any subsequent operation: failure is never permission to relaunch.
         receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
                    'terminal': handle if handle is not None else result['terminal']['handle'],

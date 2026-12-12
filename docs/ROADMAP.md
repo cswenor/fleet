@@ -145,12 +145,11 @@ Legacy claims hold their lanes until explicit reconcile;
 unattributed STOP guards hold all candidates. `status --lane-log` and
 `may-start --lane-log` preview only the fold, not full admission; a pending
 dispatch or retirement withholds even partial capacity availability.
-Piece 3 exercises launch journal transitions with synthetic native receipts and
-checks those receipt fields against stock Orca. It adds no launch entry point or
-native writer. Next: design retirement, PARK, readiness and supervisor journal
-transitions; wire native launch under the exact slot lease at cutover,
-reconcile, then remove legacy lifecycle records.
-No live cutover until the log owns both reads and writes. TASK-250 and
+Piece 3 checks the journal's launch evidence against stock Orca. The first
+cutover slice adds journal-backed launch in disposable projects only
+(`lane_log: log`; default `legacy`). It does not dual-write or fall back.
+Next: migrate retirement/release, PARK/readiness, reconcile and supervisor
+before any live project flip. Then remove legacy lifecycle records. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,

@@ -53,10 +53,24 @@ def slot_key(slot):
     return 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
 
 
-def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track_holder=True):
+def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track_holder=True,
+              existing=False):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
     return lock(c, slot_key(slot), wait_seconds=wait_seconds, operation=operation,
-                display_name=f'slot {slot}', track_holder=track_holder)
+                display_name=f'slot {slot}', track_holder=track_holder, existing=existing)
+
+
+def open_private_regular(path, flags):
+    """Open an existing private state file without following a link or blocking on a FIFO."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f'{path.name} must be a regular state file with no other links')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 @contextmanager
@@ -101,8 +115,12 @@ def _busy(c, name, display_name=None, *, track_holder=True):
 
 
 @contextmanager
-def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True):
-    with (directory(c) / (name + '.lock')).open('a') as f:
+def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True,
+         existing=False):
+    path = directory(c) / (name + '.lock')
+    file = (os.fdopen(open_private_regular(path, os.O_RDWR), 'rb+') if existing
+            else path.open('a'))
+    with file as f:
         if wait_seconds is None:
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
         if name == 'launcher':

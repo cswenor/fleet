@@ -10,7 +10,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -133,6 +133,188 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(state.read(self.c, 'launches', {}), {})
+
+    def _log_mode(self, slot=None):
+        self.c['lane_log'] = 'log'
+        slot = slot or self.slot
+        key = state.slot_key(slot)
+        with lanelog.locked(self.c, slot) as log:
+            log.append('import_free', {
+                'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'scratch'}},
+                'observed_slot': key, 'observed_seq': 0,
+            }, expected_seq=0)
+        return Path(self.c['_state']) / f'{key}.jsonl'
+
+    def _native_logged_start(self, c, *args):
+        stock = type(self).orca(self, c, *args)
+        if args[:2] not in (('terminal', 'create'), ('terminal', 'send')):
+            return stock
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot):
+            self.fail('native dispatch did not hold the exact slot lease')
+        with state.lock(c, 'lane-admission', track_holder=False):
+            pass  # The project lock must not be held across the native call.
+        path = Path(c['_state']) / (state.slot_key(self.slot) + '.jsonl')
+        with path.open('rb') as records:
+            pending = lanelog.fold(records)
+        self.assertEqual(pending.phase, 'DISPATCHING')
+        self.assertEqual(pending.intent['worktree'], 'tree')
+        command = shlex.split(args[args.index('--text' if self.sent else '--command') + 1])
+        session = command[command.index('--session-id') + 1]
+        self.assertEqual(session, pending.session_id)
+        journal = Path(pending.request['journal_dir']) / f'log_{session}.jsonl'
+        journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
+        if self.sent:
+            return {'send': {**stock['send'], 'prompt': {'processIncarnation': self.incarnation}}}
+        return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
+
+    def test_log_launch_reuses_exact_slot_and_never_touches_legacy_receipts(self):
+        path = self._log_mode()
+        # A conflicting legacy file must not even be opened.
+        legacy = Path(self.c['_state']) / 'launches.json'
+        legacy.write_bytes(b'not valid JSON')
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch(automatic=True)
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(self.created, 0)
+        self.assertEqual(receipt['phase'], 'STARTED')
+        records = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual([r['type'] for r in records], [
+            'import_free', 'reserve', 'dispatch_intent', 'dispatch_accepted', 'started'])
+        self.assertEqual(records[3]['payload']['evidence']['intent_seq'], records[2]['seq'])
+        self.assertEqual(legacy.read_bytes(), b'not valid JSON')
+        self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
+        self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_correlates_create_to_the_worktree(self):
+        self._log_mode()
+        self.s['inventory']['builders'] = []
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch()
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertEqual(receipt['terminal_incarnation_id'], 'created')
+
+    def test_log_launch_never_resends_on_lost_malformed_or_replaced_reply(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        original = self.orca
+        replies = (CommandError('lost reply'),
+                   {'send': {'handle': 'old-shell', 'accepted': True}},
+                   {'send': {'handle': 'old-shell', 'accepted': True,
+                             'prompt': {'processIncarnation': 'replacement'}}})
+        for bad in replies:
+            with self.subTest(reply=bad):
+                path.write_bytes(seed)
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def dispatch(c, *args):
+                    result = original(c, *args)
+                    if args[:2] == ('terminal', 'send'):
+                        if isinstance(bad, Exception):
+                            raise bad
+                        return bad
+                    return result
+
+                with patch.object(self, 'orca', side_effect=dispatch):
+                    with self.assertRaisesRegex(ValueError, 'do not retry'):
+                        self.launch()
+                    self.prompt = 'user@host:~/slot$ '
+                    with self.assertRaisesRegex(ValueError, 'DISPATCHING'):
+                        self.launch()
+                self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
+
+    def test_log_launch_stops_on_each_interrupted_commit(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        append = lanelog._LockedLog.append
+        for interrupted, phase, dispatched in (
+                ('reserve', 'FREE', False), ('dispatch_intent', 'RESERVED', False),
+                ('dispatch_accepted', 'DISPATCHING', True), ('started', 'DISPATCHED', True)):
+            with self.subTest(event=interrupted):
+                path.write_bytes(seed)
+                self.sent.clear()
+                self.calls.clear()
+                self.prompt = 'user@host:~/slot$ '
+
+                def crash(log, kind, payload, *, expected_seq):
+                    if kind == interrupted:
+                        raise OSError('interrupted append')
+                    return append(log, kind, payload, expected_seq=expected_seq)
+
+                with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+                      patch.object(lanelog._LockedLog, 'append', crash)):
+                    with self.assertRaisesRegex(OSError, 'interrupted append'):
+                        self.launch()
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
+                self.assertEqual(self.sent, ['old-shell'] if dispatched else [])
+                self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_log_launch_refuses_linked_wrong_slot_and_torn_imports(self):
+        path = self._log_mode()
+        original = path.read_bytes()
+        # No record committed; a complete-looking tail is not a valid import.
+        path.write_bytes(original[:-1])
+        with self.assertRaisesRegex(ValueError, 'no committed lane import'):
+            self.launch()
+        path.write_bytes(original.replace(state.slot_key(self.slot).encode(), b'slot-other', 1))
+        with self.assertRaisesRegex(ValueError, 'does not belong'):
+            self.launch()
+        path.write_bytes(original)
+        link = path.with_suffix('.copy')
+        os.link(path, link)
+        with self.assertRaisesRegex(ValueError, 'no other links'):
+            self.launch()
+        path.unlink()
+        path.symlink_to(link)
+        with self.assertRaises(OSError):
+            self.launch()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 0)
+
+    def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
+        self._log_mode()
+        changed = deepcopy(self.s)
+        changed['inventory']['worktrees'][0]['id'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'worktree identity changed'):
+            self.launch([self.s, changed])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_unconfirmed_journal_stays_occupied_without_card_update(self):
+        self._log_mode()
+        observe = launcher._observe_startup
+
+        def wrong_cwd(fold, slot, directory):
+            journal, = directory.glob('*.jsonl')
+            header = json.loads(journal.read_text())
+            journal.write_text(json.dumps({**header, 'cwd': '/wrong-cwd'}) + '\n')
+            return observe(fold, slot, directory, wait_seconds=0)
+
+        with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+              patch.object(launcher, '_observe_startup', side_effect=wrong_cwd)):
+            with self.assertRaisesRegex(ValueError, 'startup unconfirmed'):
+                self.launch()
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
+
+    def test_log_admission_counts_reserved_slots_even_without_native_terminals(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder'].update(max=1, slots=[self.slot, other])
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+        self.s['inventory']['builders'] = []
+        with self.assertRaisesRegex(ValueError, 'builder cap reached in the lane log'):
+            self.launch()
+        self.assertEqual(self.created, 0)
 
     def test_active_pane_during_stock_preflight_withholds_create(self):
         self.s['inventory']['builders'] = []

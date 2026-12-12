@@ -90,7 +90,7 @@ def _launch_startup_evidence(current, slot, journal, records):
             if not record.endswith(b'\n'):
                 break
             try:
-                header = json.loads(record.decode('utf-8'))
+                header = _decode(record)
             except (ValueError, RecursionError):
                 reason = 'startup journal unreadable'
                 break
@@ -448,14 +448,16 @@ class _LockedLog:
 
 
 @contextmanager
-def locked(c, slot, wait_seconds=0):
+def locked(c, slot, wait_seconds=0, *, existing=False):
     """Read and append in the process and thread holding the existing slot lease.
 
     No fork without exec while a slot lease is held.
     """
-    with state.slot_lock(c, slot, wait_seconds, track_holder=False):
+    with state.slot_lock(c, slot, wait_seconds, track_holder=False, existing=existing):
         key = state.slot_key(slot)
         path = state.directory(c) / (key + '.jsonl')
-        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
+        flags = os.O_APPEND | os.O_RDWR
+        fd = (state.open_private_regular(path, flags) if existing else
+              os.open(path, flags | os.O_CREAT, 0o600))
         with os.fdopen(fd, 'a+b', buffering=0) as file:
             yield _LockedLog(file, key)

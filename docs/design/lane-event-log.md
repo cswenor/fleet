@@ -284,14 +284,29 @@ the consumed fields with synthetic identities. Read-only `terminal create
 command is invoked by the journal tests. The probes did not test incarnation
 replacement during send.
 
-The rollout must not run old writers alongside log-authoritative readers. Verify
-read-only import/status/admission in a scratch consumer first, then migrate launch,
-retirement/PARK/ready and supervisor, then reconcile and remove legacy lifecycle
-records. Cut over with writers quiesced and the import verified; do not deploy an
-intermediate build as the authority for a live project. Task-thread and delivery
-receipts may remain as separate protocols, not as sources of lane state. No GitHub,
-Pad, review bot, CLI surface, stock executable binding, or prompt submission changes
-in piece 1.
+### Cutover switch
+
+`lane_log: legacy` is the default and leaves existing behavior unchanged.
+`lane_log: log` selects the journal as the only lane authority, with no writes to
+legacy lifecycle files. In the launch-only build, use `log` **only** on a disposable
+project with a verified import and registered Orca worktrees at the configured,
+canonical slot paths. Other operations refuse rather than fall back to legacy;
+explicit `status --lane-log` and `may-start --lane-log` remain read-only previews.
+An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
+
+Admission counts non-free folds and refuses a competing ref or unresolved native
+input. Native inventory can veto dispatch but does not grant durable ownership.
+The project admission lock ends at reservation. Under the same exact slot lease,
+Fleet commits the dispatch intent with the selected worktree and, for reuse, the
+exact terminal incarnation. It issues one native request. Only a reply tied to
+that intent permits `dispatch_accepted`. The matching OMP journal must then
+establish startup before updating the card or invoking `after_launch`.
+
+Do not flip a live project before retirement/release, PARK/readiness, reconcile
+and supervisor all support `log`. Main owns the project flip: quiesce writers,
+import and verify under the existing leases, then activate with owner approval.
+Rollback also requires quiescence. Never run old writers alongside log authority.
+Task-thread and delivery receipts are separate protocols, not lane authority.
 
 ## Regression acceptance by piece
 
