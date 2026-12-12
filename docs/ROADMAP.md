@@ -145,9 +145,11 @@ Legacy claims hold their lanes until explicit reconcile;
 unattributed STOP guards hold all candidates. `status --lane-log` and
 `may-start --lane-log` preview only the fold, not full admission; a pending
 dispatch or retirement withholds even partial capacity availability.
-Next: launch writers; then restart, retirement,
-PARK, readiness and supervisor; finally reconcile and remove legacy lifecycle
-records. No live cutover until the log owns both reads and writes. TASK-250 and
+Piece 3 adds advisory launch writes for reservation, native dispatch and startup
+journal verification. Legacy files still govern admission and hooks; shadow
+divergence is reported for cutover. Next: restart, retirement, PARK, readiness
+and supervisor; finally reconcile and remove legacy lifecycle records.
+No live cutover until the log owns both reads and writes. TASK-250 and
 PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main ruling `msg_10131e4e9c16`: when restart and retirement move to the log,

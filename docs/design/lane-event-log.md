@@ -248,7 +248,41 @@ per-slot phase, last committed event and sequence, and the known non-free count
 (`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
 check quota or protection, update caches, or repair logs. Live comparison belongs
-to reconcile. Default status/admission and all lifecycle writers use legacy state.
+to reconcile. Default status/admission and the existing lifecycle writers still
+use legacy state.
+
+### Launch shadow writes
+
+Piece 3 adds a non-authoritative projection under the existing launcher and
+slot leases; project admission, native calls, legacy receipts, card and hook
+semantics are unchanged. This is not a cutover or a replacement reservation:
+the global launcher lock still spans native I/O. There is no new hook gated
+on `STARTED`.
+
+| Boundary | Shadow event | Result if interrupted before the append commits |
+|---|---|---|
+| Prepare exact argv and executable identity | `reserve` | No shadow reservation |
+| Before the single Orca create or reuse input | `dispatch_intent` | `RESERVED`; no caller input on this interrupted path |
+| After a correlated native response, before card and hooks | `dispatch_accepted` | `DISPATCHING`; cannot infer refusal or retry |
+| After legacy card/hook and a bounded local journal observation | `started` or `startup_unconfirmed` | `DISPATCHED`; no startup verdict |
+
+`STARTED` requires the exact UUID in the sole journal's filename and complete
+UTF-8 session header (which may follow OMP title metadata), the launch cwd, and
+an unchanged observed OMP executable identity. This proves journal startup, not
+prompt consumption, process custody
+or continuing liveness. This piece does not change stock executable binding;
+a path check is not an immutable executable pin. Missing, mismatched and
+unreadable journals give `UNCONFIRMED`. No extra Orca queries are made.
+
+An append error stops the shadow chain for that attempt. The launcher reports
+the exact launch and records `lane_log_reconcile` in its legacy preparation
+receipt, not in the file that could not be written. The same applies when a
+legacy-admitted successor finds a non-free shadow fold because retirement is
+not logged yet. No reset, invented release, or reuse of the previous shadow
+identity. A process crash can interrupt both writes; at cutover reconcile the
+complete legacy claims against the shadow prefixes rather than trusting either
+a missing marker or a `FREE` shadow fold as proof. Existing `--lane-log` scratch
+previews still require an import origin.
 
 The rollout must not run old writers alongside log-authoritative readers. Verify
 read-only import/status/admission in a scratch consumer first, then migrate launch,

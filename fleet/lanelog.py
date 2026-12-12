@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import stat
 from threading import current_thread
 
 from . import state
@@ -389,9 +390,17 @@ def locked(c, slot, wait_seconds=0):
 
     No fork without exec while a slot lease is held.
     """
-    with state.slot_lock(c, slot, wait_seconds, track_holder=False):
-        key = state.slot_key(slot)
-        path = state.directory(c) / (key + '.jsonl')
-        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o600)
-        with os.fdopen(fd, 'a+b', buffering=0) as file:
-            yield _LockedLog(file, key)
+    with state.slot_lock(c, slot, wait_seconds, track_holder=False), _open_slot_log(c, slot) as log:
+        yield log
+
+
+@contextmanager
+def _open_slot_log(c, slot):
+    """Open under a slot lease already held by the calling launch/restart."""
+    key = state.slot_key(slot)
+    path = state.directory(c) / (key + '.jsonl')
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'a+b', buffering=0) as file:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LaneLogError('lane log is not a regular file')
+        yield _LockedLog(file, key)

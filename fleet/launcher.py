@@ -10,10 +10,11 @@ import sys
 import time
 from uuid import uuid4
 import yaml
-from . import dispatcher, health, publication as publication_guard, snapshot, state
+from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
+from .service_env import (LOADER_ENV_KEYS, _executable_identity, builder_environment,
+                          check_saved_resets, require_session_id_support)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -249,6 +250,132 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
+def _shadow_executable(executable):
+    try:
+        return _executable_identity(executable)
+    except OSError:
+        return None
+
+
+def _startup_observation(slot, receipt, authority, *, timeout=8):
+    """Observe the nonce-scoped journal, not turn completion or live ownership."""
+    session_id = receipt['session_id']
+    directory = Path(receipt['session_dir'])
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            # scandir propagates enumeration errors rather than treating them as empty.
+            with os.scandir(directory) as entries:
+                journals = [entry.name for entry in entries if entry.name.endswith('.jsonl')]
+            if len(journals) > 1:
+                return 'startup_unconfirmed', {'reason': 'ambiguous startup journal'}
+            if journals:
+                name = journals[0]
+                if not name.endswith(f'_{session_id}.jsonl'):
+                    return 'startup_unconfirmed', {'reason': 'startup journal names a different session'}
+                with state.open_regular_read(directory / name) as journal:
+                    for line in journal:
+                        if not line.endswith(b'\n'):
+                            break  # The writer has not committed this record yet.
+                        header = json.loads(line.decode('utf-8'))
+                        # Stock OMP can emit title metadata before its session header.
+                        if isinstance(header, dict) and header.get('type') == 'title':
+                            continue
+                        if (not isinstance(header, dict) or header.get('type') != 'session'
+                                or header.get('id') != session_id or header.get('cwd') != slot):
+                            return 'startup_unconfirmed', {'reason': 'startup journal header does not match launch'}
+                        if _shadow_executable(receipt['argv'][0]) != authority:
+                            return 'startup_unconfirmed', {'reason': 'OMP executable identity changed'}
+                        return 'started', {'proof': {'source': 'omp_session_header',
+                                                    'journal': name, 'session_id': session_id}}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 'startup_unconfirmed', {'reason': 'no complete startup journal header'}
+            time.sleep(min(0.05, remaining))
+    except (OSError, ValueError, RecursionError):
+        return 'startup_unconfirmed', {'reason': 'startup journal unreadable'}
+
+
+class _ShadowLaunch:
+    """Best-effort, contiguous projection under the legacy launch's slot lease."""
+
+    def __init__(self, preparation, nonce, session_id):
+        self.preparation = preparation
+        self.nonce = nonce
+        self.session_id = session_id
+        self.current = None
+
+    def _diverged(self, step, reason):
+        self.current = None
+        self.preparation['lane_log_reconcile'] = {'launch_id': self.nonce, 'step': step, 'failure': reason}
+        print(f"lane log: launch {self.nonce} at {self.preparation['slot']} "
+              f"requires reconcile ({step}: {reason}); legacy launch unchanged", file=sys.stderr)
+
+    def reserve(self, stack, c, slot, ref, argv, session_dir, authority):
+        if authority is None or _shadow_executable(argv[0]) != authority:
+            self._diverged('reserve', 'checked OMP executable identity unavailable or changed')
+            return
+        try:
+            self.log = stack.enter_context(lanelog._open_slot_log(c, slot))
+            self.current = self.log.snapshot()
+        except (OSError, lanelog.LaneLogError) as exc:
+            self._diverged('reserve', type(exc).__name__)
+            return
+        if self.current.phase != 'FREE':
+            self._diverged('reserve', f'previous shadow attempt remains {self.current.phase}')
+            return
+        self._append('reserve', ref=ref, session_id=self.session_id, request={
+            'argv': argv, 'journal_dir': str(session_dir),
+            'authority': dict(zip(('device', 'inode', 'size', 'mtime_ns'), authority)),
+        })
+
+    def _append(self, event, **payload):
+        try:
+            self.current = self.log.append(event, {'launch_id': self.nonce, **payload},
+                                           expected_seq=self.current.seq)
+        except (OSError, lanelog.LaneLogError) as exc:
+            self._diverged(event, type(exc).__name__)
+
+    def intent(self, slot, worktree, handle, terminal):
+        if self.current is None:
+            return
+        action = {'slot': state.slot_key(slot), 'session_id': self.session_id,
+                  'worktree': worktree, 'mode': 'reuse' if handle is not None else 'create'}
+        if handle is not None:
+            action.update(terminal=handle, incarnation=terminal['incarnationId'])
+        self._append('dispatch_intent', intent=action)
+
+    def _scope(self):
+        return {'observed_slot': self.current.slot, 'observed_seq': self.current.seq,
+                'observed_session_id': self.session_id}
+
+    def accepted(self, slot, worktree, receipt, result, handle):
+        if self.current is None:
+            return
+        terminal, incarnation = receipt['terminal'], receipt['terminal_incarnation_id']
+        native = result.get('send' if handle is not None else 'terminal')
+        if (not isinstance(native, dict) or not terminal or not incarnation
+                or (handle is not None and
+                    (native.get('accepted') is not True or native.get('handle', handle) != handle
+                     or native.get('incarnationId', incarnation) != incarnation))
+                or (handle is None and native.get('worktreeId', worktree) != worktree)):
+            self._diverged('dispatch_accepted', 'unconfirmed native receipt')
+            return
+        self._append('dispatch_accepted', terminal=terminal, incarnation=incarnation,
+                     evidence={'disposition': 'DISPATCH-ACCEPTED', 'slot': state.slot_key(slot),
+                               'launch_id': self.nonce, 'session_id': self.session_id,
+                               'intent_seq': self.current.seq, 'terminal': terminal,
+                               'incarnation': incarnation,
+                               'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
+                     **self._scope())
+
+    def observe_startup(self, slot, receipt, authority):
+        if self.current is not None:
+            scope = self._scope()
+            event, payload = _startup_observation(slot, receipt, authority)
+            self._append(event, **scope, **payload)
+
+
 def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
            _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
@@ -341,6 +468,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
         executable = _replacement_omp or require_session_id_support(cwd=w['path'])
+        authority = _shadow_executable(executable)
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -501,6 +629,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
+        shadow = _ShadowLaunch(preparation, nonce, session_id)
+        shadow.reserve(lease, c, w['path'], ref, argv, session_dir, authority)
+        shadow.intent(w['path'], w['id'], handle, terminal)
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
@@ -525,6 +656,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
+        shadow.accepted(w['path'], w['id'], receipt, result, handle)
         state.write(c, 'last-launch', receipt)
         # No native I/O in this commit section: acknowledgments serialize only
         # against publication, never against the slow launcher operation.
@@ -534,7 +666,16 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             state.write(c, 'launches', launches)
         preparation['stage'] = 'launched'
         state.write(c, 'launch-preparations', preparations)
-        orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
-        if c['hooks'].get('after_launch'):
-            run(c['hooks']['after_launch'], w['path'])
+        try:
+            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+            if c['hooks'].get('after_launch'):
+                run(c['hooks']['after_launch'], w['path'])
+        finally:
+            if shadow.current is not None:
+                shadow.observe_startup(w['path'], receipt, authority)
+                if shadow.current is None:
+                    try:
+                        state.write(c, 'launch-preparations', preparations)
+                    except (OSError, ValueError):
+                        print(f'lane log: could not persist reconcile marker for launch {nonce}', file=sys.stderr)
         return state.read(c, 'last-launch')
