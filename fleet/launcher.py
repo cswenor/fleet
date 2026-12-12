@@ -8,11 +8,12 @@ import re
 import shlex
 import sys
 import time
+from uuid import uuid4
 import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
+from .service_env import LOADER_ENV_KEYS, builder_environment, check_saved_resets, require_session_id_support
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -248,7 +249,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False):
+def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
+           _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
@@ -338,6 +340,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
+        executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -463,29 +466,23 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
         # Both invocations run in the lane, where empty and relative entries are unsafe.
-        probe_env = {**os.environ, 'PATH': service_path()}
-        loader = []
-        for key in LOADER_ENV_KEYS:
-            value = probe_env.pop(key, '')
-            # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
-            entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
-                       else value.split(':'))
-            if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
-                probe_env[key] = absolute
-                loader.append(f'{key}={shlex.quote(absolute)} ')
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
+        probe_env = builder_environment()
+        loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
+                         for key in LOADER_ENV_KEYS if key in probe_env)
+        check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
-        argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
-                '--session-dir', str(session_dir), '@' + str(prompt_path)]
+        session_id = str(uuid4())
+        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+                '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
              '--exec-builder', *argv])
         # Clear old exports for this child only, then supply the filtered values.
         command = (f'cd -- {shlex.quote(w["path"])} && '
-                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {"".join(loader)}exec {invocation})')
+                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation})')
         handle = None
         terminal = None
         reason = 'no_ready_shell'
@@ -504,7 +501,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
+        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
+                           session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)
@@ -521,7 +519,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
                    'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
                                           'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir),
+                   'session_dir': str(session_dir), 'session_id': session_id,
                    'argv': argv, **c['_model_selection'],
                    'orca_status_extension': b.get('orca_status_extension'),
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,

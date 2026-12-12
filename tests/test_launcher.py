@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import subprocess
 from unittest.mock import patch
+from uuid import UUID
 import yaml
 from fleet import dispatcher, health, launcher, snapshot, state
 from fleet import service_env
@@ -19,6 +20,10 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
+        self.omp = root / 'omp'
+        self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        self.omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
@@ -80,6 +85,8 @@ class RestartTests(unittest.TestCase):
         return ''
 
     def reset_probe(self, *args, **kwargs):
+        if args[0][1:] == ['--version']:
+            return subprocess.CompletedProcess(args[0], 0, b'omp/19.4.2\n')
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -92,12 +99,87 @@ class RestartTests(unittest.TestCase):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
-    def test_unset_model_policy_preserves_default_omp_argv(self):
-        receipt = self.launch()
-        self.assertEqual(receipt['argv'], [
-            'omp', '--model', 'provider/model', '--thinking', 'medium',
-            '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
-            '@' + receipt['prompt']])
+    def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
+        first = self.launch()
+        self.assertEqual(first['argv'], [
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
+            '--config', first['overlay'], '--session-dir', first['session_dir'],
+            '--session-id', first['session_id'], '@' + first['prompt']])
+        sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        self.assertIn(first['session_id'], shlex.split(sent[sent.index('--text') + 1]))
+        self.c['_state'] = str(Path(self.directory.name) / 'other-launch')
+        self.prompt = 'user@host:~/slot$ '
+        second = self.launch()
+        self.assertEqual(UUID(first['session_id']).version, 4)
+        self.assertEqual(UUID(second['session_id']).version, 4)
+        self.assertNotEqual(first['session_id'], second['session_id'])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
+
+    def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
+        original = self.orca
+
+        def lost_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost reply after delivery')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
+                self.launch()
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        argv = shlex.split(send[send.index('--text') + 1])
+        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+
+    def test_active_pane_during_stock_preflight_withholds_create(self):
+        self.s['inventory']['builders'] = []
+        original = self.reset_probe
+
+        def probe(*args, **kwargs):
+            if args[0][1:] == ['--version']:
+                self.s['inventory']['builders'].append({
+                    'path': self.slot, 'terminal': 'native-omp', 'worktree': 'tree',
+                    'connected': True, 'shell_ready': False})
+            return original(*args, **kwargs)
+
+        with patch.object(self, 'reset_probe', side_effect=probe):
+            with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_older_omp_version_withholds_dispatch(self):
+        older = subprocess.CompletedProcess(['omp', '--version'], 0, b'omp/19.4.1\n')
+        with patch.object(self, 'reset_probe', return_value=older):
+            with self.assertRaisesRegex(ValueError, 'requires omp 19.4.2 or newer'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_guarded_replacement_exec_uses_checked_path_not_lane_path(self):
+        root = Path(self.directory.name).resolve()
+        checked = root / 'main tools' / 'omp'
+        checked.parent.mkdir()
+        checked.write_text(
+            '#!/bin/sh\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; '
+            'else printf "%s\\n" "$0"; fi\n')
+        checked.chmod(0o755)
+        stale = root / 'stale' / 'omp'
+        stale.parent.mkdir()
+        stale.write_text('#!/bin/sh\nexit 99\n')
+        stale.chmod(0o755)
+        receipt = self.launch(_locked=True, _replacement_omp=str(checked))
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        command = send[send.index('--text') + 1]
+        result = subprocess.run(['/bin/sh', '-c', command],
+                                env={'PATH': f'{stale.parent}:/usr/bin:/bin'},
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(receipt['argv'][0], str(checked))
+        self.assertEqual(result.stdout.strip(), str(checked))
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
@@ -107,6 +189,7 @@ class RestartTests(unittest.TestCase):
             omp = stable / 'omp'
             omp.write_text(
                 '#!/bin/sh\n'
+                'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
                 'if [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
@@ -134,25 +217,29 @@ class RestartTests(unittest.TestCase):
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
                                          'PATH': f'{stable}:/usr/bin:/bin'}):
                 self.launch_with_probe(None, False, None)
-            self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
+            self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
+            stale = root / 'old lane tools'
+            stale.mkdir()
+            (stale / 'omp').write_text('#!/bin/sh\nexit 99\n')
+            (stale / 'omp').chmod(0o755)
+            paths = f'{mount}:{root / "missing"}:.:{stale}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
-            (stable / 'unsafe').touch()
+                             [f'{stale}:/usr/bin:/bin', '--model', expected_library_path])
+            (omp.parent / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
             self.assertEqual(result.stdout, '')
-            (stable / 'unsafe').unlink()
-            replacement = stable / 'omp.next'
+            (omp.parent / 'unsafe').unlink()
+            replacement = omp.with_suffix('.next')
             replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
             replacement.chmod(0o755)
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
@@ -516,7 +603,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]

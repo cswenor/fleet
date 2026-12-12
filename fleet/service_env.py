@@ -22,6 +22,18 @@ def service_path():
     ) or '/usr/local/bin:/usr/bin:/bin'
 
 
+def builder_environment():
+    env = {**os.environ, 'PATH': service_path()}
+    for key in LOADER_ENV_KEYS:
+        value = env.pop(key, '')
+        # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
+        entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
+                   else value.split(':'))
+        if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
+            env[key] = absolute
+    return env
+
+
 def check_saved_resets(overlay, *, cwd=None, env, executable='omp'):
     """Require read-only evidence that automatic saved-reset spending is off."""
     prefix = 'launch withheld: saved-reset guard: '
@@ -89,6 +101,25 @@ def read_environment(path):
 def _executable_identity(path):
     info = os.stat(path)
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def require_session_id_support(*, cwd):
+    """Return a compatible absolute path, without claiming executable identity."""
+    env = builder_environment()
+    executable = shutil.which('omp', path=env['PATH'])
+    if executable is None:
+        raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer')
+    try:
+        version = run([executable, '--version'], cwd=cwd, env=env,
+                      capture_output=True, check=True, timeout=5).stdout.decode('ascii').strip()
+    except (OSError, SubprocessError, UnicodeError):
+        raise ValueError('cannot verify omp version; requires omp 19.4.2 or newer') from None
+    match = re.fullmatch(r'(?:omp/)?(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?', version)
+    minimum = (19, 4, 2)
+    if (match is None or (actual := tuple(map(int, match.groups()[:3]))) < minimum
+            or (actual == minimum and match[4])):
+        raise ValueError('requires omp 19.4.2 or newer')
+    return executable
 
 
 def main():

@@ -2,13 +2,14 @@ import copy
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import shlex
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, state
+from fleet import restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -21,6 +22,15 @@ class RetirementTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.slot = str(root)
+        omp = root / 'omp'
+        omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
+        self.version = b'omp/19.4.2\n'
+        self.held_sessions = ['session']
+        version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
+        version.start()
+        self.addCleanup(version.stop)
         self.c = {'root': self.slot, '_state': str(root / 'state'), 'repo': 'owner/repo',
                   'pad_workspace': 'project', 'builder': {'slots': [self.slot], 'max': 1,
                                                         'model': 'provider/model', 'resolved_model': 'provider/model',
@@ -164,8 +174,9 @@ class RetirementTests(unittest.TestCase):
         return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
 
     def pad(self, argv, cwd):
-        if argv[0] == 'omp':
-            return {'held': ['session'], 'unknown': []}
+        if argv[1:3] == ['session', 'lease']:
+            self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
+            return {'held': self.held_sessions, 'unknown': []}
         return self.comments if 'comments' in argv else self.item
 
     def orca(self, c, *args):
@@ -563,6 +574,80 @@ class RetirementTests(unittest.TestCase):
             **self.builder, 'path': '/other-slot', 'terminal': 'other',
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
+
+    def test_restart_passes_the_path_checked_by_version_preflight(self):
+        compatible = '/main-tools/omp'
+        with patch.object(service_env.shutil, 'which', return_value=compatible), \
+                patch.object(service_env, 'run', wraps=service_env.run) as probe:
+            self.run_restart()
+        self.assertEqual(probe.call_args.args[0], [compatible, '--version'])
+        self.assertEqual(self.launch.call_args.kwargs['_replacement_omp'], compatible)
+
+    def test_incompatible_replacement_withholds_exit(self):
+        self.version = b'omp/19.4.1\n'
+        self.refused('requires omp 19.4.2 or newer')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_active_second_pane_during_stock_preflight_withholds_exit(self):
+        def probe_version(*args, **kwargs):
+            self.inventory['builders'].append({**self.builder, 'terminal': 'new-pane'})
+            return subprocess.CompletedProcess(args[0], 0, self.version)
+
+        with patch.object(service_env, 'run', side_effect=probe_version):
+            self.refused('slot must have exactly one non-shell session')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_draft_seen_by_post_preflight_census_withholds_exit(self):
+        stock_probe, target = restart.require_session_id_support, restart._target
+        preflight_done = False
+
+        def version(*args, **kwargs):
+            nonlocal preflight_done
+            result = stock_probe(*args, **kwargs)
+            preflight_done = True
+            return result
+
+        def with_draft(*args, **kwargs):
+            if preflight_done:
+                self.builder['ui_state'] = 'draft'
+                self.screen = ['finished', ' π > ◑ GPT-6.1 Sol >', '╰─ draft command']
+            return target(*args, **kwargs)
+
+        with patch.object(restart, 'require_session_id_support', side_effect=version), \
+                patch.object(restart, '_target', side_effect=with_draft):
+            self.refused('contains a draft')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_contended_retirement_intent_withholds_exit(self):
+        with state.lock(self.c, 'retirements', wait_seconds=0):
+            self.refused('retirements already running')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_restart_requires_sole_journal_with_exact_recorded_session(self):
+        self.record['session_id'] = 'session'
+        state.write(self.c, 'launches', {self.slot: self.record})
+        self.refused('filename does not match the recorded session ID')
+        matching = self.log.with_name('probe_session.jsonl')
+        self.log.rename(matching)
+        self.log = matching
+        self.events[0]['id'] = 'other'
+        self.write_log()
+        self.refused('header does not match the recorded session ID')
+        self.events[0]['id'] = 'session'
+        self.write_log()
+        other = self.log.with_name('another.jsonl')
+        other.touch()
+        self.refused('session log absent or ambiguous')
+        other.unlink()
+        self.argv[0] = str(Path(self.slot) / 'removed-alias' / 'omp')
+        self.argv[-1:-1] = ['--session-id', 'session']
+        self.record['argv'] = self.argv
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        self.held_sessions = []
+        self.refused('recorded session is no longer positively owned')
+        self.held_sessions = ['session']
+        self.assertEqual(self.run_restart()['retirement']['session']['id'], 'session')
 
     def test_reply_residue_is_cleared_once_before_launch(self):
         self.residue = '16;8t'
