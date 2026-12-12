@@ -305,21 +305,9 @@ class _ShadowLaunch:
         self.session_id = session_id
         self.current = None
 
-    def _warn(self, step, reason):
-        sink = sys.stderr
-        if sink is None:
-            return
-        try:
-            print(f"lane log: launch {self.nonce} at {self.preparation['slot']} "
-                  f"requires reconcile ({step}: {reason}); legacy launch unchanged",
-                  file=sink, flush=True)
-        except (OSError, ValueError):
-            pass  # The diagnostic sink must not change the launch outcome.
-
     def _diverged(self, step, reason):
         self.current = None
         self.preparation['lane_log_reconcile'] = {'launch_id': self.nonce, 'step': step, 'failure': reason}
-        self._warn(step, reason)
 
     def reserve(self, stack, c, slot, ref, argv, session_dir, authority):
         if authority is None or _shadow_executable(argv[0]) != authority:
@@ -379,23 +367,23 @@ class _ShadowLaunch:
                                'proof': {'source': 'orca_terminal_' + ('send' if handle is not None else 'create')}},
                      **self._scope())
 
-    def observe_startup(self, c, slot, receipt, authority, *, caller_holds_slot):
+    def observe_startup(self, c, slot, receipt, authority):
         scope = self._scope()
-        # The top-level command samples without either legacy lock. Restart
-        # owns both leases externally; take only one sample on that path.
-        event, payload = _startup_observation(slot, receipt, authority, timeout=0 if caller_holds_slot else 8)
+        event, payload = _startup_observation(slot, receipt, authority, timeout=8)
         try:
-            lease = lanelog._open_slot_log(c, slot) if caller_holds_slot else lanelog.locked(c, slot)
-            with lease as log:
+            with lanelog.locked(c, slot) as log:
                 log.append(event, {'launch_id': self.nonce, **scope, **payload}, expected_seq=scope['observed_seq'])
-        except (OSError, lanelog.LaneLogError, state.LauncherBusy) as exc:
-            # The durable accepted prefix is already a reconciliation hold. Do
-            # not overwrite project-wide legacy files after releasing their lock.
-            self._warn(event, type(exc).__name__)
+        except (OSError, lanelog.LaneLogError, state.LauncherBusy):
+            # Leave the accepted prefix as the reconciliation hold. A scratch
+            # observer must not write diagnostics or touch unlocked legacy receipts.
+            pass
 
 
 def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
-           _replacement_omp=None):
+           _replacement_omp=None, _scratch_lane_log=False):
+    """Launch a builder. Only an isolated Python consumer may opt in to shadow writes."""
+    if _scratch_lane_log and _locked:
+        raise ValueError('scratch lane observation is not available during guarded relaunch')
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
@@ -404,7 +392,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with (ExitStack() as completion,
+    with (ExitStack() if _scratch_lane_log else nullcontext() as completion,
           nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'),
           ExitStack() as lease, _preparation_receipt(c, ref) as preparation):
         preparation_started_at = time.time()
@@ -488,7 +476,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
         executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        authority = _shadow_executable(executable)
+        authority = _shadow_executable(executable) if _scratch_lane_log else None
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
@@ -649,9 +637,11 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        shadow = _ShadowLaunch(preparation, nonce, session_id)
-        shadow.reserve(lease, c, w['path'], ref, argv, session_dir, authority)
-        shadow.intent(w['path'], w['id'], handle, terminal)
+        shadow = None
+        if _scratch_lane_log:
+            shadow = _ShadowLaunch(preparation, nonce, session_id)
+            shadow.reserve(lease, c, w['path'], ref, argv, session_dir, authority)
+            shadow.intent(w['path'], w['id'], handle, terminal)
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
@@ -676,7 +666,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-        shadow.accepted(w['path'], w['id'], receipt, result, handle)
+        if shadow is not None:
+            shadow.accepted(w['path'], w['id'], receipt, result, handle)
         state.write(c, 'last-launch', receipt)
         # No native I/O in this commit section: acknowledgments serialize only
         # against publication, never against the slow launcher operation.
@@ -686,8 +677,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             state.write(c, 'launches', launches)
         preparation['stage'] = 'launched'
         state.write(c, 'launch-preparations', preparations)
-        if shadow.current is not None:
-            completion.callback(shadow.observe_startup, c, w['path'], receipt, authority, caller_holds_slot=_locked)
+        if shadow is not None and shadow.current is not None:
+            completion.callback(shadow.observe_startup, c, w['path'], receipt, authority)
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])

@@ -1,6 +1,4 @@
-from contextlib import redirect_stderr
 from copy import deepcopy
-from io import StringIO
 from pathlib import Path
 import json
 import os
@@ -131,7 +129,7 @@ class RestartTests(unittest.TestCase):
 
         with patch.object(self, 'orca', side_effect=lost_reply):
             with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
-                self.launch()
+                self.launch(_scratch_lane_log=True)
         send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
         argv = shlex.split(send[send.index('--text') + 1])
         preparation = state.read(self.c, 'launch-preparations')[self.slot]
@@ -174,7 +172,7 @@ class RestartTests(unittest.TestCase):
                 if transport == 'create':
                     self.s['inventory']['builders'] = []
                 with patch.object(self, 'orca', side_effect=self.shadow_probe(transport, self.write_startup_header)):
-                    receipt = self.launch()
+                    receipt = self.launch(_scratch_lane_log=True)
                 folded = lanelog.read_snapshot(self.c, self.slot)
                 self.assertEqual((folded.phase, folded.seq), ('STARTED', 4))
                 self.assertEqual((folded.launch_id, folded.session_id, folded.terminal, folded.incarnation),
@@ -211,7 +209,7 @@ class RestartTests(unittest.TestCase):
                 command = self.command
                 with (patch.object(self, 'orca', side_effect=self.shadow_probe('send', journal)),
                       patch.object(self, 'command', side_effect=command) as hook):
-                    receipt = self.launch()
+                    receipt = self.launch(_scratch_lane_log=True)
                 self.assertEqual(receipt, state.read(self.c, 'launches')[self.slot])
                 hook.assert_any_call(['after'], self.slot)
                 folded = lanelog.read_snapshot(self.c, self.slot)
@@ -231,7 +229,6 @@ class RestartTests(unittest.TestCase):
                 self.c['_state'] = str(Path(self.directory.name) / cut)
                 self.sent.clear()
                 self.prompt = 'user@host:~/slot$ '
-                warning = StringIO()
                 self.c['hooks']['after_launch'] = ['after']
                 native = self.orca
 
@@ -245,10 +242,10 @@ class RestartTests(unittest.TestCase):
                             {'type': 'session', 'id': session_id, 'cwd': self.slot}) + '\n')
                     return native(c, *args)
 
-                with (patch.object(lanelog._LockedLog, 'append', fail_at), redirect_stderr(warning),
+                with (patch.object(lanelog._LockedLog, 'append', fail_at),
                       patch.object(self, 'orca', side_effect=accepted),
                       patch.object(self, 'command', wraps=self.command) as hook):
-                    receipt = self.launch()
+                    receipt = self.launch(_scratch_lane_log=True)
                 self.assertEqual(self.sent, ['old-shell'])
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
                 hook.assert_any_call(['after'], self.slot)
@@ -257,7 +254,6 @@ class RestartTests(unittest.TestCase):
                     self.assertIsNone(marker)  # Accepted prefix is the durable hold.
                 else:
                     self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], cut))
-                self.assertIn('requires reconcile', warning.getvalue())
 
     def test_crash_at_every_launch_append_leaves_only_the_committed_prefix(self):
         append = lanelog._LockedLog.append
@@ -284,7 +280,7 @@ class RestartTests(unittest.TestCase):
                     with (patch.object(lanelog._LockedLog, 'append', crash),
                           patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)),
                           self.assertRaises(SystemExit)):
-                        self.launch()
+                        self.launch(_scratch_lane_log=True)
                     folded = lanelog.read_snapshot(self.c, self.slot)
                     self.assertEqual((folded.phase, folded.seq),
                                      (after if committed else before, seq + committed))
@@ -293,65 +289,45 @@ class RestartTests(unittest.TestCase):
 
     def test_successor_preserves_nonfree_shadow_and_marks_new_attempt(self):
         with patch.object(self, 'orca', side_effect=self.shadow_probe('send', self.write_startup_header)):
-            self.launch()
+            self.launch(_scratch_lane_log=True)
         original = lanelog.read_snapshot(self.c, self.slot)
         # Ordinary legacy release; there is no corresponding retirement writer yet.
         state.write(self.c, 'reconciliations',
                     {original.launch_id: {'slot': self.slot, 'launch_id': original.launch_id}})
         self.prompt = 'user@host:~/slot$ '
-        with redirect_stderr(StringIO()):
-            successor = self.launch()
+        successor = self.launch(_scratch_lane_log=True)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot), original)
         marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
         self.assertEqual(marker['launch_id'], successor['id'])
         self.assertNotEqual(successor['session_id'], original.session_id)
         self.assertEqual(self.sent, ['old-shell', 'old-shell'])
 
-    def test_shadow_warning_failure_does_not_veto_successor(self):
-        class FullStderr(StringIO):
-            def write(self, text):
-                raise OSError('stderr filesystem full')
+    def test_shadow_refuses_linked_legacy_ledger(self):
+        for kind in ('symlink', 'hardlink'):
+            with self.subTest(kind=kind):
+                self.c['_state'] = str(Path(self.directory.name) / kind)
+                state.write(self.c, 'reconciliations', {'historical': {'closed': True}})
+                directory = Path(self.c['_state'])
+                ledger = directory / 'reconciliations.json'
+                original = ledger.read_bytes()
+                log = directory / (state.slot_key(self.slot) + '.jsonl')
+                if kind == 'symlink':
+                    log.symlink_to(ledger)
+                else:
+                    os.link(ledger, log)
+                self.prompt = 'user@host:~/slot$ '
+                receipt = self.launch(_scratch_lane_log=True)
+                self.assertEqual(ledger.read_bytes(), original)
+                marker = state.read(self.c, 'launch-preparations')[self.slot]['lane_log_reconcile']
+                self.assertEqual((marker['launch_id'], marker['step']), (receipt['id'], 'reserve'))
 
-        first = self.launch()
-        state.write(self.c, 'reconciliations',
-                    {first['id']: {'slot': self.slot, 'launch_id': first['id']}})
-        self.prompt = 'user@host:~/slot$ '
-        with redirect_stderr(FullStderr()):
-            second = self.launch()
-        self.assertEqual(self.sent, ['old-shell', 'old-shell'])
-        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]
-                         ['lane_log_reconcile']['launch_id'], second['id'])
-
-    def test_shadow_warning_does_not_pollute_json_with_fd_two_closed(self):
-        script = """
-import json
-import sys
-from fleet import state
-from test_launcher import RestartTests
-
-assert sys.stderr is None
-probe = RestartTests()
-try:
-    probe.setUp()
-    first = probe.launch()
-    state.write(probe.c, 'reconciliations',
-                {first['id']: {'slot': probe.slot, 'launch_id': first['id']}})
-    probe.prompt = 'user@host:~/slot$ '
-    second = probe.launch()
-    marker = state.read(probe.c, 'launch-preparations')[probe.slot]['lane_log_reconcile']
-    assert marker['launch_id'] == second['id']
-    assert probe.sent == ['old-shell', 'old-shell']
-    print(json.dumps(second))
-finally:
-    probe.doCleanups()
-"""
-        result = subprocess.run(
-            ['sh', '-c', 'exec "$@" 2>&-', 'sh', sys.executable, '-c', script],
-            env={**os.environ, 'PYTHONPATH': os.pathsep.join(sys.path)},
-            capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(json.loads(result.stdout)['terminal'], 'old-shell')
+    def test_default_launch_does_not_create_shadow_artifacts(self):
+        with patch.object(launcher, '_shadow_executable', side_effect=AssertionError('unexpected shadow probe')):
+            receipt = self.launch()
+        self.assertEqual(state.read(self.c, 'launches')[self.slot], receipt)
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertFalse((Path(self.c['_state']) / (state.slot_key(self.slot) + '.jsonl')).exists())
+        self.assertNotIn('lane_log_reconcile', state.read(self.c, 'launch-preparations')[self.slot])
 
     def test_startup_observation_does_not_hold_legacy_launcher_lock(self):
         def observe(slot, receipt, authority, *, timeout):
@@ -363,7 +339,7 @@ finally:
             return 'startup_unconfirmed', {'reason': 'journal not ready'}
 
         with patch.object(launcher, '_startup_observation', side_effect=observe):
-            receipt = self.launch()
+            receipt = self.launch(_scratch_lane_log=True)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).launch_id, receipt['id'])
 
     def test_shadow_startup_observation_cannot_replace_a_newer_verdict(self):
@@ -376,8 +352,8 @@ finally:
                 }, expected_seq=accepted.seq)
             return 'started', {'proof': {'source': 'older sample'}}
 
-        with patch.object(launcher, '_startup_observation', side_effect=observe), redirect_stderr(StringIO()):
-            receipt = self.launch()
+        with patch.object(launcher, '_startup_observation', side_effect=observe):
+            receipt = self.launch(_scratch_lane_log=True)
         folded = lanelog.read_snapshot(self.c, self.slot)
         self.assertEqual((folded.phase, folded.reason, folded.launch_id),
                          ('UNCONFIRMED', 'concurrent verdict', receipt['id']))

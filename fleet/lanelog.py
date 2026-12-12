@@ -396,11 +396,12 @@ def locked(c, slot, wait_seconds=0):
 
 @contextmanager
 def _open_slot_log(c, slot):
-    """Open under a slot lease already held by the calling launch/restart."""
+    """Open under a slot lease already held by the caller."""
     key = state.slot_key(slot)
     path = state.directory(c) / (key + '.jsonl')
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK, 0o600)
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'a+b', buffering=0) as file:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise LaneLogError('lane log is not a regular file')
+        identity = os.fstat(fd)
+        if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
+            raise LaneLogError('lane log must be a regular file with exactly one link')
         yield _LockedLog(file, key)

@@ -253,11 +253,12 @@ use legacy state.
 
 ### Launch shadow writes
 
-Piece 3 adds a non-authoritative projection under the existing launcher and
-slot leases; project admission, native calls, legacy receipts, card and hook
-semantics are unchanged. This is not a cutover or a replacement reservation:
-the global launcher lock still spans native I/O. There is no new hook gated
-on `STARTED`.
+Piece 3 gives an isolated Python consumer a private launch opt-in for the
+non-authoritative projection. Use disposable state and slots only. Default CLI
+launch, guarded restart and supervised dispatch do not use it, and there is no
+CLI or configuration toggle. In the scratch launch, project admission, native
+calls, legacy receipts, card and hooks retain their existing roles. The global
+launcher lock still spans native I/O; no hook is gated on `STARTED`.
 
 | Boundary | Shadow event | Result if interrupted before the append commits |
 |---|---|---|
@@ -272,18 +273,14 @@ an unchanged observed OMP executable identity. This proves journal startup, not
 prompt consumption, process custody or continuing liveness. This piece does not
 change stock executable binding; a path check is not an immutable executable pin.
 Missing, mismatched and unreadable journals give `UNCONFIRMED`. No extra Orca
-queries are made. Normal launch samples the journal after releasing its legacy
-leases, then takes a nonblocking slot lease to append at the original accepted
-sequence. A restart-owned launch takes one non-waiting sample under the caller's
-existing lease.
+queries are made. The scratch launch samples the journal after releasing its
+legacy leases, then takes a nonblocking slot lease to append at the original
+accepted sequence. Linked log files are refused before reading or repairing
+the tail.
 
-Disk or inode exhaustion on the state filesystem is outside this piece's
-compatibility guarantee: legacy receipts also need allocatable space and inodes.
-
-An append error stops the shadow chain for that attempt. The launcher warns
-only on stderr when available; stdout remains reserved for the CLI result.
-Failures through dispatch acceptance
-record `lane_log_reconcile` in the legacy preparation receipt. This also covers
+An append error stops the shadow chain without writing diagnostics to either
+stream. Failures through dispatch acceptance record `lane_log_reconcile` in
+the scratch preparation receipt. This also covers
 a legacy-admitted successor finding a non-free shadow fold because retirement
 is not logged yet. An uncommitted startup outcome leaves the accepted
 `DISPATCHED` prefix as the reconciliation hold; it does not rewrite legacy
