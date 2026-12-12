@@ -146,7 +146,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
 
     def test_crash_exit_even_with_an_input_receipt_stays_retiring(self):
-        self.witness['wait'].update(exitCode=137, exitCause={'kind': 'signal', 'signal': 9})
+        # Stock Orca can report exitCode 0 above a signaled exit cause.
+        self.witness['wait'].update(exitCode=0, exitCause={'kind': 'signaled', 'signal': 9})
         with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
         self.assertFalse(self.show_after_exit)
