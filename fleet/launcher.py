@@ -340,9 +340,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        if _replacement_omp is None:
-            require_session_id_support(cwd=w['path'])
-        executable = _replacement_omp or 'omp'
+        executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission

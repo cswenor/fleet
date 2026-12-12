@@ -2,6 +2,7 @@ import copy
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import shlex
@@ -21,6 +22,10 @@ class RetirementTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.slot = str(root)
+        omp = root / 'omp'
+        omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.version = b'omp/19.4.2\n'
         version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
         version.start()

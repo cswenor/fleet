@@ -20,6 +20,10 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
+        self.omp = root / 'omp'
+        self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        self.omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
@@ -98,7 +102,7 @@ class RestartTests(unittest.TestCase):
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         first = self.launch()
         self.assertEqual(first['argv'], [
-            'omp', '--model', 'provider/model', '--thinking', 'medium',
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
             '--config', first['overlay'], '--session-dir', first['session_dir'],
             '--session-id', first['session_id'], '@' + first['prompt']])
         sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
@@ -218,12 +222,16 @@ class RestartTests(unittest.TestCase):
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
+            stale = root / 'old lane tools'
+            stale.mkdir()
+            (stale / 'omp').write_text('#!/bin/sh\nexit 99\n')
+            (stale / 'omp').chmod(0o755)
+            paths = f'{mount}:{root / "missing"}:.:{stale}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
+                             [f'{stale}:/usr/bin:/bin', '--model', expected_library_path])
             (omp.parent / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
