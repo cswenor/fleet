@@ -20,8 +20,9 @@ alone does not release it. A pointer-only `last-launch` receipt from the older
 write order is retained and reserves capacity until resolved. For positively
 observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
-from its configured terminal; live/unknown/incomplete health refuses. This
-records evidence, never infers exit from missing terminals or stops processes.
+from its configured terminal; live, unknown or incomplete health refuses.
+Truncated inventory or omitted Orca hosts are incomplete. Reconcile records
+evidence; it never infers exit from missing terminals or stops processes.
 
 ```text
 Pad-Ref: TASK-N

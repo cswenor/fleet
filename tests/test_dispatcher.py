@@ -268,6 +268,29 @@ class DispatcherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Main terminal'):
                 dispatcher.reconcile(self.c, self.path, 'launch', 'proof')
 
+    def test_reconcile_cannot_clear_pre_send_capacity_when_orca_omits_a_host(self):
+        self.c.update(coordinator={'terminal': 'main'}, orca_repo_id='repo')
+        self.c['builder']['max'] = 1
+        state.write(self.c, 'launch-preparations', {self.path: {
+            'launch_id': 'launch', 'stage': 'launch-attempted', 'ref': 'TASK-2',
+            'slot': self.path, 'worktree': {'path': self.path}}})
+
+        def native(_, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': self.path}]}
+            if args == ('terminal', 'list'):
+                return {'terminals': [], 'hostScope': {'omittedHostIds': ['offline-host']}}
+            self.fail(args)
+
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), \
+                patch.object(dispatcher.health, 'orca', side_effect=native):
+            with self.assertRaisesRegex(ValueError, 'inventory incomplete'):
+                dispatcher.reconcile(self.c, self.path, 'launch', 'claimed exit')
+        self.assertIsNone(state.read(self.c, 'reconciliations'))
+        self.s['inventory'] = {'builders': []}  # Capacity still held after the failed reconcile.
+        self.s['pending_starts'] = dispatcher.snapshot._pending_starts(self.c)
+        self.assertIn('builder cap reached', dispatcher.snapshot.may_start(self.c, self.s)['reasons'])
+
     def test_exact_main_reconciliation_can_release_a_pre_send_attempt(self):
         self.c['coordinator'] = {'terminal': 'main'}
         state.write(self.c, 'launch-preparations', {self.path: {
