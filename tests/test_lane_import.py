@@ -156,17 +156,25 @@ class LaneImportTests(unittest.TestCase):
                 os.mkfifo(entry)
                 self.assertEqual(run('status'), (1, ['UNAVAILABLE', 'FREE']))
                 self.assertEqual(run('may-start'), (1, ['UNAVAILABLE', 'FREE']))
+                source = self.root / suffix.removeprefix('.')
+                source.mkdir()
+                os.mkfifo(source / entry.name)
                 child = subprocess.run(
                     [sys.executable, '-c',
                      'import json,sys; from fleet.config import load; from fleet.lane_import import import_legacy; '
                      'c=load(sys.argv[1],require_orca=False); c["_state"]=sys.argv[3]; '
                      'print(json.dumps(import_legacy(c,sys.argv[2])))',
-                     str(config), str(scratch), str(self.live['_state'])],
+                     str(config), str(source), str(self.live['_state'])],
                     cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=3)
-                self.assertEqual(child.returncode, 0, child.stderr)
-                results = json.loads(child.stdout)
-                self.assertEqual(results[self.a]['phase'], 'UNAVAILABLE')
-                self.assertEqual(results[self.b], {'phase': 'FREE', 'seq': 1})
+                if suffix == '.lock':
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    results = json.loads(child.stdout)
+                    self.assertEqual(results[self.a]['phase'], 'UNAVAILABLE')
+                    self.assertEqual(results[self.b], {'phase': 'FREE', 'seq': 1})
+                else:
+                    self.assertEqual(child.returncode, 1, child.stderr)
+                    self.assertIn('already contains a lane log', child.stderr)
+                    self.assertEqual(list(source.iterdir()), [source / entry.name])
                 entry.unlink()
                 entry.write_bytes(original)
 
@@ -342,14 +350,27 @@ class LaneImportTests(unittest.TestCase):
         claim = lanelog.read_snapshot(self.c, self.b).evidence['claims']['park-reconciliations']['request']
         self.assertEqual(claim['park_key'], 'park-window-A')
 
-    def test_repeated_import_does_not_replace_committed_evidence(self):
-        self.launch_records()
-        first = self.import_scratch()
+    def test_partial_import_refuses_a_second_import_before_filling_missing_lanes(self):
+        blocker = self.root / (state.slot_key(self.b) + '.lock')
+        blocker.mkdir()
+        result = self.import_scratch()
+        self.assertEqual(result[self.a], {'phase': 'FREE', 'seq': 1})
+        self.assertEqual(result[self.b]['phase'], 'UNAVAILABLE')
+        blocker.rmdir()
         path = self.root / (state.slot_key(self.a) + '.jsonl')
         contents = path.read_bytes()
-        self.launch_records(self.launch('C', at=4))
-        self.assertEqual(self.import_scratch(), first)
-        self.assertEqual(path.read_bytes(), contents)
+        for refreshed in (False, True):
+            with self.subTest(refreshed=refreshed):
+                if refreshed:
+                    self.launch_records()
+                with self.assertRaisesRegex(ValueError, 'use a fresh copy'):
+                    self.import_scratch()
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertFalse(blocker.exists())
+                self.assertFalse(blocker.with_suffix('.jsonl').exists())
+                code, result = self.preview('may-start', '--json')
+                self.assertEqual(code, 1)
+                self.assertFalse(result['lane_capacity_available'])
 
     def test_corrupt_legacy_json_never_commits_a_free_event(self):
         (self.root / 'last-launch.json').write_text('{')
@@ -408,14 +429,14 @@ class LaneImportTests(unittest.TestCase):
         self.launch_records()
         path = self.root / (state.slot_key(self.a) + '.jsonl')
         unchanged = path.read_bytes()
-        self.assertEqual(self.import_scratch()[self.a]['phase'], 'UNAVAILABLE')
+        with self.assertRaisesRegex(ValueError, 'use a fresh copy'):
+            self.import_scratch()
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
         self.assertEqual(path.read_bytes(), unchanged)
 
     def test_later_events_do_not_erase_import_origin(self):
         self.import_scratch()
         self.reserve_and_cancel(1)
-        self.assertEqual(self.import_scratch()[self.a], {'phase': 'FREE', 'seq': 3})
         code, result = self.preview('may-start', '--json')
         self.assertEqual(code, 0)
         self.assertEqual(result['lane_log']['lanes'][0]['last_event'], 'cancel_reservation')

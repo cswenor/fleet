@@ -194,6 +194,8 @@ def import_legacy(c, scratch_dir):
                 raise ValueError('scratch directory must not be live state')
     except OSError as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
+    if next(scratch.glob('slot-*.jsonl'), None) is not None:
+        raise ValueError('scratch directory already contains a lane log; use a fresh copy')
     try:
         sources = {name: _read(scratch, name) for name in _RECORD_FILES}
     except (OSError, ValueError, RecursionError) as exc:
@@ -205,16 +207,11 @@ def import_legacy(c, scratch_dir):
     for slot in slots:
         try:
             key = state.slot_key(slot)
-            for suffix in ('.lock', '.jsonl'):
-                _check_output(scratch / (key + suffix))
+            _check_output(scratch / (key + '.lock'))
             with lanelog.locked(c, slot) as log:
-                current = log.snapshot()
-                if current.seq == 0:
-                    kind, evidence = _event(_collect(sources, slot))
-                    current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
-                                                'observed_seq': current.seq}, expected_seq=0)
-                if not current.imported:
-                    raise lanelog.LaneLogError('log does not originate from a legacy import')
+                kind, evidence = _event(_collect(sources, slot))
+                current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
+                                            'observed_seq': 0}, expected_seq=0)
                 result[slot] = {'phase': current.phase, 'seq': current.seq}
         except (OSError, ValueError, RecursionError) as exc:
             result[slot] = {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__}

@@ -232,12 +232,12 @@ legacy files.
 
 The scratch importer requires an explicit absolute path to an existing copy,
 outside both configured and default live state trees and not an alias of either root.
-Keep the copy unchanged during import. Concurrent filesystem mutation and
-linked scratch output locks or logs are out of scope. The importer rejects
-receipt symlinks, nonregular entries, ambiguous JSON, noncanonical slot paths,
-and conflicting or unconfigured slot assignments. It writes sanitized identities
-and digests, not commands or screen contents. A repeat never changes an existing
-fold.
+Fixed-copy contract: piece 2 reads a fixed, quiescent copy: a fresh scratch per input, no concurrent writers during import or preview, no mount aliases; coherent live reads are deferred to cutover.
+The import is one-shot: if a lane log exists, use a fresh scratch copy, even
+after a partial failure. Linked scratch output locks or logs are out of scope.
+The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
+noncanonical slot paths, and conflicting or unconfigured slot assignments.
+It writes sanitized identities and digests, not commands or screen contents.
 Only a fold with an import as its first event counts as a completed import.
 The previews do not require Orca installed or accept nonregular lock or log files.
 A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.

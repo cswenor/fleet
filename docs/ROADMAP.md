@@ -140,7 +140,8 @@ state machine. The [design and reducer](design/lane-event-log.md) define
 lock-held transitions, pending native intents, process-crash recovery, and
 capacity by non-free slot. Piece 1 adds the core without changing callers.
 Piece 2 ([PR #83](https://github.com/cswenor/fleet/pull/83)) adds a file-only
-scratch import. Legacy claims hold their lanes until explicit reconcile;
+one-shot scratch import. A partial failure requires a fresh scratch copy.
+Legacy claims hold their lanes until explicit reconcile;
 unattributed STOP guards hold all candidates. `status --lane-log` and
 `may-start --lane-log` preview only the fold, not full admission; a pending
 dispatch or retirement withholds even partial capacity availability.
