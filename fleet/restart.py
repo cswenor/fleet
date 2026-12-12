@@ -2,7 +2,6 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -11,7 +10,6 @@ import time
 from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
-from .service_env import check_session_id, service_path
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -636,10 +634,6 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             completion['actor'] = c['coordinator']['terminal']
         # Validate next task and gates before retiring, then again inside normal launch.
         try:
-            env_file = PROC / str(proof['process']['pid']) / 'environ'
-            path = next((os.fsdecode(entry[5:]) for entry in env_file.read_bytes().split(b'\0')
-                         if entry.startswith(b'PATH=')), '')
-            check_session_id(cwd=slot, env={**os.environ, 'PATH': service_path(path)})
             s = snapshot.collect(c)
             # Only this exact proven old launch is exempt; competing receipts still block.
             item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
@@ -655,7 +649,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                  '; use --keep-uncommitted to preserve it')
             branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True, **(
                 {'keep_uncommitted': True} if keep_uncommitted else {}))
-        except (OSError, ValueError, CommandError) as exc:
+        except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
         fresh_proof = _idle(c, record, tree, target['terminal'], previous=proof, **(

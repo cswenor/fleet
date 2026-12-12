@@ -1,8 +1,8 @@
 # Fleet
 
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
-calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
-and a running Orca runtime with its CLI.
+calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`,
+omp 19.4.2+ (`--session-id`), and a running Orca runtime with its CLI.
 
 ## Fleet's own project
 
@@ -205,7 +205,7 @@ Ties park the most recently launched lane; missing matching timestamps withhold
 only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
-New launches pass and record a unique `--session-id` (omp 19.4.2+); stop and
+New launches pass and record a unique `--session-id`; stop and
 retirement require the foreground omp to have that journal open for append.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
 status extension. Retirement checks OLD receipt argv even after configuration

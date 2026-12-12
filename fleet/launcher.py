@@ -13,7 +13,7 @@ import yaml
 from . import dispatcher, health, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, check_saved_resets, check_session_id, service_path
+from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -474,7 +474,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
                 probe_env[key] = absolute
                 loader.append(f'{key}={shlex.quote(absolute)} ')
-        check_session_id(cwd=w['path'], env=probe_env)
         check_saved_resets(overlay, cwd=w['path'], env=probe_env)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
