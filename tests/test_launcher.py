@@ -352,21 +352,36 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
         self.assertEqual(state.read(self.c, 'launch-preparations')[missing], attempt)
 
-    def test_interruption_before_last_launch_keeps_canonical_receipt(self):
+    def test_pointer_write_failure_does_not_skip_startup_verdict_or_card_update(self):
         real_write = state.write
 
         def write(c, key, value):
             if key == 'last-launch':
-                raise OSError('interrupted convenience pointer write')
+                raise OSError('convenience pointer write failed')
             return real_write(c, key, value)
 
-        with patch.object(state, 'write', side_effect=write):
-            with self.assertRaisesRegex(OSError, 'interrupted convenience pointer'):
-                self.launch()
-        receipt = state.read(self.c, 'launches')[self.slot]
-        self.assertEqual(receipt['terminal'], self.sent[0])
-        self.assertEqual(state.launch_startup(self.c, receipt), 'pending')
-        self.assertIsNone(state.read(self.c, 'last-launch'))
+        with patch.object(state, 'write', side_effect=write), \
+                patch.object(launcher, 'SESSION_START_TIMEOUT', 0):
+            for outcome, card in (('session_started', 'in-progress'), ('launch_unconfirmed', 'todo')):
+                with self.subTest(outcome=outcome):
+                    self.c['_state'] = str(Path(self.directory.name) / outcome)
+                    self.calls.clear()
+                    self.prompt = 'user@host:~/slot$ '
+                    self.startup_log = 'valid' if outcome == 'session_started' else 'absent'
+                    if outcome == 'session_started':
+                        result = self.launch()
+                        self.assertEqual(result['startup'], outcome)
+                        self.assertIn('convenience pointer write failed', result['warnings'][0])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: no startup evidence.*'
+                                                    'convenience pointer write failed'):
+                            self.launch()
+                    receipt = state.read(self.c, 'launches')[self.slot]
+                    self.assertEqual(receipt['terminal'], self.sent[-1])
+                    self.assertEqual(state.launch_startup(self.c, receipt), outcome)
+                    self.assertIsNone(state.read(self.c, 'last-launch'))
+                    self.assertEqual([call[4:6] for call in self.calls if call[:2] == ('worktree', 'set')],
+                                     [('--workspace-status', card)])
 
     def test_interrupted_same_slot_replacement_does_not_resurrect_stale_pointer(self):
         previous = self.launch()
@@ -381,8 +396,9 @@ class RestartTests(unittest.TestCase):
             return real_write(c, key, value)
 
         with patch.object(state, 'write', side_effect=write):
-            with self.assertRaisesRegex(OSError, 'interrupted convenience pointer'):
-                self.launch()
+            result = self.launch()
+        self.assertEqual(result['startup'], 'session_started')
+        self.assertIn('interrupted convenience pointer', result['warnings'][0])
         accepted = state.read(self.c, 'launches')[self.slot]
         self.assertNotEqual(accepted['id'], previous['id'])
         self.assertEqual(state.read(self.c, 'last-launch')['id'], previous['id'])
@@ -516,7 +532,7 @@ int main(int argc, char **argv) {
     @unittest.skipUnless(shutil.which('cc'), 'native executable fixture requires cc')
     def test_injected_command_uses_filtered_lane_path_and_exact_preflight_image(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
-            root = Path(self.directory.name)
+            root = Path(self.directory.name).resolve()
             stable = root / 'lane tools'
             stable.mkdir()
             omp = self.omp

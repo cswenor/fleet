@@ -102,7 +102,7 @@ def _wait_for_session_start(c, receipt):
 
 
 def _publish_launch(c, receipt):
-    """Write the accepted receipt with the launch publication lock already held."""
+    """Publish canonical ownership and return any nonfatal pointer-write warning."""
     launches = state.read(c, 'launches', {})
     last = state.read(c, 'last-launch', {})
     orphan = state.last_launch_orphan(c, launches, last)
@@ -113,7 +113,11 @@ def _publish_launch(c, receipt):
     launches[slot] = receipt
     state.write(c, 'launches', launches)
     if orphan is None:
-        state.write(c, 'last-launch', receipt)
+        try:
+            state.write(c, 'last-launch', receipt)
+        except OSError as exc:
+            return 'last-launch.json pointer not updated: ' + snapshot._collection_reason(exc)
+    return None
 
 
 def _record_slot_locked(c, ledger, slot, receipt):
@@ -681,7 +685,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             preparation.update(terminal=receipt['terminal'],
                                terminal_incarnation_id=receipt['terminal_incarnation_id'])
             with state.lock(c, 'launch-publication', wait_seconds=5, operation='launch'):
-                _publish_launch(c, receipt)
+                pointer_warning = _publish_launch(c, receipt)
             preparation['stage'] = 'accepted'
         failure = _wait_for_session_start(c, receipt)
         startup = 'launch_unconfirmed' if failure else 'session_started'
@@ -697,6 +701,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                      '--workspace-status', 'todo', '--comment', ref + ': builder startup unconfirmed')
             except CommandError as exc:
                 details.append('worktree card update failed: ' + snapshot._collection_reason(exc))
+            if pointer_warning:
+                details.append(pointer_warning)
             details.append(f"do not retry blindly; inspect launches.json receipt {nonce}, "
                            f"terminal {receipt['terminal']} and per-slot startup outcome")
             raise _StartupUnconfirmed('launch_unconfirmed: ' + '; '.join(details))
@@ -704,4 +710,4 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status', 'in-progress', '--comment', ref + ': fresh pinned builder launched')
         if c['hooks'].get('after_launch'):
             run(c['hooks']['after_launch'], w['path'])
-        return {**receipt, 'startup': startup}
+        return {**receipt, 'startup': startup, **({'warnings': [pointer_warning]} if pointer_warning else {})}

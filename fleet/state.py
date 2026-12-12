@@ -108,9 +108,7 @@ def launch_retired(launch, retirement):
     return (bool(launch.get('id')) and retirement.get('launch_id') == launch['id']
             and retirement.get('terminal') == launch['terminal']
             and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation
-            and (retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
-                 or (retirement.get('stage') == 'shell-verified-with-residue'
-                     and retirement.get('retired') is True)))
+            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
 
 
 def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):

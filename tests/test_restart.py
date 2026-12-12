@@ -1260,6 +1260,30 @@ class RetirementTests(unittest.TestCase):
         self.assertIn('do not retry launch without reconciliation', stderr.getvalue())
         self.assertNotIn('did not launch TASK-2', stderr.getvalue())
 
+    def test_retirement_diagnostic_contention_does_not_hide_primary_failure(self):
+        real_lock = state.lock
+
+        def fail_after_retirement(*args, **kwargs):
+            self.enterContext(real_lock(self.c, 'retirements'))
+            raise restart.launcher._StartupUnconfirmed(
+                'launch_unconfirmed: exact journal missing after the startup deadline; '
+                'verify the replacement is still in the exact pane before assessing its journal and '
+                'reconcile the launch receipt before retrying; startup outcome write failed')
+
+        def immediate(c, name, **kwargs):
+            if name == 'retirements':
+                kwargs['wait_seconds'] = 0
+            return real_lock(c, name, **kwargs)
+
+        self.launch.side_effect = fail_after_retirement
+        with patch.object(state, 'lock', side_effect=immediate):
+            with self.assertRaisesRegex(ValueError, 'launch_unconfirmed: exact journal missing.*'
+                                        'startup outcome write failed.*do not retry launch without reconciliation.*'
+                                        'retirement diagnostic not persisted: .*retirements already running'):
+                self.run_restart()
+        self.assertEqual(state.read(self.c, 'retirements')[self.slot]['stage'], 'launch-attempted')
+        self.assertEqual(len(self.sent), 1)
+
     def test_git_diagnostics_survive_retirement_receipt_and_cli(self):
         from fleet import cli
         error = CommandError('git exited 128')

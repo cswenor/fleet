@@ -691,6 +691,13 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 current[slot] = receipt
                 state.write(c, 'retirements', current)
 
+        def journal_failure():
+            try:
+                journal_retirement()
+            except (OSError, ValueError) as error:
+                return '; retirement diagnostic not persisted: ' + snapshot._collection_reason(error)
+            return ''
+
         try:
             replacement_omp = require_session_id_support(cwd=slot)
         except ValueError as exc:
@@ -780,7 +787,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             journal_retirement()
         except Exception as exc:
             receipt['failure'] = type(exc).__name__
-            receipt['failure_reason'] = snapshot._collection_reason(exc)
+            # Launch has already sanitized the individual startup diagnostics;
+            # cropping that composite would drop the secondary storage/card error.
+            receipt['failure_reason'] = (str(exc) if isinstance(exc, launcher._StartupUnconfirmed)
+                                         else snapshot._collection_reason(exc))
             for key in ('command', 'stderr'):
                 detail = getattr(exc, key, None)
                 if detail:
@@ -832,16 +842,15 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 for key in ('command', 'stderr'):
                     if key in receipt:
                         receipt['error'] += f"; {key}: {receipt[key]}"
-                journal_retirement()
-                message = f"{receipt['error']}; {receipt['retry_guidance']}"
+                message = f"{receipt['error']}; {receipt['retry_guidance']}" + journal_failure()
                 if isinstance(exc, CommandError):
                     raise CommandError(message, code=exc.code) from exc
                 raise ValueError(message) from exc
-            journal_retirement()
+            guidance = receipt['retry_guidance'] + journal_failure()
             if isinstance(exc, ValueError):
-                raise ValueError(f"{exc}; {receipt['retry_guidance']}") from exc
+                raise ValueError(f"{exc}; {guidance}") from exc
             if isinstance(exc, CommandError):
-                raise CommandError(f"{exc}; {receipt['retry_guidance']}", code=exc.code) from exc
-            exc.add_note(receipt['retry_guidance'])
+                raise CommandError(f"{exc}; {guidance}", code=exc.code) from exc
+            exc.add_note(guidance)
             raise
         return {'retirement': receipt, 'launch': launched}

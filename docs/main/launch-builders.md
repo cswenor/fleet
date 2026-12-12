@@ -127,9 +127,10 @@ is busy or the image changed, Fleet refuses. Pause managed launches for manual
 or older, noncoordinating updates.
 
 After a launch error, inspect the exact slot and launch ID in
-`launch-preparations.json` and `launches.json`; `last-launch.json` is only a
-convenience pointer. Before dispatch Fleet durably reserves the slot with the
-requested UUID and argv. A lost native reply leaves that reservation; do not
+`launch-preparations.json` and `launches.json`; a `last-launch.json` update
+failure is a warning once canonical ownership is recorded. Before dispatch Fleet
+durably reserves the slot with the requested UUID and argv. A lost native reply
+leaves that reservation; do not
 retry it. `session_started` means the matching startup journal and usable exact
 pane (also the same foreground process around the Orca lookup on Linux).
 It does not prove prompt submission or current liveness. `launch_unconfirmed`

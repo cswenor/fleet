@@ -242,10 +242,14 @@ class DispatcherTests(unittest.TestCase):
             return self.propose()['proposal']
 
         self.assertIsNone(propose())  # A residue screen alone is not exit evidence.
-        retirement['retired'] = True
-        self.builder['shell_ready'] = False
+        retirement.update(retired=True, residue_cleanup={'stage': 'input-attempted'})
+        state.write(self.c, 'retirements', {self.path: retirement})
+        missing = {**self.inventory, 'builders': []}
+        self.assertTrue(dispatcher.receipt_reasons(self.c, missing, self.path))
+        status = {**self.s, 'inventory': missing, 'pending_starts': dispatcher.snapshot._pending_starts(self.c)}
+        self.assertIn('builder cap reached', dispatcher.snapshot.may_start(self.c, status)['reasons'])
         self.assertIsNone(propose())
-        self.builder['shell_ready'] = True
+        retirement['stage'] = 'shell-verified'
         self.assertEqual(propose(), {'ref': 'TASK-2', 'slot': self.path})
 
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
