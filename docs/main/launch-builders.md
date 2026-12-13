@@ -115,10 +115,10 @@ same one-shot allowlist and nearest-PLAN precedence as launch/restart.
 
 ### Review Bot tasks from a Fleet lane
 
-This exception is only for manual log-mode Fleet launches explicitly briefed by
-Main for `github.com/cswenor/fleet-review-bot` (TASK-382). Main verifies stock
-`gh` can read that repository and its PR checks before assigning PR work.
-Normal Fleet launches still use the configured-repo watcher prerequisites.
+Only for Main-briefed manual log-mode tasks in `github.com/cswenor/fleet-review-bot`
+(TASK-382). Main verifies `gh` repo/check access and links this exception in the
+Pad brief. For that task, this procedure overrides generic launch-prompt
+instructions for branch publication, watching, PR reports and completion.
 
 Open the normal Fleet task thread from the prepared Fleet lane. Leave its
 branch, files and remotes intact; keep its private Fleet config for task-thread
@@ -148,26 +148,26 @@ policy bundle only from the bot target's committed policy files; keep the
 bot target, diff and source pins in the receipt. Main verifies both pins,
 full review coverage, actual model/thinking and final-head CI.
 
-For Main action, use the canonical `thread question`, with the full bot PR
-URL, head and relevant evidence. Do not use a bare bot number in a Fleet typed
-PR report: its payload has no repository field. Require exact-head Main GO
-identifying the bot PR, target SHA and review session. Recheck the live bot
-base/head against the reviewed pins, then merge manually with explicit bot
-`--repo` and `--match-head-commit`. No Fleet auto-merge or rollout.
+Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
+typed PR report. Require exact-head Main GO replying to **this launch's**
+question, identifying the bot PR, target SHA and review session. Recheck the
+live bot base/head, then merge manually with explicit bot `--repo` and
+`--match-head-commit`. No Fleet auto-merge or rollout.
 
-After confirming the bot PR merged, record URL, review and CI on Pad, mark the
-task done, and settle the current `thread result` with this standalone line:
+Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
+head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
+question and GO. Record those facts, review and CI on Pad and settle
+`thread result` with this standalone line:
 
 ```text
 No-PR: published in cswenor/fleet-review-bot#N merge MERGE_SHA GO MSG_ID
 ```
 
 `No-PR` means no Fleet PR. Use the no-PR handoff boundary for `thread ready`
-or `thread needs-next`, without `--pr`, and stop. Before accepting completion or
-retiring, Main uses the bot `gh pr view` above to verify `MERGED`, the cited merge
-SHA, `mergedAt` after the accepted launch, and the URL, `main`, and head against
-the cited exact GO. Then run `fleet --config CONFIG retire --slot SLOT --launch ID`
-without `--pr`, retaining the log-mode idle and exact-launch proofs.
+or `thread needs-next`, without `--pr`, and stop. Main repeats the same checks
+using `gh pr view` and the current attempt's recorded question and GO before
+accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
+without `--pr`. All usual retirement proofs still apply.
 
 For PARK, push bot WIP and record its branch, head, PR (if any), and next action
 on Pad. The Fleet lane's `origin` fetch and push must both name `cswenor/fleet`,

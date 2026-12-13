@@ -141,7 +141,6 @@ class RestartTests(unittest.TestCase):
                         prompts.append(Path(self.launch()['prompt']).read_bytes())
                 legacy, explicit_pass, baseline_allowed = (prompt.decode() for prompt in prompts)
                 self.assertNotIn('INDEPENDENT REVIEW GATE', legacy)
-                self.assertNotIn('Cross-repo exception:', legacy)
                 self.assertIn('accepted exact-head verdicts: PASS.', explicit_pass)
                 self.assertNotIn('BASELINE-ONLY', explicit_pass)
                 for prompt in (explicit_pass, baseline_allowed):
@@ -361,13 +360,6 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 1)
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['phase'], 'STARTED')
-        create = next(args for args in self.calls if args[:2] == ('terminal', 'create'))
-        prompt_arg = shlex.split(create[create.index('--command') + 1])[-1]
-        prompt = Path(prompt_arg.removeprefix('@')).read_text()
-        self.assertIn('only when the project rules document it and Main explicitly names the approved repository', prompt)
-        self.assertIn('Never pass an external PR number to a Fleet command', prompt)
-        self.assertIn('Use thread question instead of typed PR reports for Main action on external PRs.', prompt)
-        self.assertIn('For PRs in the configured repository, Main verifies watch-pr prerequisites', prompt)
         records = [json.loads(line) for line in path.read_bytes().splitlines()]
         self.assertEqual([r['type'] for r in records], [
             'import_free', 'reserve', 'dispatch_intent', 'dispatch_accepted', 'started'])

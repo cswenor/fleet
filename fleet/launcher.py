@@ -943,22 +943,19 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         pr_option = ' [--pr N]' if logged else ''
         log_instructions = (
             'Disposable log mode: if thread open reports a busy slot, retry at the next bounded checkpoint; do not work until open succeeds. '
-            'For PRs in the configured repository, Main verifies watch-pr prerequisites before assignment. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
+            'Main verifies watch-pr prerequisites before assigning disposable PR work. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
             'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. Otherwise do investigation only; do not open a PR. '
-            'For merged work in the configured repository, pass --pr N with ready or needs-next; omit it for Pad-done no-PR completion. '
+            'For merged work pass --pr N with ready or needs-next; omit it only for Pad-done investigation completion. '
             f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
             f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
             'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
             if logged else '')
         no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
-        cross_repo_instruction = (
-            'Cross-repo exception: only when the project rules document it and Main explicitly names the approved repository in the Pad brief, follow that procedure instead of the prepared-branch publication, watch-pr and merged-PR completion instructions below. Keep the prepared branch and Fleet config for task-thread commands. Use thread question instead of typed PR reports for Main action on external PRs. Never pass an external PR number to a Fleet command that looks up a configured-repository PR.\n'
-            if logged and not auto_merge else '')
         prompt = f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.
 {c['_model_selection']['model_description']}
-Prepared task branch: {branch}. Publish this task from this branch{' unless the cross-repo exception applies' if cross_repo_instruction else ''}.
-{cross_repo_instruction}{untracked_notice}
+Prepared task branch: {branch}. Publish this task from this branch.
+{untracked_notice}
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
 Open the durable task thread before working: {thread_command}
