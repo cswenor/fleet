@@ -1595,6 +1595,15 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
         self.assertEqual(self.git('rev-parse', 'main'), local_main)
 
+    def test_next_piece_fetch_does_not_prune_local_tags(self):
+        piece = self.plan_piece(retired=True)
+        self.git('tag', 'local-keep')
+        tagged = self.git('rev-parse', 'refs/tags/local-keep')
+        self.git('config', 'fetch.prune', 'true')
+        self.git('config', 'fetch.pruneTags', 'true')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'refs/tags/local-keep'), tagged)
+
     def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
         piece = self.plan_piece(retired=True)
         self.git('push', 'origin', 'HEAD')
