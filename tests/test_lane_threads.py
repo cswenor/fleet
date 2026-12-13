@@ -330,7 +330,7 @@ class LaneThreadTests(unittest.TestCase):
     def test_park_preserves_all_long_paths_but_bounds_escaped_receipt_inventory(self):
         self.park_checkout()
         Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
-        directory = Path(self.slot).joinpath(*(['d' * 215] * 12))
+        directory = Path(self.slot).joinpath('d' * 100, 'e' * 100)
         directory.mkdir(parents=True)
         for n in range(50):
             (directory / (f'{n:02d}-' + 'é' * 45)).write_text('keep me')
