@@ -363,6 +363,8 @@ with a released completion requires the configured Main caller. This slice
 does not prepare a same-task branch or resume parked WIP. If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
+Main launches a given ref into only one slot at a time; even a refused launch
+can leave that slot's checkout changed, so reconcile it before reuse.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|
