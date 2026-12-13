@@ -169,6 +169,9 @@ def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=Fal
         github_usage.record()
         result = _watch_repo(c, number, timeout, interval, caller, include_seen, owners,
                              key, generation, deadline)
+    except github_api.CollectionDeadlineExpired:
+        # Session construction and entry can authenticate before the metadata read.
+        result = {'pr': number, 'event': 'timeout', 'seconds': timeout}
     except (ValueError, OSError, CommandError) as exc:
         # These are the errors the CLI reports as re-armable watch outcomes.
         error = exc
