@@ -13,8 +13,8 @@ The guard does not substitute for review or CI.
 
 ```bash
 check_manual_pr() {
-  local live
-  live=$(GH_HOST=github.com gh api graphql -F pr="${PR_NUMBER:?}" -f query='
+  local live base
+  live=$(GH_HOST=github.com gh api graphql --hostname github.com -F pr="${PR_NUMBER:?}" -f query='
     query($pr: Int!) {
       repository(owner: "cswenor", name: "fleet") {
         pullRequest(number: $pr) { baseRef { name target { oid } } headRefOid }
@@ -29,8 +29,10 @@ check_manual_pr() {
       $r.target_branch == "main" and .baseRef.name == $r.target_branch and
       $r.target_sha == $base and .baseRef.target.oid == $base and
       .headRefOid == $head and $r.head_sha == $head
-    ' <<< "$live" >/dev/null || {
-      printf '%s\n' 'Withhold publication: live PR base/head or review receipt did not match.' >&2
+    ' <<< "$live" >/dev/null &&
+  base=$(command git --no-replace-objects merge-base "$GATED_BASE" "$GATED_HEAD") &&
+  jq -e --arg base "$base" '.base_sha == $base' "$REVIEW_RECEIPT" >/dev/null || {
+      printf '%s\n' 'Withhold publication: live PR base/head, merge base or review receipt did not match.' >&2
       return 1
     }
 }
@@ -40,7 +42,9 @@ Main runs `check_manual_pr` after the [policy recheck](independent-review.md#ind
 and exact-head CI verification, just before recording
 **MERGE GO PR N HEAD FULL_SHA BASE TARGET_SHA REVIEW SESSION_ID**.
 The builder takes `PR_NUMBER`, `GATED_HEAD`, `GATED_BASE` and `GATED_SESSION`
-from that reply, not from a replacement receipt. Run the guard and merge
+from that reply, not from a replacement receipt. Reconfirm the applicable
+policy paths against that receipt. The exact live target commit also pins
+the policy blobs and overlay Main verified there. Run the guard and merge
 together, with no intervening work:
 
 ```bash

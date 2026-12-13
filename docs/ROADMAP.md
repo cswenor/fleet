@@ -130,6 +130,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-401:** The [portable manual merge](../.omp/skills/fleet/references/manual-publication.md)
+rechecks the reviewed live target tip, head and merge base immediately before
+a GitHub.com-only SHA-guarded merge. Both review recipes identify the PR and
+head in the private artifact directory and record the pinned inputs before
+review starts. Fleet keeps its exact-head Main GO; consumer re-sync is Main-owned.
+
 **TASK-389:** The legacy supervisor rechecks Pad done before sending a
 [lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
 completion. New merge and PARK receipts do not depend on Pad status.

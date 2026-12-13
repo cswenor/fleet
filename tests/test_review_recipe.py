@@ -11,6 +11,7 @@ import unittest
 
 PORTABLE_RECIPE = Path('.omp/skills/fleet/references/review-and-publication.md')
 MANUAL_RECIPE = Path('docs/main/independent-review.md')
+MANUAL_MERGE = PORTABLE_RECIPE.with_name('manual-publication.md')
 FLEET_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -51,6 +52,8 @@ class ReviewOriginTests(unittest.TestCase):
             return subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
                                   capture_output=True, text=True).stdout.strip()
 
+        if recipe == PORTABLE_RECIPE:
+            shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
         for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
                      Path('.omp/unadvised-review.yml')):
             dest = consumer / path
@@ -91,10 +94,15 @@ class ReviewOriginTests(unittest.TestCase):
                    REVIEW_SOURCE=str(consumer))
 
         # In the success case, change origin at the PR lookup after validation.
-        pr = json.dumps({'url': 'https://github.com/owner/project/pull/1',
-                         'baseRefName': 'main', 'headRefOid': git('rev-parse', 'HEAD')})
+        head = git('rev-parse', 'HEAD')
+        pr = {'url': 'https://github.com/owner/project/pull/1',
+              'baseRefName': 'main', 'headRefOid': head}
         retarget = '' if rewrite else f'  git remote set-url origin {retargeted} &&\n'
-        lookup = f'gh() {{\n{retarget}  printf "%s\\n" {shlex.quote(pr)}\n}}\n'
+        lookup = '''gh() {
+  test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,headRefOid' ||
+    return 99
+''' + retarget + '  printf "%s\\n" "$LIVE_PR"\n}\n'
+        env.update(GH_HOST='elsewhere.invalid', LIVE_PR=json.dumps(pr))
         block = self.recipe_block(consumer / recipe, language)
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
         result = subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
@@ -109,6 +117,58 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
         self.assertIn('+candidate change', (artifacts / 'diff.patch').read_text())
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
+        self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
+        target = env['REVIEW_RECIPE_COMMIT']
+        review_input = {'target_repo': 'owner/project', 'pr_number': 1, 'head_sha': head,
+                        'target_branch': 'main', 'target_sha': target, 'base_sha': target}
+        self.assertEqual(json.loads((artifacts / 'review-input.json').read_text()), review_input)
+        if recipe == PORTABLE_RECIPE:
+            self.check_publication(consumer, git, env, artifacts, lookup, pr, review_input)
+
+    def check_publication(self, consumer, git, env, artifacts, lookup, pr, review_input):
+        guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
+        target = review_input['target_sha']
+        head = review_input['head_sha']
+        env.update(REVIEW_DIR=str(artifacts), GATED_HEAD=head, GATED_BASE=target, GATED_TARGET='main')
+        # Observe the actual final command without sending a GitHub mutation.
+        cli = '''gh() {
+  if [ "$1 $2" = 'pr merge' ]; then
+    printf '%s\\n' "$GH_HOST/$*"
+  else
+    lookup_pr "$@"
+  fi
+}
+'''
+        block = lookup.replace('gh()', 'lookup_pr()', 1) + cli + guard
+        cases = (
+            ('unchanged', {}, {}, True),
+            ('retarget', {'baseRefName': 'release'}, {}, False),
+            ('new head', {'headRefOid': target}, {}, False),
+            ('wrong live PR', {'url': pr['url'] + '0'}, {}, False),
+            ('overlapping receipt from another repo', {}, {'target_repo': 'other/project'}, False),
+            ('overlapping receipt from another PR', {}, {'pr_number': 2}, False),
+            ('wrong merge base', {}, {'base_sha': head}, False),
+            ('target advanced with unchanged policy and merge base', {}, {}, False),
+        )
+        for name, live_changes, receipt_changes, merges in cases:
+            with self.subTest(case=name):
+                (artifacts / 'review-input.json').write_text(json.dumps(review_input | receipt_changes))
+                if name.startswith('target advanced'):
+                    newer = git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+                                'commit-tree', f'{target}^{{tree}}', '-p', target, '-m', 'Advance main')
+                    git('update-ref', 'refs/heads/main', newer, target)
+                result = subprocess.run(['bash', '-c', block], cwd=consumer,
+                                        env={**env, 'LIVE_PR': json.dumps(pr | live_changes)},
+                                        capture_output=True, text=True)
+                if merges:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(),
+                                     'github.com/pr merge 1 --repo github.com/owner/project '
+                                     f'--squash --match-head-commit {head}')
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('Withhold publication', result.stderr)
+                    self.assertEqual(result.stdout, '')
 
     @staticmethod
     def recipe_block(path, language):

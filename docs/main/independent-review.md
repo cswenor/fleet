@@ -21,8 +21,8 @@ other repositories use their pinned declaration, not Fleet's model.
 
 Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
 PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository,
-not a fork. Use `gh pr view --repo "github.com/$REVIEW_REPO"` to identify the
-base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
+not a fork. Use `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
+to identify the base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
 Before any fetch by URL, require `git ls-remote --get-url "$url"` to return that
 exact URL without rewriting it. Keep Git configuration unchanged during
 review; URL redirection (`insteadOf`, `pushInsteadOf`, or remote-dependent
@@ -55,7 +55,7 @@ REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
   { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
-REVIEW_DIR=$(mktemp -d) &&
+REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fleet-review-${REVIEW_REPO//\//+}-pr${PR_NUMBER}-${REVIEW_HEAD}.XXXXXXXX") &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
 RESOLVED_FETCH_URL=$(review_git ls-remote --get-url "$REVIEW_ORIGIN") &&
@@ -71,6 +71,10 @@ REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBO
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
 REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
+  --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
+  '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
+  > "$REVIEW_DIR/review-input.json" &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 review_git show "$TARGET_COMMIT:scripts/write_review_receipt.py" > "$REVIEW_DIR/write_review_receipt.py" &&
@@ -206,8 +210,11 @@ current `review.accepted_verdicts` if set, in addition to the pinned target revi
 policy. If Main narrows the list, notify in-flight builders; their launch prompts
 do not update. A Fleet manual verdict cannot authorize arming.
 
-Before accepting either eligible verdict, use explicit `--repo` to match the
-receipt's repository/PR, target branch and head to the live PR again.
+Before accepting either verdict, match the intended repository, PR number and
+head to the private directory name and `review-input.json` written before omp.
+Match all six input fields to `review-receipt.json` beside it. Run the same
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
+lookup again and match the live PR URL, target branch and head to the receipt.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` beside the receipt, not
 the current `origin`. Use `review_git` throughout and refuse if
