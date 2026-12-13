@@ -139,27 +139,11 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
-    # Compare both models from the same exact-launch observation, never from
-    # the branch label or the config selected for a prospective launch.
     builders = (result.get('inventory') or {}).get('builders', [])
-    for b in builders:
-        progress = b.get('progress')
-        if not progress or not health.active(b):
-            continue
-        expected_model, observed_model = progress.get('expected_model'), progress.get('model')
-        if not isinstance(expected_model, str) or not isinstance(observed_model, str):
-            continue
-        expected, _, expected_name = expected_model.partition('/')
-        observed, _, observed_name = observed_model.partition('/')
-        if expected and expected_name and observed and observed_name and expected != observed:
-            b['quota'] = {'provider': expected, 'windows': [], 'known': False, 'may_start': False,
-                          'reason': (f"{b['path']}: wrong_model; quota unknown "
-                                     f"(observed provider {observed}, expected {expected})")}
-
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
     providers = set()
     if c.get('lane_log') != 'log':
-        launches = state.read(c, 'launches', {})
+        launches = _lane_quota_mismatches(c, builders)
         providers = {quota.bound_provider(c, b, launches) for b in builders if health.active(b)}
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
@@ -182,6 +166,33 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
     return result
+
+
+def _lane_quota_mismatches(c, builders):
+    # Compare both models from one launch observation. A branch label or
+    # prospective launch selection is not evidence about the running session.
+    launches = None
+    for b in builders:
+        progress = b.get('progress')
+        if not progress or not health.active(b):
+            continue
+        expected_model, observed_model = progress.get('expected_model'), progress.get('model')
+        if not isinstance(expected_model, str) or not isinstance(observed_model, str):
+            continue
+        expected, _, expected_name = expected_model.partition('/')
+        observed, _, observed_name = observed_model.partition('/')
+        if not (expected and expected_name and observed and observed_name and expected != observed):
+            continue
+        slot = b['path']
+        if launches is None:
+            pending = pending_dispatches(c)
+            launches = state.read(c, 'launches', {})
+        # A replacement may be live on the same pane before its receipt exists.
+        if slot not in pending and progress['launch_id'] == launches.get(slot, {}).get('id'):
+            b['quota'] = {'provider': expected, 'windows': [], 'known': False, 'may_start': False,
+                          'reason': (f"{slot}: wrong_model; quota unknown "
+                                     f"(observed provider {observed}, expected {expected})")}
+    return launches if launches is not None else state.read(c, 'launches', {})
 
 
 def dispatch_id(slot, row):
@@ -239,13 +250,13 @@ def may_start(c, s):
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
     if c.get('lane_log') != 'log':
+        pending = pending_dispatches(c)
         active = 0
         for b in inventory.get('builders', []):
             if health.active(b):
                 active += 1
-                if b.get('quota', {}).get('may_start') is False:
+                if b.get('quota', {}).get('may_start') is False and b['path'] not in pending:
                     reasons.append(b['quota']['reason'])
-        pending = pending_dispatches(c)
         # A pane in the same slot may not belong to the unresolved dispatch.
         capped = active + len(pending) >= c['builder']['max']
         if capped:

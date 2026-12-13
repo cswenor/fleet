@@ -51,7 +51,8 @@ class ProviderQuotaTests(unittest.TestCase):
     def test_cli_status_and_admission_use_the_bound_session_model_event(self):
         path = self.c['root']
         self.c.update(orca_repo_id='repo', coordinator={'terminal': 'main'})
-        self.c['builder'].update(slots=[path], idle_seconds=600, resolved_model='prospective/model')
+        self.c['builder'].update(slots=[path, path + '/other-lane'], idle_seconds=600,
+                                 resolved_model='prospective/model')
         overlay = Path(path, 'overlay.yml')
         overlay.write_text('compaction:\n  modelThresholds:\n    default/model: f200000\n')
         self.receipt.update(id='launch', session_dir=path, worktree={'path': path},
@@ -77,9 +78,14 @@ class ProviderQuotaTests(unittest.TestCase):
             for pin in ('default/model', None):
                 self.receipt['resolved_model'] = pin
                 state.write(self.c, 'launches', {path: self.receipt})
-                for observed, blocked in (('prospective/model', True), ('default/model', False),
-                                          ('default/different-model', False), (None, False)):
-                    with self.subTest(pin=pin, observed=observed):
+                for observed, pending, blocked in (
+                        ('prospective/model', False, True), ('default/model', False, False),
+                        ('default/different-model', False, False), (None, False, False),
+                        ('prospective/model', True, False)):
+                    with self.subTest(pin=pin, observed=observed, pending=pending):
+                        state.write(self.c, 'launch-preparations', {path: {
+                            'stage': 'launch-attempted', 'session_id': 'replacement',
+                            'ref': 'TASK-2'}} if pending else {})
                         events = [header, dict(event, model=observed)] if observed else [header]
                         Path(path, 'session.jsonl').write_text(
                             ''.join(json.dumps(row) + '\n' for row in events))
