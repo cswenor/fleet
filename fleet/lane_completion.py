@@ -65,14 +65,8 @@ def _publications(c, lane):
 def _handoff_after(comments, ref, boundary):
     prefix = f'{ref} handoff: Next-Action:'
     for comment in comments:
-        first = comment['body'].partition('\n')[0]
-        if not first.startswith(prefix):
-            continue
-        step = first[len(prefix):].strip()
-        if (step.casefold() == 'tbd' or re.fullmatch(r'<[^<>]+>', step)
-                or not re.search(r'\w', step)):
-            continue
-        if _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN:
+        if (comment['body'].startswith(prefix)
+                and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
             return comment['id']
     return None
 
@@ -104,5 +98,5 @@ def select(c, lane: Snapshot, *, settlement: Settlement | None = None, next_ref:
         if handoff is not None:
             return {**proof, 'handoff': handoff}
     if comments is not None:
-        raise ValueError(f'no concrete handoff on {next_ref} at least 60 seconds after completion')
+        raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
     raise ValueError('no qualifying exact-branch merge or Pad-done investigation')

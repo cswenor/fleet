@@ -79,21 +79,25 @@ class LaneCompletionTests(unittest.TestCase):
         self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
         self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
 
-    def test_ready_rejects_stale_non_first_line_and_placeholder_handoffs(self):
+    def test_ready_requires_a_timely_first_line_declaration_not_a_status_note(self):
         action = 'TASK-12 handoff: Next-Action: verify the disposable boundary'
         for comment in (self.handoff(action, 59), self.handoff('intro\n' + action),
                         self.handoff('TASK-123 handoff: Next-Action: verify the disposable boundary'),
-                        self.handoff('TASK-12 handoff: no next piece selected yet'),
-                        self.handoff('TASK-12 handoff: Next-Action:'),
-                        self.handoff('TASK-12 handoff: Next-Action: <next piece>'),
-                        self.handoff('TASK-12 handoff: Next-Action: TBD')):
-            with self.subTest(comment=comment), self.assertRaisesRegex(ValueError, 'no concrete handoff'):
+                        self.handoff('TASK-12 handoff: no next piece selected yet')):
+            with self.subTest(comment=comment), self.assertRaisesRegex(ValueError, 'no structured handoff'):
                 self.comments = [comment]
                 self.select(settlement=self.settlement, next_ref='TASK-13')
         self.comments = [self.handoff(action)]
         proof = self.select(settlement=self.settlement, next_ref='TASK-13')
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
+
+    def test_ready_returns_comment_evidence_without_judging_the_declared_action(self):
+        for action in ('', 'TBD\u2028Context: awaiting Main', '<next piece>'):
+            with self.subTest(action=action):
+                self.comments = [self.handoff('TASK-12 handoff: Next-Action: ' + action)]
+                proof = self.select(settlement=self.settlement, next_ref='TASK-13')
+                self.assertEqual(proof['handoff'], 'comment')
 
     def test_ready_can_use_merge_when_handoff_precedes_investigation_boundary(self):
         self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary', 55)]

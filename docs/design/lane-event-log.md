@@ -314,7 +314,7 @@ do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. No editor or Git activity in the lane
 worktree during a ready command. Keep the Fleet host NTP-synchronized
 throughout disposable probes; check `timedatectl show -p NTPSynchronized --value`
-reports `yes` before launch. The thread commands also check it. Violations of
+reports `yes` before launch. The completion selector also checks it. Violations of
 this contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
 replacement only (the updater renames a new file into place), never in-place
 writes. The bootstrap reopens the same approved inode; it does not share the
@@ -375,14 +375,14 @@ after dispatch. A separate handoff boundary cannot predate settlement and Pad
 must report the task done. Ineligible investigation proof does not veto an
 independently qualifying merge. Unavailable source reads do not count as proof.
 
-With NEXT specified, the selector requires a Pad comment on NEXT whose first
-line explicitly attests to selected work, for example
-`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. An unstructured
-comment, empty action, bare angle-bracket placeholder, or exact `TBD` does
-not qualify. The selector checks the declaration, not its meaning; Main
-judges the proposed work when deciding whether to restart. The comment
-must be at least 60 seconds after the merge or investigation handoff boundary.
-Without NEXT, no handoff is needed.
+With NEXT specified, the selector returns the ID of a Pad comment on NEXT
+that begins with the structured prefix, for example
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
+the prefix and a timestamp at least 60 seconds after the merge or investigation
+handoff boundary. This proves a timely declaration exists, not that it names
+concrete work. Main reads the comment and withholds restart for a missing
+action, placeholder or otherwise unapproved scope. Without NEXT, no handoff
+is needed.
 
 Do not flip a live project before task-thread delivery, PARK, reconcile and
 supervisor all support `log`. Main owns the project flip: quiesce writers,
