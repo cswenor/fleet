@@ -142,6 +142,25 @@ class LaneCompletionTests(unittest.TestCase):
         self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
         self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
 
+    def test_preserves_item_failure_if_the_independent_source_also_fails(self):
+        item_error = CommandError('Pad item lookup unavailable')
+        merge_error = ValueError('incomplete PR search')
+        self.pad_reads.side_effect = item_error
+        self.merges.side_effect = merge_error
+        with self.assertRaises(CommandError) as raised:
+            self.select(settlement=self.settlement)
+        self.assertIs(raised.exception, item_error)
+        self.assertIs(raised.exception.__cause__, merge_error)
+
+        handoff_error = CommandError('Pad comments unavailable')
+        self.pad_reads.side_effect = [item_error, handoff_error]
+        self.merges.side_effect = None
+        self.merges.return_value = [self.merge()]
+        with self.assertRaises(CommandError) as raised:
+            self.select(settlement=self.settlement, next_ref='TASK-13')
+        self.assertIs(raised.exception, item_error)
+        self.assertIs(raised.exception.__cause__, handoff_error)
+
     def test_unavailable_merge_source_cannot_establish_proof(self):
         self.merges.side_effect = ValueError('incomplete PR search')
         with self.assertRaisesRegex(ValueError, 'incomplete PR search'):

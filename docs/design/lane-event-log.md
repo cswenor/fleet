@@ -378,6 +378,8 @@ after dispatch. A separate handoff boundary cannot predate settlement and Pad
 must report the task done. An ineligible investigation or a failed Pad item
 lookup does not veto an independently qualifying merge. Unavailable source
 reads cannot supply proof; a failed handoff read still prevents READY proof.
+If no independent proof qualifies after a failed item lookup, the selector
+returns the original item error with any alternate read failure as its cause.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example

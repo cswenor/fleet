@@ -97,15 +97,20 @@ def select(c, lane: Snapshot, *, settlement: Settlement | None = None, next_ref:
         yield from _publications(c, lane)
 
     comments = None
-    for boundary, proof in candidates():
-        if next_ref is None:
-            return proof
-        if comments is None:
-            comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
-                                 next_ref, '--format', 'json'], c['root'])
-        handoff = _handoff_after(comments, lane.ref, boundary)
-        if handoff is not None:
-            return {**proof, 'handoff': handoff}
+    try:
+        for boundary, proof in candidates():
+            if next_ref is None:
+                return proof
+            if comments is None:
+                comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                                     next_ref, '--format', 'json'], c['root'])
+            handoff = _handoff_after(comments, lane.ref, boundary)
+            if handoff is not None:
+                return {**proof, 'handoff': handoff}
+    except (CommandError, ValueError) as fallback_error:
+        if investigation_error is not None:
+            raise investigation_error from fallback_error
+        raise
     if investigation_error is not None:
         raise investigation_error
     if comments is not None:
