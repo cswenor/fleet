@@ -79,10 +79,13 @@ def _policy_read_lines(message, policy, policy_lines):
     if message.get('isError') is not False:
         return ()
     details = message.get('details') or {}
-    source = details.get('meta', {}).get('source', {})
-    if (details.get('raw') is True and source == {'type': 'path', 'value': str(policy)}
-            and details.get('totalLines') == policy_lines):
-        # Stock read reports the lines it actually displayed, not the requested range.
+    meta = details.get('meta', {})
+    if (details.get('raw') is True
+            and meta.get('source') == {'type': 'path', 'value': str(policy)}
+            and details.get('totalLines') == policy_lines
+            and not meta.get('truncation', {}).get('partialLine')):
+        # Stock read reports displayed line numbers, including a partial line
+        # on byte truncation. Do not credit a result with an incomplete line.
         return (n for n in details.get('displayContent', {}).get('lineNumbers', [])
                 if type(n) is int and 1 <= n <= policy_lines)
     return ()

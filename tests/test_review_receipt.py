@@ -40,10 +40,14 @@ class ReviewReceiptTests(unittest.TestCase):
         return dict(url='https://github.com/Owner/Project/pull/42',
                     baseRefName='main', headRefOid='c' * 40) | changes
 
-    def policy_read(self, start, end, *, raw=True, error=False):
+    def policy_read(self, start, end, *, raw=True, error=False, partial=False):
         # Shape from stock omp 19.5.1 read results, including the actual reported range.
-        tool_id = f'read-{start}-{end}-{raw}-{error}'
+        tool_id = f'read-{start}-{end}-{raw}-{error}-{partial}'
         lines = self.policy.read_bytes().count(b'\n')
+        meta = {'source': {'type': 'path', 'value': str(self.policy)}}
+        if partial:
+            meta['truncation'] = {'direction': 'head', 'truncatedBy': 'bytes',
+                                  'shownRange': {'start': end, 'end': end}, 'partialLine': True}
         yield {'type': 'message', 'message': {'role': 'assistant', 'content': [
             {'type': 'toolCall', 'id': tool_id, 'name': 'read',
              'arguments': {'path': f'{self.policy}:{start}-{end}:raw', 'rev': None}}]}}
@@ -51,7 +55,7 @@ class ReviewReceiptTests(unittest.TestCase):
             'role': 'toolResult', 'toolName': 'read', 'toolCallId': tool_id, 'isError': error,
             'details': {'raw': raw, 'totalLines': lines,
                         'displayContent': {'lineNumbers': list(range(start, end + 1))},
-                        'meta': {'source': {'type': 'path', 'value': str(self.policy)}}}}}
+                        'meta': meta}}}
 
     def journal(self, *messages, reads=None):
         # Stock omp on scratch PR #96 emitted title, session, model, role model, thinking.
@@ -156,7 +160,8 @@ class ReviewReceiptTests(unittest.TestCase):
         self.policy.write_bytes(b'first override\nolder policy\nstricter override\n')
         earlier = list(self.policy_read(1, 2))
         for tail in ([], list(self.policy_read(3, 3, error=True)),
-                     list(self.policy_read(3, 3, raw=False))):
+                     list(self.policy_read(3, 3, raw=False)),
+                     list(self.policy_read(3, 3, partial=True))):
             with self.subTest(tail=tail):
                 self.journal(answer('PASS'), reads=[*earlier, *tail])
                 receipt = self.receipt()

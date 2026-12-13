@@ -3,9 +3,8 @@
 ### Independent review
 
 This policy applies to manual reviews for `cswenor/fleet` and
-`cswenor/fleet-review-bot` once committed on the PR target. The
-[portable review and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md)
-are unchanged.
+`cswenor/fleet-review-bot` once committed on the PR target. For other projects,
+see the [portable recipe and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md).
 
 #### Threat model
 
