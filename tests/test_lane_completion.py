@@ -20,6 +20,7 @@ class LaneMergeProofTests(unittest.TestCase):
                      'repo': {'id': 100, 'full_name': 'OWNER/project'}},
             'base': {'repo': {'id': 100}},
         }
+        self.activity = []
         self.commit = {
             'sha': self.sha, 'committer': {'date': self.date(60)}, 'author': {'date': self.date(-3600)},
         }
@@ -32,11 +33,13 @@ class LaneMergeProofTests(unittest.TestCase):
     def api(self, config, command, endpoint):
         return {
             'https://api.github.com/repos/Owner/Project/pulls/42': self.pull,
+            ('https://api.github.com/repos/Owner/Project/activity?ref=refs%2Fheads%2Ftask-12-docs'
+             '&activity_type=branch_creation&direction=desc&per_page=1'): self.activity,
             f'https://api.github.com/repos/Owner/Project/git/commits/{self.sha}': self.commit,
         }[endpoint]
 
     def select(self, result=''):
-        return lane_completion.select_merge(self.config, self.lane, 'slot', pr=42, settled_result=result)
+        return lane_completion.select_merge(self.config, self.lane, pr=42, settled_result=result)
 
     def test_inherited_head_merged_during_restart_is_not_attributed(self):
         self.commit['committer']['date'] = self.date(-1)
@@ -83,26 +86,29 @@ class LaneMergeProofTests(unittest.TestCase):
                     self.select()
                 self.github.assert_called_once()
 
-    def test_moved_branch_requires_a_creation_entry_after_launch_and_before_merge(self):
+    def test_moved_branch_requires_github_creation_after_launch_and_by_pr_opening(self):
         self.pull['head']['ref'] = branch = 'task-12-docs'
-        ref = f'refs/heads/{branch}'
-        accepted = int(self.lane.accepted_at)
-        for offset, action, qualifies in (
-            (1, 'branch: Created from FETCH_HEAD', True),
-            (0, 'branch: Created from FETCH_HEAD', False),
-            (121, 'branch: Created from FETCH_HEAD', False),
-            (1, 'commit: oldest surviving entry', False),
+        self.pull['created_at'] = self.date(30)
+        activity = {'ref': f'refs/heads/{branch}', 'activity_type': 'branch_creation'}
+        for activity_rows, reason in (
+            ([], 'creation evidence unavailable'),
+            ([{**activity, 'timestamp': self.date(0)}], 'created after launch'),
+            ([{**activity, 'timestamp': self.date(31)}], 'by PR opening'),
+            ([{**activity, 'ref': 'refs/heads/another', 'timestamp': self.date(30)}], 'evidence unavailable'),
         ):
-            with self.subTest(offset=offset, action=action):
-                self.clock.side_effect = [
-                    'yes', f'{ref}@{{{accepted + 65}}}\tcommit\n{ref}@{{{accepted + offset}}}\t{action}\n',
-                ]
-                if qualifies:
-                    proof = self.select('Merged docs-only #42 (result).\nClosed #41 without merge.')
-                    self.assertEqual((proof['source_branch'], proof['branch_created_at']), (branch, accepted + 1))
-                else:
-                    with self.assertRaisesRegex(ValueError, 'moved PR branch'):
-                        self.select('Published: https://github.com/Owner/Project/pull/42')
+            with self.subTest(activity=activity_rows), self.assertRaisesRegex(ValueError, reason):
+                self.activity = activity_rows
+                self.select('Merged #42')
+        self.activity = [{**activity, 'timestamp': self.date(30)}]
+        for result in ('Merged docs-only #42 (result).\nClosed #41 without merge.',
+                       'Merged [#42](https://github.com/Owner/Project/pull/42)',
+                       'Published: https://github.com/Owner/Project/pull/42'):
+            with self.subTest(result=result):
+                proof = self.select(result)
+                self.assertEqual((proof['source_branch'], proof['branch_created_at']),
+                                 (branch, self.lane.accepted_at + 30))
+        with self.assertRaisesRegex(ValueError, 'canonical result to name this merge'):
+            self.select('Merged [#42](https://github.com/Owner/Project/pull/43)')
 
     def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
         exact, head = self.pull, self.pull['head']

@@ -309,7 +309,7 @@ known GitHub PR and requires the merge and final head committer timestamps
 to be at least 60 seconds after accepted dispatch. TASK-386 lets log-mode
 [completion and retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 attribute a replacement branch when the exact settled result names the merge
-and the lane reflog witnesses branch creation after launch and by the merge.
+and GitHub activity dates branch creation after launch and by PR opening.
 PARK and resume branch selection are unchanged.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR

@@ -199,10 +199,10 @@ def _investigation_completion(c, lane, attempt, *, next_ref=None):
         handoff_boundary=result.get('handoff_boundary')))
 
 
-def _completion(c, lane, slot, attempt, next_ref, pr):
+def _completion(c, lane, attempt, next_ref, pr):
     if pr is None:
         return _investigation_completion(c, lane, attempt, next_ref=next_ref)
-    proof = lane_completion.select_merge(c, lane, slot, pr=pr, settled_result=attempt['result']['body'])
+    proof = lane_completion.select_merge(c, lane, pr=pr, settled_result=attempt['result']['body'])
     if next_ref is not None:
         proof['handoff'] = lane_completion.select_handoff(c, lane, next_ref=next_ref,
                                                           boundary=proof['merged_at'])
@@ -222,7 +222,7 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
         if report['next_ref'] != next_ref or report['completion'].get('pr') != pr:
             raise ValueError('a different next report already exists; use its native thread')
     else:
-        proof = _completion(c, lane, slot, attempt, next_ref, pr)
+        proof = _completion(c, lane, attempt, next_ref, pr)
         outcome = (f'Published: https://github.com/{c["repo"]}/pull/{pr}' if pr is not None
                    else f'Investigation complete (no PR): {proof["evidence"]}')
         report = {'next_ref': next_ref, 'completion': proof}

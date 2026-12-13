@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from math import isfinite
 import re
+from urllib.parse import urlencode
 
 from . import dispatcher
 from .commands import CommandError, gh, json_run, run
@@ -41,24 +42,25 @@ def _require_clock(c):
         raise ValueError('log-mode completion proof requires an NTP-synchronized host')
 
 
-def _moved_branch_creation(slot, branch, *, accepted_at, merged_at):
+def _moved_branch_creation(c, root, pull, branch, *, accepted_at, merged_at):
     ref = f'refs/heads/{branch}'
+    query = urlencode({'ref': ref, 'activity_type': 'branch_creation', 'direction': 'desc', 'per_page': 1})
     try:
-        log = run(['git', 'reflog', 'show', '--date=unix', '--format=%gD%x09%gs', ref, '--'], slot)
-    except CommandError as exc:
-        raise ValueError('moved PR branch creation is not witnessed by the lane reflog') from exc
-    # A missing or expired creation entry is not evidence that the branch is new.
-    oldest = log.rstrip('\n').rpartition('\n')[2]
-    creation = re.fullmatch(rf'{re.escape(ref)}@\{{([0-9]+)\}}\tbranch: Created from .+', oldest)
-    if not creation:
-        raise ValueError('moved PR branch creation is not witnessed by the lane reflog')
-    created_at = int(creation[1])
-    if not accepted_at < created_at <= merged_at:
-        raise ValueError('moved PR branch must have been created after launch and by the merge')
+        opened_at = _timestamp(pull['created_at']).timestamp()
+        activity, = gh(c, 'api', f'{root}/activity?{query}')
+        if activity['ref'] != ref or activity['activity_type'] != 'branch_creation':
+            raise ValueError('unexpected branch activity')
+        created_at = _timestamp(activity['timestamp']).timestamp()
+    except (CommandError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('GitHub moved PR branch creation evidence unavailable') from exc
+    # A local tracking ref does not date the GitHub branch. Requiring creation
+    # by PR opening also prevents attributing a later re-creation to an old PR.
+    if not accepted_at < created_at <= opened_at <= merged_at:
+        raise ValueError('moved PR branch must have been created after launch and by PR opening')
     return created_at
 
 
-def select_merge(c, lane: Snapshot, slot, *, pr: int, settled_result: str):
+def select_merge(c, lane: Snapshot, *, pr: int, settled_result: str):
     """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
     _require_started(lane)
     request = lane.request or {}
@@ -94,10 +96,11 @@ def select_merge(c, lane: Snapshot, slot, *, pr: int, settled_result: str):
     if source_branch != branch:
         url = re.escape(f'https://github.com/{repo}/pull/')
         named = re.findall(rf'^(?:Merged(?: docs-only)?(?: PR)?[ \t]+|Published:[ \t]*)'
-                           rf'(?:#|{url})([1-9][0-9]*)(?=$|[\s.,;)])', settled_result, re.M | re.I)
-        if _NO_PR.search(settled_result) or set(named) != {str(pr)}:
+                           rf'(?:(?:#|{url})([1-9][0-9]*)|\[#([1-9][0-9]*)\]\({url}\2\))'
+                           rf'(?=$|[\s.,;)])', settled_result, re.M | re.I)
+        if _NO_PR.search(settled_result) or {bare or link for bare, link in named} != {str(pr)}:
             raise ValueError('moved PR source branch requires the exact canonical result to name this merge')
-        created_at = _moved_branch_creation(slot, source_branch, accepted_at=lane.accepted_at,
+        created_at = _moved_branch_creation(c, root, pull, source_branch, accepted_at=lane.accepted_at,
                                             merged_at=merged_at)
         moved = {'source_branch': source_branch, 'branch_created_at': created_at}
 

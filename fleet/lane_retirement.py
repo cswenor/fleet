@@ -79,7 +79,7 @@ def _release(c, log, settled, tree, *, previous=None):
     }}, expected_seq=settled.seq)
 
 
-def _completion(c, lane, slot, pr):
+def _completion(c, lane, pr):
     parked = lane.phase == 'PARKED'
     _, attempt = lane_threads._read_attempt(c, lane, parked_replay=parked)
     if parked:
@@ -106,7 +106,7 @@ def _completion(c, lane, slot, pr):
         return {**proof, 'launch_id': lane.launch_id}
     if _NO_PR.search(result['body']):
         raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
-    proof = select_merge(c, lane, slot, pr=pr, settled_result=result['body'])
+    proof = select_merge(c, lane, pr=pr, settled_result=result['body'])
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
@@ -132,7 +132,7 @@ def retire(c, slot, launch_id, *, pr=None):
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
         # Resolve all completion evidence before proving the composer is idle.
-        completion = _completion(c, lane, slot, pr)
+        completion = _completion(c, lane, pr)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}

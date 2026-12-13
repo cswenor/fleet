@@ -195,7 +195,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertIn('NEEDS-NEXT-REF', report['body'])
         self.handoff.assert_not_called()
         self.investigation.assert_not_called()
-        self.merge.assert_called_once_with(self.c, self.lane, self.slot, pr=42, settled_result=result['body'])
+        self.merge.assert_called_once_with(self.c, self.lane, pr=42, settled_result=result['body'])
         with self.assertRaisesRegex(ValueError, 'different next report'):
             self.thread('needs-next', pr=43)
 
