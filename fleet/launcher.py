@@ -426,6 +426,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                 _rules_after_checkout(c, slot, 'HEAD')
         return current, inventory, None
     run(['git', 'fetch', '--prune', 'origin'], slot)
+    # Keep the configured branch refresh and pruning, but do not rely on its
+    # refspec to include main.
+    run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
+         'origin', '+refs/heads/main:refs/remotes/origin/main'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
         # Squash/rebase publication may outlive the deleted origin task ref.

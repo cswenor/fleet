@@ -1700,6 +1700,26 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-fix-branch')
 
+    def test_ordinary_branch_preparation_refreshes_main_with_narrow_refspec(self):
+        for mode in ('legacy', 'log'):
+            with self.subTest(mode=mode):
+                self.c['lane_log'] = mode
+                self.git('switch', 'main')
+                self.git('branch', '-f', 'lane', self.base)
+                self.git('push', str(self.remote), 'lane')
+                self.git('config', 'remote.origin.fetch', '+refs/heads/lane:refs/remotes/origin/lane')
+                self.git('commit', '--allow-empty', '-m', 'new remote main')
+                expected = self.git('rev-parse', 'HEAD')
+                self.git('push', str(self.remote), 'main')
+                self.assertNotEqual(self.git('rev-parse', 'origin/main'), expected)
+                self.git('switch', 'lane')
+
+                branch = self.prepare()
+                self.assertEqual(self.git('rev-parse', 'origin/main'), expected)
+                self.assertEqual(self.git('rev-parse', 'refs/heads/' + branch), expected)
+                self.git('switch', 'main')
+                self.git('branch', '-D', branch)
+
     def test_squash_merged_previous_branch_with_deleted_remote_is_safe(self):
         self.git('switch', '-c', 'task-122-old')
         self.commit()
@@ -2080,8 +2100,9 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', '-c', 'task-123-fix-branch')
         self.commit()
         expected = self.git('rev-parse', 'HEAD').strip()
-        self.git('push', 'origin', 'HEAD')
+        self.git('push', str(self.remote), 'task-123-fix-branch')
         self.git('switch', 'main')
+        self.git('branch', '-D', 'task-123-fix-branch')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
 
