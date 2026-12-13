@@ -232,6 +232,29 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(len(self.delivered), 1)
         self.assertEqual(self.investigation.call_count, 3)
 
+    def test_ready_recovers_original_native_receipt_and_records_it_once(self):
+        self.settle()
+        sent = []
+
+        def native(c, verb, *args, before_submit=None):
+            sent.append(verb)
+            if verb == 'send':
+                before_submit()
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='ready-request')
+            self.assertEqual((verb, args), ('request-show', ('--request', 'ready-request')))
+            report = self.receipt()['next_report']
+            self.assertEqual(report['request_id'], 'ready-request')
+            self.assertNotIn('message_id', report)
+            return {'requestId': 'ready-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'original-ready'}}}
+
+        self.native.side_effect = native
+        first = self.thread('ready', 'TASK-2')
+        self.assertEqual(self.thread('ready', 'TASK-2'), first)
+        self.assertEqual(first['message_id'], 'original-ready')
+        self.assertIn('Ready report: original-ready', self.pad.call_args.args[2])
+        self.assertEqual(sent, ['send', 'request-show'])
+
     def test_missing_native_id_fences_even_the_other_next_command(self):
         self.settle()
 

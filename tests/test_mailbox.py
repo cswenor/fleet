@@ -25,6 +25,72 @@ def response(**changes):
         'count': 2, 'timedOut': False, 'replayed': False, **changes}
 
 
+class SendRecoveryTests(unittest.TestCase):
+    def send(self, recovery, lookup, *, accepted=False, save=True):
+        error = {'ok': False, 'error': {'code': 'runtime_timeout', 'data': recovery}}
+        responses = [subprocess.CompletedProcess([], 1, json.dumps(error))]
+        if lookup is not None:
+            code = 0 if lookup.get('ok') else 1
+            responses.append(subprocess.CompletedProcess([], code, json.dumps(lookup)))
+        calls = []
+        record = {'status': 'sending'}
+
+        def native(argv, **kwargs):
+            calls.append(argv[2:])
+            if argv[2] == 'request-show':
+                self.assertEqual(persisted, [{'status': 'sending', 'request_id': 'native-id'}])
+            return responses.pop(0)
+
+        persisted = []
+        def persist():
+            if not save:
+                raise OSError('journal write failed')
+            persisted.append(record.copy())
+
+        def send():
+            return mailbox.send_with_receipt(mailbox.request, CONFIG, record, persist,
+                                             '--body', 'message')
+
+        with (patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args),
+              patch.object(mailbox.subprocess, 'run', side_effect=native)):
+            if accepted:
+                self.assertEqual(send()['message']['id'], 'original')
+            else:
+                with self.assertRaises(mailbox.MailboxError if save else OSError):
+                    send()
+        return calls, persisted
+
+    def test_completed_native_receipt_recovers_without_resending(self):
+        calls, _ = self.send(
+            {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}},
+            {'ok': True, 'result': {'requestId': 'native-id', 'state': 'completed',
+                                    'method': 'orchestration.send', 'receipt': {'message': {'id': 'original'}}}},
+            accepted=True)
+        self.assertEqual(calls, [['send', '--body', 'message', '--json'],
+                                 ['request-show', '--request', 'native-id', '--json']])
+
+    def test_failure_fences_without_another_send(self):
+        keyed = {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}}
+        completed = {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
+                     'receipt': {'message': {'id': 'original'}}}
+        for data, lookup, save in (
+            ({}, None, True),
+            ({**keyed, 'provider': 'old-host'}, None, True),
+            ({**keyed, 'recovery': {'disposition': 'not_sent'}}, None, True),
+            (keyed, None, False),
+            (keyed, {'ok': False, 'error': {'code': 'runtime_timeout'}}, True),
+            (keyed, {'ok': True, 'result': {'requestId': 'native-id', 'state': 'pending'}}, True),
+            (keyed, {'ok': True, 'result': {'requestId': 'native-id', 'state': 'absent'}}, True),
+            (keyed, {'ok': True, 'result': {**completed, 'requestId': 'another-id'}}, True),
+            (keyed, {'ok': True, 'result': {**completed, 'method': 'orchestration.reply'}}, True),
+            (keyed, {'ok': True, 'result': {**completed, 'receipt': {'message': {'id': ''}}}}, True),
+        ):
+            with self.subTest(data=data, lookup=lookup, save=save):
+                calls, persisted = self.send(data, lookup, save=save)
+                self.assertEqual([a[0] for a in calls], ['send', 'request-show'] if lookup else ['send'])
+                self.assertEqual(bool(persisted), lookup is not None)
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'uses Linux exec refusal semantics')
 class JournaledSubmitTests(unittest.TestCase):
     def setUp(self):

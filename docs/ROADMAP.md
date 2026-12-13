@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
+recover a lost reply from a completed Orca request receipt without reissuing
+the send. Missing or inconclusive receipts stay fenced. Launch, wake and
+other terminal sends are unchanged.
+
 **TASK-358** documents the [lane origin contract](main/launch-builders.md#brief-and-launch-builders):
 use a full, nonsparse clone, point `origin` at the configured GitHub.com
 repository, and do not define a same-named fetch group. TASK-363 tracks

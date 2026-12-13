@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from . import state, threads
 from .commands import json_run, run
-from .mailbox import request
+from .mailbox import request, send_with_receipt
 
 
 def completion(c, ref, launch):
@@ -132,9 +132,11 @@ def parked(c, ref, resume_note):
                            'status': 'sending'}
                 parks[launch['id']] = receipt
                 state.write(c, 'parks', parks)
-                message = request(c, 'send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
-                                  '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
-                                  '--subject', ref + ': PARKED', '--body', body)['message']
+                message = send_with_receipt(
+                    request, c, receipt, lambda: state.write(c, 'parks', parks),
+                    '--from', caller, '--to', 'run:' + c['coordinator']['run'],
+                    '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
+                    '--subject', ref + ': PARKED', '--body', body)['message']
                 receipt.update(message_id=message['id'], status='sent')
                 state.write(c, 'parks', parks)
             if not receipt.get('recorded'):

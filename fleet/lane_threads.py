@@ -12,7 +12,7 @@ from uuid import uuid4
 from . import lane_completion, lanelog, restart, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, run
 from .launcher import resolve_model
-from .mailbox import NativeProcessNotStarted, request
+from .mailbox import NativeProcessNotStarted, request, send_with_receipt
 
 
 _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
@@ -64,7 +64,7 @@ def _open(c, lane, slot, attempt, save):
         save()
 
 
-def _submit(c, receipts, save, key, report, *args, before_intent=None):
+def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=False):
     """One native send: absent -> SENDING -> SENT."""
     previous = receipts.get(key)
     if previous is not report:
@@ -75,8 +75,12 @@ def _submit(c, receipts, save, key, report, *args, before_intent=None):
             receipts[key] = report
             save()
 
+        send_args = (*args, '--body', report['body'])
         try:
-            reply = request(c, 'send', *args, '--body', report['body'], before_submit=intent)
+            if recover:
+                reply = send_with_receipt(request, c, report, save, *send_args, before_submit=intent)
+            else:
+                reply = request(c, 'send', *send_args, before_submit=intent)
         except NativeProcessNotStarted:
             if previous is None:
                 del receipts[key]
@@ -108,7 +112,7 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
 
     _submit(c, attempt, save, key, report, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
-            thread_id, '--subject', subject, before_intent=check_done)
+            thread_id, '--subject', subject, before_intent=check_done, recover=key in ('next_report', 'park'))
     if not report.get('recorded'):
         threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
                     f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'
@@ -156,7 +160,7 @@ def _question(c, lane, slot, attempt, save, args):
     _submit(c, attempt, save, 'question', question, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', 'question',
             '--thread-id', thread_id, '--subject', subject,
-            *(['--payload', json.dumps(payload)] if payload is not None else ()))
+            *(['--payload', json.dumps(payload)] if payload is not None else ()), recover=True)
     _record_question(c, lane, attempt, save, question)
     return {**question, 'sent': True, 'notice': 'Use thread wait; do not send a separate question.'}
 
