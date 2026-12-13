@@ -207,7 +207,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertNotIn('next_report', self.receipt())
         self.handoff.side_effect = None
         self.assertEqual(self.thread('ready', 'TASK-2', pr=42)['handoff'], 'merged-next')
-        self.handoff.assert_called_with(self.c, self.lane.ref, self.lane.request, next_ref='TASK-2',
+        self.handoff.assert_called_with(self.c, self.lane, next_ref='TASK-2',
                                         boundary=self.lane.accepted_at + 120)
 
     def test_cold_refusal_and_proven_nonstart_leave_no_stale_proof(self):

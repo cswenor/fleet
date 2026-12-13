@@ -260,6 +260,8 @@ TASK-334 starts the live cutover in disposable mode: the shared task prompt,
 exact-attempt decisions, typed reports, waits and steering are now available.
 Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 for settled merges, Pad-done investigations and PARK, still in disposable mode.
+A separate launch can only pick a different eligible task while the completion
+receipt is outstanding; same-task branch preparation and PARK resume are deferred.
 Next: log-backed operator status/admission/inbox and supervisor delivery, then a rehearsed migration and
 rollback runbook. Last-resort vacancy (TASK-296) is deferred. No live flip yet;
 Main owns cutover and legacy retirement.

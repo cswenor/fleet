@@ -356,18 +356,13 @@ through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
 The second command is a separate Main decision with full launch admission.
-Do not launch until retirement or reconcile reports `FREE`. An outstanding
-merge or PARK receipt requires explicit `--slot` naming its released lane;
-another configured slot cannot bypass the receipt. After a main merge,
-same-ref launch checks for a same-workspace handoff at least 60 seconds after
-merge; Main checks the action. Launch prepares `task-N-piece-ID` from verified
-GitHub `main` containing the merge, preserving the old branch. A conflicting
-checkout or an existing piece branch away from the verified base withholds
-launch. Same-ref PARK resume uses the existing branch and exact pushed HEAD.
-For a released Pad-done investigation, choose a different eligible NEXT;
-reopening the finished item does not authorize a same-ref continuation. If
-launch refuses before input, correct the refusal and use `launch` again; after a
-dispatch intent use reconcile, not replay. No `restart` wrapper or live flip.
+Do not launch until retirement or reconcile reports `FREE`. Choose a different
+eligible task: a released completion blocks a same-ref continuation across
+configured slots while its receipt is outstanding. Launching into a lane
+with a released completion requires the configured Main caller. This slice
+does not prepare a same-task branch or resume parked WIP. If launch refuses
+before input, correct the refusal and use `launch` again; after a dispatch
+intent use reconcile, not replay. No `restart` wrapper or live flip.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|

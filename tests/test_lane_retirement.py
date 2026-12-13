@@ -145,7 +145,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.c['builder']['max'] = 1
         with patch.object(launcher, 'resolve_model', side_effect=AssertionError('reopened task bypassed guard')):
             for slot in (self.slot, None):
-                with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'different task after investigation'):
+                with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'different task after log-mode retirement'):
                     launcher.launch(self.c, 'TASK-1', slot)
         launcher._lane_admission(self.c, 'TASK-2', self.slot)
 
@@ -195,17 +195,17 @@ class LaneRetirementTests(unittest.TestCase):
                        'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
                                     'proof': {'source': 'fixture'}}}, expected_seq=0)
         self.c['builder'].update(slots=[other, self.slot], max=2)
-        for selected in (other, None):
+        for selected in (self.slot, other, None):
             with self.subTest(slot=selected), patch.object(launcher, 'resolve_model') as model:
                 model.side_effect = AssertionError('unsafe successor reached model selection')
-                with self.assertRaisesRegex(ValueError, 'successor requires --slot'):
+                with self.assertRaisesRegex(ValueError, 'different task after log-mode retirement'):
                     launcher.launch(self.c, 'TASK-1', selected)
-        launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        launcher._lane_admission(self.c, 'TASK-2', self.slot)
         self.assertEqual(lanelog.read_snapshot(self.c, other).phase, 'FREE')
         self.assertEqual(self.fold().phase, 'FREE')
 
     def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
-        proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42, 'main_merge': 'c' * 40,
+        proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
                  'merged_at': self.settled_at}
         self.sent = CommandError('lost exit reply')
         with patch.object(lane_completion, 'select_merge', return_value=proof):
@@ -214,7 +214,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
         self.assertEqual(self.reconcile(7)['phase'], 'FREE')
         release = self.fold().released_completion
-        self.assertEqual(release['main_merge'], 'c' * 40)
+        self.assertEqual(release['kind'], 'merge')
         self.assertEqual(release['launch_id'], 'launch')
         self.assertEqual(release['pr'], 42)
         with lanelog.locked(self.c, self.slot, existing=True) as log:
