@@ -57,9 +57,10 @@ states refuse, including stale working screens; never inject Esc or /exit into
 a live builder. No third lane or stash. At most two active builders.
 
 Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
-jobs and actual exit codes. Keep the handoff declaration on line one, including
-`TASK-N brief: <next piece>` when using Main's same-ref restart brief. Put the
-reconciled facts and first concrete action below it. Add short **Choices**,
+jobs and actual exit codes. For a merge-based same-ref restart, use
+`TASK-N handoff: Next-Action: Add the resume regression test` on line one, with
+the actual finished ref and next action. Put the reconciled facts below it.
+Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
