@@ -89,6 +89,7 @@ REVIEW_FILE_COUNT=$(
 ) &&
 (
   cd "$REVIEW_DIR" || exit 1
+  python3 -I "$REVIEW_DIR/write_review_receipt.py" --check || exit $?
   REVIEW_SKILL_FILES=
   review_host_file() { [[ -f $1 && -r $1 && ! -L $1 ]]; }
   if [[ -n ${HOME:-} && -d $HOME/.agents/skills &&
@@ -151,7 +152,8 @@ later overlays overriding it. Project adoption copies this overlay unchanged wit
 the [Fleet workflow skill](../../.omp/skills/fleet/SKILL.md); use the README onboarding
 checklist and retain fresh project-local discovery evidence.
 
-The recipe prints the private `review-receipt.json` path beside `diff.patch`.
+The recipe checks the shell's `python3` before starting omp and prints the
+private `review-receipt.json` path beside `diff.patch` when the run returns.
 Main checks the receipt's exit code, verdict, session ID and JSONL path,
 artifact paths and SHA-256 hashes, and diff file count. Missing evidence or a
 null verdict cannot pass. The final answer must end in its only standalone

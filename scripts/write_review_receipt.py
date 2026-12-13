@@ -57,11 +57,18 @@ def _session_evidence(session_dir, exit_code):
 
 
 def _artifact(path):
+    digest = hashlib.sha256()
     with path.open('rb') as stream:
-        return {'path': str(path), 'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+        for chunk in iter(lambda: stream.read(65536), b''):
+            digest.update(chunk)
+    return {'path': str(path), 'sha256': digest.hexdigest()}
 
 
 def _main():
+    if sys.argv[1:] == ['--check']:
+        json.dumps(_artifact(Path(__file__)))
+        return
+
     repo, branch, target, base, head, count, status, *policy_paths = sys.argv[1:]
     directory = Path.cwd()
     exit_code = int(status)
