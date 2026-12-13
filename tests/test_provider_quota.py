@@ -65,7 +65,7 @@ class ProviderQuotaTests(unittest.TestCase):
                     'incarnationId': 'one', 'connected': True}
         replies = {'worktree': {'worktrees': [tree]}, ('terminal', 'list'): {'terminals': [terminal]},
                    ('terminal', 'read'): {'terminal': {}}, 'orchestration': {'run': None}}
-        header = {'type': 'session', 'cwd': path, 'timestamp': '2026-01-01T00:00:00Z'}
+        header = {'type': 'session', 'id': 'exact', 'cwd': path, 'timestamp': '2026-01-01T00:00:00Z'}
         event = {'type': 'model_change', 'timestamp': '2026-01-01T00:00:01Z'}
         with patch.object(cli, 'load', return_value=self.c), patch.object(
                 health, 'orca', side_effect=lambda _, group, cmd, *args:
@@ -80,6 +80,7 @@ class ProviderQuotaTests(unittest.TestCase):
                 else self.fail('unexpected provider lookup'))
             for pin in ('default/model', None):
                 self.receipt['resolved_model'] = pin
+                self.receipt['session_id'] = 'exact' if pin else None
                 state.write(self.c, 'launches', {path: self.receipt})
                 for observed, lane_state, blocked in (
                         ('prospective/model', 'live', True), ('default/model', 'live', False),
@@ -91,7 +92,10 @@ class ProviderQuotaTests(unittest.TestCase):
                         ('prospective/model', 'other-retirement', True),
                         ('prospective/model', 'residue-retired', False),
                         ('prospective/model', 'residue-unproven', True),
-                        ('prospective/model', 'residue-other-retirement', True)):
+                        ('prospective/model', 'residue-other-retirement', True),
+                        ('prospective/model', 'partial-tail', True),
+                        ('prospective/model', 'wrong-header', not pin),
+                        ('prospective/model', 'wrong-file', not pin)):
                     with self.subTest(pin=pin, observed=observed, lane_state=lane_state):
                         state.write(self.c, 'launch-preparations', {path: {
                             'stage': 'launch-attempted', 'session_id': 'replacement',
@@ -107,9 +111,14 @@ class ProviderQuotaTests(unittest.TestCase):
                             'retired': lane_state != 'residue-unproven',
                             'terminal_incarnation_id': 'other' if 'other-retirement' in lane_state else 'one',
                         }} if residue or lane_state in ('retired', 'other-retirement') else {})
-                        events = [header, dict(event, model=observed)] if observed else [header]
-                        Path(path, 'session.jsonl').write_text(
-                            ''.join(json.dumps(row) + '\n' for row in events))
+                        session_header = dict(header, id='other') if lane_state == 'wrong-header' else header
+                        events = [session_header, dict(event, model=observed)] if observed else [session_header]
+                        journal = Path(path, 'log_exact.jsonl')
+                        if lane_state == 'wrong-file':
+                            journal.unlink()
+                            journal = Path(path, 'log_other.jsonl')
+                        journal.write_text(''.join(json.dumps(row) + '\n' for row in events) +
+                                           ('{"type":"message",' if lane_state == 'partial-tail' else ''))
                         status, gate = io.StringIO(), io.StringIO()
                         with patch('sys.argv', ['fleet', 'status']), redirect_stdout(status):
                             self.assertEqual(cli.main(), 0)
@@ -121,6 +130,8 @@ class ProviderQuotaTests(unittest.TestCase):
                         if blocked:
                             self.assertIn('observed provider prospective, expected default',
                                           admission['reasons'][0])
+                        if lane_state == 'wrong-file':
+                            journal.unlink()
 
     @unittest.skipUnless(sys.platform == 'linux', 'disposable launch requires descriptor exec')
     def test_log_cli_admission_uses_only_the_current_panes_exact_session(self):
@@ -189,17 +200,17 @@ class ProviderQuotaTests(unittest.TestCase):
               patch.object(snapshot, '_github', return_value={'repo_id': 123}),
               patch.object(quota, 'collect', side_effect=usage)):
             reason = 'wrong_model: quota unknown'
-            for observed, session_id, blocked in (
-                    (None, 'exact', False),
-                    ('default/model', 'exact', False),
-                    ('unexpected/model', 'other', False),
-                    ('unexpected/model', 'exact', True)):
+            for observed, session_id, tail, blocked in (
+                    (None, 'exact', '', False),
+                    ('default/model', 'exact', '{"type":"model_change",', False),
+                    ('unexpected/model', 'other', '', False),
+                    ('unexpected/model', 'exact', '{"type":"message",', True)):
                 with self.subTest(observed=observed, session_id=session_id):
                     events = [dict(header, id=session_id)]
                     if observed is not None:
                         events.append({'type': 'model_change', 'model': observed,
                                        'timestamp': '2026-01-01T00:00:01Z'})
-                    journal.write_text(''.join(json.dumps(row) + '\n' for row in events))
+                    journal.write_text(''.join(json.dumps(row) + '\n' for row in events) + tail)
                     code, output, _ = invoke('may-start')
                     self.assertEqual(code, int(blocked))
                     self.assertEqual(reason in output, blocked)

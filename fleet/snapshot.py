@@ -154,7 +154,7 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         mismatches = _legacy_quota_mismatches(c, builders, launches)
         providers = {quota.bound_provider(c, b, launches) for b in builders if health.active(b)}
     elif lane_projection:
-        mismatches = dict(_log_quota_mismatches(c, inventory, now=now))
+        mismatches = dict(_log_quota_mismatches(c, inventory))
     if mismatches:
         result['lane_quota_mismatches'] = mismatches
     providers.discard(None)
@@ -185,10 +185,7 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     return result
 
 
-def _provider_mismatch(path, progress):
-    if not progress:
-        return None
-    expected_model, observed_model = progress.get('expected_model'), progress.get('model')
+def _provider_mismatch(path, expected_model, observed_model):
     if not isinstance(expected_model, str) or not isinstance(observed_model, str):
         return None
     expected, _, expected_name = expected_model.partition('/')
@@ -204,26 +201,26 @@ def _legacy_quota_mismatches(c, builders, launches):
     mismatches = {}
     pending = None
     for b in builders:
-        progress = b.get('progress')
-        if not progress or not health.active(b) or not (report := _provider_mismatch(b['path'], progress)):
+        if not b.get('launch_id') or not health.active(b):
             continue
-        if pending is None:
-            pending = pending_dispatches(c)
-            retirements = state.read(c, 'retirements', {})
-            reconciliations = state.read(c, 'reconciliations', {})
         path = b['path']
         receipt = launches.get(path, {})
-        # Proven exit ends quota attribution, not conservative pane occupancy.
-        if (path not in pending and progress['launch_id'] == receipt.get('id')
-                and not state.launch_exit_recorded(receipt, path, retirements, reconciliations,
-                                                   include_residue=True)):
-            mismatches[path] = report
+        if b['launch_id'] != receipt.get('id'):
+            continue
+        if report := _provider_mismatch(path, *health._admission_models(path, receipt)):
+            if pending is None:
+                pending = pending_dispatches(c)
+                retirements = state.read(c, 'retirements', {})
+                reconciliations = state.read(c, 'reconciliations', {})
+            # Proven exit ends quota attribution, not conservative pane occupancy.
+            if path not in pending and not state.launch_exit_recorded(
+                    receipt, path, retirements, reconciliations, include_residue=True):
+                mismatches[path] = report
     return mismatches
 
 
-def _log_quota_mismatches(c, inventory, *, folds=None, now=None):
+def _log_quota_mismatches(c, inventory, *, folds=None):
     """Attribute quota only to a current journaled session in its exact pane."""
-    now = time.time() if now is None else now
     panes = inventory.get('panes', [])
     for pane in panes:
         path = pane['path']
@@ -240,7 +237,7 @@ def _log_quota_mismatches(c, inventory, *, folds=None, now=None):
                 or not any(w['path'] == path and w['id'] == lane.request.get('worktree')
                            for w in inventory['worktrees'])):
             continue
-        if report := _provider_mismatch(path, health._logged_progress(c, path, lane, now)):
+        if report := _provider_mismatch(path, *health._logged_admission_models(path, lane)):
             yield path, report
 
 
