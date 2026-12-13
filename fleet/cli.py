@@ -55,7 +55,8 @@ def main():
     p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch or unresolved dispatch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
-    p.add_argument('--evidence', required=True, help='non-secret proof the launch exited or the dispatch cannot take effect')
+    p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
+    p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -196,7 +197,7 @@ def main():
                 from . import lane_threads
                 print(json.dumps(lane_threads.execute(c, args)))
                 return 0
-            if args.command not in ('launch', 'retire'):
+            if args.command not in ('launch', 'retire', 'reconcile'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -299,8 +300,17 @@ def main():
             print(json.dumps(result, indent=2) if args.json else render(result))
             return 0 if result['proposal'] else 1
         if args.command == 'reconcile':
-            from .dispatcher import reconcile
-            print(json.dumps(reconcile(c, args.slot, args.launch_id, args.evidence), indent=2))
+            if c.get('lane_log') == 'log':
+                if args.seq is None or args.evidence is not None:
+                    raise ValueError('log-mode reconcile requires --seq and does not accept --evidence')
+                from .lane_reconcile import reconcile
+                result = reconcile(c, args.slot, args.launch_id, args.seq)
+            else:
+                if args.evidence is None or args.seq is not None:
+                    parser.error('legacy reconcile requires --evidence and does not accept --seq')
+                from .dispatcher import reconcile
+                result = reconcile(c, args.slot, args.launch_id, args.evidence)
+            print(json.dumps(result, indent=2))
             return 0
         if args.command == 'park-reconcile':
             from .governor import reconcile

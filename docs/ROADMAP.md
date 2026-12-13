@@ -170,8 +170,11 @@ under the exact slot lease. Ready and needs-next accept a known merged PR
 Disposable PARK records one exact-attempt status and Pad receipt before the
 fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
 branch, requires a clean tracked tree without submodules or sparse checkout,
-and preserves untracked files. Next: reconcile and supervisor
-before any live project flip. Then remove legacy lifecycle records.
+and preserves untracked files. Disposable reconcile recovers lost launch
+and retirement outcomes from exact Orca and OMP witnesses without replay.
+Next: supervisor, then last-resort operator vacancy with verified host
+process visibility (Main ruling `msg_4c06d9deb87b`). No live flip yet.
+Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

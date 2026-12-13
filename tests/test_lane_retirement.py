@@ -1,9 +1,11 @@
+from datetime import datetime
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet import lane_retirement, lanelog, state
+from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, state
 from fleet.commands import CommandError
 
 
@@ -13,9 +15,12 @@ class LaneRetirementTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.slot = str(Path(temp.name).resolve())
         self.c = {'_state': self.slot, 'lane_log': 'log', 'builder': {'slots': [self.slot]},
-                  'coordinator': {'terminal': 'main'}}
+                  'coordinator': {'terminal': 'main'}, 'repo': 'test/project',
+                  'pad_workspace': 'test', 'root': self.slot}
         key = state.slot_key(self.slot)
         self.journal = Path(self.slot) / (key + '.jsonl')
+        self.session_dir = Path(self.slot) / 'sessions'
+        self.session_dir.mkdir()
         self.identity = {'session_id': 'uuid', 'terminal': 'pane', 'incarnation': 'inc'}
         target = {'terminal': 'pane', 'incarnation_id': 'inc', 'path': self.slot}
         self.tree = {'id': 'worktree', 'path': self.slot}
@@ -37,7 +42,9 @@ class LaneRetirementTests(unittest.TestCase):
                 'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
-                       'request': {'worktree': 'worktree', 'journal_dir': self.slot,
+                       'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
+                                   'repo': self.c['repo'], 'repo_id': 9, 'branch': 'task',
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                                    'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
@@ -75,11 +82,12 @@ class LaneRetirementTests(unittest.TestCase):
                 self.fail('Orca action escaped the slot lease')
         match args[1]:
             case 'show':
-                if self.fold().phase == 'SETTLED':
+                phase = self.fold().phase
+                if phase == 'SETTLED':
                     self.show_after_exit = True
                     self.assertEqual(self.fold().evidence['disposition'], 'EXITED')
+                if phase == 'SETTLED' or (phase == 'RETIRING' and not self.inventory['panes']):
                     return {'terminal': self.terminal | {'connected': False, 'writable': False}}
-                self.assertEqual(self.fold().phase, 'STARTED')
                 return {'terminal': self.terminal}
             case 'send':
                 self.actions.append(args[4:])
@@ -113,7 +121,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertTrue(self.show_after_exit)
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual({p.name for p in Path(self.slot).iterdir()},
-                         {self.journal.name, self.journal.with_suffix('.lock').name})
+                         {self.journal.name, self.journal.with_suffix('.lock').name, self.session_dir.name})
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):
@@ -186,3 +194,164 @@ class LaneRetirementTests(unittest.TestCase):
                 self.retire()
         self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
+
+    def reconcile(self, seq, launch='launch'):
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            return lane_reconcile.reconcile(self.c, self.slot, launch, seq)
+
+    def cut_journal(self, seq):
+        # Model interruption before the next record reaches its commit LF.
+        lines = self.journal.read_bytes().splitlines(keepends=True)
+        self.journal.write_bytes(b''.join(lines[:seq]) + lines[seq][:5])
+
+    def test_reconcile_cancels_only_the_reservation_without_dispatch_intent(self):
+        self.cut_journal(2)
+        with patch('fleet.lane_retirement.health.collect', side_effect=AssertionError('unexpected Orca read')):
+            self.assertEqual(self.reconcile(2)['event'], 'cancel_reservation')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_lost_create_reply_needs_exact_session_and_foreground_process(self):
+        self.cut_journal(3)
+        journal = self.session_dir / 'startup_uuid.jsonl'
+        with patch('fleet.lane_reconcile._foreground') as foreground:
+            with self.assertRaisesRegex(ValueError, 'no complete startup journal'):
+                self.reconcile(3)
+            journal.write_text('{"type":"session","id":"other"}\n')
+            with self.assertRaisesRegex(ValueError, 'does not match launch'):
+                self.reconcile(3)
+            self.assertEqual(self.fold().phase, 'DISPATCHING')
+            foreground.assert_not_called()
+            journal.write_text(json.dumps({'type': 'session', 'id': 'uuid', 'cwd': self.slot}) + '\n')
+            foreground.side_effect = ValueError('foreground proof missing')
+            with self.assertRaisesRegex(ValueError, 'foreground proof missing'):
+                self.reconcile(3)
+            self.assertEqual(self.fold().phase, 'DISPATCHING')
+            foreground.side_effect = None
+            foreground.return_value = self.process
+            with self.assertRaisesRegex(ValueError, 'requires the exact OMP startup timestamp'):
+                self.reconcile(3)
+            header = {'type': 'session', 'id': 'uuid', 'cwd': self.slot}
+            for invalid in ('2025-01-01T00:00:00Z', '2035-01-01T00:00:00Z', '2025-01-01T01:00:00+01:00'):
+                with self.subTest(timestamp=invalid):
+                    journal.write_text(json.dumps(header | {'timestamp': invalid}) + '\n')
+                    with self.assertRaisesRegex(ValueError, 'intent <= UTC startup <= recovery append'):
+                        self.reconcile(3)
+                    self.assertEqual(self.fold().phase, 'DISPATCHING')
+            self.recover_with_historical_startup(journal, header)
+            self.assertEqual(self.fold().evidence['proof']['process'], self.process)
+            with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
+                self.reconcile(3)
+            with patch.dict(self.terminal, incarnationId='replacement'):
+                with self.assertRaisesRegex(ValueError, 'pane disconnected, changed or unknown'):
+                    self.reconcile(4)
+            self.assertEqual(self.reconcile(4)['event'], 'reconcile_started')
+        self.assertEqual(self.actions, [])
+        self.assert_historical_completion_evidence(self.fold())
+
+    def recover_with_historical_startup(self, journal, header):
+        records = self.journal.read_bytes().splitlines(keepends=True)
+        for index, record in enumerate(records[:3]):
+            event = json.loads(record)
+            event['timestamp'] = '2025-01-01T00:00:00+00:00'
+            records[index] = (json.dumps(event) + '\n').encode()
+        self.journal.write_bytes(b''.join(records))
+        startup = '2025-01-01T00:00:01Z'
+        journal.write_text(json.dumps(header | {'timestamp': startup}) + '\n')
+        self.assertEqual(self.reconcile(3)['phase'], 'DISPATCHED')
+        recovered = json.loads(self.journal.read_bytes().splitlines()[-1])
+        self.assertEqual(self.fold().accepted_at, datetime.fromisoformat(startup).timestamp())
+        self.assertGreater(datetime.fromisoformat(recovered['timestamp']).timestamp(),
+                           self.fold().accepted_at + 120)
+
+    def assert_historical_completion_evidence(self, lane):
+        head = 'a' * 40
+        finished_at = '2025-01-01T00:02:00Z'
+        pull = {'number': 11, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+                'head': {'ref': 'task', 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
+        commit = {'sha': head, 'committer': {'date': finished_at}}
+        note = {'id': 'note', 'workspace_id': 'workspace', 'item_id': 'item',
+                'created_at': finished_at, 'body': 'TASK-1 resume: Next-Action: Finish the patch'}
+
+        def git(command, _, *, text=True, **kwargs):
+            if not text:
+                return b''
+            if '--show-toplevel' in command:
+                return self.slot
+            if '--show-current' in command:
+                return 'task'
+            if command[-2:] == ['rev-parse', 'HEAD']:
+                return head
+            return ''
+
+        with (patch('fleet.lane_completion._require_clock'),
+              patch('fleet.lane_completion.gh', side_effect=[pull, commit]),
+              patch('fleet.lane_threads.json_run', return_value=[note]),
+              patch('fleet.lane_threads.run', side_effect=git),
+              patch('fleet.lane_threads._require_pushed')):
+            self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
+            self.assertEqual(lane_threads._park_evidence(self.c, lane, self.slot, 'note'),
+                             ('task', head, b''))
+
+    def test_reconcile_unconfirmed_startup_does_not_repeat_launch(self):
+        self.cut_journal(4)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            lane = log.snapshot()
+            log.append('startup_unconfirmed', {**lanelog._launch_observation(lane),
+                       'reason': 'header not yet written'}, expected_seq=4)
+        (self.session_dir / 'startup_uuid.jsonl').write_text(
+            json.dumps({'type': 'session', 'id': 'uuid', 'cwd': self.slot}) + '\n')
+        with patch('fleet.lane_reconcile._foreground', return_value=self.process):
+            self.assertEqual(self.reconcile(5)['phase'], 'STARTED')
+        self.assertEqual(self.actions, [])
+
+    def test_reconcile_rechecks_closed_pane_after_recording_lost_exit(self):
+        self.sent = CommandError('lost exit reply')
+        with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
+            self.retire()
+        self.witness['wait']['exitCause'] = {'kind': 'signaled', 'signal': 9}
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
+            self.reconcile(6)
+        self.witness['wait']['exitCause'] = {'kind': 'exited', 'exitCode': 0}
+        self.pty_exited = False
+        with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
+            self.reconcile(6)
+        self.pty_exited = True
+        with patch.dict(self.terminal, incarnationId='replacement'):
+            with self.assertRaisesRegex(ValueError, 'pane disconnected, changed or unknown'):
+                self.reconcile(6)
+        self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+        self.assertNotIn('exit_input', self.fold().evidence['proof'])
+        self.assertFalse(self.show_after_exit)
+        with patch('fleet.lane_retirement.health.collect', return_value={
+            **self.inventory, 'panes': [{'path': self.slot, 'terminal': 'new', 'incarnation_id': 'inc2'}],
+        }):
+            with self.assertRaisesRegex(ValueError, 'slot vacancy unconfirmed'):
+                self.reconcile(7)
+        self.assertTrue(self.show_after_exit)
+        self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_empty_inventory_cannot_release_an_unproved_dispatch(self):
+        self.cut_journal(3)
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'other'}):
+            with self.assertRaisesRegex(ValueError, 'configured Main'):
+                lane_reconcile.reconcile(self.c, self.slot, 'launch', 3)
+        with self.assertRaisesRegex(ValueError, 'exact current imported launch'):
+            self.reconcile(3, launch='predecessor')
+        self.inventory['panes'] = []
+        with self.assertRaisesRegex(ValueError, 'requires exactly one worktree pane'):
+            self.reconcile(3)
+        self.assertEqual(self.fold().phase, 'DISPATCHING')
+        self.assertEqual(self.actions, [])
+
+    def test_reconcile_cannot_bypass_exact_pending_park_receipt(self):
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        self.inventory['panes'] = []
+        for receipt in ({'state': 'SENDING'}, {'state': 'SENT', 'message_id': 'msg_1'}):
+            state.write(self.c, name, {**attempt, 'park': receipt})
+            with self.assertRaisesRegex(ValueError, 'PARK in progress'):
+                self.reconcile(lane.seq)
+        self.assertEqual(self.fold().phase, 'STARTED')
+        self.assertEqual(self.actions, [])

@@ -99,6 +99,7 @@ messages, review overlay and published references. Use the linked procedures.
 
 ### Guarded retirement
 [Prove completion and retire an eligible lane](main/retire-builders.md#guarded-retirement).
+For isolated log-mode probes, see [disposable reconcile](main/retire-builders.md#disposable-log-mode-reconcile).
 
 ### Post-restart clipped screen
 [Recover the real terminal screen](main/retire-builders.md#post-restart-clipped-screen).

@@ -357,9 +357,36 @@ retire. After committing `EXITED`, Fleet verifies the same pane incarnation
 is disconnected and confirms the worktree is empty. Absence alone does not
 release a lane. Fleet never closes the terminal or sends Ctrl-U here.
 The reducer retains shell residue and release transitions for manual recovery
-of legacy-style panes; `retire` does not send input to those panes. Log-mode
-reconcile is not available in this slice. For a held disposable lane, keep the
-log as evidence and do not retry retirement.
+of legacy-style panes; `retire` does not send input to those panes. For a held
+disposable lane, retain the log and use [disposable reconcile](#disposable-reconcile),
+not another retire.
+
+### Disposable reconcile
+
+Main can reconcile one event at a time with `fleet reconcile --slot SLOT
+--launch ID --seq N`. Use the committed launch ID and sequence; a stale value
+refuses before inspecting Orca. Reconcile never sends input or reruns launch
+hooks. It uses only imported, create-only exec-OMP launches:
+
+| Fold | Positive evidence and next event |
+|---|---|
+| `RESERVED` | No committed dispatch intent: cancel. |
+| `DISPATCHING` | Sole exact worktree pane, approved foreground OMP and exact session journal: reconcile acceptance. |
+| `DISPATCHED`, `UNCONFIRMED` | Same evidence for the recorded pane/incarnation: reconcile startup. |
+| `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
+| `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. |
+
+For lost creates, the exact OMP session header's UTC time must fall between
+committed dispatch intent and recovery append. It is the conservative historical
+acceptance boundary for PARK and completion; recovery records its own event
+time separately. Normal receipt timing and the 60-second margin are unchanged.
+
+A timeout, missing journal, empty inventory or a live screen alone never
+proves that native input did not apply. Without the required witnesses the
+command appends nothing. There is no operator override. A pending PARK receipt
+cannot be bypassed; known native IDs are recovered with
+the same `thread parked` invocation, not this command. PARKED and legacy import
+claims are not resolved here.
 
 ### Readiness proof selection
 

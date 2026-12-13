@@ -109,6 +109,30 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
+### Disposable log-mode reconcile
+
+From the configured Main terminal, inspect the disposable lane log and use the
+exact launch ID and current sequence:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
+```
+
+Normal recovery never types into or closes a pane. Use the sequence in the
+result for any next step; exit settlement and vacancy are separate
+observations. Missing or conflicting evidence keeps the lane occupied.
+Do not retry `launch` or `retire` to obtain another native receipt.
+
+There is no override for an inconclusive native outcome. If the lane is stuck,
+retain its log and escalate to Main. The fallback is an **owner-approved
+per-project rollback to `lane_log: legacy`**, only after quiescing writers and
+reconciling native state before enabling legacy admission. Flipping the switch
+alone does not settle a pending action or make the legacy files current.
+Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
+`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
+
+Legacy reconcile still requires `--evidence`.
+
 ### Post-restart clipped screen
 
 If guarded retirement reports that a pane `may have a stale screen`,
