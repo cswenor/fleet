@@ -587,50 +587,17 @@ def _log_project_admission(c, s):
     return repo_id
 
 
-def _check_log_worktree(inventory, path):
-    if not path or not Path(path).is_dir():
-        raise ValueError('log mode requires an existing Orca worktree in the configured slot')
-    _exact_tree(inventory, path)
-
-
 def _log_slot_admission(c, inventory, folds, requested):
     _veto_unowned_panes(inventory, folds)
     chosen = requested or next((path for path, lane in folds.items()
                                 if lane.phase == 'FREE' and Path(path).is_dir()), None)
-    _check_log_worktree(inventory, chosen)
+    if not chosen or not Path(chosen).is_dir():
+        raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+    _exact_tree(inventory, chosen)
     if folds[chosen].released_completion is not None:
         from .steering import _main_terminal
         _main_terminal(c, operation='launch into a retired slot')
     return chosen
-
-
-def _log_probe_lanes(c, s):
-    _log_project_admission(c, s)
-    inventory = health.collect(c)
-    # Match the reservation boundary: observe folds after the slow reads, and
-    # don't wait on slot leases under the admission lock.
-    with state.lock(c, 'lane-admission', track_holder=False):
-        folds = _lane_admission(c, None, None)
-    return inventory, folds
-
-
-def log_proposal_lanes(c, *, builder_quota):
-    """Read lanes after the Main caller and candidate providers have been checked."""
-    _require_log_launch_mode(c)
-    inventory, folds = _log_probe_lanes(c, snapshot.collect(c, builder_quota=builder_quota))
-    _veto_unowned_panes(inventory, folds)
-    slots = []
-    for path, lane in folds.items():
-        reasons = []
-        if lane.phase != 'FREE':
-            reasons.append(f'slot is {lane.phase}')
-        else:
-            try:
-                _check_log_worktree(inventory, path)
-            except ValueError as error:
-                reasons.append(str(error))
-        slots.append({'path': path, 'reasons': reasons})
-    return folds, slots
 
 
 def log_may_start(c):
@@ -639,8 +606,13 @@ def log_may_start(c):
     try:
         _require_log_launch_mode(c)
         s = snapshot.collect(c)
-        inventory, folds = _log_probe_lanes(c, s)
-        _log_slot_admission(c, inventory, folds, None)
+        _log_project_admission(c, s)
+        inventory = health.collect(c)
+        # Match the reservation boundary: observe folds after the slow native
+        # and network reads, and don't wait on slot leases under this lock.
+        with state.lock(c, 'lane-admission', track_holder=False):
+            folds = _lane_admission(c, None, None)
+            _log_slot_admission(c, inventory, folds, None)
     except (ValueError, CommandError, OSError) as error:
         result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
     else:

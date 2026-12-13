@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
+from fleet import cli, critical_path, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -25,9 +25,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.directory.mkdir(mode=0o700)
         self.c = {'lane_log': 'log', '_state': self.directory, 'root': str(root),
                   'repo': 'owner/scratch', 'orca_repo_id': 'scratch',
-                  'builder': {'slots': [self.a, self.b], 'max': 2, 'resolved_model': 'default/model'},
-                  'pad': {'statuses': {'not_started': ['open'], 'in_progress': ['in-progress'],
-                                       'terminal': ['done']}},
+                  'builder': {'slots': [self.a, self.b], 'max': 2},
                   'coordinator': {'terminal': 'main', 'run': 'run-scratch'},
                   'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0}}
         lane_import.import_legacy({**self.c, '_state': root / 'unused'}, self.directory)
@@ -46,7 +44,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
-        self.quota_by_provider = {}
+
 
     def run_cli(self, *args):
         def native(_, group, verb, *rest):
@@ -73,8 +71,7 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(health, 'coordinator', side_effect=lambda _, require_current_agent=False:
                            (self.strict_main if require_current_agent else None) or self.main),
               patch.object(snapshot, '_github', return_value=self.github),
-              patch.object(snapshot.quota, 'collect', side_effect=lambda c: self.quota_by_provider.get(
-                  c['builder']['resolved_model'].split('/')[0], self.quota)),
+              patch.object(snapshot.quota, 'collect', return_value=self.quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
               redirect_stdout(out), redirect_stderr(err)):
@@ -109,91 +106,6 @@ class LaneSupervisorTests(unittest.TestCase):
                 log.append('dispatch_accepted', lanelog._launch_acceptance(
                     pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
 
-    def proposal_pad(self, _, *args):
-        if args[:2] == ('item', 'list'):
-            return [{'ref': f'TASK-{i}', 'title': f'Task {i}', 'parent_ref': f'PLAN-{i}',
-                     'created_at': str(i), 'fields': {'status': 'open', 'priority': 'high'}}
-                    for i in (1, 2)]
-        if args[:2] == ('item', 'show') and args[2] in ('PLAN-1', 'PLAN-2'):
-            return {'ref': args[2], 'fields': {'status': 'active'}}
-        if args[:2] == ('item', 'deps'):
-            return []
-        self.fail(f'unexpected Pad call: {args}')
-
-    def test_log_next_uses_journal_claims_and_vacant_worktrees(self):
-        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
-              patch.object(dispatcher, 'pad', side_effect=self.proposal_pad)):
-            code, out, err = self.run_cli('next')
-            self.assertEqual(code, 0, err)
-            self.assertIn(f'Proposed: TASK-1 --slot {self.a}', out)
-            self.assertIn('verified vacant worktree', out)
-            self.dispatch()
-            code, out, err = self.run_cli('next', '--json')
-            self.assertEqual(code, 1, err)
-            data = json.loads(out)
-            self.assertIsNone(data['proposal'])
-            self.assertIn('unresolved ownership or native input', ' '.join(data['admission']['reasons']))
-
-            with lanelog.locked(self.c, self.a, existing=True) as log:
-                lane = log.snapshot()
-                lane = log.append('dispatch_accepted', lanelog._launch_acceptance(
-                    lane, 'pane', 'exact', {'source': 'native'}), expected_seq=lane.seq)
-            code, out, err = self.run_cli('next', '--json')
-            self.assertEqual(code, 0, err)
-            data = json.loads(out)
-            self.assertEqual(data['proposal'], {'slot': self.b, 'ref': 'TASK-2'})
-            self.assertIn('current lane log', ' '.join(data['tasks'][0]['reasons']))
-            self.assertEqual(data['slots'][0]['reasons'], ['slot is DISPATCHED'])
-
-            with lanelog.locked(self.c, self.a, existing=True) as log:
-                exact = {'launch_id': lane.launch_id, 'session_id': lane.session_id,
-                         'terminal': lane.terminal, 'incarnation': lane.incarnation}
-                lane = log.append('settled_outcome', {**lanelog._launch_observation(lane), 'evidence': {
-                    **exact, 'disposition': 'EXITED', 'proof': {'source': 'native'},
-                    'completion': {'kind': 'park', 'finished_ref': 'TASK-1'}}}, expected_seq=lane.seq)
-                log.append('release', {'launch_id': lane.launch_id, 'shell': {
-                    **exact, 'observed_slot': lane.slot, 'observed_seq': lane.seq,
-                    'state': 'WITNESSED-CLOSED', 'proof': {'source': 'native'}}}, expected_seq=lane.seq)
-            code, out, err = self.run_cli('next', '--json')
-            self.assertEqual(code, 0, err)
-            data = json.loads(out)
-            self.assertEqual(data['proposal'], {'slot': self.a, 'ref': 'TASK-2'})
-            self.assertIn('different task after log-mode retirement', ' '.join(data['tasks'][0]['reasons']))
-
-    def test_log_next_checks_quota_for_each_eligible_tasks_plan_provider(self):
-        self.c['builder']['plan_models'] = {'PLAN-1': {'model': 'alternate/model', 'thinking': 'medium'}}
-        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
-              patch.object(dispatcher, 'pad', side_effect=self.proposal_pad)):
-            for blocked, wanted in (('alternate', 'TASK-2'), ('default', 'TASK-1')):
-                with self.subTest(blocked=blocked):
-                    self.quota_by_provider = {blocked: {'may_start': False, 'reason': 'quota reserve reached'}}
-                    code, out, err = self.run_cli('next', '--json')
-                    self.assertEqual(code, 0, err)
-                    result = json.loads(out)
-                    self.assertEqual(result['proposal']['ref'], wanted)
-                    rejected = next(task for task in result['tasks'] if task['ref'] != wanted)
-                    self.assertIn(f'{blocked}: quota reserve reached', rejected['reasons'])
-
-            self.quota_by_provider['alternate'] = {'may_start': False, 'reason': 'quota reserve reached'}
-            code, out, err = self.run_cli('next', '--json')
-            self.assertEqual(code, 1, err)
-            self.assertIsNone(json.loads(out)['proposal'])
-
-    def test_log_next_reads_lane_capacity_after_pad_dependencies(self):
-        self.c['builder']['max'] = 1
-
-        def pad(c, *args):
-            if args == ('item', 'deps', 'TASK-1'):
-                self.dispatch(accepted=True)
-            return self.proposal_pad(c, *args)
-
-        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
-              patch.object(dispatcher, 'pad', side_effect=pad)):
-            code, out, err = self.run_cli('next', '--json')
-            self.assertEqual(code, 1, err)
-            result = json.loads(out)
-            self.assertIsNone(result['proposal'])
-            self.assertIn('builder cap reached in the lane log', ' '.join(result['admission']['reasons']))
 
     def test_log_relay_assessment_uses_dispatch_intent_and_refuses_a_replaced_pane(self):
         self.dispatch(accepted=True)
@@ -245,8 +157,9 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertIn('No fresh matching GitHub.com snapshot', err)
             self.assertEqual(state.read(self.c, 'critical-path'), {'repo_id': 123, 'prs': []})
 
-    def test_log_mode_still_refuses_legacy_mutations_and_supervisor_delivery(self):
+    def test_log_mode_still_refuses_next_legacy_mutations_and_supervisor_delivery(self):
         for args in (
+            ('next',),
             ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
             ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
             ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
