@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import os
 import shlex
+import stat
 import sys
 import tempfile
 import unittest
@@ -1537,6 +1538,33 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
         hook.unlink()
         self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
+        self.assertEqual(self.prepare(), piece)
+
+    def test_next_piece_refuses_changes_made_by_successful_checkout_hook(self):
+        piece = self.plan_piece(retired=True)
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nprintf staged > file\ngit add file\nprintf unstaged > file\n')
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'checkout left uncommitted tracked work'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('show', ':file'), 'staged')
+        self.assertEqual((self.slot / 'file').read_text(), 'unstaged')
+
+    def test_next_piece_does_not_create_branch_if_pin_directory_sync_fails(self):
+        piece = self.plan_piece(retired=True)
+        fsync = os.fsync
+
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('pin directory sync failed')
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', side_effect=sync), \
+                self.assertRaisesRegex(OSError, 'pin directory sync failed'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
         self.assertEqual(self.prepare(), piece)
 
     def test_retry_refuses_piece_with_additional_commits_without_moving_it(self):

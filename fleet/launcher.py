@@ -208,9 +208,16 @@ def _prepare_next_piece(c, slot, current, previous, branch, *, dry_run):
     if not existing:
         pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
         state.write(c, 'piece-branches', pins)
+        fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         run(['git', 'switch', '--no-overwrite-ignore', '-c', branch, destination], slot)
     elif current != branch:
         run(['git', 'switch', '--no-overwrite-ignore', branch], slot)
+    if current != branch and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+        raise ValueError('launch withheld: next-piece checkout left uncommitted tracked work')
     if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref
             or run(['git', 'rev-parse', 'HEAD'], slot).strip() != destination):
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
