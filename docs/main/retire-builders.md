@@ -2,15 +2,16 @@
 
 ### Guarded retirement
 
-After a builder reports PARKED or successfully sends `thread ready`, it ends its
-turn with a final message and does nothing else: no further tool calls or
-background jobs, especially no job waiting on its own terminal/idle state or
-sending input to its own terminal. Main (or the owner), not the builder, retires
-the idle session. A job waiting for its owning turn to become idle deadlocks.
+After reporting PARKED or sending `thread ready`, the builder ends its turn
+without further tool calls or background jobs. Main or the owner retires the
+idle session; builders must not wait on or send input to their own terminal.
 
-Guarded `fleet restart` and `fleet relaunch` require the configured Run-bound
-Main terminal before sending lane input. In legacy mode,
-`fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` makes
+Run `fleet restart` from the configured Main terminal. Merged and PARK restarts
+check terminal identity, not live Run binding. Wait for restart to finish before
+rebinding Main's Run; rebinding does not revoke an in-flight restart.
+`fleet relaunch` and investigation restarts require Run-bound Main.
+
+In legacy mode, `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` makes
 pushed WIP eligible for same-ref resume or different-ref reassignment without a
 fake merge. Tracked changes must be committed and pushed. Non-ignored untracked
 files are preserved regardless of age; up to 50 relative paths and their total
@@ -69,8 +70,8 @@ For an investigation finished without a PR, Main may instead run:
 fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-evidence 'Investigation closed below threshold; no code change'
 ```
 
-This explicit exception requires the configured Run-bound Main terminal, Pad OLD
-`done`, and OLD's exact launch/slot/terminal canonical settled thread result.
+This exception requires Pad OLD `done` and OLD's exact launch/slot/terminal
+canonical settled thread result.
 No result marker or handoff is needed. Evidence must be a nonempty printable
 single line (at most 2000 characters).
 It records Main's evidence and result on Pad before input and in the ordinary

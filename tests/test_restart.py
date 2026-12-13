@@ -507,17 +507,13 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(user.read_text(), 'user')
         self.assertEqual(git('branch', '--show-current').strip(), b'main')
 
-    def test_restart_wrong_caller_or_run_refuses_without_input(self):
+    def test_restart_wrong_terminal_refuses_without_input(self):
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'):
             self.refused('restart requires the configured Main terminal identity')
-        self.main_binding.return_value = {'run': {'id': 'other', 'coordinator_handle': 'main'}}
-        with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
-            self.run_restart()
-        self.assertEqual(self.sent, [])
-        self.launch.assert_not_called()
         self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
     def test_finished_idle_session_exits_once_then_launches(self):
+        self.main_binding.return_value = {'run': None}
         result = self.run_restart()
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertNotIn('next_piece_branch', result['retirement'])

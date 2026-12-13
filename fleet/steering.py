@@ -6,10 +6,15 @@ from . import state, threads
 from .mailbox import request, _binding
 
 
-def _main(c, *, operation='steering'):
+def _main_terminal(c, *, operation):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if caller != c['coordinator']['terminal']:
         raise ValueError(f'{operation} requires the configured Main terminal identity')
+    return caller
+
+
+def _main(c, *, operation='steering'):
+    caller = _main_terminal(c, operation=operation)
     _binding(request(c, 'run-current', '--from', caller).get('run'),
              c['coordinator']['run'], caller)
     return caller

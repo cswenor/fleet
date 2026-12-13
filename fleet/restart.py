@@ -639,7 +639,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
-    actor = steering._main(c, operation=operation)
+    if reason is None and no_pr_evidence is None:
+        actor = steering._main_terminal(c, operation=operation)
+    else:
+        actor = steering._main(c, operation=operation)
     with state.lock(c, 'launcher', operation=operation), state.slot_lock(
             c, slot, wait_seconds=15, operation=operation):
         launch_config = c

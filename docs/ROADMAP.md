@@ -125,8 +125,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-252:** Guarded legacy [restart and relaunch](main/retire-builders.md#guarded-retirement)
-require the caller to be the configured Main terminal bound to its Run before any lane input.
+**TASK-252:** Guarded legacy [restart](main/retire-builders.md#guarded-retirement)
+refuses callers outside the configured Main terminal before lane input.
+Relaunch and investigation restarts retain their Run binding checks.
 
 **TASK-269** ([PR #101](https://github.com/cswenor/fleet/pull/101)): A
 [guarded legacy same-ref restart after publication](main/retire-builders.md#guarded-retirement)

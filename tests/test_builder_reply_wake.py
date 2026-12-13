@@ -280,8 +280,6 @@ class BuilderWakeTests(unittest.TestCase):
             if args[:2] == ('terminal', 'send'):
                 with patch.object(restart.sys, 'platform', 'linux'), \
                         patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
-                        patch.object(restart.steering, 'request', return_value={
-                            'run': {'id': 'run_test', 'coordinator_handle': 'main'}}), \
                         patch.object(state.time, 'monotonic', side_effect=[0, 15]), \
                         self.assertRaises(state.LauncherBusy):
                     restart.restart(c, 'TASK-2', '/lane', 'TASK-1')
