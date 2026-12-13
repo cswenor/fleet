@@ -25,9 +25,6 @@ def _check_project_root_creation(path, repo):
         return
     else:
         return
-    # Derived paths (e.g. PR shards and scratch state) are not project roots.
-    if path != project_path(repo):
-        return
     folded = path.name.lower()
     try:
         with os.scandir(path.parent) as siblings:
@@ -47,11 +44,25 @@ def _check_project_root_creation(path, repo):
         )
 
 
+def _create_project_root(path, repo):
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    # All spellings must lock the same inode. Leave the file in place for waiters.
+    fd = os.open(parent / '.project-root.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, 'wb') as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _check_project_root_creation(path, repo)
+        path.mkdir(mode=0o700, exist_ok=True)
+
+
 def directory(c):
     path = Path(c['_state'])
-    if repo := c.get('repo'):
-        _check_project_root_creation(path, repo)
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    repo = c.get('repo')
+    # Derived paths (e.g. PR shards and scratch state) are not project roots.
+    if repo and path == project_path(repo) and not os.path.lexists(path):
+        _create_project_root(path, repo)
+    else:
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
         raise ValueError('unsafe fleet state directory')
     path.chmod(0o700)
