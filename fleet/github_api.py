@@ -146,13 +146,12 @@ class Session:
         self.environment = None
         self.auth = {'kind': 'stock'}
         self.require_app = False
-        self._scope = self._identity() if deadline is None else None
+        self._scope = self._identity()
         if persistent and self._scope:
             self._load()
 
     def __enter__(self):
-        if self.deadline is None:
-            self.refresh_identity()
+        self._refresh_identity()
         self._tokens.append(_ACTIVE.set(self))
         return self
 
@@ -168,8 +167,7 @@ class Session:
 
     def _identity(self):
         from .github_auth import resolve
-        self.environment, self.auth = (resolve(self.c) if self.deadline is None else
-                                       resolve(self.c, request_timeout=self.request_timeout))
+        self.environment, self.auth = resolve(self.c)
         if self.environment is not None:
             token = self.environment['GH_TOKEN']
             return hashlib.sha256(('github.com\0' + token).encode()).hexdigest()
@@ -187,10 +185,8 @@ class Session:
             return None
         return hashlib.sha256((host + '\0' + token).encode()).hexdigest()
 
-    def refresh_identity(self):
-        self.check_deadline()
+    def _refresh_identity(self):
         scope = self._identity()
-        self.check_deadline()
         if scope != self._scope:
             self._scope = scope
             self._cache.clear()
@@ -201,12 +197,17 @@ class Session:
                 self._load()
 
 
+    def prepare_collection(self):
+        # A watch refreshes before collecting, never between bounded PR data requests.
+        if self.c.get('github', {}).get('read_auth'):
+            self._refresh_identity()
+
     def read_environment(self, c, args):
         # GraphQL POST is a read only when its document is explicitly a query.
         # Mutations and all other non-GET commands retain their original identity.
         if c == self.c and is_read(args):
-            if self.c.get('github', {}).get('read_auth'):
-                self.refresh_identity()
+            if self.deadline is None and self.c.get('github', {}).get('read_auth'):
+                self._refresh_identity()
             if self.require_app and self.auth.get('kind') != 'app_installation':
                 raise CommandError('App read identity unavailable', code='app_read_unavailable')
             return self.environment
@@ -222,17 +223,13 @@ class Session:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise CollectionDeadlineExpired()
 
-    def request_timeout(self, cap, *, cleanup=False):
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0 and not cleanup:
-            raise CollectionDeadlineExpired()
-        # Keep the transport cap; permit one final short token revocation.
-        return min(cap, max(0.05, remaining))
-
     def execute(self, argv, cwd, **options):
         if self.deadline is None:
             return commands._execute(argv, cwd, **options)
-        timeout = self.request_timeout(60)
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise CollectionDeadlineExpired()
+        timeout = min(60, max(0.05, remaining))
         try:
             process = commands._execute(argv, cwd, timeout=timeout, **options)
         except CommandError as error:
@@ -348,8 +345,8 @@ class Session:
         raise CommandError('invalid command JSON')
 
     def _page(self, c, endpoint, headers):
-        if self.c.get('github', {}).get('read_auth'):
-            self.refresh_identity()
+        if self.deadline is None and self.c.get('github', {}).get('read_auth'):
+            self._refresh_identity()
         if self.require_app and self.auth.get('kind') != 'app_installation':
             raise CommandError('App read identity unavailable', code='app_read_unavailable')
         parsed = urlsplit(endpoint)

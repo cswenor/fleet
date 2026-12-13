@@ -7,9 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import snapshot, state, watcher
+from fleet import github_api, snapshot, state, watcher
 from fleet.commands import CommandError
-from fleet.review_bot_api import GitHub
 from test_initial_events import history, pull
 
 
@@ -84,7 +83,7 @@ class SharedSnapshotTests(unittest.TestCase):
                 self.assertEqual(json.loads(stderr.getvalue())['snapshot'], reason)
 
     def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
-        self.c['root'] = self.c['_state']
+        self.c.update(root=self.c['_state'], github={'read_auth': {'configured': True}})
         pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
               'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
               'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
@@ -96,6 +95,8 @@ class SharedSnapshotTests(unittest.TestCase):
                 calls = []
 
                 def run(argv, *, timeout, **kwargs):
+                    self.assertEqual(resolve.call_count, 3)
+                    self.assertEqual(kwargs['env']['GH_TOKEN'], 'fixture-app-token')
                     endpoint = argv[5] if argv[2] == '-i' else argv[2]
                     calls.append((endpoint, timeout))
                     if endpoint == slow:
@@ -120,7 +121,9 @@ class SharedSnapshotTests(unittest.TestCase):
                     return subprocess.CompletedProcess(
                         argv, 0, f'HTTP/2 200{headers}\n\n{json.dumps(data)}', '')
 
-                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                app = ({'GH_TOKEN': 'fixture-app-token'}, {'kind': 'app_installation', 'installation_id': 42})
+                # A failed first bootstrap still recovers; refresh is not repeated mid-collection.
+                with patch('fleet.github_auth.resolve', side_effect=[(None, {'kind': 'stock'}), app, app]) as resolve, \
                         patch('fleet.commands.subprocess.run', side_effect=run), \
                         patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
                     result = self.watch(timeout=2)
@@ -133,29 +136,23 @@ class SharedSnapshotTests(unittest.TestCase):
                 else:
                     self.assertIn('draft', result['events'][0]['subject'])
 
-    def test_slow_app_identity_lookup_returns_timeout_without_stock_request(self):
-        self.c.update(root=self.c['_state'],
-                      github={'read_auth': {'app_env_file': 'unused', 'installation_id': 42}})
-        clock = [1000]
+    def test_late_budget_deferral_returns_timeout_instead(self):
+        for elapsed in (1, 3):
+            with self.subTest(elapsed=elapsed):
+                clock = [1000]
 
-        def app_client(app, role, *, values, **options):
-            return GitHub('fixture', **options)
+                def collect(*args):
+                    clock[0] += elapsed
+                    raise github_api.BudgetLow(1200)
 
-        def open_request(request, *, timeout):
-            self.assertEqual(timeout, 2)
-            clock[0] += timeout
-            raise TimeoutError()
-
-        with patch.dict(os.environ, {'GH_HOST': 'github.com'}), \
-                patch('fleet.github_auth.read_environment', return_value={'BUILDER_GITHUB_APP_ID': '7'}), \
-                patch('fleet.github_auth.app_client', side_effect=app_client), \
-                patch('fleet.review_bot_api.build_opener') as opener, \
-                patch('fleet.commands.subprocess.run', side_effect=AssertionError('stock network')), \
-                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(watcher.time, 'sleep', side_effect=AssertionError('snapshot wait')):
-            opener.return_value.open.side_effect = open_request
-            self.assertEqual(self.watch(timeout=2), {'pr': 7, 'event': 'timeout', 'seconds': 2})
-            opener.return_value.open.assert_called_once()
+                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch.object(watcher.github, 'collect', side_effect=collect), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    result = self.watch(timeout=2)
+                if elapsed == 1:
+                    self.assertEqual(result, {'pr': 7, 'event': 'github_budget_deferred', 'until': 1200})
+                else:
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
 
     def test_transport_timeout_is_clean_only_after_watch_deadline(self):
         self.c['root'] = self.c['_state']
@@ -400,9 +397,9 @@ class SharedSnapshotTests(unittest.TestCase):
         state.write(self.c, 'snapshot', self.saved)
         clock = [1000]
         resolutions = [0]
-        def resolve(c, *, request_timeout=None):
+        def resolve(c):
             resolutions[0] += 1
-            if resolutions[0] == 1:
+            if resolutions[0] <= 2:
                 return {'GH_TOKEN': 'fixture-app-token'}, {'kind': 'app_installation'}
             return None, {'kind': 'stock', 'fallback': 'invalid'}
         def publish(seconds):

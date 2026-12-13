@@ -227,9 +227,9 @@ required for progress-titled widgets; they never count as idle.
 
 ### TASK-232 — Bound direct GitHub collection in `watch-pr`
 
-Direct PR data requests (including paginated reads) share the remaining watch
-deadline. If it expires during collection, `watch-pr` returns its normal
-`timeout` event rather than reporting partial results.
+Direct PR data requests share the remaining watch deadline; expired collections
+return `timeout`, not partial results. [App bootstrap or renewal](main/github-watch.md#github-read-identity-and-budgets)
+can exceed a short `--timeout` (TASK-297); it runs before direct collection.
 
 ### TASK-185 — Advisory PR churn and divergence
 

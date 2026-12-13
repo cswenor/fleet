@@ -89,6 +89,11 @@ queue evidence still permits a real disarm; unavailable queue evidence reports
 
 ## GitHub read identity and budgets
 
+Direct `watch-pr` PR data requests, including REST pages and GraphQL, use the
+remaining `--timeout`. Expiry during collection returns `timeout` (exit 0).
+App bootstrap or renewal can exceed a short `--timeout`; it runs before
+direct collection, not between its data requests.
+
 TASK-65 adds conditional REST reads and private supervisor caches. Use
 `watch-pr N --debug` / `serve --once --no-deliver --debug` for request/304 evidence.
 Compare budgets only within the same token pool; builder App tokens need the

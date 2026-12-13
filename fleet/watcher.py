@@ -153,7 +153,6 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
     delay = interval
     evidence_deadline = None
     waiting_snapshot = False
-    auth_resolved = not timeout
     with github_api.Session(c, deadline=deadline if timeout else None) as session:
         session.require_app = True
         while first or time.monotonic() < deadline:
@@ -167,23 +166,26 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
             waiting_snapshot = after is None
             direct = after is None
             if direct:
-                try:
-                    if not auth_resolved:
-                        session.refresh_identity()
-                        auth_resolved = True
-                    # App configuration can resolve to stock; require actual identity.
-                    if session.auth.get('kind') == 'app_installation':
+                # App configuration can resolve to stock; require actual identity.
+                if session.auth.get('kind') == 'app_installation':
+                    try:
+                        if timeout:
+                            session.prepare_collection()
+                            session.check_deadline()
                         after = github.collect(c, number)
                         waiting_snapshot = False
-                except github_api.CollectionDeadlineExpired:
-                    waiting_snapshot = False
-                    break
-                except github_api.BudgetLow as error:
-                    deferred = error.reset
-                    waiting_snapshot = False
-                except CommandError as error:
-                    if error.code != 'app_read_unavailable':
-                        raise
+                    except github_api.CollectionDeadlineExpired:
+                        waiting_snapshot = False
+                        break
+                    except github_api.BudgetLow as error:
+                        deferred = error.reset
+                        waiting_snapshot = False
+                    except CommandError as error:
+                        if timeout and time.monotonic() >= deadline:
+                            waiting_snapshot = False
+                            break
+                        if error.code != 'app_read_unavailable':
+                            raise
                 if waiting_snapshot:
                     _, info = snapshot.shared(c)
                     if evidence_deadline is None:
@@ -207,10 +209,10 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                     return superseded
                 if unavailable:
                     return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+                if direct and (after is not None or deferred is not None) and timeout and time.monotonic() >= deadline:
+                    break
                 if deferred is not None:
                     return {'pr': number, 'event': 'github_budget_deferred', 'until': deferred}
-                if direct and after is not None and timeout and time.monotonic() >= deadline:
-                    break
                 if after is not None:
                     if after.get('unavailable', []) != unknown:
                         unknown = after.get('unavailable', [])
