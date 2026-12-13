@@ -162,7 +162,8 @@ class RestartTests(unittest.TestCase):
                         self.assertIn('without waiting for CI or the configured Review App', baseline_allowed)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
-        first = self.launch()
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'operator'}):
+            first = self.launch()
         self.assertEqual(first['argv'], [
             str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
             '--config', first['overlay'], '--session-dir', first['session_dir'],
@@ -296,6 +297,7 @@ class RestartTests(unittest.TestCase):
         if sys.platform != 'linux':
             self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
+        self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}))
         self.s['github'] = {'repo_id': 1234}
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
@@ -353,6 +355,24 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(legacy.read_bytes(), b'not valid JSON')
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_refuses_wrong_or_missing_caller_before_mutation(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+
+        def prepare(*args):
+            self.fail('non-Main launch reached branch preparation')
+
+        for caller, automatic in (('builder', False), ('builder', True), (None, False)):
+            with self.subTest(caller=caller, automatic=automatic), patch.dict(os.environ):
+                if caller is None:
+                    os.environ.pop('ORCA_TERMINAL_HANDLE', None)
+                else:
+                    os.environ['ORCA_TERMINAL_HANDLE'] = caller
+                with self.assertRaisesRegex(ValueError, 'log-mode launch requires the configured Main terminal'):
+                    self.launch(automatic=automatic, preparation=prepare)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(path.read_bytes(), seed)
 
     def test_log_launch_does_not_reserve_if_repository_identity_disappears_or_changes(self):
         path = self._log_mode()

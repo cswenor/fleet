@@ -291,7 +291,11 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
-Launch requires Linux descriptor-based execution and manual publication policy.
+Launch requires Linux descriptor-based execution, manual publication policy,
+and the configured Main terminal, even for an initially free slot. Fleet checks
+`ORCA_TERMINAL_HANDLE` before branch preparation or dispatch. Run log-mode
+launch scripts from that terminal; detached scripts without its identity are
+refused. Legacy launch is unchanged.
 It assigns the actual Pad task using the shared builder prompt with log-mode
 instructions for waits, handoff and PARK. `retire` checks real-task completion
 in disposable lanes only. The disposable
@@ -358,9 +362,8 @@ constrains the slot after an accepted successor dispatch.
 The second command is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different
 eligible task: a released completion blocks a same-ref continuation across
-configured slots while its receipt is outstanding. Launching into a lane
-with a released completion requires the configured Main caller. This slice
-does not prepare a same-task branch or resume parked WIP. If launch refuses
+configured slots while its receipt is outstanding. This slice does not prepare a
+same-task branch or resume parked WIP. If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
 Main launches a given ref into only one slot at a time; even a refused launch

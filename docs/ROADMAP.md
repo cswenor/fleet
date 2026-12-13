@@ -287,6 +287,8 @@ for settled merges, still in disposable mode. Historical startup probes can drai
 A separate launch can only pick a different eligible task while the completion
 receipt is outstanding. Same-task branch preparation, PARK retirement (TASK-348),
 and Pad-done investigation retirement (TASK-347) are not supported in this slice.
+TASK-344 requires the configured Main caller for all disposable log-mode
+launches before branch preparation or dispatch. Legacy launch is unchanged.
 Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
 quiesce, import a fixed legacy copy, compare folds with native inventory, and
 switch back before any lifecycle write. Retained claims block cutover; there

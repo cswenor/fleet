@@ -612,8 +612,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    if logged and _locked:
-        raise ValueError('guarded replacement is not available in log mode')
+    if logged:
+        if _locked:
+            raise ValueError('guarded replacement is not available in log mode')
+        from .steering import _main_terminal
+        _main_terminal(c, operation='log-mode launch')
     lock = nullcontext() if _locked or logged else state.lock(c, 'launcher', operation='launch')
     prepare = nullcontext({}) if logged else _preparation_receipt(c, ref)
     with lock, ExitStack() as lease, prepare as preparation:
@@ -677,9 +680,6 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
             if current.seq != folds[chosen].seq:
                 raise ValueError('launch withheld: slot sequence changed during admission')
-            if current.released_completion is not None:
-                from .steering import _main_terminal
-                _main_terminal(c, operation='launch into a retired slot')
         elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
