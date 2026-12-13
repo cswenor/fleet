@@ -38,11 +38,11 @@ Lane `origin` must match the configured GitHub.com repo. Before exit and on each
 fresh-piece fetch, Fleet checks the `main` tip and PR repository ID against GitHub.
 If `main` moved, check the retirement receipt before retrying.
 Submodules in either tree and populated submodule checkouts block preparation.
-Run Fleet commands without Git environment overrides. Fresh-piece preparation
-refuses repository-local overrides and checks that Git's worktree is the lane.
-Use ordinary Git object semantics: no replace refs, grafts, alternates-based
-object substitution, or other object rewriting. Fleet refuses replace refs
-and grafts; reconcile manually before retrying. The Pad handoff's first line
+No Git environment overrides or concurrent Git mutations in the lane
+repository, including linked worktrees, during restart. Fleet checks Git's
+worktree is the lane and refuses repository-local overrides, replace refs and
+grafts. Do not rewrite objects, including via alternates. Reconcile manually
+before retrying. The Pad handoff's first line
 must name the finished ref and a real action, for example
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
 For this path Fleet rejects `TBD`, angle-enclosed placeholders, and values

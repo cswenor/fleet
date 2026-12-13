@@ -689,13 +689,14 @@ class RetirementTests(unittest.TestCase):
         self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', self.github_main)
         execute = commands._execute
 
-        for mode, error in (('timeout', 'timed out'), ('fatal', 'could not determine merge ancestry')):
+        for mode, error in (('timeout', 'timed out'), (128, 'could not determine merge ancestry'),
+                            (1, 'could not determine merge ancestry'), (0, 'could not determine merge ancestry')):
             with self.subTest(mode=mode):
                 def ancestry_error(argv, *args, **kwargs):
                     if argv[1:4] == ['merge-base', '--is-ancestor', self.github_main]:
                         if mode == 'timeout':
                             raise CommandError('git unavailable or timed out')
-                        return subprocess.CompletedProcess(argv, 128, '', 'fatal: bad object')
+                        return subprocess.CompletedProcess(argv, mode, '', 'error: bad object')
                     return execute(argv, *args, **kwargs)
 
                 with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
@@ -730,6 +731,22 @@ class RetirementTests(unittest.TestCase):
             self.assertEqual(self.sent, [])
             self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
+            execute = commands._execute
+
+            def unshallow_after_negative(argv, *args, **kwargs):
+                result = execute(argv, *args, **kwargs)
+                if argv[1:4] == ['merge-base', '--is-ancestor', newer]:
+                    self.assertEqual(result.returncode, 1)
+                    git('fetch', '--unshallow', 'origin')
+                return result
+
+            with patch.object(commands, '_execute', side_effect=unshallow_after_negative):
+                self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(git('rev-parse', '--is-shallow-repository').strip(), b'false')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
             self.prs.pop()
             result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['main_merge'], older)

@@ -119,14 +119,15 @@ def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False):
 
 def git_is_ancestor(commit, tip, cwd):
     """Distinguish a missing or unrelated commit from inconclusive ancestry."""
-    result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd)
-    if result.returncode in (0, 1):
-        return result.returncode == 0
-    if result.returncode == 128:
-        # A merge discarded from main may not be in the fetched objects at all.
-        resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'], cwd)
-        if resolved.returncode == 1 and not resolved.stderr:
+    # A merge discarded from main may not be in the fetched objects at all.
+    resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'], cwd)
+    if not resolved.stderr:
+        if resolved.returncode == 1:
             return False
+        if resolved.returncode == 0:
+            result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd)
+            if result.returncode in (0, 1) and not result.stderr:
+                return result.returncode == 0
     raise CommandError('git could not determine merge ancestry')
 
 
