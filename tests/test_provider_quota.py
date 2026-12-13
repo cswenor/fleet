@@ -1,13 +1,15 @@
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, quota, snapshot, state
+from fleet import cli, health, lanelog, launcher, quota, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -85,7 +87,10 @@ class ProviderQuotaTests(unittest.TestCase):
                         ('prospective/model', 'reconciled', False),
                         ('prospective/model', 'other-reconciliation', True),
                         ('prospective/model', 'retired', False),
-                        ('prospective/model', 'other-retirement', True)):
+                        ('prospective/model', 'other-retirement', True),
+                        ('prospective/model', 'residue-retired', False),
+                        ('prospective/model', 'residue-unproven', True),
+                        ('prospective/model', 'residue-other-retirement', True)):
                     with self.subTest(pin=pin, observed=observed, lane_state=lane_state):
                         state.write(self.c, 'launch-preparations', {path: {
                             'stage': 'launch-attempted', 'session_id': 'replacement',
@@ -94,10 +99,13 @@ class ProviderQuotaTests(unittest.TestCase):
                             'slot': path if lane_state == 'reconciled' else path + '/other-lane',
                             'launch_id': 'launch',
                         }} if lane_state in ('reconciled', 'other-reconciliation') else {})
+                        residue = lane_state.startswith('residue-')
                         state.write(self.c, 'retirements', {path: {
-                            'launch_id': 'launch', 'stage': 'shell-verified', 'terminal': 'builder',
-                            'terminal_incarnation_id': 'one' if lane_state == 'retired' else 'other',
-                        }} if lane_state in ('retired', 'other-retirement') else {})
+                            'launch_id': 'launch', 'terminal': 'builder',
+                            'stage': 'shell-verified-with-residue' if residue else 'shell-verified',
+                            'retired': lane_state != 'residue-unproven',
+                            'terminal_incarnation_id': 'other' if 'other-retirement' in lane_state else 'one',
+                        }} if residue or lane_state in ('retired', 'other-retirement') else {})
                         events = [header, dict(event, model=observed)] if observed else [header]
                         Path(path, 'session.jsonl').write_text(
                             ''.join(json.dumps(row) + '\n' for row in events))
@@ -106,12 +114,106 @@ class ProviderQuotaTests(unittest.TestCase):
                             self.assertEqual(cli.main(), 0)
                         with patch('sys.argv', ['fleet', 'may-start']), redirect_stdout(gate):
                             self.assertEqual(cli.main(), int(blocked))
-                        self.assertEqual('wrong_model; quota unknown' in status.getvalue(), blocked)
+                        self.assertEqual('wrong_model: quota unknown' in status.getvalue(), blocked)
                         admission = json.loads(gate.getvalue())
                         self.assertEqual(admission['may_start'], not blocked)
                         if blocked:
                             self.assertIn('observed provider prospective, expected default',
                                           admission['reasons'][0])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'disposable launch requires descriptor exec')
+    def test_log_cli_admission_uses_only_the_current_panes_exact_session(self):
+        path = self.c['root']
+        spare = Path(path, 'spare')
+        spare.mkdir()
+        self.c.update(lane_log='log', orca_repo_id='repo', coordinator={'terminal': 'main'})
+        self.c['builder'].update(slots=[path, str(spare)], resolved_model='prospective/model')
+        overlay = Path(path, 'overlay.yml')
+        overlay.write_text('compaction:\n  modelThresholds:\n    default/model: f200000\n')
+        trees = [{'id': tree, 'repoId': 'repo', 'path': slot}
+                 for slot, tree in ((path, 'tree'), (str(spare), 'spare-tree'))]
+        terminal = {'handle': 'builder', 'worktreeId': 'tree', 'worktreePath': path,
+                    'incarnationId': 'one'}
+        for slot in self.c['builder']['slots']:
+            key = state.slot_key(slot)
+            with lanelog.locked(self.c, slot) as log:
+                log.append('import_free', {
+                    'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'}},
+                    'observed_slot': key, 'observed_seq': 0,
+                }, expected_seq=0)
+        session_dir = Path(path, 'session')
+        session_dir.mkdir()
+        journal = session_dir / 'log_exact.jsonl'
+        with lanelog.locked(self.c, path, existing=True) as log:
+            reserved = log.append('reserve', {
+                'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'exact',
+                'request': {'argv': ['omp', '--model', 'alias', '--config', str(overlay), '--session-id', 'exact'],
+                            'journal_dir': str(session_dir), 'worktree': 'tree',
+                            'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
+                'mode': 'create', 'slot': reserved.slot, 'session_id': 'exact', 'worktree': 'tree',
+            }}, expected_seq=reserved.seq)
+            accepted = log.append('dispatch_accepted', lanelog._native_launch_acceptance(
+                pending, {'terminal': terminal}), expected_seq=pending.seq)
+            header = {'type': 'session', 'id': 'exact', 'cwd': path, 'timestamp': '2026-01-01T00:00:00Z'}
+            kind, proof = lanelog._launch_startup_evidence(
+                accepted, path, journal.name, [json.dumps(header).encode() + b'\n'])
+            started = log.append(kind, proof, expected_seq=accepted.seq)
+
+        def native(_, group, verb, *args):
+            if (group, verb) == ('worktree', 'list'):
+                return {'worktrees': trees}
+            if (group, verb) == ('terminal', 'list'):
+                return {'terminals': [terminal]}
+            self.fail(f'unexpected Orca operation: {group} {verb}')
+
+        def usage(c):
+            self.assertEqual(c['builder']['resolved_model'], 'prospective/model')
+            return {'provider': 'prospective', 'known': True, 'may_start': True}
+
+        def invoke(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with (patch('sys.argv', ['fleet', *args]), redirect_stdout(out), redirect_stderr(err)):
+                code = cli.main()
+            return code, out.getvalue(), err.getvalue()
+
+        with (patch.object(cli, 'load', return_value=self.c),
+              patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(health, 'orca', side_effect=native),
+              patch.object(health, 'coordinator', return_value={'state': 'up'}),
+              patch.object(launcher, '_require_log_main'),
+              patch.object(launcher, 'resolve_model', return_value=self.c),
+              patch.object(snapshot, '_github', return_value={'repo_id': 123}),
+              patch.object(quota, 'collect', side_effect=usage)):
+            reason = 'wrong_model: quota unknown'
+            for observed, session_id, blocked in (
+                    (None, 'exact', False),
+                    ('default/model', 'exact', False),
+                    ('unexpected/model', 'other', False),
+                    ('unexpected/model', 'exact', True)):
+                with self.subTest(observed=observed, session_id=session_id):
+                    events = [dict(header, id=session_id)]
+                    if observed is not None:
+                        events.append({'type': 'model_change', 'model': observed,
+                                       'timestamp': '2026-01-01T00:00:01Z'})
+                    journal.write_text(''.join(json.dumps(row) + '\n' for row in events))
+                    code, output, _ = invoke('may-start')
+                    self.assertEqual(code, int(blocked))
+                    self.assertEqual(reason in output, blocked)
+                    self.assertEqual(reason in invoke('status')[1], blocked)
+            code, _, error = invoke('launch', 'TASK-2', '--slot', str(spare))
+            self.assertEqual(code, 2)
+            self.assertIn(reason, error)
+            self.assertEqual(lanelog.read_snapshot(self.c, str(spare)).phase, 'FREE')
+            # The pane and stale journal may still be visible after a verified exit.
+            with lanelog.locked(self.c, path, existing=True) as log:
+                log.append('settled_outcome', {**lanelog._launch_observation(started),
+                    'evidence': {'disposition': 'EXITED', 'session_id': 'exact', 'terminal': 'builder',
+                                 'incarnation': 'one', 'proof': {'source': 'fixture'}},
+                }, expected_seq=started.seq)
+            self.assertEqual(invoke('may-start')[0], 0)
+            self.assertNotIn(reason, invoke('status')[1])
 
     def test_failed_alternate_collection_is_unknown_without_global_error(self):
         self.pools['alternate'] = CommandError('unavailable')

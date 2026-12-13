@@ -589,8 +589,15 @@ def _log_project_admission(c, s, *, with_quota=True):
     return repo_id
 
 
+def _veto_log_quota(c, inventory, folds):
+    reasons = [report['reason'] for _, report in snapshot._log_quota_mismatches(c, inventory, folds=folds)]
+    if reasons:
+        raise ValueError('launch withheld: ' + '; '.join(reasons))
+
+
 def _log_slot_admission(c, inventory, folds, requested):
     _veto_unowned_panes(inventory, folds)
+    _veto_log_quota(c, inventory, folds)
     chosen = requested or next((path for path, lane in folds.items()
                                 if lane.phase == 'FREE' and Path(path).is_dir()), None)
     if not chosen or not Path(chosen).is_dir():
@@ -696,6 +703,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
         _veto_unowned_panes(inventory, folds)
+        _veto_log_quota(c, inventory, folds)
         # Recheck the already-admitted reports before the first journal write.
         # Nothing external runs between this check and the dispatch intent.
         now = time.time()

@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import shutil
 import time
-from . import github, github_api, health, publication, quota, state
+from . import github, github_api, health, lanelog, publication, quota, state
 from .commands import CommandError
 from .display import duration
 
@@ -144,13 +144,19 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()),
                                          c['quota'], time.time(), with_timestamp=quota_timestamps)
-    # Keep the legacy single-pool snapshot unchanged when no alternate is active.
+    inventory = result.get('inventory') or {}
+    # Keep the actual provider observations separate from admission-only vetoes.
     providers = set()
+    mismatches = {}
     if with_quota and c.get('lane_log') != 'log':
         launches = state.read(c, 'launches', {})
-        providers = {quota.bound_provider(c, b, launches)
-                     for b in (result.get('inventory') or {}).get('builders', [])
-                     if health.active(b)}
+        builders = inventory.get('builders', [])
+        mismatches = _legacy_quota_mismatches(c, builders, launches)
+        providers = {quota.bound_provider(c, b, launches) for b in builders if health.active(b)}
+    elif lane_projection:
+        mismatches = dict(_log_quota_mismatches(c, inventory, now=now))
+    if mismatches:
+        result['lane_quota_mismatches'] = mismatches
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -179,35 +185,63 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     return result
 
 
-def _lane_quota_mismatches(c, builders):
-    # Compare both models from one launch observation. A branch label or
-    # prospective launch selection is not evidence about the running session.
-    launches = None
+def _provider_mismatch(path, progress):
+    if not progress:
+        return None
+    expected_model, observed_model = progress.get('expected_model'), progress.get('model')
+    if not isinstance(expected_model, str) or not isinstance(observed_model, str):
+        return None
+    expected, _, expected_name = expected_model.partition('/')
+    observed, _, observed_name = observed_model.partition('/')
+    if expected and expected_name and observed and observed_name and expected != observed:
+        return {'known': False, 'provider': expected, 'observed_provider': observed,
+                'reason': (f'{path}: wrong_model: quota unknown '
+                           f'(observed provider {observed}, expected {expected})')}
+    return None
+
+
+def _legacy_quota_mismatches(c, builders, launches):
+    mismatches = {}
+    pending = None
     for b in builders:
         progress = b.get('progress')
-        if not progress or not health.active(b):
+        if not progress or not health.active(b) or not (report := _provider_mismatch(b['path'], progress)):
             continue
-        expected_model, observed_model = progress.get('expected_model'), progress.get('model')
-        if not isinstance(expected_model, str) or not isinstance(observed_model, str):
-            continue
-        expected, _, expected_name = expected_model.partition('/')
-        observed, _, observed_name = observed_model.partition('/')
-        if not (expected and expected_name and observed and observed_name and expected != observed):
-            continue
-        slot = b['path']
-        if launches is None:
+        if pending is None:
             pending = pending_dispatches(c)
-            launches = state.read(c, 'launches', {})
             retirements = state.read(c, 'retirements', {})
             reconciliations = state.read(c, 'reconciliations', {})
-        receipt = launches.get(slot, {})
-        # Pane occupancy can outlive the session or belong to an unresolved replacement.
-        if (slot not in pending and progress['launch_id'] == receipt.get('id')
-                and not state.launch_exit_recorded(receipt, slot, retirements, reconciliations)):
-            b['quota'] = {'provider': expected, 'windows': [], 'known': False, 'may_start': False,
-                          'reason': (f"{slot}: wrong_model; quota unknown "
-                                     f"(observed provider {observed}, expected {expected})")}
-    return launches if launches is not None else state.read(c, 'launches', {})
+        path = b['path']
+        receipt = launches.get(path, {})
+        # Proven exit ends quota attribution, not conservative pane occupancy.
+        if (path not in pending and progress['launch_id'] == receipt.get('id')
+                and not state.launch_exit_recorded(receipt, path, retirements, reconciliations,
+                                                   include_residue=True)):
+            mismatches[path] = report
+    return mismatches
+
+
+def _log_quota_mismatches(c, inventory, *, folds=None, now=None):
+    """Attribute quota only to a current journaled session in its exact pane."""
+    now = time.time() if now is None else now
+    panes = inventory.get('panes', [])
+    for pane in panes:
+        path = pane['path']
+        if path in inventory.get('lane_errors', {}) or sum(p['path'] == path for p in panes) != 1:
+            continue
+        try:
+            lane = lanelog.read_snapshot(c, path) if folds is None else folds[path]
+        except (OSError, ValueError):
+            # Status's separate capacity projection reports unavailable logs.
+            continue
+        if (lane.phase not in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED')
+                or not lane.request or not lane.incarnation
+                or (lane.terminal, lane.incarnation) != (pane['terminal'], pane['incarnation_id'])
+                or not any(w['path'] == path and w['id'] == lane.request.get('worktree')
+                           for w in inventory['worktrees'])):
+            continue
+        if report := _provider_mismatch(path, health._logged_progress(c, path, lane, now)):
+            yield path, report
 
 
 def dispatch_id(slot, row):
@@ -260,6 +294,7 @@ def may_start(c, s, *, with_quota=True):
             reasons.append(s.get('quota', {}).get('reason', 'quota unavailable'))
         if c.get('_drill_usage_file') and not s.get('real_quota', {}).get('may_start'):
             reasons.append('real quota: ' + s.get('real_quota', {}).get('reason', 'quota unavailable'))
+        reasons.extend(report['reason'] for report in s.get('lane_quota_mismatches', {}).values())
     if s.get('disk', {}).get('low', True):
         reasons.append('disk reserve reached or unavailable')
     inventory = s.get('inventory', {})
@@ -267,12 +302,7 @@ def may_start(c, s, *, with_quota=True):
         reasons.append('terminal health incomplete')
     if c.get('lane_log') != 'log':
         pending = pending_dispatches(c)
-        active = 0
-        for b in inventory.get('builders', []):
-            if health.active(b):
-                active += 1
-                if b.get('quota', {}).get('may_start') is False and b['path'] not in pending:
-                    reasons.append(b['quota']['reason'])
+        active = sum(health.active(b) for b in inventory.get('builders', []))
         # A pane in the same slot may not belong to the unresolved dispatch.
         capped = active + len(pending) >= c['builder']['max']
         if capped:
@@ -320,6 +350,7 @@ def render(s):
     else:
         for b in s.get('inventory', {}).get('builders', []):
             lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    lines.extend('  ' + report['reason'] for report in s.get('lane_quota_mismatches', {}).values())
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

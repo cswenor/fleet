@@ -94,7 +94,7 @@ def write(c, name, value):
             os.unlink(temp)
 
 
-def launch_exit_recorded(receipt, path, retirements, reconciliations):
+def launch_exit_recorded(receipt, path, retirements, reconciliations, *, include_residue=False):
     """Match durable exit evidence to this launch, not merely its slot."""
     launch_id = receipt.get('id')
     if not launch_id:
@@ -104,7 +104,9 @@ def launch_exit_recorded(receipt, path, retirements, reconciliations):
     if (retirement.get('launch_id') == launch_id
             and retirement.get('terminal') == receipt['terminal']
             and incarnation and retirement.get('terminal_incarnation_id') == incarnation
-            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')):
+            and (retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')
+                 or (include_residue and retirement.get('stage') == 'shell-verified-with-residue'
+                     and retirement.get('retired') is True))):
         return True
     reconciliation = reconciliations.get(launch_id, {})
     return reconciliation.get('slot') == path and reconciliation.get('launch_id') == launch_id

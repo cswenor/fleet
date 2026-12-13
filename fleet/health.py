@@ -337,15 +337,15 @@ def _launch(c, terminal, slot):
     return None
 
 
-def _progress(c, terminal, slot, now, *, launch=None):
+def _progress(c, terminal, slot, now, *, launch=None, session_id=None):
     """Require the authoritative launch and one complete, slot-bound session."""
     try:
         record = _launch(c, terminal, slot) if launch is None else launch
         if not record or not record.get('session_dir'):
             raise ValueError('launch binding unavailable')
         logs = list(Path(record['session_dir']).glob('*.jsonl'))
-        if len(logs) != 1:
-            raise ValueError('session log absent or ambiguous')
+        if len(logs) != 1 or (session_id and not logs[0].name.endswith(f'_{session_id}.jsonl')):
+            raise ValueError('session log absent, ambiguous or mismatched')
         newest = None
         headers = 0
         assistant_turns = 0
@@ -358,8 +358,8 @@ def _progress(c, terminal, slot, now, *, launch=None):
                     continue
                 if event.get('type') == 'session':
                     headers += 1
-                    if event.get('cwd') != slot:
-                        raise ValueError('session slot mismatch')
+                    if event.get('cwd') != slot or (session_id and event.get('id') != session_id):
+                        raise ValueError('session identity mismatch')
                 if event.get('type') == 'model_change':
                     model = event.get('model')
                     fallback = event.get('resolvedModelIsFallback', False)
@@ -393,6 +393,19 @@ def _progress(c, terminal, slot, now, *, launch=None):
                 'expected_model': expected_model, 'expected_thinking': record.get('thinking')}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _logged_progress(c, path, lane, now):
+    # The journaled --config points to the launch's resolved model pin, not
+    # the potentially aliased --model argument or today's project default.
+    argv = lane.request['argv']
+    try:
+        overlay = argv[argv.index('--config') + 1]
+    except (ValueError, IndexError):
+        return None
+    return _progress(c, None, path, now, session_id=lane.session_id, launch={
+        'id': lane.launch_id, 'session_dir': lane.request['journal_dir'], 'overlay': overlay,
+    })
 
 
 def add_pr_stalls(c, inventory, github, now):

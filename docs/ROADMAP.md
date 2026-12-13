@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-244:** Legacy and log-mode [admission](main/supervisor-health.md#quota-and-park)
+withholds new starts when a live session reports a provider different from its
+launch pin. Exact exit clears only that quota veto. PARK remains TASK-336;
+shared rollout is Main-owned.
+
 **TASK-351:** The [log-mode decision drain](main/task-threads.md#log-mode-decision-drain-before-rebind)
 uses per-builder confirmation against the live roster. Main keeps the old
 binding until pending replies have been recorded on Pad; native reply matching

@@ -2,12 +2,13 @@
 
 ## Quota and PARK
 
-In legacy mode, if a live lane's session reports a provider different from its
-launch pin, status shows `wrong_model` and unknown quota for that lane, and Fleet
-withholds new starts. Replaced, unresolved, retired or reconciled launches
-cannot supply that quota evidence. Unobserved providers and same-provider model
-or thinking mismatches do not change admission. Disposable log mode and PARK
-are unchanged.
+In both legacy and log mode, a live session reporting a different provider
+from its launch pin makes quota unknown for that lane. `status` shows
+`wrong_model: quota unknown`, and `may-start` and `launch` withhold new starts.
+Evidence must match the current launch and pane. An exact exit removes the
+quota veto without making the pane reusable. An unobserved provider or a
+different model on the same provider does not change admission. The observed
+provider is not queried; quota calculations and PARK behavior are unchanged.
 
 Settled canonical attempts are not PARK candidates. A verified retirement plus
 newer guarded slot launch supersedes an obsolete park; unknown incarnation alone
