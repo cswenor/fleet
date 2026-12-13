@@ -25,8 +25,9 @@ observation intact. The private index keeps at most 64 newest task/subthread-rel
 metadata rows per attempt, never bodies. Legacy compaction separately saves the
 eight newest native reply candidates per pending question without consulting
 coordinator config or settling the question. `thread wait` checks candidates
-against the current coordinator matcher; selected replies retain their decision
-body for Pad retries. Any ledger write lazily compacts old indexes,
+against the current coordinator matcher on first selection and still returns
+the live observation. A Pad retry reuses the already-selected reply. Any ledger
+write lazily compacts old indexes,
 including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder

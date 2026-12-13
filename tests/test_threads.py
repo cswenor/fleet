@@ -155,8 +155,9 @@ class ThreadTests(unittest.TestCase):
         with patch.object(threads, 'pad', side_effect=ValueError('pad unavailable')):
             with self.assertRaisesRegex(ValueError, 'pad unavailable'):
                 threads.wait(self.c, 'TASK-1', 1)
-        self.messages = []  # Native terminal history is no longer needed for this reply.
-        result = threads.wait(self.c, 'TASK-1', 1)
+        self.messages = []  # Neither live history nor today's matcher can select this reply.
+        stale = {**self.c, 'coordinator': {'terminal': 'other', 'run': 'run_other'}}
+        result = threads.wait(stale, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply'})
         self.assertNotIn('body', result['messages'][0])
@@ -209,10 +210,12 @@ class ThreadTests(unittest.TestCase):
         stale = {**self.c, 'coordinator': {'terminal': 'unrelated', 'run': 'run_other'}}
         self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
         self.assertFalse(any('Decision: ' in body for _, body in self.pads))
-        self.messages.clear()
+        status = self.answer(q, 'msg_status', subject='CI done', body='Not a ruling')
+        self.messages = [status]  # The candidates expired but newer ordinary mail is live.
 
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply'], actual)
+        self.assertEqual(result['messages'], [status])
         self.assertIn('Decision: approved', self.pads[-1][1])
 
     def test_inbox_bound_keeps_newest_candidates_including_archived_attempts(self):

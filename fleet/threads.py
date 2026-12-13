@@ -329,31 +329,29 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                reply = q.get('reply') if q.get('reply_recorded') else None
-                if not q.get('reply_recorded'):
+                reply = q.get('reply')
+                if not (q.get('reply_recorded') or q.get('reply_selected')):
                     def eligible(m):
                         return _is_reply_candidate(q, m) and _matches_reply(c, attempt, q, m)
 
-                    cached = q.get('reply')
-                    if cached and eligible(cached):
-                        reply = cached
-                    else:
+                    history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
+                    messages = history.get('messages')
+                    if not isinstance(messages, list) or history.get('count') != len(messages):
+                        raise MailboxError('invalid_terminal_inbox')
+                    # Return this observation intact, even if the decision comes from disk.
+                    inbox = attempt.setdefault('inbox', {})
+                    inbox.update((m['id'], m) for m in messages)
+                    live_reply = next((m for m in messages if eligible(m)), None)
+                    if live_reply is not None:
+                        reply = live_reply
+                    elif not reply or not eligible(reply):
                         reply = next((m for m in q.get('reply_candidates', ()) if eligible(m)), None)
-                    if reply is None:
-                        history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
-                        observed = history.get('messages')
-                        if not isinstance(observed, list) or history.get('count') != len(observed):
-                            raise MailboxError('invalid_terminal_inbox')
-                        # Return this observation intact; retain only a bounded task index.
-                        inbox = attempt.setdefault('inbox', {})
-                        inbox.update({m['id']: m for m in observed})
-                        messages = observed
-                        reply = next((m for m in observed if eligible(m)), None)
                         if reply is None:
                             # This may be the first write of a pre-upgrade ledger.
                             reply = next((m for m in inbox.values() if eligible(m)), None)
                     if reply is not None:
-                        q['reply'] = reply
+                        # Pad retry reuses this selected decision, not a migrated candidate.
+                        q.update(reply=reply, reply_selected=True)
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
