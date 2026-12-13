@@ -573,9 +573,12 @@ Plain `status` and the supervisor use the same inventory-checked projection.
 Plain `may-start` uses the same read-only preflight as disposable log launch:
 manual publication, descriptor-based execution support, positive Main liveness
 and exact Main Run binding, fresh GitHub repository identity, quota, disk,
-committed lane imports, capacity and complete conflict-free launch inventory.
-It reads the folds under the admission lock after the live observations so an
-overlapping launch that has reserved capacity but not created a pane is visible.
+committed lane imports, capacity, and complete native inventory with a vacant
+selected slot. Observed unjournaled or ambiguous panes and unresolved native
+input withhold admission. A missing pane in another occupied lane still counts
+toward the cap and is visible in `status`, but does not veto a separately proven
+vacant lane. The final fold read holds the admission lock, so it sees an
+overlapping launch that reserved capacity but has not created a pane.
 It checks the default builder's quota and the worktree chosen by default slot
 selection. A positive result does not reserve a lane or prove a particular task, model
 override, branch or OMP executable is ready. The observation point brackets

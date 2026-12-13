@@ -675,7 +675,7 @@ class RestartTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                     self.launch()
                 self.assertEqual(self.created, 0)
-        panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
+        panes.clear()
         with patch.object(self, 'orca', side_effect=self._native_logged_start):
             self.assertEqual(self.launch()['phase'], 'STARTED')
 

@@ -36,6 +36,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.terminals = []
         self.inventory_omitted = []
         self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
+        self.strict_main = None
         self.run_id = 'run-scratch'
         self.run_owner = 'main'
         self.on_run_read = None
@@ -64,7 +65,8 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(health, 'orca', side_effect=native),
               patch.object(launcher, 'orca', side_effect=native),
               patch.object(launcher, 'require_descriptor_exec'),
-              patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main),
+              patch.object(health, 'coordinator', side_effect=lambda _, require_current_agent=False:
+                           (self.strict_main if require_current_agent else None) or self.main),
               patch.object(snapshot, '_github', return_value=self.github),
               patch.object(snapshot.quota, 'collect', return_value=self.quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
@@ -207,6 +209,15 @@ class LaneSupervisorTests(unittest.TestCase):
         after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         self.assertEqual(after, before)
 
+    def test_plain_admission_cannot_borrow_nonstrict_snapshot_for_main_bracket(self):
+        self.strict_main = {**self.main, 'state': 'unknown'}
+
+        def main_recovers_during_binding():
+            self.strict_main = None
+
+        self.on_run_read = main_recovers_during_binding
+        self.assertAdmission('Main not proven up (unknown)')
+
     def test_plain_admission_requires_same_live_main_across_binding_read(self):
         for after, reason in (
             ({'state': 'suspect', 'incarnation_id': 'main-inc'}, 'Main not proven up (suspect)'),
@@ -217,12 +228,11 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.on_run_read = lambda: setattr(self, 'main', after)
                 self.assertAdmission(reason)
 
-    def test_plain_admission_rejects_missing_journaled_pane_with_other_slot_free(self):
+    def test_plain_admission_counts_missing_journaled_pane_towards_cap(self):
         self.dispatch(accepted=True)
-        self.assertAdmission('journaled Orca pane missing from inventory')
-        self.terminals = [{'handle': 'pane', 'incarnationId': 'exact',
-                           'worktreeId': 'left', 'worktreePath': self.a}]
         self.assertAdmission()
+        self.c['builder']['max'] = 1
+        self.assertAdmission('builder cap reached in the lane log')
 
     def test_plain_admission_refreshes_inventory_after_main_proof(self):
         def open_diagnostic_shell():

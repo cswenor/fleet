@@ -525,9 +525,6 @@ def _veto_unowned_panes(inventory, folds):
                 pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
             raise ValueError(f'launch withheld: unjournaled or ambiguous pane in slot {path}')
         seen.add(path)
-    for path, lane in folds.items():
-        if path not in seen and lane.phase in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED'):
-            raise ValueError(f'launch withheld: journaled Orca pane missing from inventory in slot {path}')
 
 
 def _exact_tree(inventory, path):
@@ -559,21 +556,18 @@ def _log_snapshot_admission(c, s):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
-def _require_log_main_binding(c):
+def _require_log_main(c):
     from .mailbox import _binding
 
+    before = health.coordinator(c, require_current_agent=True)
+    if reason := _log_main_refusal(before):
+        raise ValueError('launch withheld: ' + reason)
     main = c['coordinator']
     try:
         bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
         _binding(bound.get('run'), main['run'], main['terminal'])
     except CommandError as error:
         raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
-
-
-def _require_log_main(c, before):
-    if reason := _log_main_refusal(before):
-        raise ValueError('launch withheld: ' + reason)
-    _require_log_main_binding(c)
     after = health.coordinator(c, require_current_agent=True)
     if reason := _log_main_refusal(after):
         raise ValueError('launch withheld: ' + reason)
@@ -589,7 +583,7 @@ def _log_project_admission(c, s):
     repo_id = s.get('github', {}).get('repo_id')
     if type(repo_id) is not int or repo_id < 1:
         raise ValueError('launch withheld: GitHub repository ID unavailable')
-    _require_log_main(c, s['coordinator'])
+    _require_log_main(c)
     return repo_id
 
 
@@ -1029,7 +1023,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         if logged:
             # Finish the slower Main proof before sampling native lane
             # membership for the local reservation.
-            _require_log_main(c, health.coordinator(c, require_current_agent=True))
+            _require_log_main(c)
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
