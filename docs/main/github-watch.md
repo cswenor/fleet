@@ -162,3 +162,9 @@ ID are ignored; re-add still-relevant legacy PRs. Local changes take effect on
 the next cycle without changing GitHub labels or CI. Listed open PRs replace
 the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
 (default 60), with the same `pr_stuck` urgency and draft/parked exclusions.
+
+When upgrading to repository-bound designations, back up `critical-path.json`.
+Restart the project's supervisor with owner approval before using the upgraded
+`critical-path add` or `remove`; using those commands with an older running
+supervisor is unsupported. On downgrade, restore the designation backup before
+starting the older supervisor.

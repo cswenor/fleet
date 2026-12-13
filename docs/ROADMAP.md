@@ -158,7 +158,10 @@ can start one new inactivity episode, with no notice before the full interval
 and normal urgency upgrades afterward. Retry behavior for notices already
 queued is unchanged (TASK-311).
 TASK-310 also binds critical-path designations to the repository ID; legacy
-designations are ignored until Main re-adds them.
+designations are ignored until Main re-adds them. The
+[cutover procedure](main/github-watch.md#supervisor-pr-relays-and-critical-paths)
+requires an owner-approved supervisor restart before `add` or `remove` and
+restoring the designation backup on downgrade.
 
 ## Remaining work and concrete acceptance
 
