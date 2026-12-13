@@ -616,7 +616,6 @@ def relaunch(c, ref, slot, reason, *, keep_uncommitted=False, model=None, thinki
     if (not isinstance(reason, str) or not reason.strip() or len(reason) > 2000
             or any(not char.isprintable() for char in reason)):
         raise ValueError('relaunch reason must be a non-empty printable single line (at most 2000 characters)')
-    steering._main(c)
     return _replace(c, ref, slot, ref, reason=reason, keep_uncommitted=keep_uncommitted,
                     model=model, thinking=thinking)
 
@@ -626,7 +625,6 @@ def restart(c, ref, slot, finished_ref, *, model=None, thinking=None, no_pr_evid
         if (not isinstance(no_pr_evidence, str) or not no_pr_evidence.strip()
                 or len(no_pr_evidence) > 2000 or any(not ch.isprintable() for ch in no_pr_evidence)):
             raise ValueError('no-PR evidence must be a non-empty printable single line (at most 2000 characters)')
-        steering._main(c)
     return _replace(c, ref, slot, finished_ref, model=model, thinking=thinking,
                     no_pr_evidence=no_pr_evidence)
 
@@ -641,6 +639,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
+    if reason is None and no_pr_evidence is None:
+        actor = steering._main_terminal(c, operation=operation)
+    else:
+        actor = steering._main(c, operation=operation)
     with state.lock(c, 'launcher', operation=operation), state.slot_lock(
             c, slot, wait_seconds=15, operation=operation):
         launch_config = c
@@ -682,8 +684,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                       if no_pr_evidence is not None else _completion(c, ref, finished_ref, record))
         if completion.get('kind') == 'investigation':
             if no_pr_evidence is None:
-                steering._main(c)
-            completion['actor'] = c['coordinator']['terminal']
+                # The Run binding may have changed while reading completion evidence.
+                actor = steering._main(c, operation=operation)
+            completion['actor'] = actor
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
         # Validate next task and gates before retiring, then again inside normal launch.
@@ -733,7 +736,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             receipt['session'] = proof = latest
         if reason is not None:
             receipt['relaunch'] = {
-                'reason': reason, 'at': receipt['at'], 'actor': c['coordinator']['terminal'],
+                'reason': reason, 'at': receipt['at'], 'actor': actor,
                 'old_launch_id': record['id'], 'old_session_id': proof['id'],
                 'old_model': proof.get('model'), 'old_thinking': proof.get('thinking'),
                 'old_model_source': 'session_events',

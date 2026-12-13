@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -278,6 +279,7 @@ class BuilderWakeTests(unittest.TestCase):
         def native(c, *args):
             if args[:2] == ('terminal', 'send'):
                 with patch.object(restart.sys, 'platform', 'linux'), \
+                        patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
                         patch.object(state.time, 'monotonic', side_effect=[0, 15]), \
                         self.assertRaises(state.LauncherBusy):
                     restart.restart(c, 'TASK-2', '/lane', 'TASK-1')

@@ -37,6 +37,9 @@ class RetirementTests(unittest.TestCase):
                                                         'model': 'provider/model', 'resolved_model': 'provider/model',
                                                         'thinking': 'medium'}, 'quota': {}}
         self.c['coordinator'] = {'terminal': 'main', 'run': 'run'}
+        self.enterContext(patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'))
+        self.main_binding = self.enterContext(patch.object(restart.steering, 'request', return_value={
+            'run': {'id': 'run', 'coordinator_handle': 'main'}}))
         self.c['builder']['rules_file'] = 'RULES.md'
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
@@ -229,10 +232,7 @@ class RetirementTests(unittest.TestCase):
                 'terminal': 'target', 'slot': self.slot}}}})
 
     def no_pr_restart(self):
-        with patch.dict('os.environ', ORCA_TERMINAL_HANDLE='main'), \
-                patch.object(restart.steering, 'request', return_value={
-                    'run': {'id': 'run', 'coordinator_handle': 'main'}}), \
-                patch.object(restart.threads, 'pad'):
+        with patch.object(restart.threads, 'pad'):
             return restart.restart(self.c, 'TASK-2', self.slot, 'TASK-1',
                                    no_pr_evidence='Closed below threshold; no code change')
 
@@ -263,6 +263,26 @@ class RetirementTests(unittest.TestCase):
                 state.write(self.c, 'threads-TASK-1', modified)
                 with self.assertRaisesRegex(ValueError, 'exact launch settled'):
                     self.no_pr_restart()
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+
+    def test_ordinary_investigation_restart_refuses_run_unbound_during_pad_lookup(self):
+        self.investigation()
+        ledger = state.read(self.c, 'threads-TASK-1')
+        ledger['TASK-1']['attempts']['old'].update(
+            result='No-PR: Investigation below threshold', settled_at=2)
+        state.write(self.c, 'threads-TASK-1', ledger)
+
+        def lookup(argv, cwd):
+            if argv[0] == 'pad':
+                self.main_binding.return_value = {'run': {'id': 'run', 'coordinator_handle': 'other'}}
+            return self.pad(argv, cwd)
+
+        with patch.object(restart, 'json_run', side_effect=lookup), \
+                patch.object(restart.threads, 'pad') as record_authorization:
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.run_restart()
+        record_authorization.assert_not_called()
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
 
@@ -487,7 +507,13 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(user.read_text(), 'user')
         self.assertEqual(git('branch', '--show-current').strip(), b'main')
 
+    def test_restart_wrong_terminal_refuses_without_input(self):
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'):
+            self.refused('restart requires the configured Main terminal identity')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
     def test_finished_idle_session_exits_once_then_launches(self):
+        self.main_binding.return_value = {'run': None}
         result = self.run_restart()
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertNotIn('next_piece_branch', result['retirement'])
