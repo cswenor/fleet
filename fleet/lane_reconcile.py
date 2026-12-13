@@ -44,15 +44,13 @@ def _vacant_processes(lane):
     if process and process.get('boot_id') == boot and not lane_retirement._process_exited(process):
         raise ValueError('vacancy withheld: the exact retirement process is still present')
     # Match the entire invocation including the private session dir and UUID.
-    # Check suffixes to include the pinned Python bootstrap before it execs OMP.
+    # Include the pinned bootstrap and do not filter by proc directory owner:
+    # Linux can make a same-user non-dumpable process's entry root-owned.
     argv = [os.fsencode(arg) for arg in lane.request['argv']]
-    uid = os.geteuid()
     for proc in PROC.iterdir():
         if not proc.name.isdecimal():
             continue
         try:
-            if proc.stat().st_uid != uid:
-                continue
             cmdline = (proc / 'cmdline').read_bytes().split(b'\0')[:-1]
         except (FileNotFoundError, ProcessLookupError):
             continue  # Exited during enumeration.

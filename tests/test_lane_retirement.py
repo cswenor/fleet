@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet import lane_reconcile, lane_retirement, lane_threads, lanelog, state
@@ -293,9 +294,20 @@ class LaneRetirementTests(unittest.TestCase):
         (proc / '24').mkdir()
         cmdline = proc / '24/cmdline'
         cmdline.write_bytes(b'python\x00--exec-pinned-builder\x00[1,2,3,4]\x00/bin/omp\x00--session-id\x00uuid\x00')
+        original_stat = Path.stat
+
+        def proc_stat(path, *args, **kwargs):
+            if path == proc / '24':
+                return SimpleNamespace(st_uid=-1)  # Different from caller, as for nondumpable /proc.
+            return original_stat(path, *args, **kwargs)
+
         with patch('fleet.lane_reconcile.PROC', proc):
-            with self.assertRaisesRegex(ValueError, 'matching local launch process'):
-                self.reconcile(3, reason)
+            with patch.object(Path, 'stat', proc_stat):
+                with self.assertRaisesRegex(ValueError, 'matching local launch process'):
+                    self.reconcile(3, reason)
+            with patch.object(Path, 'read_bytes', side_effect=PermissionError('process argv unavailable')):
+                with self.assertRaisesRegex(PermissionError, 'process argv unavailable'):
+                    self.reconcile(3, reason)
             self.assertEqual(self.fold().phase, 'DISPATCHING')
             cmdline.write_bytes(b'/bin/omp\x00--session-id\x00other\x00')
             self.assertEqual(self.reconcile(3, reason)['event'], 'operator_settled')
