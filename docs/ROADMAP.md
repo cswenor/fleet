@@ -130,11 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-375:** Central links PRs to builders only when the PR's head is from the
-project repository and the branch matches. Older snapshots without head
-repository evidence still show PR activity but omit builder PR links. Log-mode
-builder rows still omit branch details. No extra GitHub reads.
-
 **TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
 before escalating size-only advisories on reused branches. Counting is unchanged.
 TASK-399 tracks the code change without affecting admission or snapshot delivery.
@@ -179,6 +174,11 @@ Receipts made before task-bound digests need re-attestation only if not yet impo
 **TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.
+
+**TASK-375:** Central links PRs to builders only when the PR's head is from the
+project repository and the branch matches. Older snapshots without head
+repository evidence still show PR activity but omit builder PR links. Log-mode
+builder rows still omit branch details. No extra GitHub reads.
 
 **TASK-369 / TASK-390:** Final Pad eligibility withholds dispatch if the nearest
 plan differs from the one used for model selection. TASK-369 covers disposable
