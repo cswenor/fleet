@@ -1073,7 +1073,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                                                   'subject': '[urgent] ' + ordinary['subject']}):
                     previous = 'question'
             if previous is None or (kind == 'question' and previous == 'status'):
-                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns())})
+                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns()),
+                                'repo_id': repo_id})
             next_active[a['key']] = kind if previous in (None, 'status') else previous
             continue
         signature = event_signature(a)
@@ -1144,9 +1145,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
             continue
-        if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
-            # A newly observed pause also invalidates undelivered old occurrences.
-            continue
+        if event['key'].startswith('pr_stuck:'):
+            if repo_id is not None and event.get('repo_id') not in (None, repo_id):
+                # The PR number now belongs to a different repository.
+                continue
+            if event.get('pr') in paused_prs:
+                # A newly observed pause also invalidates undelivered old occurrences.
+                continue
         if event.get('lane_free'):
             identity = event['lane_free']
             builder = next((b for b in (inventory or {}).get('builders', [])

@@ -706,6 +706,37 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(stuck[0][0]['key'], stuck[-1][0]['key'])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def test_stuck_retry_drops_only_on_known_repository_mismatch(self):
+        for case in ('replacement', 'legacy', 'github_unavailable'):
+            with self.subTest(case=case):
+                self.s = snapshot()
+                self.calls.clear()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                self.cycle(0)
+
+                def fail_builder(c, event, recipient):
+                    if recipient == 'builder':
+                        raise CommandError('offline')
+                    return self.enqueue(c, event, recipient)
+
+                with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
+                    _, report = self.cycle(2700)
+                    self.assertEqual(report['pending'], 1)
+                if case == 'github_unavailable':
+                    del self.s['github']
+                else:
+                    self.s['github']['repo_id'] = 456
+                    if case == 'legacy':
+                        ledger = state.read(self.c, 'supervisor')
+                        ledger['pending'][0].pop('repo_id')
+                        state.write(self.c, 'supervisor', ledger)
+                self.cycle(2701)
+                expected = ['run:r'] if case == 'replacement' else ['run:r', 'builder']
+                self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
+                                 expected)
+                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
