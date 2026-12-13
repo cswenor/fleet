@@ -1381,8 +1381,8 @@ class RestartTests(unittest.TestCase):
 
     def test_git_preparation_failure_retains_safe_diagnostics_without_builder_input(self):
         error = CommandError('git exited 128')
-        error.command = 'git switch --no-track -c task-123-test origin/main'
-        error.stderr = 'fatal: invalid reference: origin/main'
+        error.command = 'git switch --no-track -c task-123-test refs/remotes/origin/main'
+        error.stderr = 'fatal: invalid reference: refs/remotes/origin/main'
         with self.assertRaises(CommandError) as raised:
             self.launch(preparation=error)
         receipt = state.read(self.c, 'launch-preparations')[self.slot]
@@ -1720,14 +1720,18 @@ class BranchPreparationTests(unittest.TestCase):
                 self.git('switch', 'main')
                 self.git('branch', '-D', branch)
 
-    def test_ordinary_branch_preparation_fetches_main_submodule_on_demand(self):
+    def test_ordinary_branch_preparation_prunes_and_fetches_main_submodule_on_demand(self):
         self.add_submodule()
-        source = self.root / 'submodule-source'
+        source = str(self.root / 'submodule-source')
+        self.git('-C', source, 'branch', 'release')
+        self.git('-C', 'sub', 'fetch', 'origin')
+        self.git('-C', source, 'branch', '-d', 'release')
+        self.git('-C', source, 'switch', '-c', 'release/v2')
         self.git('branch', 'lane')
         self.git('push', 'origin', 'lane')
         self.git('config', 'remote.origin.fetch', '+refs/heads/lane:refs/remotes/origin/lane')
-        self.git('-C', str(source), 'commit', '--allow-empty', '-m', 'new submodule commit')
-        updated = self.git('-C', str(source), 'rev-parse', 'HEAD').strip()
+        self.git('-C', source, 'commit', '--allow-empty', '-m', 'new submodule commit')
+        updated = self.git('-C', source, 'rev-parse', 'HEAD').strip()
         publisher = str(self.root / 'publisher')
         self.git('clone', '--branch', 'main', str(self.remote), publisher)
         self.git('-C', publisher, 'update-index', '--cacheinfo', f'160000,{updated},sub')
@@ -1741,6 +1745,26 @@ class BranchPreparationTests(unittest.TestCase):
         with patch.dict(os.environ, {'GIT_ALLOW_PROTOCOL': 'file'}):
             self.prepare()
         self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'HEAD').strip(), updated)
+        self.assertEqual(self.git('-C', 'sub', 'for-each-ref', '--format=%(refname)',
+                                  'refs/remotes/origin/release').splitlines(),
+                         ['refs/remotes/origin/release/v2'])
+
+    def test_ordinary_branch_preparation_uses_tracking_ref_over_same_named_tag(self):
+        self.git('branch', 'lane')
+        self.git('push', 'origin', 'lane')
+        self.git('config', 'remote.origin.fetch', '+refs/heads/lane:refs/remotes/origin/lane')
+        publisher = str(self.root / 'publisher')
+        self.git('clone', '--branch', 'main', str(self.remote), publisher)
+        for message in ('tagged commit', 'live main'):
+            self.git('-C', publisher, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test',
+                     'commit', '--allow-empty', '-m', message)
+        self.git('-C', publisher, 'tag', 'origin/main', 'HEAD^')
+        self.git('-C', publisher, 'push', 'origin', 'main', 'refs/tags/origin/main')
+        expected = self.git('-C', publisher, 'rev-parse', 'HEAD')
+
+        self.prepare()
+        self.assertNotEqual(self.git('rev-parse', 'refs/tags/origin/main'), expected)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_squash_merged_previous_branch_with_deleted_remote_is_safe(self):
         self.git('switch', '-c', 'task-122-old')

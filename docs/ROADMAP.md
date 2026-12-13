@@ -136,8 +136,8 @@ repository, and do not define a same-named fetch group. TASK-363 tracks
 launcher enforcement.
 
 **TASK-360** refreshes `origin/main` for ordinary branch preparation even when
-the lane's configured fetch refspec omits `main`. Other configured branch
-updates and pruning still run.
+the lane's positive fetch refspecs omit `main`. Negative refspecs can still
+exclude it. Other configured branch updates and pruning still run.
 
 **TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
 checks the live PR's base branch, base commit and head against the review receipt

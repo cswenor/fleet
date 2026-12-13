@@ -425,11 +425,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
         return current, inventory, None
-    run(['git', 'fetch', '--prune', 'origin'], slot)
-    # Keep the configured branch refresh and pruning, but do not rely on its
-    # refspec to include main.
-    run(['git', 'fetch', '--no-write-fetch-head', '--refmap=',
-         'origin', '+refs/heads/main:refs/remotes/origin/main'], slot)
+    run(['git', '-c', 'remote.origin.fetch=+refs/heads/main:refs/remotes/origin/main',
+         'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
         # Squash/rebase publication may outlive the deleted origin task ref.
@@ -465,14 +462,14 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        destination = target or 'origin/main'
+        destination = target or 'refs/remotes/origin/main'
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
         if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, 'origin/main'], slot)
+            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
             break
         if local in refs:
             run(['git', 'switch', branch], slot)
