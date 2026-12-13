@@ -188,6 +188,8 @@ rollout, or prove central ingestion.
 the launch selector, including `@role` if desired; `resolved_model` is the exact
 provider/model expected at runtime. `thinking` is explicit and defaults to medium.
 Slots are absolute checkout paths. The main checkout is not a stray lane.
+Use exactly one private Fleet config per repository. Reconcile unresolved
+launches before removing their slots from that config.
 Only unique normalized PR branch → Orca worktree → connected omp terminal mappings
 have owners. Ambiguous mappings never select the first terminal.
 

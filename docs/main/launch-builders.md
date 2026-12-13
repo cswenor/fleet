@@ -14,6 +14,8 @@ chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
 Unresolved receipts withhold the entire slot, including different-task launches.
+Use exactly one private Fleet config per repository; reconcile unresolved
+launches before removing their slots from it.
 Use exact shell/incarnation evidence or `restart`'s durable shell verification.
 For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
