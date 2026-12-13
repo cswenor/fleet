@@ -24,7 +24,9 @@ PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository
 not a fork. Use `gh pr view --repo "github.com/$REVIEW_REPO"` to identify the
 base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
 Before any fetch by URL, require `git ls-remote --get-url "$url"` to return that
-exact URL without rewriting it. Leave URL rewrite rules unchanged during review.
+exact URL without rewriting it. Keep Git configuration unchanged during
+review; URL redirection (`insteadOf`, `pushInsteadOf`, or remote-dependent
+`includeIf`) is out of contract, and the acceptance recheck remains the backstop.
 Extract the Bash block from that exact revision with `git --no-replace-objects show`.
 Set `PR_NUMBER` and the other inputs in Bash before running the block. On Linux
 and macOS, save the block as a script and run it asynchronously from the

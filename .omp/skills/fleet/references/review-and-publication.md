@@ -6,7 +6,9 @@ points to that GitHub.com repository, not a fork. Identify the base with
 `gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it by the verified URL, and set
 `REVIEW_RECIPE_COMMIT` to its SHA. Before any fetch by URL, require
 `git ls-remote --get-url "$url"` to return that exact URL without rewriting it.
-Leave URL rewrite rules unchanged during review. Extract this recipe with
+Keep Git configuration unchanged during review; URL redirection (`insteadOf`,
+`pushInsteadOf`, or remote-dependent `includeIf`) is out of contract, and the
+acceptance recheck remains the backstop. Extract this recipe with
 `git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
 Bash (including on macOS).
 The target supplies the recipe, project policy, overlay and the
