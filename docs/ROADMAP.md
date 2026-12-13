@@ -175,10 +175,11 @@ Receipts made before task-bound digests need re-attestation only if not yet impo
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.
 
-**TASK-369:** Disposable log-mode launch refuses before reserving a lane or
-creating a pane if final Pad eligibility finds a different nearest plan than
-model selection did. Retry to pick up the new plan's model and quota provider.
-Legacy launch and guarded relaunch are unchanged.
+**TASK-369 / TASK-390:** Final Pad eligibility withholds dispatch if the nearest
+plan differs from the one used for model selection. TASK-369 covers disposable
+log mode before lane reservation; TASK-390 extends the same check to legacy
+launch, including the launch after guarded retirement. [Retry launch](main/launch-builders.md#brief-and-launch-builders)
+to pick up the new plan's model and quota provider.
 
 **TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
 recover a lost reply from a completed Orca request receipt without reissuing

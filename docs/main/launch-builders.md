@@ -13,7 +13,10 @@ Pad `project ready` currently returns in-progress work instead of the open queue
 Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
-admission under its lock; `restart` retains its separate retirement requirements.
+admission under its lock. If the nearest Pad PLAN changed after model selection,
+launch withholds builder input; retry to select the new plan's model and quota
+provider. This also applies to the launch after a guarded `restart`; if the old
+session has already exited, recover with `fleet launch`, not another restart.
 Unresolved receipts withhold the entire slot, including different-task launches.
 Use exactly one private Fleet config per repository; reconcile unresolved
 launches before removing their slots from it.
