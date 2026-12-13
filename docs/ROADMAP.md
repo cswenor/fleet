@@ -85,6 +85,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
   `01a25c80`). No-findings PASS remained the default for both `auto_merge`
   release modes. Consumer resync is Main-owned.
+- **TASK-230:** The Fleet manual review recipe writes an [exact-run receipt](main/independent-review.md#run-the-pinned-recipe)
+  beside the private review artifacts. Main uses it for the target and session
+  recheck; coverage, exact-head CI and Main GO remain required.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
