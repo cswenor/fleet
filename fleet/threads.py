@@ -37,7 +37,7 @@ def compact_ledger(ledger):
                     if q.get('status') != 'pending' or q.get('reply_recorded'):
                         q.pop('reply_candidates', None)
                         continue
-                    # Keep the Pad retry receipt separate from unselected inbox evidence.
+                    # Preserve the selected reply (or legacy cache) separately from new candidates.
                     if (reply := q.get('reply')) and not _is_reply_candidate(q, reply):
                         q.pop('reply')
                     if inbox is not None:
@@ -330,7 +330,9 @@ def wait(c, ref, timeout=900):
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
                 reply = q.get('reply')
-                if not (q.get('reply_recorded') or q.get('reply_selected')):
+                # Pre-upgrade compaction and wait shared this field. Keep their existing
+                # native-envelope retry behavior; only wait writes this field now.
+                if not q.get('reply_recorded') and not (reply and _is_reply_candidate(q, reply)):
                     def eligible(m):
                         return _is_reply_candidate(q, m) and _matches_reply(c, attempt, q, m)
 
@@ -341,17 +343,14 @@ def wait(c, ref, timeout=900):
                     # Return this observation intact, even if the decision comes from disk.
                     inbox = attempt.setdefault('inbox', {})
                     inbox.update((m['id'], m) for m in messages)
-                    live_reply = next((m for m in messages if eligible(m)), None)
-                    if live_reply is not None:
-                        reply = live_reply
-                    elif not reply or not eligible(reply):
+                    reply = next((m for m in messages if eligible(m)), None)
+                    if reply is None:
                         reply = next((m for m in q.get('reply_candidates', ()) if eligible(m)), None)
-                        if reply is None:
-                            # This may be the first write of a pre-upgrade ledger.
-                            reply = next((m for m in inbox.values() if eligible(m)), None)
+                    if reply is None:
+                        # This may be the first write of a pre-upgrade ledger.
+                        reply = next((m for m in inbox.values() if eligible(m)), None)
                     if reply is not None:
-                        # Pad retry reuses this selected decision, not a migrated candidate.
-                        q.update(reply=reply, reply_selected=True)
+                        q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)

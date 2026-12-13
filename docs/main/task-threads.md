@@ -26,9 +26,10 @@ metadata rows per attempt, never bodies. Legacy compaction separately saves the
 eight newest native reply candidates per pending question without consulting
 coordinator config or settling the question. `thread wait` checks candidates
 against the current coordinator matcher on first selection and still returns
-the live observation. A Pad retry reuses the already-selected reply. Any ledger
-write lazily compacts old indexes,
-including archived attempts. Unrelated mail is not retained; inspect other inbox
+the live observation. A Pad retry reuses the already-selected reply. A native
+reply already in the pre-upgrade retry cache keeps its original retry behavior;
+an ordinary status never qualifies. Any ledger write lazily compacts old
+indexes, including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder
 PID/operation/UTC start; supervisor wake uses nonblocking task snapshots, never

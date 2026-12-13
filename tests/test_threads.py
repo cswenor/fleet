@@ -163,6 +163,26 @@ class ThreadTests(unittest.TestCase):
         self.assertNotIn('body', result['messages'][0])
         self.assertTrue(any('Decision: approved' in body for _, body in self.pads))
 
+    def test_pre_upgrade_native_reply_cache_keeps_original_retry_behavior(self):
+        for producer in ('wait after Pad failure', 'compaction before wait'):
+            with self.subTest(producer=producer):
+                self.open()
+                q = threads.question(self.c, 'TASK-1', 'approve?')
+                ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
+                reply = self.answer(q, body=producer)
+                pending = attempt['questions'][q['thread_id']]
+                # Both old producers wrote the same full reply and metadata index.
+                pending['reply'] = reply
+                pending['question_recorded'] = producer == 'wait after Pad failure'
+                attempt['inbox'] = {reply['id']: {k: v for k, v in reply.items()
+                                                  if k not in ('body', 'subject')}}
+                (state.directory(self.c) / 'threads-TASK-1.json').write_text(json.dumps(ledger))
+
+                stale = {**self.c, 'coordinator': {'terminal': 'other', 'run': 'run_other'}}
+                result = threads.wait(stale, 'TASK-1', 1)
+                self.assertEqual(result['reply'], reply)
+                self.assertIn(f'Decision: {producer}', self.pads[-1][1])
+
     def test_migration_recovers_inbox_only_reply_after_restoring_coordinator(self):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
