@@ -453,9 +453,11 @@ acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, Fleet checks the actual origin branch head, then
 the local branch, head, index and tracked status. Gitlinks are refused without
-entering any submodule. So are assume-unchanged or skip-worktree entries. Fleet
-does not clean or stage files; the report lists up to 50 non-ignored untracked
-paths and their total count.
+entering any submodule. So are assume-unchanged or skip-worktree entries and
+Git environment overrides that can redirect the checkout or index. Fleet also
+compares tracked files with HEAD using a private fresh index, so cached file
+metadata cannot hide content changes. It does not clean or stage files; the
+report lists up to 50 non-ignored untracked paths and their total count.
 
 A refused proof leaves `STARTED` without a send receipt. An ambiguous send
 leaves `STARTED` with the exact attempt fenced against further task-thread
@@ -464,6 +466,7 @@ record are durable, append `parked` under the same slot lease. Interruption
 before the append allows completing the same receipt without another send;
 after the append the same command returns the recorded receipt. `PARKED`
 remains occupied and does not qualify for log-mode ready or needs-next.
+The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
 Do not flip a live project before reconcile and supervisor also support

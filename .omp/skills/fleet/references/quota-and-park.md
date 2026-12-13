@@ -31,6 +31,7 @@ index flags that hide tracked edits are refused.
 
 A known native message ID can complete the same Pad receipt without a resend.
 If delivery is unknown, reconcile native history with Main; never send again.
+Main checks the fold; the native status alone is not proof of completion.
 A completed `PARKED` fold remains occupied. Do not use legacy restart or
 reconcile, log-mode ready, or log-mode needs-next to release it.
 

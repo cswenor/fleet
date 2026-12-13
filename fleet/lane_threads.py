@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
@@ -191,9 +192,14 @@ def _park_evidence(c, lane, slot, resume_note):
     if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
         raise ValueError('park resume note must be written at least 60 seconds after launch')
 
-    def git(*args):
-        return run(['git', *args], slot).strip()
+    git_cmd = ['git', '--no-replace-objects']
 
+    def git(*args):
+        return run([*git_cmd, *args], slot).strip()
+
+    overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
+    if overrides:
+        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
         raise ValueError('park requires the exact launched Git worktree')
     branch = launch['branch']
@@ -208,15 +214,25 @@ def _park_evidence(c, lane, slot, resume_note):
     # final inventory follows Pad I/O and the actual origin observation.
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
         raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
-    index = run(['git', 'ls-files', '-v', '--stage', '-z'], slot, text=False)
+    index = run([*git_cmd, 'ls-files', '-v', '--stage', '-z'], slot, text=False)
     if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
         raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    if git('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
-           'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty'):
+    status = ('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
+              'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty')
+    if git(*status):
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    paths = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
+    # A same-size edit with restored timestamps can match even default Git's
+    # cached stat fields. Verify against HEAD with no cached stat data.
+    with TemporaryDirectory(prefix='fleet-park-index-') as scratch:
+        fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *git_cmd, '-c', 'core.splitIndex=false']
+        run([*fresh_git, 'read-tree', '--no-sparse-checkout', head], slot)
+        dirty = run([*fresh_git, *status], slot).strip()
+    if dirty:
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    paths = run([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
     count = paths.count(b'\0')
     files = []
     start = 0

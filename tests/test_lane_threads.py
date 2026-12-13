@@ -281,6 +281,7 @@ class LaneThreadTests(unittest.TestCase):
         git('config', 'user.email', 'fleet-test@example.invalid')
         tracked = Path(self.slot, 'tracked')
         tracked.write_text('initial\n')
+        os.utime(tracked, (1_000_000_000, 1_000_000_000))
         git('add', 'tracked')
         git('commit', '-m', 'Initial')
         bare = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -353,6 +354,33 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'actual origin branch head'):
             self.park()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_park_refuses_alternate_index_even_when_it_hides_staged_wip(self):
+        git, tracked, _ = self.park_checkout()
+        alternate = str(Path(self.slot, '.git', 'alternate-index'))
+        Path(alternate).write_bytes(Path(self.slot, '.git', 'index').read_bytes())
+        stamp = tracked.stat()
+        tracked.write_text('staged!\n')
+        git('add', 'tracked')
+        tracked.write_text('initial\n')
+        os.utime(tracked, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with patch.dict(os.environ, {'GIT_INDEX_FILE': alternate}):
+            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+            with self.assertRaisesRegex(ValueError, 'unset GIT_INDEX_FILE'):
+                self.park()
+        self.assertIn('tracked', git('status', '--porcelain', '--untracked-files=no'))
+        self.native.assert_not_called()
+
+    def test_park_detects_same_size_edit_with_restored_mtime(self):
+        git, tracked, _ = self.park_checkout()
+        git('config', 'core.trustctime', 'false')
+        git('config', 'core.checkStat', 'minimal')
+        stamp = tracked.stat()
+        tracked.write_text('changed\n')
+        os.utime(tracked, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
         self.native.assert_not_called()
 
     def test_unknown_park_send_fences_retries_and_other_results(self):
