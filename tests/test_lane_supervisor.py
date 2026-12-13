@@ -542,7 +542,7 @@ class LaneSupervisorTests(unittest.TestCase):
         pr = self.notice_pr()
         self.c['urgent'] = {'pr_stuck_minutes': 0, 'events': ['pr_churn', 'merge_group_failure']}
         run = {'id': 42, 'head_sha': 'b' * 40, 'conclusion': 'failure', 'prs': [4],
-               'notice_attempt': 1, 'url': 'https://github.com/owner/scratch/actions/runs/42'}
+               'url': 'https://github.com/owner/scratch/actions/runs/42'}
 
         def collect(repo_id=123, prs=(pr,), groups=(run,), unknown=False):
             self.github = {'repo_id': repo_id, 'prs': list(prs),
@@ -551,30 +551,24 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertFalse(json.loads(out)['delivery_enabled'])
             saved = state.read(self.c, 'snapshot')
-            self.assertEqual(saved['github']['merge_group_runs'],
-                             [{k: v for k, v in run.items() if k != 'notice_attempt'} for run in groups])
+            self.assertEqual(saved['github']['merge_group_runs'], list(groups))
             self.assertNotIn('notices', saved)
             return state.read(self.c, 'local-notices')['notices']
 
         initial = collect()
-        self.assertCountEqual([row['kind'] for row in initial], ['pr_stuck', 'pr_churn', 'merge_group'])
+        self.assertCountEqual([row['kind'] for row in initial], ['pr_stuck', 'pr_churn'])
         self.assertEqual(collect(prs=(), groups=(), unknown=True), initial)
         self.assertEqual(collect(), initial)
         self.assertEqual(collect(prs=({**pr, 'state': 'closed'},)), initial)
         reopened = collect()
-        self.assertEqual(reopened[:3], initial)
-        self.assertCountEqual([row['kind'] for row in reopened[3:]], ['pr_stuck', 'pr_churn'])
+        self.assertEqual(reopened[:2], initial)
+        self.assertCountEqual([row['kind'] for row in reopened[2:]], ['pr_stuck', 'pr_churn'])
         replaced = collect(repo_id=456)
-        self.assertEqual(replaced[:5], reopened)
-        self.assertEqual([row['repoId'] for row in replaced[5:]], [456, 456, 456])
-        self.assertEqual(len({row['id'] for row in replaced}), 8)
-        unbound = {k: v for k, v in run.items() if k != 'notice_attempt'}
-        self.assertEqual(collect(repo_id=456, groups=({**unbound, 'id': 43},)), replaced)
-        retried = collect(repo_id=456, groups=({**run, 'notice_attempt': 2},))
-        self.assertEqual(retried[:-1], replaced)
-        self.assertEqual((retried[-1]['kind'], retried[-1]['occurrence'][:2]), ('merge_group', ['42', 2]))
+        self.assertEqual(replaced[:4], reopened)
+        self.assertEqual([row['repoId'] for row in replaced[4:]], [456, 456])
+        self.assertEqual(len({row['id'] for row in replaced}), 6)
 
-    def test_log_wait_wakes_on_local_notice_and_resumes_class_cursors_after_restart(self):
+    def test_log_wait_wakes_and_keeps_acknowledgments_across_restart_and_handoff(self):
         self.github['prs'] = [self.notice_pr()]
         self.c['urgent'] = {'pr_stuck_minutes': 0, 'events': ['pr_churn']}
         saved = self.directory / 'wait.json'
@@ -583,7 +577,7 @@ class LaneSupervisorTests(unittest.TestCase):
         def request(_, verb, *args, **kwargs):
             nonlocal collected
             if verb == 'run-current':
-                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'main'}}
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': self.c['coordinator']['terminal']}}
             if verb == 'check':
                 self.assertNotIn('--ack', args)  # Local notices never become native delivery IDs.
                 if not collected:
@@ -618,13 +612,25 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(code, 3, err)
             self.assertEqual(json.loads(out)['batches'], [])
 
+            # Rebuild the same repository's journal with acknowledged A after
+            # unseen B. Neither the old nor the replacement Main may skip B.
             (self.directory / 'local-notices.json').rename(self.directory / 'archived-notices.json')
-            self.github['repo_id'] = 456
+            self.github['prs'] = [{**self.notice_pr(), 'number': 5}]
             self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
-            code, out, err = self.run_cli(*args, '--wake-on', 'urgent')
+            journal = state.read(self.c, 'local-notices')
+            journal['notices'].append(urgent)
+            state.write(self.c, 'local-notices', journal)
+            code, out, err = self.run_cli('wait', '--timeout', '1', '--wake-on', 'urgent')
+            self.assertEqual(code, 0, err)
+            unseen, = json.loads(out)['batches'][0]['messages']
+            self.assertEqual(unseen['pr'], 5)
+
+            self.c['coordinator']['terminal'] = 'replacement'
+            with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'replacement'}):
+                code, out, err = self.run_cli(*args, '--wake-on', 'urgent')
             self.assertEqual(code, 0, err)
             fresh, = json.loads(out)['batches'][0]['messages']
-            self.assertEqual(fresh['repoId'], 456)
+            self.assertEqual(fresh['pr'], 5)
 
     def test_local_notice_errors_and_run_handoff_preserve_native_deliveries(self):
         journal = self.directory / 'local-notices.json'
@@ -649,14 +655,17 @@ class LaneSupervisorTests(unittest.TestCase):
         with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main',
                                      'XDG_STATE_HOME': str(self.directory)}),
               patch.object(mailbox, 'request', side_effect=request)):
-            journal.write_text('broken')
-            for selector in ('urgent,builder', 'all'):
-                code, out, err = self.run_cli('wait', '--timeout', '1', '--wake-on', selector)
-                self.assertEqual(code, 0, err)
-                result = json.loads(out)
-                self.assertEqual(result['localNoticeError'], 'local_notice_journal_unavailable')
-                self.assertEqual([batch['deliveryId'] for batch in result['batches']], ['delivery_native'])
-            journal.unlink()
+            acks = self.directory / 'local-notice-acks.json'
+            for path, broken in ((journal, 'broken'), (journal, 'null'), (journal, '{"notices":[null]}'),
+                                 (acks, 'null'), (acks, '[null]')):
+                path.write_text(broken)
+                for selector in ('urgent,builder', 'all'):
+                    code, out, err = self.run_cli('wait', '--timeout', '1', '--wake-on', selector)
+                    self.assertEqual(code, 0, err)
+                    result = json.loads(out)
+                    self.assertEqual(result['localNoticeError'], 'local_notice_state_unavailable')
+                    self.assertEqual([batch['deliveryId'] for batch in result['batches']], ['delivery_native'])
+                path.unlink()
 
             self.github['prs'] = [self.notice_pr()]
             self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
@@ -698,13 +707,14 @@ class LaneSupervisorTests(unittest.TestCase):
 
             # A damaged notice file must not turn a local-only error into a Central outage.
             notices = self.directory / 'local-notices.json'
-            notices.write_text('broken')
             self.addCleanup(notices.unlink, missing_ok=True)
-            transport.reset_mock()
-            code, out, err = self.run_cli(*args)
-            self.assertEqual(code, 0, err)
-            self.assertEqual(json.loads(out)['local_notice_error'], 'local notice journal unavailable')
-            transport.assert_called_once()
+            for broken in ('broken', 'null', '{"pr_progress":{"4":null}}'):
+                notices.write_text(broken)
+                transport.reset_mock()
+                code, out, err = self.run_cli(*args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)['local_notice_error'], 'local notice journal unavailable')
+                transport.assert_called_once()
             notices.unlink()
 
             with lanelog.locked(self.c, self.a, existing=True):

@@ -87,17 +87,19 @@ The supervisor's separate idle-Main wake policy is unchanged.
 ### Local PR notices in log mode
 
 Use the bound wait above on the supervisor host. `urgent` wakes on urgent
-local PR notices; `relay` (log mode only) or `status` selects ordinary local
+PR-stuck and churn notices; `relay` (log mode only) or `status` selects ordinary
 notices, and `all` selects both. These checks use `--interval`. A `NOTICES`
 block has no native delivery ID or reply target. After full output and a
-successful `--save` if requested, `--auto-ack` advances each selected class
-in the existing private wait receipt. Without it, unacknowledged notices can
-repeat. `--ack-run` still acknowledges only native deliveries. The supervisor
-does not send Run mail, inject input or push this journal to Central.
-`serve` reports `local_notice_error` on journal I/O or JSON failure; it still
-publishes observations. Wait reports a local notice read error separately from
-native mail and rechecks the Run binding before returning a notice block.
-Check local state before trusting quiet.
+successful `--save` if requested, `--auto-ack` records the printed notice IDs
+in project state. They remain acknowledged when Main rebinds. Without
+`--auto-ack`, unacknowledged notices can repeat; `--ack-run` is native-only.
+Losing the project acknowledgment file during repair can replay history.
+The supervisor does not send Run mail or push the journal to Central.
+
+On malformed or unreadable local state, `serve` reports a journal error and
+still publishes observations; wait reports a separate notice error without
+blocking native mail. Wait rechecks the Run binding before returning notices.
+Check local state before trusting quiet; check GitHub for merge-group failures.
 
 ## Cutover and delivery custody
 

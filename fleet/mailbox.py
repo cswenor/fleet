@@ -7,12 +7,13 @@ import json
 import math
 import os
 import re
+import sys
 from pathlib import Path
 import unicodedata
 import tempfile
 import subprocess
 import time
-from . import state
+from . import local_notices
 from .commands import CommandError, orchestration_args
 
 
@@ -291,27 +292,13 @@ def _selected(rows, selected, builder):
                for row in rows)
 
 
-def _local_pending(c, classes, cursor):
-    try:
-        notices = state.read(c, 'local-notices', {}).get('notices', [])
-    except (OSError, ValueError) as error:
-        raise MailboxError('local_notice_journal_unavailable') from error
-    counts, next_cursor = dict.fromkeys(CLASSES, 0), {}
-    # Use an occurrence ID rather than an offset: the state directory can
-    # be archived and reused without changing Main's native wait receipt.
-    anchors = {index_row['id']: index for index, index_row in enumerate(notices)
-               if index_row['id'] in cursor.values()}
-    after = {kind: anchors.get(cursor.get(kind), -1) for kind in classes}
-    rows = []
-    for index, row in enumerate(notices):
-        kind = row['classification']
-        if kind in classes and index > after[kind]:
-            rows.append(row)
-            counts[kind] += 1
-            next_cursor[kind] = row['id']
+def _local_pending(c, classes):
+    rows = local_notices.pending(c, classes)
     if rows:
-        return {'source': 'local-supervisor', 'deliveryId': None, 'messages': rows,
-                'counts': counts, 'noticeCursor': next_cursor}
+        counts = dict.fromkeys(CLASSES, 0)
+        for row in rows:
+            counts[row['classification']] += 1
+        return {'source': 'local-supervisor', 'deliveryId': None, 'messages': rows, 'counts': counts}
 
 
 def _builder_pending(c, recovery, run, caller, timeout, selected, interval,
@@ -348,7 +335,7 @@ def _builder_pending(c, recovery, run, caller, timeout, selected, interval,
 
 
 def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
-         *, before_check=None, retry_deadline=None, notice_cursor=None):
+         *, before_check=None, retry_deadline=None):
     run = c['coordinator']['run']
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     result = {'event': 'error', 'runId': run, 'terminal': caller or terminal,
@@ -380,10 +367,10 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
             if 'localNoticeError' in result:
                 return False
             try:
-                local_batch = _local_pending(c, notice_classes, notice_cursor or {})
-            except MailboxError as error:
+                local_batch = _local_pending(c, notice_classes)
+            except (OSError, ValueError):
                 # A project-local storage failure must not block native mail.
-                result['localNoticeError'] = str(error)
+                result['localNoticeError'] = 'local_notice_state_unavailable'
             return local_batch is not None
         if caller and terminal and caller != terminal:
             raise MailboxError('caller_identity_mismatch')
@@ -603,34 +590,20 @@ class _AckReceipt:
     def __init__(self, path):
         self.path = path
 
-    def _read(self):
-        try:
-            return json.loads(self.path.read_text())
-        except FileNotFoundError:
-            return {}
-
     def pending(self, explicit=None, auto=False):
-        return explicit or (self._read().get('deliveryId') if auto else None)
-
-    def notice_cursor(self, project):
-        return self._read().get('noticeCursors', {}).get(project, {})
+        pending = None
+        if self.path.exists():
+            pending = json.loads(self.path.read_text()).get('deliveryId')
+        return explicit or (pending if auto else None)
 
     def consume(self):
         # Journal intent only after validation/binding, immediately before check.
-        save_result(self.path, {**self._read(), 'deliveryId': None})
+        save_result(self.path, {'deliveryId': None})
 
-    def printed(self, result, project=None):
-        update = self._read()
-        changed = False
+    def printed(self, result):
         for batch in result.get('batches', []):
             if batch.get('deliveryId') and not batch.get('nativeAutoAck'):
-                update['deliveryId'] = batch['deliveryId']
-                changed = True
-            if project and batch['source'] == 'local-supervisor':
-                update.setdefault('noticeCursors', {}).setdefault(project, {}).update(batch['noticeCursor'])
-                changed = True
-        if changed:
-            save_result(self.path, update)
+                save_result(self.path, {'deliveryId': batch['deliveryId']})
 
 
 def run_wait(c, args):
@@ -642,14 +615,12 @@ def run_wait(c, args):
         raise ValueError('--auto-ack requires full output; remove --no-bodies')
     with consumer(c, args.terminal) as receipt:
         ack_run = receipt.pending(args.ack_run, args.auto_ack)
-        project = str(Path(c['_state']).resolve()) if c.get('lane_log') == 'log' else None
-        notice_options = {'notice_cursor': receipt.notice_cursor(project)} if project else {}
         recoveries = []
         retry_deadline = None
         backoff = 5
         while True:
             result = wait(c, args.timeout, ack_run, args.terminal, args.wake_on, args.interval,
-                          before_check=receipt.consume, retry_deadline=retry_deadline, **notice_options)
+                          before_check=receipt.consume, retry_deadline=retry_deadline)
             if recoveries:
                 result['rearmEvents'] = list(recoveries)
             if args.save:
@@ -688,7 +659,14 @@ def run_wait(c, args):
               if args.summary or bodies else json.dumps(result),
               flush=True)
         if args.auto_ack:
-            receipt.printed(result, project)
+            receipt.printed(result)
+            for batch in result.get('batches', []):
+                if batch.get('source') == 'local-supervisor':
+                    try:
+                        local_notices.acknowledge(c, (row['id'] for row in batch['messages']))
+                    except (OSError, ValueError):
+                        print('NOTICE ERROR local acknowledgments unavailable; notices may replay',
+                              file=sys.stderr, flush=True)
         return {'messages': 0, 'timeout': 3, 'error': 2, 'rearm': 4,
                 'runtime_unavailable': 2}[result['event']]
 

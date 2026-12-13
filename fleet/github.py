@@ -586,13 +586,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
         try:
             run_pages = (probe_runs if probe_runs is not None else
                          gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/actions/runs?event=merge_group&created=%3E{query_since}&per_page=100'))
-            local_notices = pr_number is None and c.get('lane_log') == 'log' and repo_id is not None
             runs = [{'id': r['id'], 'branch': r['head_branch'], 'head_sha': r['head_sha'],
                      'associated_prs': [p['number'] for p in r.get('pull_requests', [])],
                      'created_at': r.get('created_at'),
-                     'status': r['status'], 'conclusion': r['conclusion'], 'url': r['html_url'],
-                     **({'notice_attempt': r.get('run_attempt')}
-                        if local_notices and (r.get('repository') or {}).get('id') == repo_id else {})}
+                     'status': r['status'], 'conclusion': r['conclusion'], 'url': r['html_url']}
                     for page in run_pages for r in page['workflow_runs']
                     if _recent(r.get('created_at'), cutoff)]
             if pr_number is not None:

@@ -629,10 +629,11 @@ inherit the live Central URL and token. The builder table shows lane tasks and
 states, including unreadable lanes. It does not link log-mode builder rows to
 PRs: branch names alone do not identify the PR source repository.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
-relays run. The supervisor records PR-stuck, churn and merge-group notices in
+relays run. The supervisor records PR-stuck and churn notices in
 a private local journal, separately from snapshots and Central. Main's
 [bound `fleet wait`](../main/inbox-wait.md#local-pr-notices-in-log-mode) surfaces
-them without native sends. Builders keep
+them without native sends. Main still checks GitHub for merge-group failures.
+Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent

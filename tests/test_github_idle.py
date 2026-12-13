@@ -174,20 +174,6 @@ class IdleCollectionTests(unittest.TestCase):
         self.assertTrue(any(e['key'].startswith('group:1:failure:')
                             for e in github.events(first, changed)))
 
-    def test_log_notice_attempt_requires_matching_actions_repository(self):
-        self.c['lane_log'] = 'log'
-        run = {'id': 1, 'status': 'completed', 'conclusion': 'failure', 'run_attempt': 2,
-               'head_sha': 'group', 'head_branch': 'gh-readonly-queue/main/pr-7-x',
-               'created_at': self.now, 'html_url': 'https://example/run/1'}
-        self.runs = [{**run, 'repository': {'id': self.repo_id}},
-                     {**run, 'id': 2, 'repository': {'id': 9999}},
-                     {**run, 'id': 3}]
-        with patch.object(github.groups, 'resolve', side_effect=lambda _, runs, **kw: runs):
-            known, mismatched, missing = self.collect({})['merge_group_runs']
-        self.assertEqual(known['notice_attempt'], 2)
-        self.assertNotIn('notice_attempt', mismatched)
-        self.assertNotIn('notice_attempt', missing)
-
     def test_rolling_window_expires_history_without_network_commit_scan(self):
         first = self.collect({})
         old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()

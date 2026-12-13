@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, local_notices, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 
@@ -991,7 +991,7 @@ def _record_local_notices(c, current, now):
     repo_id = current.get('repo_id')
     if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current:
         return
-    original = state.read(c, 'local-notices', {})
+    original = local_notices.read(c)
     ledger = dict(original)
     timers = ledger.get('pr_progress', {})
     churn = dict(ledger.get('churn', {}))
@@ -1003,18 +1003,17 @@ def _record_local_notices(c, current, now):
     def record(event, head, kind, occurrence):
         if not head:
             return
-        identity = [repo_id, event['pr'], head, kind, occurrence]
+        key = digest([repo_id, event['pr'], head, kind, occurrence])
+        if key in seen:
+            return
         event = urgent_event(c, event)
         urgent = event.get('type') == 'question'
         classification = 'supervisor_urgent' if urgent else 'supervisor_relay'
-        # An urgency upgrade remains visible to a wait that skipped the relay.
-        key = digest([identity, classification])
-        if key not in seen:
-            seen.add(key)
-            new.append({'id': key, 'repoId': repo_id, 'pr': event['pr'], 'head': head,
-                        'kind': kind, 'occurrence': occurrence, 'classification': classification,
-                        'type': 'urgent' if urgent else 'status', 'replyExpected': False,
-                        'subject': event['subject'], 'body': event['body']})
+        seen.add(key)
+        new.append({'id': key, 'repoId': repo_id, 'pr': event['pr'], 'head': head,
+                    'kind': kind, 'occurrence': occurrence, 'classification': classification,
+                    'type': 'urgent' if urgent else 'status', 'replyExpected': False,
+                    'subject': event['subject'], 'body': event['body']})
 
     try:
         critical_prs = critical_path.listed_prs(c, repo_id)
@@ -1041,20 +1040,10 @@ def _record_local_notices(c, current, now):
     if churn or 'churn' in original:
         ledger['churn'] = churn
 
-    if not current.get('merge_group_unknown'):
-        runs = [run for run in current.get('merge_group_runs', []) if run.get('notice_attempt')]
-        groups = {str(run['id']): run for run in runs}
-        events = github.events({}, {'prs': [], 'merge_group_runs': runs})
-        for event in _group_alerts(events, current):
-            _, run_id, conclusion, *_ = event['key'].split(':')
-            run = groups[run_id]
-            record(event, run.get('head_sha'), 'merge_group',
-                   [run_id, run['notice_attempt'], conclusion, bool(event.get('superseded_cancelled'))])
-
     if new:
         ledger['notices'] = notices + new
     if ledger != original and (original or ledger.get('pr_progress') or new):
-        state.write(c, 'local-notices', ledger)
+        state.write(c, local_notices.JOURNAL, ledger)
 
 
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
@@ -1068,16 +1057,11 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
-        observed = s.get('github') or {}
-        if any('notice_attempt' in run for run in observed.get('merge_group_runs', [])):
-            s['github'] = {**observed, 'merge_group_runs': [
-                {key: value for key, value in run.items() if key != 'notice_attempt'}
-                for run in observed['merge_group_runs']]}
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
         try:
-            _record_local_notices(c, observed, s['generated_at'])
+            _record_local_notices(c, s.get('github') or {}, s['generated_at'])
         except (OSError, ValueError):
             report['local_notice_error'] = 'local notice journal unavailable'
         if push_status:
