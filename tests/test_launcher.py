@@ -85,6 +85,12 @@ class RestartTests(unittest.TestCase):
             return subprocess.run(argv, cwd=cwd, check=True, capture_output=True).stdout
         return ''
 
+    def pad_item(self, c, *args):
+        if args[1] != 'show':
+            return []
+        return {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'},
+                'parent_ref': 'PLAN-1', 'workspace_id': 'workspace-id', 'id': args[2] + '-id'}
+
     def reset_probe(self, *args, **kwargs):
         if args[0][1:] == ['--version']:
             return subprocess.CompletedProcess(args[0], 0, b'omp/19.4.2\n')
@@ -99,12 +105,6 @@ class RestartTests(unittest.TestCase):
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
-
-    def pad_item(self, c, *args):
-        if args[1] != 'show':
-            return []
-        return {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'},
-                'parent_ref': 'PLAN-1', 'workspace_id': 'workspace-id', 'id': args[2] + '-id'}
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         first = self.launch()
