@@ -180,6 +180,14 @@ The owning project's Main configures/proves its own installation; never borrow
 another project's private file. Writes, publication gates and rollout approvals
 are unchanged. Merge does not authorize shared installation or service restart.
 
+## Churn on reused branches
+
+Commit and diff-line counts cover the full PR against its target. A replacement
+PR can inherit changes reviewed in a closed PR. Before escalating a size-only
+advisory, compare against the earlier closed PR's head and ignore size signals
+caused solely by inherited changes. Still act on new churn or independent
+review signals.
+
 ## Supervisor PR relays and critical paths
 
 The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
