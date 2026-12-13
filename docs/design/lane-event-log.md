@@ -388,8 +388,9 @@ default command appends nothing. The separate Main-only
 [`--operator-vacate TEXT`](../main/retire-builders.md#disposable-log-mode-reconcile)
 override records current vacancy and an operator attestation, not a native
 dispatch or exit result. It holds the same lease and requires complete local
-Orca inventory and unrestricted host procfs in a maintenance window with no
-procfs reconfiguration. A pending PARK receipt cannot be
+Orca inventory, no project hooks, and unrestricted host procfs in a
+maintenance window with no procfs reconfiguration or pending hook actions.
+A pending PARK receipt cannot be
 bypassed; recover known native IDs with the same `thread parked` invocation.
 `PARKED` and legacy import claims are not resolved here.
 

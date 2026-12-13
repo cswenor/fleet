@@ -229,6 +229,19 @@ class LaneRetirementTests(unittest.TestCase):
         })
         self.assertEqual(self.actions, [])
 
+    def test_operator_settlement_withholds_with_any_project_hook(self):
+        self.cut_journal(3)
+        self.inventory['panes'] = []
+        text = 'confirmed native request cannot still apply'
+        with patch('fleet.lane_vacancy.require_no_process', return_value='boot'):
+            for hook in ('before_launch', 'after_launch', 'event'):
+                with self.subTest(hook=hook), patch.dict(self.c, {'hooks': {hook: ['not-run']}}):
+                    with self.assertRaisesRegex(ValueError, 'vacancy unavailable with project hooks'):
+                        self.reconcile(3, operator_vacate=text)
+                    self.assertEqual((self.fold().phase, self.fold().seq), ('DISPATCHING', 3))
+            with patch.dict(self.c, {'hooks': {}}):
+                self.assertEqual(self.reconcile(3, operator_vacate=text)['event'], 'operator_settled')
+
     def cut_journal(self, seq):
         # Model interruption before the next record reaches its commit LF.
         lines = self.journal.read_bytes().splitlines(keepends=True)

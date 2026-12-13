@@ -137,7 +137,10 @@ fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N \
 Before using it, quiesce the native action and verify it cannot still take
 effect; the command observes vacancy, not whether a request is still queued.
 Until the command returns, no one may manually change the configured Orca
-slot or its panes, including opening a shell for inspection.
+slot or its panes, including opening a shell for inspection. Keep project
+hooks disabled throughout the window and ensure no earlier hook actions
+are running or queued. If any project hooks are configured, vacancy is
+unavailable; use the owner-approved rollback below if needed.
 It requires a local Main and slot, no listed slot or recorded pane, and no
 matching process on the current boot. It refuses without the host PID
 namespace and a readable scan bracketed by checks of the same unrestricted

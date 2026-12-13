@@ -65,6 +65,8 @@ def reconcile(c, slot, launch_id, seq, *, operator_vacate=None):
                 raise ValueError('operator vacancy requires a non-empty attestation')
             if lane.phase not in lanelog._OPERATOR_VACANCY_PHASES:
                 raise ValueError(f'operator vacancy is unavailable in {lane.phase}')
+            if c.get('hooks'):
+                raise ValueError('vacancy unavailable with project hooks; use lane_log: legacy rollback')
             inventory = health.collect(c, vacancy_slot=slot, veto_terminal=lane.terminal)
             if _exact_tree(inventory, slot)['id'] != request['worktree']:
                 raise ValueError('reconcile requires the recorded worktree')
