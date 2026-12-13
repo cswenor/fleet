@@ -1,9 +1,8 @@
-"""Retire a finished, disposable log-mode probe, without touching legacy state."""
-import os
+"""Retire a canonically finished disposable log-mode task without legacy state."""
 from pathlib import Path
 import sys
- 
-from . import health, lane_threads, lanelog
+
+from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, orca
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -57,10 +56,11 @@ def _process_record(lane):
 
 
 def _settle(log, pending, proof):
+    evidence = {**_exact(pending), 'disposition': 'EXITED', 'proof': proof}
+    if 'completion' in pending.intent:
+        evidence['completion'] = pending.intent['completion']
     return log.append('settled_outcome', {
-        **lanelog._launch_observation(pending), 'evidence': {
-            **_exact(pending), 'disposition': 'EXITED', 'proof': proof,
-        },
+        **lanelog._launch_observation(pending), 'evidence': evidence,
     }, expected_seq=pending.seq)
 
 
@@ -78,24 +78,49 @@ def _release(c, log, settled, tree, *, previous=None):
     }}, expected_seq=settled.seq)
 
 
-def retire(c, slot, launch_id):
+def _completion(c, lane, pr):
+    _, attempt = lane_threads._read_attempt(c, lane, parked_replay=lane.phase == 'PARKED')
+    if lane.phase == 'PARKED':
+        if pr is not None:
+            raise ValueError('PARK retirement does not accept a PR')
+        park = attempt.get('park', {})
+        if (not park.get('recorded') or park.get('resume_note') != lane.park['resume_note']
+                or park.get('branch') != lane.request['branch'] or not park.get('head')):
+            raise ValueError('retirement requires the exact recorded PARK receipt')
+        proof = {'kind': 'park', 'finished_ref': lane.ref, 'head': park['head'],
+                 'branch': park['branch'], 'resume_note': park['resume_note']}
+    else:
+        if 'park' in attempt:
+            raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
+        if 'settled_at' not in attempt.get('result', {}):
+            raise ValueError('retirement requires the exact canonical attempt to be settled')
+        proof = lane_threads._completion(c, lane, attempt, next_ref=None, pr=pr)
+        proof.pop('evidence', None)  # Keep the no-PR narrative in its canonical thread.
+    bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
+    if not all(lane.request.get(key) for key in bindings):
+        raise ValueError('retirement requires repository and Pad identities recorded at launch')
+    return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
+
+
+def retire(c, slot, launch_id, *, pr=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
         raise ValueError('log-mode retirement requires local Linux process proof')
+    actor = steering._main_terminal(c, operation='retire')
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:
         raise ValueError('retire requires the exact canonical configured slot path')
     with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
         lane = log.snapshot()
         if not lane.imported or lane.launch_id != launch_id:
             raise ValueError('retire requires the exact current imported launch ID')
-        if lane.phase != 'STARTED':
+        if lane.phase not in ('STARTED', 'PARKED'):
             raise ValueError(f'cannot retire launch in {lane.phase}; do not repeat native actions; reconcile required')
-        lane_threads.require_no_pending_park(c, lane)
         if lane.request.get('pty_process') != 'exec-omp':
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')
-        if lane.terminal in (os.environ.get('ORCA_TERMINAL_HANDLE'), c['coordinator']['terminal']):
-            raise ValueError('retire cannot target the operator or coordinator terminal')
+        if lane.terminal == actor:
+            raise ValueError('retire cannot target the coordinator terminal')
+        completion = _completion(c, lane, pr)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}
@@ -105,7 +130,7 @@ def retire(c, slot, launch_id):
         terminal = _terminal(c, lane, tree, active=True)
         process = _idle(c, _process_record(lane), tree, lane.terminal)['process']
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': {
-            **_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process,
+            **_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process, 'completion': completion,
         }}, expected_seq=lane.seq)
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')

@@ -84,13 +84,16 @@ def select_merge(c, lane: Snapshot, *, pr: int):
         raise ValueError('GitHub commit does not match the final PR head')
     if committed_at < cutoff:
         raise ValueError('final head committed less than 60 seconds after launch acceptance')
-    return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
-            'merged_at': merged_at, 'committed_at': committed_at}
+    proof = {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
+             'merged_at': merged_at, 'committed_at': committed_at}
+    merge = pull.get('merge_commit_sha')
+    if pull['base'].get('ref') == 'main' and isinstance(merge, str) and _SHA.fullmatch(merge):
+        proof['main_merge'] = merge
+    return proof
 
 
-def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
+def select_handoff(c, finished_ref: str, request: dict, *, next_ref: str, boundary: float):
     """Check a NEXT declaration in the original Pad workspace after the selected proof."""
-    request = lane.request
     workspace_id = request.get('pad_workspace_id')
     if request.get('pad_workspace') != c['pad_workspace'] or not workspace_id:
         raise ValueError('handoff requires the Pad workspace recorded at launch')
@@ -98,7 +101,7 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
         raise ValueError('expected an uppercase next Pad reference')
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          next_ref, '--format', 'json'], c['root'])
-    prefix = f'{lane.ref} handoff: Next-Action:'
+    prefix = f'{finished_ref} handoff: Next-Action:'
     for comment in comments:
         if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
                 and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
@@ -137,7 +140,7 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
         raise ValueError('investigation proof requires a standalone No-PR marker and ordered settlement boundaries')
     proof = {'kind': 'investigation', 'finished_ref': lane.ref, 'evidence': marker[1], 'settled_at': at}
     if next_ref is not None:
-        proof['handoff'] = select_handoff(c, lane, next_ref=next_ref, boundary=boundary)
+        proof['handoff'] = select_handoff(c, lane.ref, request, next_ref=next_ref, boundary=boundary)
     # Read done after the handoff so previously observed status can't mask a reopen.
     require_investigation_done(c, lane)
     return proof

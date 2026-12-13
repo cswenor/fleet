@@ -33,6 +33,7 @@ class Snapshot:
     input_resolution: dict | None = None
     shell: dict | None = None
     park: dict | None = None
+    released_completion: dict | None = None
     last_event: str | None = None
     origin: str | None = None
     accepted_at: float | None = None
@@ -347,17 +348,25 @@ def _apply(current, event):
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
     origin = current.origin or kind
+    released_completion = current.released_completion
+    if kind == 'release':
+        released_completion = current.evidence.get('completion')
+    elif kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+        released_completion = None
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
-                        shell=payload.get('shell'), park=park, last_event=kind, origin=origin)
+                        shell=payload.get('shell'), park=park, released_completion=released_completion,
+                        last_event=kind, origin=origin)
 
     if kind == 'reserve':
-        return Snapshot(seq, slot=slot, phase=destination, park=park, last_event=kind, origin=origin, **payload)
+        return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
+                        last_event=kind, origin=origin, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
+        released_completion=released_completion,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if kind == 'dispatch_intent':

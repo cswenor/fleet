@@ -34,9 +34,10 @@ def main():
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
     p.add_argument('--plan', required=True, help='absolute path to private version-2 restart plan')
     p.add_argument('--dry-run', action='store_true', help='read-only preflight, exact actions and BEFORE capture')
-    p = sub.add_parser('retire', help='retire one finished disposable log-mode launch')
+    p = sub.add_parser('retire', help='Main retires one completed disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
+    p.add_argument('--pr', type=int, help='known merged PR; omit for settled Pad-done investigation or PARK')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -211,16 +212,16 @@ def main():
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
-        if args.command == 'retire':
-            from .lane_retirement import retire
-            print(json.dumps(retire(c, args.slot, args.launch_id), indent=2))
-            return 0
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)
         usage_token = github_usage.configure(
             c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None),
             ref=getattr(args, 'ref', None))
+        if args.command == 'retire':
+            from .lane_retirement import retire
+            print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr), indent=2))
+            return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
                 from .review_bot_apps import initialize

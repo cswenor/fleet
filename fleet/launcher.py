@@ -320,13 +320,14 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     multiple = len(candidates) > 1
     if multiple and git_has_promisor_remote(slot):
         raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
-    pins = state.read(c, 'piece-branches', {})
+    logged = c.get('lane_log') == 'log'
+    pins = {} if logged else state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
-    destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
+    destination = (pin['base'] if not logged and not dry_run and pin.get('launch_id') == previous['id']
                    and pin.get('branch') == branch else None)
     ref = 'refs/heads/' + branch
     existing = run(['git', 'for-each-ref', '--format=%(refname) %(objectname)', ref], slot).strip()
-    if existing and (not destination or existing != f'{ref} {destination}'):
+    if not logged and existing and (not destination or existing != f'{ref} {destination}'):
         raise ValueError(f'launch withheld: next-piece branch already exists outside its pinned base: {branch}')
     if not existing and run(['git', 'ls-remote', '--heads', 'origin', ref], slot).strip():
         raise ValueError(f'launch withheld: next-piece branch already exists on origin: {branch}')
@@ -341,6 +342,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
         _require_github_main(c, repo_id, destination)
+    if logged and existing and (current != branch or existing != f'{ref} {destination}'):
+        raise ValueError(f'launch withheld: existing next-piece branch does not match checked-out GitHub main: {branch}')
     unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
     if multiple:
         allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
@@ -366,13 +369,14 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     if dry_run:
         return proof
     if not existing:
-        pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
-        state.write(c, 'piece-branches', pins)
-        fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if not logged:
+            pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
+            state.write(c, 'piece-branches', pins)
+            fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', '-c', branch, destination], slot)
     elif current != branch:
         run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', branch], slot)
@@ -409,7 +413,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
     if next_piece_branch:
-        if previous['id'] in state.read(c, 'parks', {}):
+        if c.get('lane_log') != 'log' and previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
@@ -520,6 +524,31 @@ def _veto_unowned_panes(inventory, folds):
         if (lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
                 pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
             raise ValueError(f'launch withheld: unjournaled pane in slot {path}')
+
+
+def _prepare_logged_successor(c, ref, item, slot, fold, repo_id):
+    completion = fold.released_completion or {}
+    if completion.get('finished_ref') != ref or completion['kind'] == 'investigation':
+        return _prepare_branch(c, ref, item, slot)
+    if (completion['repo_id'] != repo_id or completion['pad_workspace'] != c['pad_workspace']
+            or completion['pad_workspace_id'] != item.get('workspace_id')
+            or completion['pad_item_id'] != item.get('id')):
+        raise ValueError('same-ref launch requires the repository and Pad item recorded at retirement')
+    if completion['kind'] == 'park':
+        from .lane_threads import _require_pushed
+        branch = completion['branch']
+        if (run(['git', 'branch', '--show-current'], slot).strip() != branch
+                or run(['git', 'rev-parse', 'HEAD'], slot).strip() != completion['head']):
+            raise ValueError('PARK resume requires the exact parked branch and HEAD')
+        _require_pushed(c, {**completion, 'repo': c['repo']}, completion['head'])
+        return _prepare_branch(c, ref, item, slot)
+    if not completion.get('main_merge'):
+        raise ValueError('same-ref launch requires the completed PR to have merged into main')
+    from .lane_completion import select_handoff
+    select_handoff(c, ref, completion, next_ref=ref, boundary=completion['merged_at'])
+    return _prepare_branch(c, ref, item, slot,
+                           next_piece_branch=f'{ref.lower()}-piece-{completion["launch_id"]}',
+                           next_piece_candidates=({**completion, 'main_repo_id': repo_id},))
 
 
 def _exact_tree(inventory, path):
@@ -673,6 +702,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             current = _imported_lane(log, chosen)
             if current.phase != 'FREE':
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
+            if current.seq != folds[chosen].seq:
+                raise ValueError('launch withheld: slot sequence changed during admission')
         elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
@@ -725,8 +756,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
+        if logged:
+            branch, (untracked_files, untracked_count), piece_repo_id = _prepare_logged_successor(
+                c, ref, item, w['path'], current, repo_id)
+        else:
+            branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
+                c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -847,7 +882,7 @@ If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lo
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
 {stop_instruction}
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'The disposable PARKED lane remains occupied; retirement and reassignment are not supported.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'The disposable PARKED lane remains occupied until Main verifies retirement with fleet retire. Main then uses a separate fleet launch to resume or reassign it.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 '''
         verdicts = c.get('review', {}).get('accepted_verdicts')

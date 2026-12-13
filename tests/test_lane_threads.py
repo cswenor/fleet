@@ -207,7 +207,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertNotIn('next_report', self.receipt())
         self.handoff.side_effect = None
         self.assertEqual(self.thread('ready', 'TASK-2', pr=42)['handoff'], 'merged-next')
-        self.handoff.assert_called_with(self.c, self.lane, next_ref='TASK-2',
+        self.handoff.assert_called_with(self.c, self.lane.ref, self.lane.request, next_ref='TASK-2',
                                         boundary=self.lane.accepted_at + 120)
 
     def test_cold_refusal_and_proven_nonstart_leave_no_stale_proof(self):
@@ -322,6 +322,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertIn('message-1', self.pad.call_args.args[-1])
         with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}),
               patch.object(lane_retirement.health, 'collect') as inventory,
               self.assertRaisesRegex(ValueError, 'PARK in progress')):
             lane_retirement.retire(self.c, self.slot, self.lane.launch_id)
@@ -500,6 +501,7 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'PARK report in progress'):
             self.thread('result', body='do not replace')
         with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}),
               patch.object(lane_retirement.health, 'collect') as inventory,
               self.assertRaisesRegex(ValueError, 'PARK in progress')):
             lane_retirement.retire(self.c, self.slot, self.lane.launch_id)

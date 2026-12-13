@@ -456,6 +456,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.created, 0)
 
+    def test_log_launch_refuses_free_sequence_change_before_any_checkout(self):
+        self._log_mode()
+
+        def collect_snapshot(c):
+            with lanelog.locked(c, self.slot, existing=True) as log:
+                lane = log.snapshot()
+                reserved = log.append('reserve', {
+                    'launch_id': 'other', 'ref': 'TASK-789', 'session_id': 'other-id',
+                    'request': {'argv': ['/bin/omp', '--session-id', 'other-id'],
+                                'journal_dir': self.slot, 'authority': {'executable': '/bin/omp'}},
+                }, expected_seq=lane.seq)
+                log.append('cancel_reservation', {'launch_id': 'other', 'reason': 'before input'},
+                           expected_seq=reserved.seq)
+            return self.s
+
+        with patch.object(launcher.snapshot, 'collect', side_effect=collect_snapshot), \
+                patch.object(launcher, 'orca', side_effect=self.orca), \
+                patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')):
+            with self.assertRaisesRegex(ValueError, 'slot sequence changed'):
+                launcher.launch(self.c, 'TASK-123', self.slot)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
         changed = deepcopy(self.s)
@@ -1348,6 +1371,46 @@ class BranchPreparationTests(unittest.TestCase):
         (self.slot / 'file').write_text('changed')
         self.git('add', '.')
         self.git('commit', '-m', 'change')
+
+    def log_successor(self, kind, **proof):
+        self.c.update(lane_log='log', pad_workspace='test', root=str(self.root))
+        item = {'title': 'Fix branch!', 'workspace_id': 'workspace', 'id': 'item'}
+        fold = lanelog.Snapshot(released_completion={
+            'kind': kind, 'finished_ref': 'TASK-123', 'launch_id': '1234', 'repo_id': 123,
+            'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item', **proof,
+        })
+        return launcher._prepare_logged_successor(self.c, 'TASK-123', item, str(self.slot), fold, 123)
+
+    def test_log_same_ref_merge_requires_handoff_then_checks_out_verified_main(self):
+        self.git('switch', '-c', 'task-123-first-piece')
+        self.commit()  # A local old head is not the successor's base.
+        old = self.git('rev-parse', 'HEAD').strip()
+        proof = {'main_merge': self.base, 'merged_at': 1_800_000_000}
+        note = {'id': 'handoff', 'workspace_id': 'workspace',
+                'body': 'TASK-123 handoff: Next-Action: validate the next fix',
+                'created_at': '2027-01-15T08:01:00Z'}
+        with patch('fleet.lane_completion.json_run', return_value=[note | {'workspace_id': 'elsewhere'}]):
+            with self.assertRaisesRegex(ValueError, 'no structured handoff'):
+                self.log_successor('merge', **proof)
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-first-piece')
+        with (patch('fleet.lane_completion.json_run', return_value=[note]),
+              patch.object(launcher, '_check_next_piece_origin')):
+            for _ in range(2):  # Retry after checkout but before dispatch.
+                branch, _, _ = self.log_successor('merge', **proof)
+                self.assertEqual(branch, 'task-123-piece-1234')
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'task-123-first-piece').strip(), old)
+        self.assertFalse((Path(self.c['_state']) / 'piece-branches.json').exists())
+
+    def test_log_same_ref_park_preserves_branch_and_refuses_changed_head(self):
+        self.git('switch', '-c', 'task-123-wip')
+        with patch('fleet.lane_threads._require_pushed'):
+            branch, _, _ = self.log_successor('park', branch='task-123-wip', head=self.base)
+            self.assertEqual(branch, 'task-123-wip')
+            self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+            self.commit()
+            with self.assertRaisesRegex(ValueError, 'exact parked branch and HEAD'):
+                self.log_successor('park', branch='task-123-wip', head=self.base)
 
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'

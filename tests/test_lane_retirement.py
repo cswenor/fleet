@@ -44,7 +44,7 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
                        'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
                                    'repo': self.c['repo'], 'repo_id': 9, 'branch': 'task',
-                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
+                                   'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                                    'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
@@ -58,6 +58,19 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
                                    'observed_session_id': 'uuid', 'proof': {'source': 'journal'}}, expected_seq=4)
 
+        self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}))
+        self.enterContext(patch.object(lane_completion, '_require_clock'))
+        self.pad_item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+        self.enterContext(patch.object(lane_completion, 'json_run', return_value=self.pad_item))
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        self.settled_at = lane.accepted_at + 60
+        self.attempt = attempt | {'result': {
+            'recorded': True, 'status': 'sent', 'message_id': 'result',
+            'body': 'No-PR: verified behavior', 'settled_at': self.settled_at,
+            'handoff_boundary': self.settled_at,
+        }}
+        state.write(self.c, name, self.attempt)
         self.process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
         self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
         self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
@@ -105,8 +118,8 @@ class LaneRetirementTests(unittest.TestCase):
             case _:
                 self.fail(f'unexpected Orca action: {args}')
 
-    def retire(self):
-        return lane_retirement.retire(self.c, self.slot, 'launch')
+    def retire(self, **kw):
+        return lane_retirement.retire(self.c, self.slot, 'launch', **kw)
 
     def assert_no_replay(self, phase, actions, *, diagnostic=None):
         self.assertEqual(self.fold().phase, phase)
@@ -120,8 +133,64 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().shell['state'], 'WITNESSED-CLOSED')
         self.assertTrue(self.show_after_exit)
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
-        self.assertEqual({p.name for p in Path(self.slot).iterdir()},
-                         {self.journal.name, self.journal.with_suffix('.lock').name, self.session_dir.name})
+        self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+
+    def test_refuses_non_main_and_incomplete_investigation_before_input(self):
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+            with self.assertRaisesRegex(ValueError, 'configured Main'):
+                self.retire()
+        name, _ = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
+        with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+            self.retire(pr=42)
+        state.write(self.c, name, self.attempt)
+        self.pad_item['fields']['status'] = 'in-progress'
+        with self.assertRaisesRegex(ValueError, 'task to be done'):
+            self.retire()
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.fold().phase, 'STARTED')
+
+    def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
+        proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42, 'main_merge': 'c' * 40,
+                 'merged_at': self.settled_at}
+        self.sent = CommandError('lost exit reply')
+        with patch.object(lane_completion, 'select_merge', return_value=proof):
+            with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
+                self.retire(pr=42)
+        self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+        self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        release = self.fold().released_completion
+        self.assertEqual(release['main_merge'], 'c' * 40)
+        self.assertEqual(release['launch_id'], 'launch')
+        self.assertEqual(release['pr'], 42)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            log.append('reserve', {'launch_id': 'new', 'ref': 'TASK-2', 'session_id': 'new-uuid',
+                                   'request': {'journal_dir': self.slot, 'authority': {'executable': '/bin/omp'},
+                                               'worktree': 'worktree', 'pty_process': 'exec-omp',
+                                               'argv': ['/bin/omp', '--session-id', 'new-uuid']}}, expected_seq=8)
+        self.assertEqual(self.reconcile(9, launch='new')['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion, release)
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_parked_requires_matching_receipt_and_keeps_wip_proof_through_retirement(self):
+        lane = self.fold()
+        name, _ = lane_threads._read_attempt(self.c, lane)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'}, expected_seq=5)
+        with self.assertRaisesRegex(ValueError, 'exact recorded PARK'):
+            self.retire()
+        self.assertEqual(self.actions, [])
+        state.write(self.c, name, {'scope': self.attempt['scope'], 'park': {
+            'recorded': True, 'resume_note': 'note', 'branch': 'task', 'head': 'd' * 40,
+        }})
+        with self.assertRaisesRegex(ValueError, 'does not accept a PR'):
+            self.retire(pr=42)
+        self.assertEqual(self.fold().phase, 'PARKED')
+        self.assertEqual(self.retire()['phase'], 'FREE')
+        proof = self.fold().released_completion
+        self.assertEqual((proof['kind'], proof['branch'], proof['head']), ('park', 'task', 'd' * 40))
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):
