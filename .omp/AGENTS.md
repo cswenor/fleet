@@ -128,11 +128,10 @@ Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR h
 1. A fresh independent read-only **unadvised Sol medium review** of the final
    head: `PASS` (allows only FOLLOW-UP), or `BASELINE-ONLY` for Fleet manual
    publication only. Never record the latter as PASS; confirmed baseline
-   findings need Pad follow-up refs before Main GO.
-   Within the target's declared threat model, INTRODUCED defects block when
-   they break a stated invariant or cause a concrete, material regression.
-   Below-bar concerns are FOLLOW-UP. Uncertain attribution of an otherwise
-   qualifying finding blocks. See the [review recipe](../docs/main/independent-review.md).
+   findings need Pad follow-up refs before Main GO. Follow the
+   [shared review policy](skills/fleet/references/review-policy.md) for findings
+   and review rounds, and the [pinned recipe](../docs/main/independent-review.md)
+   for Fleet's receipts.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 
@@ -143,11 +142,9 @@ events and the reviewed final head; argv or `@review` alone is not evidence.
 ### Threat model
 
 Fleet's manual independent review guards against honest mistakes and normal
-concurrency, not deliberate bypass. In manual review, list adversarial-only
-concerns under “Out of threat model”; they do not block. An error or unhealthy
-status can be acceptable; a false pass is not. Apply the
-[manual classification rules](../docs/main/independent-review.md#threat-model).
-This exception does not apply to portable review or auto-merge arming.
+concurrency, not deliberate bypass. Apply [Fleet's threat model](../docs/main/independent-review.md#threat-model)
+with the shared policy. Do not apply Fleet's threat model to other projects or
+use its manual verdicts for auto-merge arming.
 `cswenor/fleet` and `cswenor/fleet-review-bot` publish manually only, with
 exact-head Main GO. If this policy changes, close or re-review every open PR
 under the new mode before any arming. A manual-mode PASS is never arming evidence.

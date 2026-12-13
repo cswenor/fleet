@@ -284,6 +284,13 @@ if a delivery hook fails and the supervisor restarts during a GitHub outage,
 when the notice and the parked observation have the same GitHub.com repository ID.
 Without matching IDs, delivery-time pause handling is unchanged.
 
+**TASK-383:** Fleet owns the [shared independent review policy](../.omp/skills/fleet/references/review-policy.md)
+for reviewer evidence, verdicts, baseline follow-ups and the two-round cap.
+Onboarding projects reference the copy pinned in their target branch and keep
+their own threat model and publication checks. Fleet's manual receipt format,
+final-head CI and exact-head Main GO are unchanged. Existing project adoption
+is Main-owned.
+
 ## Remaining work and concrete acceptance
 
 ### TASK-256 — One append-only event log per lane

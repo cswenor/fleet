@@ -26,11 +26,15 @@ Publish from the bot clone, targeting the bot repo's `main`. Use the
 
 Use the [independent review evidence rules](independent-review.md#independent-review).
 Pin bot `main` policy (including `.omp/AGENTS.md`), merge base and exact head.
-Set `REVIEW_REPO=cswenor/fleet-review-bot`. If bot `main` lacks review tooling,
-adapt the recipe, overlay and receipt writer from one fetched Fleet `main` SHA.
-Record that tooling SHA separately; build the policy bundle only from the bot
-target's committed policy. Main verifies both pins, review coverage, observed
-Sol medium and final-head CI.
+Set `REVIEW_REPO=cswenor/fleet-review-bot`. Once the bot target adopts the
+shared policy and recipe, use that target's pinned copies. Until then, adapt
+the [pre-adoption Fleet manual recipe](https://github.com/cswenor/fleet/blob/870673e70c9b0dd757605dfec7b153da2aaac47b/docs/main/independent-review.md#run-the-pinned-recipe),
+overlay and receipt writer from that same immutable Fleet SHA. Verify the
+recipe against that tooling pin, not a missing bot runbook. The legacy recipe
+carries the reviewer contract inline; build the project policy bundle only from
+the bot target's committed policy. Record the tooling SHA separately from the
+bot target SHA. Main verifies both pins, review coverage, observed Sol medium
+and final-head CI.
 
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
 typed PR report. Require exact-head Main GO replying to **this launch's**

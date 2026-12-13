@@ -6,18 +6,16 @@ This policy applies to manual reviews for `cswenor/fleet` and
 `cswenor/fleet-review-bot` once committed on the PR target. For other projects,
 see the [portable recipe and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md).
 
+Apply Fleet's [shared independent review policy](../../.omp/skills/fleet/references/review-policy.md)
+from the pinned target. This runbook adds Fleet's threat model, receipt procedure
+and manual publication requirements.
+
 #### Threat model
 
-Use the target project's declaration from its pinned agent instructions or
-review policy, not Fleet's model by default. Fleet guards against honest
-mistakes and normal concurrency, including ordinary overlap and stale state.
-If the target declares adversaries, evaluate harm reachable by those roles.
-Report concerns that require a trigger outside the declared model under
-“Out of threat model” as non-blocking FOLLOW-UPs. Do not exclude a concern
-with an in-scope trigger. For Fleet, a benign error or unhealthy status that
-fails closed is acceptable; a false pass is not.
-If no declaration is found, the reviewer reports that gap and withholds;
-Main asks the target project's Main to clarify before relying on a verdict.
+For Fleet's own repository, review guards against honest mistakes and normal
+concurrency, including ordinary overlap and stale state. A benign error or
+unhealthy status that fails closed is acceptable; a false pass is not. For
+other repositories use their pinned declaration, not Fleet's model.
 
 #### Run the pinned recipe
 
@@ -65,7 +63,13 @@ REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 review_git show "$TARGET_COMMIT:scripts/write_review_receipt.py" > "$REVIEW_DIR/write_review_receipt.py" &&
-REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
+REVIEW_SHARED_POLICY=.omp/skills/fleet/references/review-policy.md &&
+{ read -r mode _ _ size _ < <(
+    review_git --literal-pathspecs ls-tree -l --full-tree "$TARGET_COMMIT" -- "$REVIEW_SHARED_POLICY"
+  ) &&
+  [[ $mode == 100644 || $mode == 100755 ]] && [[ $size =~ ^[1-9][0-9]*$ ]] ||
+  { printf '%s\n' "Pinned shared policy must be a nonempty regular file: $REVIEW_SHARED_POLICY" >&2; false; }; } &&
+REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
     entry=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
@@ -128,15 +132,13 @@ The review request below provides optional additional invariants and context, no
 ${REVIEW_REQUEST:-}
 --- End review request ---
 Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
-Read and apply code-review if listed; consult only its listed references. Check cross-boundary agreements, including requested versus effective authority and identity correlation under overlap or reuse. State and cite the target project's declared threat model from pinned policy; do not assume Fleet's model. Evaluate adversarial triggers only for roles the target declares in scope. If no declaration is found, say so and WITHHOLD.
-Within the declared threat model, block any introduced or worsened defect that causes a concrete, material regression, including material failures of new behavior. Apply this bar to the entire diff regardless of the review request. A broken stated invariant is an additional reason to block an introduced or worsened defect; a stated non-goal or missing invariant never excuses such a regression. Label blockers INTRODUCED and give numbered failure steps, the observable consequence, source evidence, and the strongest counterargument checked. Use PRE-EXISTING for defects meeting the same bar apart from introduction; cite baseline evidence that the PR neither introduced nor worsened them. Classify other concerns, including speculative hardening, as non-blocking FOLLOW-UP; put triggers outside the declared model under 'Out of threat model'. Verify claimed prior resolutions against the pinned evidence. If the failure still holds, it was not resolved, even if the earlier evidence is all you need to show it. Reopen a verified resolution only with new evidence.
-When docs, policy, or contracts change, read and apply intended-vs-implemented if listed: compare documented claims with actual enforcement and cite both sides of consequential mismatches. For an unlisted skill, apply its method from this prompt alone. Do not look for other skills.
-Report findings with severity and file:line, separating PRE-EXISTING and FOLLOW-UP. End with exactly one standalone verdict: PASS for complete evidence and no INTRODUCED or PRE-EXISTING findings (FOLLOW-UP is allowed); BASELINE-ONLY for complete evidence and confirmed PRE-EXISTING findings but no INTRODUCED findings; WITHHOLD for an INTRODUCED finding or missing required evidence, including uncertain baseline attribution of a finding that otherwise meets the blocking bar. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
+Apply the shared Fleet review policy in the bundle for coverage, findings and the standalone verdict. State and cite the target project's declared threat model. Read code-review if listed; for docs, policy or contracts read intended-vs-implemented if listed. Consult only the listed references; if a skill is absent, apply the shared policy without it. Do not edit, delegate, invoke advisors or other models, or publish."
 )
 ```
 
 Set `REVIEW_POLICY_PATHS=(path ...)` for other target policy files. The recipe
-includes `AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`, and this runbook.
+requires the shared policy and includes `AGENTS.md`, `.omp/AGENTS.md`,
+`.github/review-policy.md`, and this runbook.
 Paste the brief's invariants and non-goals into `REVIEW_REQUEST`, with prior
 resolutions if any, not an intended verdict or suggested findings. That text
 can add grounds to block; it cannot narrow review or lower the blocking bar.
@@ -181,34 +183,17 @@ Before accepting a verdict, Main checks that the review request recorded in the
 session JSONL includes every invariant in the current brief; if any is missing,
 rerun the review.
 
-Before changing code for a finding, ask **Question Zero**: what concrete harm
-can occur? Require the literal sequence, evidence the system allows it, and a
-plausible actor or trigger. Record evidence for rejecting findings. Run the
-regression assertion on pre-fix code and require it to fail for the claimed
-reason. If it passes, drop the patch and keep the assertion; if other evidence
-confirms the defect, repair the reproducer before reapplying a fix. If two
-consecutive review rounds find faults in the same mechanism, stop patching.
-Cut it, redesign to remove machinery, or pause behind a flag. Main decides
-changes to scope or contracts; neither triage nor a pause waives review.
-
-An INTRODUCED finding must break a stated invariant or cause a concrete,
-material regression under the target's declared model. Require failure steps
-and a consequence. Independently check claimed resolutions; only a verified
-resolution requires new evidence to reopen.
-FOLLOW-UP notes, including out-of-model concerns, neither affect the verdict
-nor require a Pad follow-up.
-
-Resolve INTRODUCED findings and obtain a fresh exact-head review after changes.
-If Main changes the brief, reconcile the head with it and obtain a fresh review before GO.
+For triage, follow-up filing and the two-round cap, use the shared policy.
+An eligible verdict for a changed head requires a fresh review.
+If Main changes the brief, reconcile the head with it and obtain a fresh review
+before GO, even if the head SHA or the brief's listed invariants did not change.
 For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
 satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
 GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
 review evidence and final-head CI is green. GO verification applies the project's
 current `review.accepted_verdicts` if set, in addition to the pinned target review
 policy. If Main narrows the list, notify in-flight builders; their launch prompts
-do not update. Never record `BASELINE-ONLY` as `PASS`; a Fleet manual verdict
-cannot authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
-qualifying finding or missing required evidence cannot be treated as FOLLOW-UP.
+do not update. A Fleet manual verdict cannot authorize arming.
 
 Before accepting either eligible verdict, use explicit `--repo` to match the
 receipt's repository/PR, target branch and head to the live PR again. Fetch it from the same

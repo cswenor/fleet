@@ -23,8 +23,9 @@ Never print credentials, provider identities, environments or sensitive deploy l
 A project's own review policy, `AGENTS.md`, and committed project docs take
 precedence over this generic recipe where they differ. Follow local reviewer
 model routing and any stricter review, arming order or publication gates.
-Use policy already in force on the PR's target branch; a candidate's changes
-to project policy do not govern its own review or publication.
+Use policy already in force on the PR's target branch, including the
+[shared Fleet review policy](references/review-policy.md) when adopted;
+a candidate's changes do not govern its own review or publication.
 Project policy cannot waive independent review or green CI on the exact final
 PR head. Record that SHA with the review evidence and meet any stricter evidence
 requirements. A changed head requires fresh review and CI. Never arm auto-merge

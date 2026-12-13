@@ -61,6 +61,11 @@ Preserve user work and resolve uncertainty before acting.
 
 ## Publication and project policy
 
+The target's `.github/review-policy.md` references the Fleet skill's shared
+policy at `../.omp/skills/fleet/references/review-policy.md` and declares only
+project-specific rules: threat model, checks and publication constraints.
+Use the target's committed copy of the skill, policy, and reviewer overlay.
+
 In `publication.mode: manual` (the default), self-merge small task-linked PRs only
 after BOTH gates on the final head:
 1. Fresh independent read-only unadvised review using the bound reviewer policy;
@@ -92,24 +97,9 @@ recovery. Timeout, 5xx or lost reply means unknown, not refused; reconcile
 before retrying.
 
 For the filled fleet Sol-medium binding, copy `.omp/unadvised-review.yml` with
-the workflow skill and use its stock omp review procedure. Bind `@review`
-explicitly in the overlay;
-do not invent a reviewer runner or inherit fallback/advisor/auto-spend policy.
-Retain the exact head, actual model/thinking events, absence of advisor use,
-and matched successful tool results in the fresh JSONL: reads covering the full
-pinned patch and inspection of relevant pinned head content where needed.
-A listing, failed call, or partial patch cannot support a PASS.
-Other reviewer bindings require Main-approved project policy, not a silent
-model substitution.
-
-Before fixing findings, apply **Question Zero** (what concrete harm?) and
-require a literal sequence, evidence the system permits it, and a plausible
-actor or trigger. Record why any finding is rejected. For code fixes, require
-a regression assertion that fails pre-fix for the claimed reason; if it passes,
-drop the patch and keep the assertion. If other evidence confirms the defect,
-repair the reproducer before reapplying a fix. After two consecutive rounds
-finding faults in one mechanism, stop patching: cut it, remove machinery in a
-redesign, or pause behind a flag. Escalate changes to scope or contracts to Main.
+the workflow skill and use its stock omp review procedure. Other reviewer
+bindings require Main-approved project policy, not a silent model substitution.
+Use the shared policy for reviewer evidence, verdicts and round handling.
 
 Do not assume a review bot exists or count CI as a second model review. A project
 may require its own bot in addition to these gates. Verify the actual changed

@@ -26,7 +26,12 @@ File existence alone is not proof.
 1. Install Fleet with `pipx install /path/to/fleet` (or a venv + `pip install`).
    Adopt the [Fleet decision-rights template](https://github.com/cswenor/fleet/blob/main/templates/AGENTS.decision-rights.md),
    filling project/Main/review/CI/approval bindings; point `builder.rules_file`
-   at those project instructions.
+   at those project instructions. Have the target's `.github/review-policy.md`
+   reference the bundled [shared review policy](review-policy.md) via
+   `../.omp/skills/fleet/references/review-policy.md`. Keep only project-specific
+   rules there: the threat model, required checks and publication constraints.
+   Land the policy and matching recipe on the target before using them;
+   in-flight reviews use the policy pinned by the target recipe.
 2. Fill `fleet.yml`: repository, root, Orca repo ID, Pad workspace/status mapping,
    resolved model/thinking, configured reusable slots, disk/quota, coordinator and
    optional central URL/token *environment variable name*. Link the project to Pad.
