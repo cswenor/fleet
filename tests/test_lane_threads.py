@@ -383,6 +383,28 @@ class LaneThreadTests(unittest.TestCase):
             self.park()
         self.native.assert_not_called()
 
+    def test_park_detects_executable_mode_and_symlink_type_only_changes(self):
+        git, tracked, _ = self.park_checkout()
+        git('config', 'core.fileMode', 'false')
+        git('config', 'core.symlinks', 'false')
+        tracked.chmod(0o755)
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        tracked.chmod(0o644)
+
+        link = Path(self.slot, 'link')
+        link.symlink_to('tracked')
+        git('-c', 'core.symlinks=true', 'add', 'link')
+        git('commit', '-m', 'Track a symlink')
+        git('push', 'origin', 'task-1')
+        link.unlink()
+        link.write_text('tracked')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        self.native.assert_not_called()
+
     def test_unknown_park_send_fences_retries_and_other_results(self):
         self.park_checkout()
 

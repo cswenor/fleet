@@ -220,6 +220,7 @@ def _park_evidence(c, lane, slot, resume_note):
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
     status = ('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
+              '-c', 'core.fileMode=true', '-c', 'core.symlinks=true',
               'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty')
     if git(*status):
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
