@@ -139,27 +139,25 @@ Publish from the bot clone, targeting the bot repo's `main`. Use the
 [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane).
 
 Use the [independent review evidence rules](independent-review.md#independent-review).
-Pin and read the bot repo's `main` for target policy (including `.omp/AGENTS.md`);
-review its merge-base-to-exact-PR-head patch and source, not Fleet's. When bot
-`main` does not ship the tooling, adapt the linked recipe in the bot clone:
-set `REVIEW_REPO=cswenor/fleet-review-bot`; resolve and verify the live bot
-PR and pins as usual. Source the recipe, overlay and receipt writer from one
-fetched Fleet `main` SHA in the Fleet checkout. Record that SHA separately
-instead of comparing the recipe blob to a nonexistent bot file. Build the
-policy bundle only from the bot target's committed policy files; keep the
-bot target, diff and source pins in the receipt. Main verifies both pins,
-full review coverage, actual model/thinking and final-head CI.
+Pin bot `main` policy (including `.omp/AGENTS.md`), merge base and exact head.
+Set `REVIEW_REPO=cswenor/fleet-review-bot`. If bot `main` lacks review tooling,
+adapt the recipe, overlay and receipt writer from one fetched Fleet `main` SHA.
+Record that tooling SHA separately; build the policy bundle only from the bot
+target's committed policy. Main verifies both pins, review coverage, observed
+Sol medium and final-head CI.
 
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
 typed PR report. Require exact-head Main GO replying to **this launch's**
 question, identifying the bot PR, target SHA and review session. Immediately
 before merging, check URL, `baseRef.name == main`, `baseRef.target.oid` and
 `headRefOid` together against GO. Merge with explicit bot `--repo` and
-`--match-head-commit`. No Fleet auto-merge or rollout.
+`--squash --match-head-commit`. The base preflight is not atomic (TASK-353).
 
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
 head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
-question and GO. Record those facts, review and CI on Pad and settle
+question and GO. Read the squash commit's first parent from the bot repository;
+it must equal the GO base SHA. On mismatch, reconcile with Main, never settle.
+Record the evidence, review and CI on Pad and settle
 `thread result` with this standalone line:
 
 ```text
@@ -172,13 +170,14 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-For PARK, in each checkout verify `origin` fetch and sole push URLs
+Before PARK, require empty `git status --porcelain --untracked-files=no` in the
+bot clone after committing WIP. Verify each checkout's `origin` fetch and sole push URLs
 (`git remote get-url --push --all origin`) name its canonical GitHub.com repo.
 Push only its current branch, without force:
 `git push --no-follow-tags origin HEAD:refs/heads/"$(git branch --show-current)"`.
 Verify the bot branch with
 `git ls-remote https://github.com/cswenor/fleet-review-bot "refs/heads/$BOT_BRANCH"`;
-require its SHA to equal the pushed bot head. Put that ref/SHA, any PR and next
+require one row for that exact ref at the pushed bot head. Record that ref/SHA, any PR and next
 action in the Pad resume note. `thread parked` checks only Fleet's unchanged
 branch. No Fleet PR or no-PR settlement for unfinished work.
 
