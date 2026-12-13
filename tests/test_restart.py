@@ -620,7 +620,11 @@ class RetirementTests(unittest.TestCase):
     def test_cli_busy_or_invalid_usage_cache_after_checkout_requires_launch_recovery(self):
         self.cli_restart_and_park(invalid_cache='after-checkout')
 
-    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None):
+    def test_cli_restart_withholds_replacement_if_final_quota_expires_during_probe(self):
+        self.cli_restart_and_park(expire_quota=True)
+
+    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None,
+                             expire_quota=False):
         from fleet import cli, parking, quota
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
@@ -647,12 +651,21 @@ class RetirementTests(unittest.TestCase):
             queried.append('main')
             return self.launch_github(c, *args)
 
-        def snapshot_at_checkout(c):
+        real_time = restart.time.time
+        clock = real_time()
+
+        def reset_probe(*_args, **_kwargs):
+            nonlocal clock
+            if expire_quota:
+                clock += self.c['quota']['max_age_seconds'] + 1
+
+        def snapshot_at_checkout(c, *, quota_timestamps=False):
             prepared = git('branch', '--show-current').strip() == b'task-1-piece-old'
             if prepared:
                 self.assertTrue(self.exited)
             repo_id = live_repo_id if prepared else 123
-            usage = quota.collect(c) if invalid_cache else {'may_start': True}
+            usage = (quota.collect(c, with_timestamp=quota_timestamps) if invalid_cache else
+                     {'may_start': True, 'provider': 'provider', 'fetched_at': clock})
             return {'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': usage,
                     'disk': {'low': False}, 'github': {'repo_id': repo_id} if repo_id is not None else {}}
 
@@ -666,15 +679,13 @@ class RetirementTests(unittest.TestCase):
         self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
         self.terminal['handle'] = 'target'
         self.c.update(hooks={}, orca='/orca')
-        self.c['quota']['reserve_percent'] = 10
+        self.c['quota'].update(reserve_percent=10, max_age_seconds=3600)
         if invalid_cache:
             self.quota.side_effect = self.collect_quota
             self.c['builder'].update(model='openai-codex/test', resolved_model='openai-codex/test')
-            self.c['quota']['max_age_seconds'] = 3600
             cache = {'_state': str(Path(self.c['_state']).with_name('_shared'))}
-            now = restart.time.time()
             state.write(cache, 'quota-openai-codex', {
-                'checked_at': now, 'fetched_at': now,
+                'checked_at': clock, 'fetched_at': clock,
                 'windows': [{'window': '5h', 'accounts': 1, 'remaining_percent': 90}]})
         self.c['builder']['footer'] = ''
         self.c['builder']['idle_seconds'] = 2700
@@ -691,7 +702,7 @@ class RetirementTests(unittest.TestCase):
                 return {}
             if args[:2] == ('terminal', 'send'):
                 if args[-2] != '/exit':
-                    self.assertFalse(branch_push_override or live_repo_id != 123 or invalid_cache,
+                    self.assertFalse(branch_push_override or live_repo_id != 123 or invalid_cache or expire_quota,
                                      'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
@@ -714,7 +725,8 @@ class RetirementTests(unittest.TestCase):
                 patch.object(restart.launcher, 'run', side_effect=git_transport), \
                 patch.object(parking, 'run', side_effect=git_transport), \
                 patch.object(restart.launcher, 'gh', side_effect=github), \
-                patch.object(restart.launcher, 'check_saved_resets'), \
+                patch.object(restart.launcher, 'check_saved_resets', side_effect=reset_probe), \
+                patch.object(restart.time, 'time', side_effect=lambda: clock if expire_quota else real_time()), \
                 patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
                 patch.object(restart.launcher, 'orca', side_effect=native), \
                 patch.object(restart, 'orca', side_effect=native):
@@ -733,6 +745,14 @@ class RetirementTests(unittest.TestCase):
                     self.assertIn('launch TASK-1 --slot', error)
                     self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
                     self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                return
+            if expire_quota:
+                error = invoke(*args, expected=2)
+                self.assertIn('provider usage unavailable or stale', error)
+                self.assertIn('old session retired', error)
+                self.assertIn('no builder input sent', error)
+                self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
                 return
             if branch_push_override or live_repo_id != 123:
                 error = invoke(*args, expected=2)

@@ -89,6 +89,11 @@ health evidence resolves the mismatch. A passing proposal or quota check does no
 clear the flag. Legacy `launch`, `restart` and `relaunch` also check it in their
 admission snapshots. Neither check is atomic with dispatch or authorizes PARK or STOP.
 
+Legacy launch (including the launch after a guarded restart) rechecks quota
+report age after the final external observation, before recording dispatch
+intent and sending builder input. An expired report withholds input. Passing
+does not guarantee freshness at write time.
+
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2
 fleet --config ~/.config/fleet/fleet.yml restart TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2 --finished-ref TASK-OLD
