@@ -133,7 +133,8 @@ Without a reachable merge it refuses before exit. TASK-308 verifies the lane's
 canonical GitHub.com fetch and push URLs and matches the pinned repository ID
 against fresh post-checkout admission without extra GitHub requests. TASK-302
 reports ignored or untracked paths that conflict with the pinned tree before
-exit; the protected switch remains the backstop. Shared rollout is Main-owned.
+exit. It rechecks the final checkout tree before the protected switch.
+Shared rollout is Main-owned.
 
 | Phase | Status | PR / evidence |
 |---|---|---|

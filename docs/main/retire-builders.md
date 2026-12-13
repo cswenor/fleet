@@ -108,9 +108,9 @@ cleanliness, rules availability and branch checkout feasibility before journalin
 old session untouched. It verifies the same-incarnation shell, then rechecks normal
 launch gates under one lock. Before `/exit`, fresh-piece preflight lists up to
 50 ignored or untracked paths conflicting with the target and refuses. With
-owner agreement, Main moves them outside the lane and retries. The final
-switch still protects ignored files. Hooks or concurrent changes can still
-block it; inspect retirement and launch receipts on partial error.
+owner agreement, Main moves them outside the lane and retries. Fleet rechecks
+the final fetched tree before the protected switch. Hooks or concurrent
+changes can still block it; inspect receipts on partial error.
 After verified retirement with no replacement, retry the same plan with
 `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
 Pre-binding/legacy sessions without proof remain manual reconciliation, not
