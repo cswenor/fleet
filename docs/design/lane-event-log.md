@@ -338,17 +338,17 @@ session, not a foreground job under a returning shell.
 
 ### Disposable log-mode retire and launch
 
-Run from the configured Main terminal after the builder settles or PARKs and stops:
+Run from the configured Main terminal after the builder settles and stops:
 
 ```sh
 fleet --config CONFIG retire --slot SLOT --launch ID --pr N
 fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
-Omit `--pr` for a completed PARK with a matching durable receipt or for a
-historical startup probe. A merged PR must be attributable to this launch and
-the exact task thread must be settled. A `No-PR:` result, an unsettled result,
-or an in-flight PARK does not qualify. Under the slot lease `retire` also checks
+Omit `--pr` only for a historical startup probe. A merged PR must be attributable
+to this launch and the exact task thread must be settled. A `No-PR:` result,
+an unsettled result, or a pending or completed PARK does not qualify. Under
+the slot lease `retire` also checks
 the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
 live session lease and exact foreground process. The intent carries completion
 through reconcile, release, and any canceled reservation. It no longer
@@ -411,9 +411,8 @@ A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
 command appends nothing. There is no operator override. A pending PARK receipt
 cannot be bypassed; known native IDs are recovered with
-the same `thread parked` invocation, not this command. `PARKED` requires
-guarded `retire`; reconcile does not retire it. Legacy import claims are not
-resolved here.
+the same `thread parked` invocation, not this command. `PARKED` and legacy
+import claims are not resolved here.
 
 ### Readiness proof selection
 
@@ -541,7 +540,7 @@ before the append allows completing the same receipt without another send.
 Disposable `retire` refuses while a PARK receipt is pending on the exact
 launch, even if the fold still says `STARTED`. After the append the same
 PARK command returns the recorded receipt. `PARKED`
-remains occupied until Main retires the exact launch and verifies closure.
+remains occupied; disposable mode cannot retire or reassign a parked lane.
 It does not qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.

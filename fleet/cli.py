@@ -37,7 +37,7 @@ def main():
     p = sub.add_parser('retire', help='Main retires one completed disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
-    p.add_argument('--pr', type=int, help='known merged PR; omit for a completed PARK or historical startup probe')
+    p.add_argument('--pr', type=int, help='known merged PR; omit only for a historical startup probe')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')

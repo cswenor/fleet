@@ -148,8 +148,10 @@ class LaneRetirementTests(unittest.TestCase):
         state.write(self.c, name, {**self.attempt, 'result': {
             **self.attempt['result'], 'body': 'No-PR: verified behavior',
         }})
-        with self.assertRaisesRegex(ValueError, 'requires --pr or a completed PARK'):
+        with self.assertRaisesRegex(ValueError, 'real-task retirement requires --pr'):
             self.retire(pr=None)
+        with self.assertRaisesRegex(ValueError, 'No-PR result does not qualify'):
+            self.retire(pr=42)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'STARTED')
 
@@ -202,25 +204,15 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assert_successor_rejects_other_slots()
 
-    def test_parked_requires_matching_receipt_and_keeps_wip_proof_through_retirement(self):
+    def test_parked_launch_remains_occupied_and_cannot_retire(self):
         lane = self.fold()
-        name, _ = lane_threads._read_attempt(self.c, lane)
         with lanelog.locked(self.c, self.slot, existing=True) as log:
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'}, expected_seq=5)
-        with self.assertRaisesRegex(ValueError, 'exact recorded PARK'):
-            self.retire(pr=None)
+        for pr in (None, 42):
+            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, 'PARKED retirement is unavailable'):
+                self.retire(pr=pr)
         self.assertEqual(self.actions, [])
-        state.write(self.c, name, {'scope': self.attempt['scope'], 'park': {
-            'recorded': True, 'resume_note': 'note', 'branch': 'task', 'head': 'd' * 40,
-        }})
-        with self.assertRaisesRegex(ValueError, 'does not accept a PR'):
-            self.retire(pr=42)
         self.assertEqual(self.fold().phase, 'PARKED')
-        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
-        proof = self.fold().released_completion
-        self.assertEqual((proof['kind'], proof['branch'], proof['head']), ('park', 'task', 'd' * 40))
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
-        self.assert_successor_rejects_other_slots()
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):

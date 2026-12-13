@@ -4,7 +4,7 @@ import sys
 
 from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, orca
-from .lane_completion import select_merge
+from .lane_completion import _NO_PR, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
 
@@ -80,30 +80,22 @@ def _release(c, log, settled, tree, *, previous=None):
 
 
 def _completion(c, lane, pr):
+    _, attempt = lane_threads._read_attempt(c, lane)
+    if 'park' in attempt:
+        raise ValueError('PARK in progress; resume the same receipt before retirement')
     # The probe launcher never recorded a Run. Every actual task launch does.
-    if lane.phase == 'STARTED' and 'run' not in lane.request:
+    if 'run' not in lane.request:
         if pr is not None:
             raise ValueError('startup probe does not accept a PR')
-        lane_threads.require_no_pending_park(c, lane)
         return None
-    _, attempt = lane_threads._read_attempt(c, lane, parked_replay=lane.phase == 'PARKED')
-    if lane.phase == 'PARKED':
-        if pr is not None:
-            raise ValueError('PARK retirement does not accept a PR')
-        park = attempt.get('park', {})
-        if (not park.get('recorded') or park.get('resume_note') != lane.park['resume_note']
-                or park.get('branch') != lane.request['branch'] or not park.get('head')):
-            raise ValueError('retirement requires the exact recorded PARK receipt')
-        proof = {'kind': 'park', 'finished_ref': lane.ref, 'head': park['head'],
-                 'branch': park['branch'], 'resume_note': park['resume_note']}
-    else:
-        if 'park' in attempt:
-            raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
-        if pr is None:
-            raise ValueError('real-task retirement requires --pr or a completed PARK')
-        if 'settled_at' not in attempt.get('result', {}):
-            raise ValueError('retirement requires the exact canonical attempt to be settled')
-        proof = select_merge(c, lane, pr=pr)
+    if pr is None:
+        raise ValueError('real-task retirement requires --pr')
+    result = attempt.get('result', {})
+    if 'settled_at' not in result:
+        raise ValueError('retirement requires the exact canonical attempt to be settled')
+    if _NO_PR.search(result['body']):
+        raise ValueError('canonical No-PR result does not qualify for retirement')
+    proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
@@ -122,7 +114,9 @@ def retire(c, slot, launch_id, *, pr=None):
         lane = log.snapshot()
         if not lane.imported or lane.launch_id != launch_id:
             raise ValueError('retire requires the exact current imported launch ID')
-        if lane.phase not in ('STARTED', 'PARKED'):
+        if lane.phase == 'PARKED':
+            raise ValueError('PARKED retirement is unavailable in disposable log mode')
+        if lane.phase != 'STARTED':
             raise ValueError(f'cannot retire launch in {lane.phase}; do not repeat native actions; reconcile required')
         if lane.request.get('pty_process') != 'exec-omp':
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')
