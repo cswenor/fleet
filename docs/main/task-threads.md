@@ -76,6 +76,16 @@ block. Scratch proofs use separate owned terminals, private config/state and a
 scratch coordinator identity, then close only those terminals. Do not borrow the
 live coordinator sender or inject relay probes into the live Run.
 
+### Before a coordinator Run handoff
+
+Before transferring a Run in legacy mode, have affected builders pause new
+decision requests (including typed reports) and confirm their in-flight sends
+have finished. Drain pending decisions with the old coordinator: wait for
+builders to confirm the replies are recorded on Pad before transferring.
+An empty pending list alone does not prove a send has finished. Legacy reply
+matching uses the current coordinator configuration; changing it before the
+drain can strand the old coordinator's reply.
+
 ### Typed builder action requests
 
 ```sh
