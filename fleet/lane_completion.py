@@ -53,18 +53,21 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
             or at < lane.accepted_at + _MARGIN or boundary < at):
         raise ValueError('investigation proof requires a standalone No-PR marker and ordered settlement boundaries')
     pad_item = ['pad', '--workspace', c['pad_workspace'], 'item']
+    proof = {'kind': 'investigation', 'finished_ref': lane.ref, 'evidence': marker[1], 'settled_at': at}
+    if next_ref is not None:
+        comments = json_run([*pad_item, 'comments', next_ref, '--format', 'json'], c['root'])
+        prefix = f'{lane.ref} handoff: Next-Action:'
+        for comment in comments:
+            if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
+                    and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
+                proof['handoff'] = comment['id']
+                break
+        else:
+            raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+    # Read done after the handoff so previously observed status can't mask a reopen.
     item = json_run([*pad_item, 'show', lane.ref, '--format', 'json'], c['root'])
     if item.get('workspace_id') != workspace_id or item.get('id') != item_id:
         raise ValueError('finished Pad item does not match the recorded launch identity')
     if dispatcher.fields(item).get('status') != 'done':
         raise ValueError('investigation proof requires the finished Pad task to be done')
-    proof = {'kind': 'investigation', 'finished_ref': lane.ref, 'evidence': marker[1], 'settled_at': at}
-    if next_ref is None:
-        return proof
-    comments = json_run([*pad_item, 'comments', next_ref, '--format', 'json'], c['root'])
-    prefix = f'{lane.ref} handoff: Next-Action:'
-    for comment in comments:
-        if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
-                and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
-            return {**proof, 'handoff': comment['id']}
-    raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+    return proof

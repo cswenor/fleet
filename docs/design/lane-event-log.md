@@ -312,10 +312,12 @@ conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. No editor or Git activity in the lane
-worktree during a ready command. Keep the Fleet host NTP-synchronized
-throughout disposable probes; check `timedatectl show -p NTPSynchronized --value`
-reports `yes` before launch. The completion selector also checks it. The Pad
-server and endpoint configuration (`.pad.toml`, CLI server binding) for a
+worktree during a ready command. Keep both the Pad server and the Fleet host
+NTP-synchronized throughout the attempt; relative skew must stay well below
+the fixed 60-second margin. On the Fleet host,
+`timedatectl show -p NTPSynchronized --value` must report `yes` before launch;
+the completion selector also checks it. The Pad server and endpoint
+configuration (`.pad.toml`, CLI server binding) for a
 project does not change between a lane's launch and its completion; cloned Pad
 instances preserving IDs are a non-goal. Violations of this contract are
 FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
@@ -384,10 +386,12 @@ With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
 the prefix and a timestamp at least 60 seconds after the investigation handoff
-boundary. This proves a timely declaration exists, not that it names
-concrete work. Main reads the comment and withholds restart for a missing
-action, placeholder or otherwise unapproved scope. Without NEXT, no handoff
-is needed.
+boundary. The selector checks the finished item's live `done` status after
+observing the qualifying comment. The operator must not edit or delete the
+handoff during proof selection. The comment shows a timely declaration
+exists, not that it names concrete work. Main checks it before restart and
+withholds restart for a missing action, placeholder or otherwise unapproved
+scope. Without NEXT, no handoff is needed.
 
 Do not flip a live project before task-thread delivery, PARK, reconcile and
 supervisor all support `log`. Main owns the project flip: quiesce writers,

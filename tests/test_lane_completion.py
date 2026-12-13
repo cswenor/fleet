@@ -99,6 +99,7 @@ class LaneCompletionTests(unittest.TestCase):
         self.pad_reads.assert_not_called()
 
     def test_rejects_live_pad_id_mismatch_despite_same_workspace_slug_and_task_ref(self):
+        self.comments = [self.handoff('TASK-12 handoff: Next-Action: confirm identifiers')]
         for key in ('workspace_id', 'id'):
             original = self.pad_item[key]
             self.pad_item[key] = 'unrelated'
@@ -116,10 +117,27 @@ class LaneCompletionTests(unittest.TestCase):
             self.select()
         self.pad_reads.assert_not_called()
 
+    def test_reopened_after_observing_handoff_cannot_supply_proof(self):
+        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
+
+        def pad_read(argv, cwd):
+            result = self.pad_read(argv, cwd)
+            if argv[4] == 'comments':
+                self.pad_item['fields']['status'] = 'in-progress'
+            return result
+
+        self.pad_reads.side_effect = pad_read
+        with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
+            self.select(next_ref='TASK-13')
+
     def test_unavailable_item_or_comment_source_cannot_establish_proof(self):
-        for responses in ([CommandError('item lookup unavailable')],
-                          [self.pad_read(['pad', '--workspace', 'test', 'item', 'show', 'TASK-12'], '.'),
-                           CommandError('comments unavailable')]):
-            with self.subTest(responses=responses), self.assertRaisesRegex(CommandError, 'unavailable'):
-                self.pad_reads.side_effect = responses
+        for unavailable in ('comments', 'show'):
+            def pad_read(argv, cwd):
+                if argv[4] == unavailable:
+                    raise CommandError(f'{unavailable} unavailable')
+                return self.pad_read(argv, cwd)
+
+            self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
+            self.pad_reads.side_effect = pad_read
+            with self.subTest(unavailable=unavailable), self.assertRaisesRegex(CommandError, f'{unavailable} unavailable'):
                 self.select(next_ref='TASK-13')
