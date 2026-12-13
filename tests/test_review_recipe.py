@@ -34,7 +34,12 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language)
 
-    def check_fetch(self, scratch, recipe, language):
+    def test_fetch_refuses_second_url_rewrite(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, rewrite=True)
+
+    def check_fetch(self, scratch, recipe, language, *, rewrite=False):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
@@ -66,26 +71,39 @@ class ReviewOriginTests(unittest.TestCase):
         git('add', 'change.txt')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
-        verified = 'https://github.com/owner/project.git'
-        retargeted = 'https://github.com/fork/project.git'
-        git('remote', 'add', 'origin', verified)
+        verified = 'ssh://git@github.com/owner/project.git'
+        retargeted = 'ssh://git@retarget.invalid/fork/project.git'
+        git('remote', 'add', 'origin', 'shortcut:project' if rewrite else verified)
+        if rewrite:
+            git('config', f'url.{verified}.insteadOf', 'shortcut:project')
+            git('config', f'url.{retargeted}.insteadOf', verified)
 
-        # Change origin at the PR lookup, after validation. Route both URLs
-        # locally so the real Git fetch never needs network or credentials.
+        # Serve Git's real upload-pack locally without changing how Git resolves URLs.
+        ssh = scratch / 'ssh'
+        ssh.write_text(
+            '#!/bin/sh\n'
+            'test "$1" = git@github.com && test "$2" = "git-upload-pack \'/owner/project.git\'" '
+            '|| { echo "unexpected SSH destination" >&2; exit 1; }\n'
+            'exec git upload-pack "$REVIEW_SOURCE"\n'
+        )
+        ssh.chmod(0o700)
+        env.update(GIT_SSH_COMMAND=shlex.quote(str(ssh)), GIT_SSH_VARIANT='simple',
+                   REVIEW_SOURCE=str(consumer))
+
+        # In the success case, change origin at the PR lookup after validation.
         pr = json.dumps({'url': 'https://github.com/owner/project/pull/1',
                          'baseRefName': 'main', 'headRefOid': git('rev-parse', 'HEAD')})
-        lookup = (
-            'gh() {\n'
-            f'  git remote set-url origin {retargeted} &&\n'
-            f'  git config url.{shlex.quote(consumer.as_uri())}.insteadOf {verified} &&\n'
-            f'  git config url.{shlex.quote((scratch / "missing").as_uri())}.insteadOf {retargeted} &&\n'
-            f'  printf "%s\\n" {shlex.quote(pr)}\n'
-            '}\n'
-        )
+        retarget = '' if rewrite else f'  git remote set-url origin {retargeted} &&\n'
+        lookup = f'gh() {{\n{retarget}  printf "%s\\n" {shlex.quote(pr)}\n}}\n'
         block = self.recipe_block(consumer / recipe, language)
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
         result = subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
                                 cwd=consumer, env=env, capture_output=True, text=True)
+        if rewrite:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Git rewrites the verified review URL', result.stderr)
+            self.assertNotIn('unexpected SSH destination', result.stderr)
+            return
         self.assertEqual(result.returncode, 0, result.stderr)
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)

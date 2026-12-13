@@ -23,6 +23,8 @@ Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
 PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository,
 not a fork. Use `gh pr view --repo "github.com/$REVIEW_REPO"` to identify the
 base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
+Before any fetch by URL, require `git ls-remote --get-url "$url"` to return that
+exact URL without rewriting it. Leave URL rewrite rules unchanged during review.
 Extract the Bash block from that exact revision with `git --no-replace-objects show`.
 Set `PR_NUMBER` and the other inputs in Bash before running the block. On Linux
 and macOS, save the block as a script and run it asynchronously from the
@@ -54,6 +56,9 @@ REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
+RESOLVED_FETCH_URL=$(review_git ls-remote --get-url "$REVIEW_ORIGIN") &&
+{ test "$RESOLVED_FETCH_URL" = "$REVIEW_ORIGIN" ||
+  { printf '%s\n' "Git rewrites the verified review URL; use a checkout without that rewrite" >&2; false; }; } &&
 printf '%s\n' "$REVIEW_ORIGIN" > "$REVIEW_DIR/origin-url" &&
 review_git fetch --no-tags --no-write-fetch-head "$REVIEW_ORIGIN" "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
 TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
@@ -203,9 +208,10 @@ Before accepting either eligible verdict, use explicit `--repo` to match the
 receipt's repository/PR, target branch and head to the live PR again.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` beside the receipt, not
-the current `origin`. Use `review_git` throughout. Verify the merge base equals
-the receipt's base SHA and re-resolve the applicable policy paths against the
-receipt's list. Compare
+the current `origin`. Use `review_git` throughout and refuse if
+`review_git ls-remote --get-url "$url"` fails or returns a different URL.
+Verify the merge base equals the receipt's base SHA and re-resolve the
+applicable policy paths against the receipt's list. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` at the
 recorded target SHA and the freshly fetched commit for the recorded overlay
 source and each policy path. A successful empty result means absent; addition

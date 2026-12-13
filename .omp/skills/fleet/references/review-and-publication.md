@@ -4,7 +4,9 @@ Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
 from Fleet config or the intended PR URL. Confirm `git remote get-url origin`
 points to that GitHub.com repository, not a fork. Identify the base with
 `gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it by the verified URL, and set
-`REVIEW_RECIPE_COMMIT` to its SHA. Extract this recipe there with
+`REVIEW_RECIPE_COMMIT` to its SHA. Before any fetch by URL, require
+`git ls-remote --get-url "$url"` to return that exact URL without rewriting it.
+Leave URL rewrite rules unchanged during review. Extract this recipe with
 `git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
 Bash (including on macOS).
 The target supplies the recipe, project policy, overlay and the
@@ -32,6 +34,9 @@ REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
+RESOLVED_FETCH_URL=$(review_git ls-remote --get-url "$REVIEW_ORIGIN") &&
+{ test "$RESOLVED_FETCH_URL" = "$REVIEW_ORIGIN" ||
+  { printf '%s\n' "Git rewrites the verified review URL; use a checkout without that rewrite" >&2; false; }; } &&
 printf '%s\n' "$REVIEW_ORIGIN" > "$REVIEW_DIR/origin-url" &&
 review_git fetch --no-tags --no-write-fetch-head "$REVIEW_ORIGIN" "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
 TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
@@ -157,8 +162,10 @@ Before accepting a verdict, look up the PR with `--repo "github.com/$REVIEW_REPO
 and require the same publication repository/PR, `REVIEW_TARGET`, and head.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` in the private review
-directory, not the current `origin`. Use `review_git` throughout. Verify the
-merge base and re-resolve the policy path list. Require the same paths. Compare
+directory, not the current `origin`. Use `review_git` throughout and refuse if
+`review_git ls-remote --get-url "$url"` fails or returns a different URL.
+Verify the merge base and re-resolve the policy path list. Require the same
+paths. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
