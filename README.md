@@ -419,11 +419,12 @@ capitalization of `repo`. If the configured state path does not exist and Fleet
 can see exactly one real state directory that matches except for case, it refuses
 the new spelling without changing state. An existing path, including a case alias
 on a case-insensitive volume, still loads as configured. Changing `repo` casing
-can still reset PR watch continuity on such volumes.
+can still reset PR watch continuity on such volumes. If Fleet cannot inspect the
+state parent, config loading proceeds; commands that need state still check it.
 Atomic snapshots, pending events and successful per-recipient delivery receipts
 survive process restarts. Supervisor/launcher locks prevent duplicate local
-instances. Delivery is at-least-once across a crash between Orca accepting a send and the local
-receipt write; no exactly-once guarantee. Read-only runs retain pending
+instances. Delivery is at-least-once across a crash between Orca accepting a
+send and the local receipt write; no exactly-once guarantee. Read-only runs retain pending
 deliverable events until delivery is enabled. Routine PR status mail is off
 by default. Set `github.relay_status_events: true` to receive it,
 including first sightings of DIRTY, failing checks, merged, and closed PRs in

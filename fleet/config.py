@@ -288,7 +288,8 @@ def load(path, *, require_orca=True):
         with os.scandir(state_root.parent) as siblings:
             matches = [entry.name for entry in siblings
                        if entry.name.lower() == folded and entry.is_dir(follow_symlinks=False)]
-    except (FileNotFoundError, PermissionError):
+    except OSError:
+        # Discovery is optional; commands that use state validate the path.
         return c
     if len(matches) == 1 and matches[0] != state_root.name:
         name = matches[0]

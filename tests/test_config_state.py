@@ -80,6 +80,12 @@ class ConfigStateTests(unittest.TestCase):
         expected = self.state / 'New-Owner--New-Repo'
         self.assertEqual(self.load('New-Owner/New-Repo')['_state'], str(expected))
 
+    def test_non_directory_state_parent_does_not_block_config_load(self):
+        self.state.parent.mkdir()
+        self.state.write_text('misplaced backup')
+        self.assertEqual(self.load('Owner/Repo')['_state'], str(self.state / 'Owner--Repo'))
+        self.assertEqual(self.state.read_text(), 'misplaced backup')
+
     def test_new_repo_preserves_spelling_without_creating_state(self):
         expected = self.state / 'New-Owner--New-Repo'
         self.assertEqual(self.load('New-Owner/New-Repo')['_state'], str(expected))
