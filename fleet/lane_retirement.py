@@ -80,7 +80,17 @@ def _release(c, log, settled, tree, *, previous=None):
 
 
 def _completion(c, lane, pr):
-    _, attempt = lane_threads._read_attempt(c, lane)
+    parked = lane.phase == 'PARKED'
+    _, attempt = lane_threads._read_attempt(c, lane, parked_replay=parked)
+    if parked:
+        if pr is not None:
+            raise ValueError('PARK retirement does not accept --pr')
+        receipt = attempt.get('park', {})
+        if (lane.last_event != 'parked' or not receipt.get('recorded')
+                or receipt.get('resume_note') != lane.park['resume_note']):
+            raise ValueError('retirement requires the exact recorded PARK receipt')
+        return {'kind': 'park', 'finished_ref': lane.ref, 'launch_id': lane.launch_id,
+                'resume_note': receipt['resume_note']}
     if 'park' in attempt:
         raise ValueError('PARK in progress; resume the same receipt before retirement')
     # The probe launcher never recorded a Run. Every actual task launch does.
@@ -89,7 +99,7 @@ def _completion(c, lane, pr):
             raise ValueError('startup probe does not accept a PR')
         return None
     if pr is None:
-        raise ValueError('real-task retirement requires --pr')
+        raise ValueError('real-task retirement requires --pr or a completed PARK')
     result = attempt.get('result', {})
     if 'settled_at' not in result:
         raise ValueError('retirement requires the exact canonical attempt to be settled')
@@ -114,9 +124,7 @@ def retire(c, slot, launch_id, *, pr=None):
         lane = log.snapshot()
         if not lane.imported or lane.launch_id != launch_id:
             raise ValueError('retire requires the exact current imported launch ID')
-        if lane.phase == 'PARKED':
-            raise ValueError('PARKED retirement is unavailable in disposable log mode')
-        if lane.phase != 'STARTED':
+        if lane.phase not in ('STARTED', 'PARKED'):
             raise ValueError(f'cannot retire launch in {lane.phase}; do not repeat native actions; reconcile required')
         if lane.request.get('pty_process') != 'exec-omp':
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')

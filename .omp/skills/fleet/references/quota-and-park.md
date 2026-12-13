@@ -32,8 +32,12 @@ sparse checkouts and index flags that hide tracked edits are refused.
 A known native message ID can complete the same Pad receipt without a resend.
 If delivery is unknown, reconcile native history with Main; never send again.
 Main checks the fold; the native status alone is not proof of completion.
-A completed `PARKED` fold remains occupied. Do not use legacy restart or
-reconcile, log-mode ready, or log-mode needs-next to release it.
+A completed `PARKED` fold remains occupied until Main retires the idle lane:
+`fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
+After `FREE`, Main can separately launch a different eligible ref into that
+slot. Once it is accepted, the former ref returns to ordinary admission, not
+special PARK resume. Do not use legacy restart or reconcile, log-mode ready,
+or log-mode needs-next to release it.
 
 ## Reserve and reset approvals
 Timeout is escalation, not stop permission. Saved resets are never auto-spent;
