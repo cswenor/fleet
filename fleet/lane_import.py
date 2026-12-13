@@ -138,18 +138,18 @@ def _declared_slot(row, *, worktree_is_id=False):
 def _unknown_slots(sources, slots):
     unknown = {key for name in _SLOT_FILES for key, row in sources[name].items()
                if row and key not in slots}
-    for name in ('last-launch', *_RECEIPT_FILES):
+    for name in ('last-launch', *_DISK_RECEIPTS):
         if name == 'stops':
             continue  # The launch-wide guard has no slot attribution.
         records = (sources[name],) if name == 'last-launch' else sources[name].values()
         for row in records:
-            declared = _governor_slot(row) if name == _GOVERNOR_HISTORY else _declared_slot(row)
+            declared = _declared_slot(row)
             if declared is not None and declared not in slots:
                 unknown.add(declared)
     return unknown
 
 
-def _collect(sources, slot):
+def _collect(sources, slot, slots):
     rows = {name: sources[name].get(slot, {}) for name in _SLOT_FILES}
     pointer = sources['last-launch']
     rows['last-launch'] = pointer if _declared_slot(pointer) in (None, slot) else {}
@@ -157,7 +157,10 @@ def _collect(sources, slot):
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
         if name == _GOVERNOR_HISTORY:
-            rows[name] = {key: row for key, row in sources[name].items() if row['path'] == slot}
+            # Archived receipts can outlive a slot. Keep them visible and
+            # blocking until attested; an old path does not require a live pane.
+            rows[name] = {key: row for key, row in sources[name].items()
+                          if row['path'] == slot or row['path'] not in slots}
         else:
             rows[name] = {key: row for key, row in sources[name].items()
                           if row and (name == 'stops' or _declared_slot(row) in (None, slot))}
@@ -282,7 +285,7 @@ def import_legacy(c, scratch_dir):
                                   'pad_workspace': attestation['pad_workspace']},
                     }
                 else:
-                    kind, evidence = _event(_collect(sources, slot))
+                    kind, evidence = _event(_collect(sources, slot, slots))
                 current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
                                             'observed_seq': 0}, expected_seq=0)
                 result[slot] = {'phase': current.phase, 'seq': current.seq}

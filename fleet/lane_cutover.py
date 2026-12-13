@@ -44,11 +44,12 @@ def _authorize(c, action):
 def claims(c):
     _authorize(c, 'claims')
     sources = _read_sources(c)
+    slots = set(c['builder']['slots'])
     return {
         'claim_digest': lane_import._claim_digest(c, sources),
         'pad_workspace': c['pad_workspace'],
         **_disposition_ids(sources),
-        'slots': {slot: lane_import._event(lane_import._collect(sources, slot))[1].get('claims', {})
+        'slots': {slot: lane_import._event(lane_import._collect(sources, slot, slots))[1].get('claims', {})
                   for slot in c['builder']['slots']},
     }
 

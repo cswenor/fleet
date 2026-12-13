@@ -42,7 +42,8 @@ waits; do not rely on supervisor wake, automatic PARK, or relay delivery.
   and the supervisor's parked history), verify work is recoverable via Pad
   and its pushed branch, or record completion. A cutover does not carry parked
   ownership or reconstruct a resume decision. Resolve any work that still
-  depends on legacy PARK admission before cutover.
+  depends on legacy PARK admission before cutover. Include archived governor
+  PARKs from former slots; do not re-register those slots.
 - For every STOP guard, resolve the exact target and outcome from its legacy
   thread and positive exit/replacement evidence; age or a different current
   ref is not proof. For Fleet's historical TASK-123 guard, Pad and the roadmap
@@ -83,7 +84,8 @@ attestation or legacy receipts to manufacture vacancy.
    candidate build. Require every `.lane_log.lanes[]` to be `FREE` at sequence
    1, no lane errors, and `lane_capacity_available: true`. Require fresh stock
    Orca inventory, not a replay, against the actual cutover slots. Resolve any
-   conflicts before proceeding; a file-only FREE is not enough.
+   conflicts before proceeding; require `.lane_log.lane_capacity_available`
+   in plain status, not just file-only FREE.
 3. While still frozen, verify the live import inputs are unchanged from the
    copied receipts. Check that **none** of the destination `slot-*.jsonl` names
    exists, including symlinks. Keep each existing legacy `slot-*.lock` in

@@ -184,6 +184,26 @@ class LaneCutoverTests(unittest.TestCase):
                 state.write({**self.c, '_state': scratch}, 'supervisor', {'governor': {'parked': entries}})
                 self.assertEqual(lane_import.import_legacy(self.c, scratch)[self.left]['phase'], phase)
 
+    def test_archived_governor_park_on_former_slot_requires_disposition_without_live_slot(self):
+        former = str(self.root / 'retired')
+        row = {'key': 'former-request', 'path': former, 'status': 'parked',
+               'launch_id': 'former-pane:TASK-1', 'incarnation_id': 'former-incarnation'}
+        state.write(self.c, 'supervisor', {'governor': {'active': None, 'parked': [row]}})
+        reviewed = self.claims()
+        claim = reviewed['slots'][self.left]['governor-park-history']['former-request']
+        self.assertEqual(claim['slot'], former)
+        with self.assertRaisesRegex(ValueError, 'exact PARK request IDs: former-request'):
+            self.attest('STOP old PARK older former-pane:TASK-1', digest=reviewed['claim_digest'])
+        scratch = self.root / 'before-former'
+        shutil.copytree(self.c['_state'], scratch)
+        self.assertTrue(all(row['phase'] == 'LEGACY_INPUT_PENDING'
+                            for row in lane_import.import_legacy(self.c, scratch).values()))
+        self.attest('STOP old PARK older former-pane:TASK-1 former-request disposed on Pad',
+                    digest=reviewed['claim_digest'])
+        scratch = self.root / 'after-former'
+        shutil.copytree(self.c['_state'], scratch)
+        self.assertEqual(list(lane_import.import_legacy(self.c, scratch).values()), [{'phase': 'FREE', 'seq': 1}] * 2)
+
     def test_governor_park_uses_request_identity_not_absent_or_stale_receipt(self):
         for slot_receipt in (None, 'stale-receipt'):
             with self.subTest(slot_receipt=slot_receipt), tempfile.TemporaryDirectory(dir=self.root) as dest:
