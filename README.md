@@ -1265,8 +1265,10 @@ For other vocabularies set a complete `pad.statuses` mapping with `not_started`,
 There are **no automatic starts**. Main inspects `next`, writes the Pad brief,
 and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
 launch ref matches, or its current branch starts with the exact task ref) keeps
-the existing branch and committed/unpushed WIP: no fetch or switch, even if
-the Pad title changed. Tracked modifications and staged changes withhold launch.
+the existing branch and committed/unpushed WIP without fetching or switching,
+even if the Pad title changed. The exception is recovery of a published
+same-ref next piece planned by `restart`. Tracked modifications and staged
+changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
 moving or deleting them. A target checkout that conflicts with them refuses.

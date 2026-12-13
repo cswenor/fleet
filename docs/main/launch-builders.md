@@ -47,6 +47,9 @@ Different-ref launch fetches origin, refuses detached or unpushed work, and prep
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
+Do not run Git commands or edit files in a lane worktree while `fleet launch`,
+`fleet restart`, or `fleet retire` runs. Violations are out of contract and
+classified as FOLLOW-UP in review.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
