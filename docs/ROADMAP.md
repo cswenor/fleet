@@ -83,8 +83,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
   with final-head green CI. Uncertain classification blocks. The owner threshold first applied to
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
-  `01a25c80`). Both `auto_merge` release modes retain no-findings PASS until
-  TASK-207. Consumer resync is Main-owned.
+  `01a25c80`). No-findings PASS remained the default for both `auto_merge`
+  release modes. Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 | 4 additional projects | Project Beta accepted; further rollout owner-gated | TASK-17 receipts below: merged project policy, real launch/thread/event/retirement and three-project the central host proof. Other candidates remain unapproved. |
 | Usage outcome | Before and after collected; retained local scope only | Fleet TASK-18; [results and coverage limits](metrics.md#after-result--nov-1320-utc). No measured savings. |
 | Guarded builder retirement | Implemented TASK-20; publication receipts retained on Pad/PR | One exit only after publication + exact idle/session proof; shell verified before normal fresh launch. Real scratch retirement/fresh Sol medium and refusal evidence below. |
+
+**TASK-275:** Projects can opt into `BASELINE-ONLY` in generated builder
+instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
+Existing prompt text, review semantics, CI and App enforcement are unchanged.
+Project config updates and consumer resync are Main-owned.
 
 ## Remaining work and concrete acceptance
 

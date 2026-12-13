@@ -10,7 +10,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -105,6 +105,51 @@ class RestartTests(unittest.TestCase):
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
         with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
+
+    def test_publication_prompt_uses_configured_review_verdicts(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        self.s['publication'] = {'verified': True}
+        base = dict(self.c, version=1)
+        for mode, release in (('manual', 'main'), ('auto_merge', 'main'), ('auto_merge', 'none')):
+            with self.subTest(mode=mode, release=release):
+                raw = dict(base, publication={'mode': mode, 'release': release, 'review_app': 'example-review'})
+                prompts = []
+                for i, verdicts in enumerate((None, ['PASS'], ['PASS', 'BASELINE-ONLY'])):
+                    if verdicts is not None:
+                        raw['review'] = {'accepted_verdicts': verdicts}
+                    path.write_text(yaml.safe_dump(raw))
+                    self.c = config.load(path) | {'_state': f"{base['_state']}-{mode}-{release}-{i}"}
+                    self.prompt = 'user@host:~/slot$ '
+                    with patch.object(launcher.publication_guard, 'guard', return_value=self.s['publication']):
+                        prompts.append(Path(self.launch()['prompt']).read_bytes())
+                legacy, explicit_pass, baseline_allowed = (prompt.decode() for prompt in prompts)
+                self.assertNotIn('INDEPENDENT REVIEW GATE', legacy)
+                self.assertIn('accepted exact-head verdicts: PASS.', explicit_pass)
+                self.assertNotIn('BASELINE-ONLY', explicit_pass)
+                for prompt in (explicit_pass, baseline_allowed):
+                    self.assertIn('This list is set at launch. Honor any narrower verdict policy communicated by Main.', prompt)
+                    self.assertIn('require a verdict allowed both by this list and by the pinned target review policy for that action', prompt)
+                    self.assertIn('If either disallows it, do not proceed.', prompt)
+                for clause in ('accepted exact-head verdicts: PASS, BASELINE-ONLY',
+                               'no INTRODUCED findings', 'PRE-EXISTING on the pinned base',
+                               'filed on Pad and listed with its Pad ref in the PR body',
+                               "green CI and, where used, the configured Review App's approval"):
+                    self.assertIn(clause, baseline_allowed)
+                if mode == 'manual':
+                    self.assertNotIn('review-bot arm', baseline_allowed)
+                else:
+                    self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
+                    for prompt in (explicit_pass, baseline_allowed):
+                        self.assertIn('does not override the pinned target review policy on verdict eligibility', prompt)
+                    self.assertIn('post its accepted verdict with the full head SHA on the PR, then',
+                                  baseline_allowed)
+                    if release == 'main':
+                        self.assertIn('After independent review with an accepted exact-head verdict and green CI',
+                                      baseline_allowed)
+                        self.assertIn('Only after that exact-head Main RELEASE', baseline_allowed)
+                    else:
+                        self.assertIn('Immediately after that exact-head accepted verdict is posted', baseline_allowed)
+                        self.assertIn('without waiting for CI or the configured Review App', baseline_allowed)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         first = self.launch()
@@ -501,6 +546,7 @@ class RestartTests(unittest.TestCase):
 
     def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
         self._log_mode()
+        self.c['review'] = {'accepted_verdicts': ['PASS', 'BASELINE-ONLY']}
 
         def dispatch(c, *args):
             if args[:2] == ('terminal', 'create'):
@@ -508,6 +554,7 @@ class RestartTests(unittest.TestCase):
                 text = prompt.read_text()
                 self.assertNotIn('thread open', text)
                 self.assertNotIn('Publish this task', text)
+                self.assertNotIn('INDEPENDENT REVIEW GATE', text)
                 self.assertIn('disposable startup probe', text)
             return self._native_logged_start(c, *args)
 

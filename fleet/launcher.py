@@ -582,23 +582,39 @@ If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, p
 On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 ''')
+        verdicts = c.get('review', {}).get('accepted_verdicts')
+        baseline_allowed = verdicts is not None and 'BASELINE-ONLY' in verdicts
+        if verdicts is not None and not logged:
+            prompt += f'''
+INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
+This list is set at launch. Honor any narrower verdict policy communicated by Main.
+Before publishing, requesting RELEASE or arming, require a verdict allowed both by this list and by the pinned target review policy for that action. If either disallows it, do not proceed. Post the accepted verdict with the full exact head SHA on the PR.
+'''
+            if baseline_allowed:
+                prompt += '''BASELINE-ONLY is not PASS: there must be no INTRODUCED findings, and every remaining finding must be confirmed PRE-EXISTING on the pinned base, filed on Pad and listed with its Pad ref in the PR body.
+'''
+            prompt += '''Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
+'''
         if auto_merge and not logged:
+            verdict = 'accepted verdict' if baseline_allowed else 'PASS'
+            accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')
             if release == 'none':
-                release_policy = f'''After independent review of the final current head, post its PASS with the full exact head SHA on the PR. Immediately after that exact-head PASS is posted, the builder must arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
+                release_policy = f'''After independent review of the final current head, post its {verdict} with the full exact head SHA on the PR. Immediately after that exact-head {verdict} is posted, the builder must arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
 GitHub itself must enforce the configured Review App's exact-head APPROVE, App-bound app-approval (which subsumes codex-review in native queue mode; non-queue mode also requires codex-review), and producer-bound required CI through the configured required rules before actual merge. Arming is not approval or proof those gates passed; pending CI/App gates are expected when arming. Respect the configured hold label and any veto: do not arm while either is present, never alter the hold label, and never bypass required rules.
-Record the actual actor who armed auto-merge on Pad with the PR/full head SHA and the posted independent PASS evidence.'''
+Record the actual actor who armed auto-merge on Pad with the PR/full head SHA and the posted independent {verdict} evidence.'''
             else:
-                release_policy = f'''After independent review and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
+                release_policy = f'''After independent review{accepted} and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
 Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
 Only after that exact-head Main RELEASE, the builder or Main may arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
-Any push invalidates the release; obtain fresh independent review, green CI and Main RELEASE for the new head before arming again.'''
+Any push invalidates the release; obtain fresh independent review{accepted}, green CI and Main RELEASE for the new head before arming again.'''
+            review_exception = '; does not override the pinned target review policy on verdict eligibility' if verdicts is not None else ''
             prompt += f'''
-PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions):
+PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions{review_exception}):
 Configured review GitHub App slug: {json.dumps(publication['review_app'])}; hold label: {json.dumps(publication.get('hold_label', 'hold'))}; merge method: {publication.get('merge_method', 'squash')}; effective publication.release: {release}.
 {release_policy}
 Arming MUST use the guarded Fleet command above; it revalidates live operator-visible protection and uses only the separate Builder App token. Never substitute raw GitHub auto-merge commands, direct-merge, --admin, project footer bypasses, or add/remove/change the hold label.
-Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its PASS with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.
+Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.
 Auto-merge armed or queued is not completion. Keep watch-pr armed and process events until the PR is actually merged or closed; only that observed terminal outcome completes the publication watch, and a closed-unmerged PR must be reported as such, never as merged.
 '''
         path = state.directory(c)

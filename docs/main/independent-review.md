@@ -177,8 +177,11 @@ If Main changes the brief, reconcile the head with it and obtain a fresh review 
 For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
 satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
 GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
-review evidence and final-head CI is green. Never record `BASELINE-ONLY` as `PASS`; it cannot
-authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
+review evidence and final-head CI is green. GO verification applies the project's
+current `review.accepted_verdicts` if set, in addition to the pinned target review
+policy. If Main narrows the list, notify in-flight builders; their launch prompts
+do not update. Never record `BASELINE-ONLY` as `PASS`; a Fleet manual verdict
+cannot authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
 qualifying finding or missing required evidence cannot be treated as FOLLOW-UP.
 
 Before accepting either eligible verdict, confirm the live PR still belongs to
