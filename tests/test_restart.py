@@ -562,10 +562,10 @@ class RetirementTests(unittest.TestCase):
         self.c['quota']['reserve_percent'] = 10
         self.c['builder']['footer'] = ''
         self.c['builder']['idle_seconds'] = 2700
-        (Path(self.slot) / '.git/info/exclude').write_text('*\n!private-note\n')
         (Path(self.slot) / '.gitignore').write_text('private-note\n')
         git('add', '.gitignore')
         git('commit', '-m', 'old branch ignores private note')
+        (Path(self.slot) / '.git/info/exclude').write_text('*\n!private-note\n')
         old_head = git('rev-parse', 'HEAD').strip()
         user_file = Path(self.slot) / 'private-note'
         user_file.write_text('leave intact')
