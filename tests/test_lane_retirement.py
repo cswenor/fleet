@@ -304,6 +304,7 @@ class LaneRetirementTests(unittest.TestCase):
                 [1, 2, 3, 4], 'exec omp',
                 {'workspace_id': 'workspace', 'id': 'new-item'}, 9,
                 quota_snapshot={'quota': {'provider': 'test', 'fetched_at': time.time()}},
+                inventory_started_at=time.time(),
             )
         self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
         launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
