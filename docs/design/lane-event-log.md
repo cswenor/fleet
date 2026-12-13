@@ -376,6 +376,11 @@ hooks. It uses only imported, create-only exec-OMP launches:
 | `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
 | `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. |
 
+For lost creates, the exact OMP session header's UTC time must fall between
+committed dispatch intent and recovery append. It is the conservative historical
+acceptance boundary for PARK and completion; recovery records its own event
+time separately. Normal receipt timing and the 60-second margin are unchanged.
+
 A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
 command appends nothing. There is no operator override. A pending PARK receipt

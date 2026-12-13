@@ -1,10 +1,11 @@
+from datetime import datetime
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet import lane_reconcile, lane_retirement, lane_threads, lanelog, state
+from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, state
 from fleet.commands import CommandError
 
 
@@ -14,7 +15,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.slot = str(Path(temp.name).resolve())
         self.c = {'_state': self.slot, 'lane_log': 'log', 'builder': {'slots': [self.slot]},
-                  'coordinator': {'terminal': 'main'}}
+                  'coordinator': {'terminal': 'main'}, 'repo': 'test/project',
+                  'pad_workspace': 'test', 'root': self.slot}
         key = state.slot_key(self.slot)
         self.journal = Path(self.slot) / (key + '.jsonl')
         self.session_dir = Path(self.slot) / 'sessions'
@@ -41,6 +43,8 @@ class LaneRetirementTests(unittest.TestCase):
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
                        'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
+                                   'repo': self.c['repo'], 'repo_id': 9, 'branch': 'task',
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                                    'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
@@ -225,7 +229,16 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.fold().phase, 'DISPATCHING')
             foreground.side_effect = None
             foreground.return_value = self.process
-            self.assertEqual(self.reconcile(3)['phase'], 'DISPATCHED')
+            with self.assertRaisesRegex(ValueError, 'requires the exact OMP startup timestamp'):
+                self.reconcile(3)
+            header = {'type': 'session', 'id': 'uuid', 'cwd': self.slot}
+            for invalid in ('2025-01-01T00:00:00Z', '2035-01-01T00:00:00Z', '2025-01-01T01:00:00+01:00'):
+                with self.subTest(timestamp=invalid):
+                    journal.write_text(json.dumps(header | {'timestamp': invalid}) + '\n')
+                    with self.assertRaisesRegex(ValueError, 'intent <= UTC startup <= recovery append'):
+                        self.reconcile(3)
+                    self.assertEqual(self.fold().phase, 'DISPATCHING')
+            self.recover_with_historical_startup(journal, header)
             self.assertEqual(self.fold().evidence['proof']['process'], self.process)
             with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
                 self.reconcile(3)
@@ -234,6 +247,51 @@ class LaneRetirementTests(unittest.TestCase):
                     self.reconcile(4)
             self.assertEqual(self.reconcile(4)['event'], 'reconcile_started')
         self.assertEqual(self.actions, [])
+        self.assert_historical_completion_evidence(self.fold())
+
+    def recover_with_historical_startup(self, journal, header):
+        records = self.journal.read_bytes().splitlines(keepends=True)
+        for index, record in enumerate(records[:3]):
+            event = json.loads(record)
+            event['timestamp'] = '2025-01-01T00:00:00+00:00'
+            records[index] = (json.dumps(event) + '\n').encode()
+        self.journal.write_bytes(b''.join(records))
+        startup = '2025-01-01T00:00:01Z'
+        journal.write_text(json.dumps(header | {'timestamp': startup}) + '\n')
+        self.assertEqual(self.reconcile(3)['phase'], 'DISPATCHED')
+        recovered = json.loads(self.journal.read_bytes().splitlines()[-1])
+        self.assertEqual(self.fold().accepted_at, datetime.fromisoformat(startup).timestamp())
+        self.assertGreater(datetime.fromisoformat(recovered['timestamp']).timestamp(),
+                           self.fold().accepted_at + 120)
+
+    def assert_historical_completion_evidence(self, lane):
+        head = 'a' * 40
+        finished_at = '2025-01-01T00:02:00Z'
+        pull = {'number': 11, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+                'head': {'ref': 'task', 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
+        commit = {'sha': head, 'committer': {'date': finished_at}}
+        note = {'id': 'note', 'workspace_id': 'workspace', 'item_id': 'item',
+                'created_at': finished_at, 'body': 'TASK-1 resume: Next-Action: Finish the patch'}
+
+        def git(command, _, *, text=True, **kwargs):
+            if not text:
+                return b''
+            if '--show-toplevel' in command:
+                return self.slot
+            if '--show-current' in command:
+                return 'task'
+            if command[-2:] == ['rev-parse', 'HEAD']:
+                return head
+            return ''
+
+        with (patch('fleet.lane_completion._require_clock'),
+              patch('fleet.lane_completion.gh', side_effect=[pull, commit]),
+              patch('fleet.lane_threads.json_run', return_value=[note]),
+              patch('fleet.lane_threads.run', side_effect=git),
+              patch('fleet.lane_threads._require_pushed')):
+            self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
+            self.assertEqual(lane_threads._park_evidence(self.c, lane, self.slot, 'note'),
+                             ('task', head, b''))
 
     def test_reconcile_unconfirmed_startup_does_not_repeat_launch(self):
         self.cut_journal(4)

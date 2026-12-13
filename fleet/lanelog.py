@@ -36,6 +36,7 @@ class Snapshot:
     last_event: str | None = None
     origin: str | None = None
     accepted_at: float | None = None
+    dispatch_intent_at: float | None = None
 
     @property
     def imported(self):
@@ -103,8 +104,10 @@ def _launch_startup_evidence(current, slot, journal, records):
                 continue
             if (isinstance(header, dict) and header.get('type') == 'session'
                     and header.get('id') == current.session_id and header.get('cwd') == slot):
-                return 'started', {**scope, 'proof': {'source': 'omp_session_header',
-                                                      'journal': journal, 'session_id': current.session_id}}
+                proof = {'source': 'omp_session_header', 'journal': journal, 'session_id': current.session_id}
+                if current.phase == 'DISPATCHING' and isinstance(header.get('timestamp'), str):
+                    proof['startup_at'] = header['timestamp']
+                return 'started', {**scope, 'proof': proof}
             reason = 'startup journal header does not match launch'
             break
     return 'startup_unconfirmed', {**scope, 'reason': reason}
@@ -357,8 +360,21 @@ def _apply(current, event):
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
+    if kind == 'dispatch_intent':
+        changes['dispatch_intent_at'] = stamp.timestamp()
     if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
-        changes['accepted_at'] = stamp.timestamp()
+        accepted_at = stamp.timestamp()
+        if (kind == 'reconcile_dispatch_accepted' and current.intent['mode'] == 'create'
+                and current.request.get('pty_process') == 'exec-omp'):
+            try:
+                startup = datetime.fromisoformat(payload['evidence']['proof'].get('startup_at'))
+            except (TypeError, ValueError):
+                raise LaneLogError('recovered create requires the exact OMP startup timestamp') from None
+            if (startup.utcoffset() != timedelta(0)
+                    or not current.dispatch_intent_at <= startup.timestamp() <= accepted_at):
+                raise LaneLogError('recovered create requires intent <= UTC startup <= recovery append')
+            accepted_at = startup.timestamp()
+        changes['accepted_at'] = accepted_at
     if 'proof' in payload:
         changes['reason'] = None
     if destination == 'RETIRING':
