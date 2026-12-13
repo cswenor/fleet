@@ -1375,8 +1375,8 @@ same ref strictly after the merge. It starts the next piece on a
 fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
 A valid park receipt also qualifies for either restart without a merge;
 same-ref PARK resume keeps its branch.
-A concrete handoff includes a non-empty next-piece description after the
-ref (not just a bare handoff marker).
+For a fresh piece, the handoff's first line must declare the action, e.g.
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
 
 Ordinary restart also recognizes Pad OLD done plus an exact launch/slot/terminal
 canonical result settled after launch with a standalone `No-PR: reason` line.

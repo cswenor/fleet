@@ -285,19 +285,20 @@ def _investigation_completion(c, finished, record, evidence=None):
             'result': result}
 
 
-def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False):
+def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
-    brief = (re.compile(r'[ \t]*(?:Pad-Ref:[ \t]*)?([A-Z]+-\d+)'
-                        r'[ \t]+(?:Main[ \t]+)?brief:(.*)', re.I)
-             if allow_brief else None)
+    prefix = f'{finished} handoff: Next-Action:'
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          ref, '--format', 'json'], c['root'])
     for comment in comments:
         body = comment.get('body', '')
-        declaration = brief.fullmatch(next(iter(body.splitlines()), '')) if brief else None
-        if declaration:
-            if declaration[1] != finished or not declaration[2].strip():
+        if structured:
+            line = next(iter(body.splitlines()), '')
+            if not line.startswith(prefix):
+                continue
+            action = line[len(prefix):].strip()
+            if not action or action.casefold() == 'tbd' or re.fullmatch(r'<[^<>]*>', action):
                 continue
         else:
             task_ref = pattern.search(body)
@@ -370,7 +371,7 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     if fresh_piece and not boundaries:
         raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
     handoff = _handoff_after(c, ref, finished, boundaries,
-                             concrete=same_ref or require_handoff, allow_brief=fresh_piece)
+                             concrete=same_ref or require_handoff, structured=fresh_piece)
     if handoff:
         return handoff
     if require_handoff:
@@ -380,7 +381,7 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         pr = next(pr for pr in prs if pr['url'] == latest['pr'])
         raise ValueError(f"same-task restart needs a concrete next-piece note on {ref} posted after "
                          f"PR #{pr['number']} merged at {pr['mergedAt']} ({pr['url']}); post a Pad comment "
-                         f'whose first line is "{ref} handoff: <next piece>" or "{ref} brief: <next piece>", '
+                         f'whose first line is "{ref} handoff: Next-Action: <action>", '
                          'then rerun the same command.')
     raise ValueError('finished task is neither Pad done nor handed off after publication on next task')
 

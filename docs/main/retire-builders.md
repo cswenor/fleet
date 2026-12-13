@@ -37,9 +37,10 @@ on that ref strictly after the merge. Fresh-piece preparation refuses if either
 tree has a submodule or the lane contains a populated submodule checkout.
 Use ordinary Git object semantics: no replace refs, grafts, alternates-based
 object substitution, or other object rewriting. Fleet refuses replace refs
-and grafts; reconcile manually before retrying. For this PR path, a comment
-starting with `TASK-N brief:` followed by the next piece on the same line
-also qualifies. After verified exit, Fleet creates
+and grafts; reconcile manually before retrying. The Pad handoff's first line
+must name the finished ref and a real action, for example
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
+After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
 in the new launch. Local commits stay on the old branch. A retry accepts an
 existing piece branch only at the pinned base; extra commits are preserved and

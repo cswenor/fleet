@@ -37,7 +37,8 @@ def main():
     p = sub.add_parser('retire', help='retire one finished disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
-    p = sub.add_parser('restart')
+    p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
+                       'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
     p.add_argument('--slot', required=True)
     p.add_argument('--finished-ref', required=True)

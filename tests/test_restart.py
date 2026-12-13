@@ -500,14 +500,13 @@ class RetirementTests(unittest.TestCase):
         self.prs[0].update(baseRefName='main', mergeCommit={'oid': 'a' * 40})
         self.record['at'] = launched
         state.write(self.c, 'launches', {self.slot: self.record})
-        self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: implement the next CLI piece',
+        self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: Next-Action: implement the next CLI piece',
                           'created_at': '2026-01-01T00:00:00.500Z'}]
         self.run_restart = lambda: restart.restart(self.c, 'TASK-1', self.slot, 'TASK-1')
 
     def test_same_ref_new_publication_and_concrete_handoff_allow_restart(self):
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
-        self.comments[0]['body'] = 'TASK-1 handoff: publish the TASK-1 brief.'
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -618,10 +617,9 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
         self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
 
-    def test_same_ref_new_publication_and_concrete_brief_allow_restart(self):
+    def test_same_ref_new_publication_and_structured_handoff_allow_restart(self):
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
-        self.comments[0]['body'] = 'Pad-Ref: TASK-1 Main bRiEf: implement the next CLI piece'
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -639,8 +637,15 @@ class RetirementTests(unittest.TestCase):
 
     def test_same_ref_old_or_marker_only_note_refuses(self):
         for body, created in (
-                ('TASK-1 brief: implement next piece', '2025-12-31T23:59:59Z'),
-                ('TASK-1 handoff: implement next piece', '2026-01-01T00:00:00Z'),
+                ('TASK-1 handoff: Next-Action: implement next piece', '2025-12-31T23:59:59Z'),
+                ('TASK-1 handoff: Next-Action: implement next piece', '2026-01-01T00:00:00Z'),
+                ('TASK-1 handoff pending', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: implement next piece', '2026-01-01T00:00:01Z'),
+                ('TASK-1 brief: implement next piece', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action:\nImplement later', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action: TBD', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action: <action>', '2026-01-01T00:00:01Z'),
+                ('TASK-10 handoff: Next-Action: implement next piece', '2026-01-01T00:00:01Z'),
                 ('TASK-1 handoff:', '2026-01-01T00:00:01Z'),
                 ('Pad-Ref: TASK-1 Main brief:', '2026-01-01T00:00:01Z'),
                 ('TASK-1 brief:\n\nStatus: waiting for Main to decide.', '2026-01-01T00:00:01Z'),
@@ -658,8 +663,8 @@ class RetirementTests(unittest.TestCase):
                 self.refused(
                     r'same-task restart needs a concrete next-piece note on TASK-1 posted after '
                     r'PR #1 merged at 2026-01-01T00:00:00Z \(https://example/pr/1\); '
-                    r'post a Pad comment whose first line is "TASK-1 handoff: <next piece>" or '
-                    r'"TASK-1 brief: <next piece>", then rerun the same command')
+                    r'post a Pad comment whose first line is "TASK-1 handoff: Next-Action: <action>", '
+                    r'then rerun the same command')
 
     def test_same_ref_launch_timestamp_must_be_valid(self):
         for launched in (None, '2026-01-01', True, float('nan'), float('inf')):
