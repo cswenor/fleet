@@ -704,6 +704,36 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
+    def test_same_ref_restart_requires_full_history_only_to_fall_back(self):
+        git, _ = self.same_ref_repo()
+        older = self.github_main
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newer qualifying merge')
+        newer = git('rev-parse', 'HEAD').decode().strip()
+        git('commit', '--allow-empty', '-m', 'shallow boundary')
+        git('branch', 'boundary')
+        git('switch', '-c', 'side', older)
+        git('commit', '--allow-empty', '-m', 'side still reaches older merge')
+        git('switch', 'main')
+        git('merge', '--no-ff', 'side', '-m', 'main reaches both merges')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('merge-base', '--is-ancestor', newer, self.github_main)
+        git('push', 'origin', 'main', 'boundary')
+        git('switch', 'task-1-wip')
+        git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', newer)
+
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            self.prs.pop()
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], older)
+        self.assertTrue(self.exited)
+
     def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
         git, old_head = self.same_ref_repo()
         git('switch', 'main')

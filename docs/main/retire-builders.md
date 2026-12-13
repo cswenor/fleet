@@ -33,11 +33,11 @@ For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
 done or a post-publication handoff on NEXT. Same-ref restart selects the newest PR
 carrying OLD merged into `main` strictly after launch, with its merge commit
 reachable from fetched `main` and a concrete same-ref handoff strictly after
-the merge. Lane `origin` must be the configured GitHub.com repository.
-Before exit and whenever it fetches a new piece base,
-Fleet checks the fetched tip equals the configured repository's `main` and the
-repository ID matches the merged PR. If `main` moved between reads, retry after
-checking the retirement receipt. Fresh-piece preparation refuses if either tree
+the merge. Falling back requires non-shallow history. Lane `origin` must match
+the configured GitHub.com repository. Before exit and on every fresh-piece
+fetch, Fleet verifies the `main` tip and merged PR repository ID against GitHub.
+If `main` moved between reads, check the retirement receipt before retrying.
+Fresh-piece preparation refuses if either tree
 has a submodule or the lane contains a populated submodule checkout.
 Run Fleet commands without Git environment overrides. Fresh-piece preparation
 refuses repository-local overrides and checks that Git's worktree is the lane.

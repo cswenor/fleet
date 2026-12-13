@@ -252,9 +252,12 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
         _require_github_main(c, repo_id, destination)
-    for proof in candidates:
+    for index, proof in enumerate(candidates):
         if git_is_ancestor(proof['main_merge'], destination, slot):
             break
+        if index == 0 and len(candidates) > 1:
+            if run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() != 'false':
+                raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
     else:
         raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main')
     _check_next_piece_submodules(slot, destination)
