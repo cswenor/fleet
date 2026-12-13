@@ -17,6 +17,11 @@ message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
+New legacy questions and typed reports check the configured Run's native
+coordinator before sending. If the binding disagrees, correct the configuration
+and retry; no question was sent. For sent questions, replies must match the
+recorded coordinator and Run even if the configuration changes. Questions
+already pending at upgrade still use the previous matching rules.
 Native question subthreads are unique per attempt/question, so a late reply
 cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process

@@ -33,10 +33,13 @@ class ThreadTests(unittest.TestCase):
         self.addCleanup(self.git.stop)
         self.messages = []
         self.sent = []
+        self.main_binding = {'run': {'id': 'run_main', 'coordinator_handle': 'term_main'}}
 
     def request(self, c, verb, *args, **kwargs):
         if verb == 'run-current':
             return {'run': None}
+        if verb == 'run-show':
+            return self.main_binding
         if verb == 'send':
             self.sent.append(args)
             return {'message': {'id': 'q' + str(len(self.sent))}}
@@ -148,15 +151,65 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(result['reply']['body'], 'Actual ruling')
         self.assertIn('Decision: Actual ruling', self.pads[-1][1])
 
+    def test_stale_coordinator_config_refuses_before_leaving_a_pending_question(self):
+        self.open()
+        self.main_binding['run']['coordinator_handle'] = 'term_next'
+        before = state.read(self.c, 'threads-TASK-1')
+        with self.assertRaisesRegex(ValueError, 'configured coordinator'):
+            threads.question(self.c, 'TASK-1', 'approve?')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'threads-TASK-1'), before)
+
+        self.c['coordinator']['terminal'] = 'term_next'
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        self.messages = [self.answer(q, from_handle='term_next')]
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply'], self.messages[0])
+
+    def test_wait_and_wake_use_question_source_after_coordinator_rebind(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        self.assertIn('run:run_main', self.sent[0])
+        reply = self.answer(q, created_at='2026-01-01T00:00:00Z')
+        self.c['coordinator'].update(run='run_next', terminal='term_next')
+        self.messages = [
+            self.answer(q, 'msg_next', from_handle='term_next', body='Not the original Main'),
+            self.answer(q, 'msg_other', run_id='run_main', from_handle='term_other'),
+            self.answer(q, 'msg_wrong_run'),
+        ]
+        _, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
+        saved = attempt['questions'][q['thread_id']]
+        self.assertIsNone(threads.decision_reply(self.c, attempt, saved))
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['event'], 'timeout')
+        self.messages.append(reply)
+        self.assertEqual(threads.decision_reply(self.c, attempt, saved), reply)
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply'], reply)
+        self.assertIn('Reply: msg_reply', self.pads[-1][1])
+
+    def test_wait_keeps_pre_binding_rules_for_legacy_pending_question(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
+        del attempt['questions'][q['thread_id']]['coordinator_binding']
+        state.write(self.c, 'threads-TASK-1', ledger)
+        old_reply = self.answer(q, 'msg_old')
+        self.c['coordinator'].update(run='run_next', terminal='term_next')
+        reply = self.answer(q, from_handle='term_next')
+        del reply['run_id']  # Legacy wait never required a Run ID.
+        self.messages = [old_reply, reply]
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply'], reply)
+
     def test_reply_is_durable_before_pad_retry_and_never_consumed(self):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
-        self.messages = [self.answer(q), {'id': 'report', 'type': 'status', 'body': 'build done'}]
+        reply = self.answer(q)
+        self.c['coordinator'].update(run='run_next', terminal='term_next')
+        self.messages = [reply, {'id': 'report', 'type': 'status', 'body': 'build done'}]
         with patch.object(threads, 'pad', side_effect=ValueError('pad unavailable')):
             with self.assertRaisesRegex(ValueError, 'pad unavailable'):
                 threads.wait(self.c, 'TASK-1', 1)
-        self.messages = []  # Native terminal history is no longer needed for this reply.
-        result = threads.wait(self.c, 'TASK-1', 1)
+        with patch.object(threads, 'request', side_effect=lambda c, verb, *a, **kw: (
+                {'run': None} if verb == 'run-current' else self.fail('native history is unavailable'))):
+            result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply'})
         self.assertNotIn('body', result['messages'][0])
@@ -297,7 +350,8 @@ class ThreadTests(unittest.TestCase):
 
     def test_pending_or_ambiguous_question_is_never_resent(self):
         self.open()
-        with patch.object(threads, 'request', side_effect=[{'run': None}, ValueError('transport')]):
+        with patch.object(threads, 'request', side_effect=[
+                {'run': None}, self.main_binding, ValueError('transport')]):
             with self.assertRaisesRegex(ValueError, 'transport'):
                 threads.question(self.c, 'TASK-1', 'approve?')
         with self.assertRaisesRegex(ValueError, 'pending question'):

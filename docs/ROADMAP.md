@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-343:** New legacy [decision requests](main/task-threads.md#builder-task-threads)
+use the coordinator terminal and Run recorded when sent for reply matching,
+including after a configuration change. Pre-upgrade pending questions retain
+their previous matching rules. Shared rollout is Main-owned.
+
 **TASK-340:** Legacy [`thread wait`](main/task-threads.md#builder-task-threads)
 keeps a decision pending on plain in-thread status and records only native
 replies to the original question.
