@@ -219,12 +219,12 @@ def orca(c, *args, timeout=60):
     return data['result']
 
 
-def gh(c, *args, allow_partial_graphql=False):
+def gh(c, *args):
     from .github_api import Session, active_session, is_read
     session = active_session()
     if session is None and c.get('github', {}).get('read_auth') and is_read(args):
         with Session(c):
-            return gh(c, *args, allow_partial_graphql=allow_partial_graphql)
+            return gh(c, *args)
     if session is not None:
         if session.handles(c, args):
             return session.request(c, args)
@@ -235,16 +235,6 @@ def gh(c, *args, allow_partial_graphql=False):
     execute = session.execute if session is not None and c == session.c else _execute
     process = execute(['gh', *args], c['root'], **options)
     if process.returncode:
-        if allow_partial_graphql and args[:2] == ('api', 'graphql') and process.returncode == 1:
-            # gh writes partial GraphQL data to stdout but exits 1 on field
-            # errors. The opting-in caller must check which fields failed.
-            try:
-                partial = json.loads(process.stdout)
-            except ValueError:
-                pass
-            else:
-                if isinstance(partial, dict) and partial.get('data') and partial.get('errors'):
-                    return partial
         raise GhError(_gh_target(args), stderr=process.stderr)
     try:
         return json.loads(process.stdout)
