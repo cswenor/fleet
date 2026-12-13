@@ -506,12 +506,15 @@ scope. Without NEXT, no handoff is needed.
 REF --body TEXT` sends one status and settles after the native ID and Pad
 record are durable. Then use `thread ready NEXT [--pr N] [--body TEXT]` or
 `thread needs-next REF [--pr N]` to send one shared next-ref question. Supply
-`--pr` for merged work; that selects the known-PR proof only, even when the
-result mentions `No-PR:`. Otherwise an exact settled Pad-done investigation
-is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
+`--pr` for merged work; merge proof takes precedence even when the result
+mentions `No-PR:`. Only `needs-next` also accepts an explicit PR from the exact
+task branch that closed without merging after launch, alongside the exact
+settled Pad-done investigation proof. Without `--pr`, that investigation proof
+is sufficient. Ready requires a same-workspace NEXT handoff at least 60 seconds
 after merge or the investigation handoff boundary. Needs-next needs no handoff.
-For new investigation sends, check the exact Pad item again after capability
-preflight, immediately before committing intent. This is not a Pad transaction.
+After capability preflight, refresh any explicit closure evidence, then check
+the exact Pad item again before committing new investigation send intent.
+GitHub and Pad observations are not a transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
 `thread question` and typed `thread report` send one native question on a unique
 subthread. An unresolved decision blocks another question, `result` and PARK.

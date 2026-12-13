@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, mailbox, state
 from fleet.commands import run
@@ -63,10 +63,12 @@ class LaneThreadTests(unittest.TestCase):
             '_model_selection': {'model_description': 'Sol medium (default)'}}))
         self.enterContext(patch.object(lane_threads.time, 'time', return_value=self.lane.accepted_at + 70))
         self.native = self.enterContext(patch.object(lane_threads, 'request', side_effect=self.send))
-        self.investigation = self.enterContext(patch.object(lane_completion, 'select', return_value={
-            'kind': 'investigation', 'evidence': 'inspected the lane', 'handoff': 'comment'}))
-        self.merge = self.enterContext(patch.object(lane_completion, 'select_merge', return_value={
-            'kind': 'merge', 'pr': 42, 'merged_at': self.lane.accepted_at + 120}))
+        self.investigation = self.enterContext(patch.object(
+            lane_completion, 'select', wraps=lane_completion.select, return_value={
+                'kind': 'investigation', 'evidence': 'inspected the lane', 'handoff': 'comment'}))
+        self.merge = self.enterContext(patch.object(
+            lane_completion, 'select_merge', wraps=lane_completion.select_merge, return_value={
+                'kind': 'merge', 'pr': 42, 'merged_at': self.lane.accepted_at + 120}))
         self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
         self.delivered = []
 
@@ -195,9 +197,76 @@ class LaneThreadTests(unittest.TestCase):
         self.assertIn('NEEDS-NEXT-REF', report['body'])
         self.handoff.assert_not_called()
         self.investigation.assert_not_called()
-        self.merge.assert_called_once_with(self.c, self.lane, pr=42)
+        self.merge.assert_called_once_with(self.c, self.lane, pr=42, allow_closed=True)
         with self.assertRaisesRegex(ValueError, 'different next report'):
             self.thread('needs-next', pr=43)
+
+    def closed_pr_cli(self, result, *, pr_state='closed', pad_status='done', command='needs-next',
+                      error=None, branch='task-1', closed_offset=65, preflight_change=None):
+        def date(offset):
+            return datetime.fromtimestamp(self.lane.accepted_at + offset, timezone.utc).isoformat()
+
+        pull = {'number': 42, 'state': pr_state, 'merged_at': None, 'closed_at': date(closed_offset),
+                'head': {'ref': branch, 'sha': '1' * 40,
+                         'repo': {'id': 123, 'full_name': 'owner/project'}},
+                'base': {'repo': {'id': 123}}}
+        self.merge.return_value = DEFAULT
+        self.investigation.return_value = DEFAULT
+        self.pad_item['fields']['status'] = pad_status
+        self.thread('open')
+        self.thread('result', body=result)
+        if preflight_change:
+            def change_during_preflight(*args, before_submit):
+                pull.update(preflight_change)
+                return self.send(*args, before_submit=before_submit)
+
+            self.native.side_effect = change_during_preflight
+        target = 'TASK-1' if command == 'needs-next' else 'TASK-2'
+        with (patch.object(lane_completion, 'gh', return_value=pull) as github,
+              patch.object(cli, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', command, target, '--pr', '42']),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            self.assertEqual(cli.main(), 2 if error else 0)
+            if error:
+                self.assertIn(error, err.getvalue())
+                self.assertNotIn('next_report', self.receipt())
+            else:
+                first = json.loads(out.getvalue())
+                self.assertEqual(first['completion']['closed_pr'], 42)
+                self.assertEqual(first['completion']['kind'], 'investigation')
+                self.assertIn('Closed without merge: https://github.com/owner/project/pull/42', first['body'])
+                self.assertNotIn('Published:', first['body'])
+                self.assertEqual(self.thread('needs-next', pr=42)['message_id'], first['message_id'])
+            api = (self.c, 'api', 'https://api.github.com/repos/owner/project/pulls/42')
+            expected_reads = 2 if not error or preflight_change else 1
+            self.assertEqual([call.args for call in github.call_args_list], [api] * expected_reads)
+        self.assertEqual([msg['--type'] for msg in self.delivered],
+                         ['status'] if error else ['status', 'question'])
+
+    def test_cli_needs_next_accepts_closed_pr_with_standalone_no_pr_and_done(self):
+        self.closed_pr_cli('Closed without merge\r\nNo-PR: closed after investigation\r\n')
+
+    def test_cli_needs_next_refuses_closed_pr_without_standalone_no_pr(self):
+        self.closed_pr_cli('Closed without merge (No-PR: closed)', error='standalone No-PR marker')
+
+    def test_cli_needs_next_refuses_closed_pr_when_pad_is_not_done(self):
+        self.closed_pr_cli('No-PR: closed', pad_status='in-progress', error='finished Pad task to be done')
+
+    def test_cli_needs_next_refuses_explicit_open_pr_even_with_no_pr(self):
+        self.closed_pr_cli('No-PR: investigation', pr_state='open', error='merged GitHub PR evidence unavailable')
+
+    def test_cli_needs_next_refuses_unrelated_closed_pr(self):
+        self.closed_pr_cli('No-PR: closed', branch='different-branch', error='exact PR base and source')
+
+    def test_cli_needs_next_refuses_closed_pr_inherited_from_previous_launch(self):
+        self.closed_pr_cli('No-PR: closed', closed_offset=0, error='closed after launch acceptance')
+
+    def test_cli_needs_next_refuses_pr_reopened_during_send_preflight(self):
+        self.closed_pr_cli('No-PR: closed', preflight_change={'state': 'open', 'closed_at': None},
+                           error='merged GitHub PR evidence unavailable')
+
+    def test_cli_ready_does_not_accept_explicit_closed_pr(self):
+        self.closed_pr_cli('No-PR: closed', command='ready', error='merged GitHub PR evidence unavailable')
 
     def test_explicit_merge_ready_uses_merge_boundary_and_rejects_missing_handoff(self):
         self.settle()
