@@ -256,9 +256,12 @@ The disposable supervisor publishes a read-only projection of the locked
 folds and withholds capacity when a fold or its Orca inventory is unavailable
 or conflicts. Run `serve --no-deliver`; no legacy lane automation or central
 push runs in this mode.
-Next: last-resort operator vacancy with verified host process visibility
-(Main ruling `msg_4c06d9deb87b`). No live flip yet.
-Then remove legacy lifecycle records.
+TASK-334 starts the live cutover in disposable mode: the shared task prompt,
+exact-attempt decisions, typed reports, waits and steering are now available.
+Next: guarded completion and replacement of real tasks, log-backed operator
+status/admission/inbox and supervisor delivery, then a rehearsed migration and
+rollback runbook. Last-resort vacancy (TASK-296) is deferred. No live flip yet;
+Main owns cutover and legacy retirement.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

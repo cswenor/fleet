@@ -269,8 +269,7 @@ def question(c, ref, body, subject=None, *, payload=None):
 REPORT_KINDS = ('release_ready', 'review_request', 'ci_failed', 'result')
 
 
-def report(c, ref, kind, pr, head, body):
-    """Typed action requests share question ownership, ambiguity and reply guards."""
+def _report_payload(ref, kind, pr, head, body):
     if kind not in REPORT_KINDS:
         raise ValueError('unknown report kind')
     if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
@@ -279,11 +278,16 @@ def report(c, ref, kind, pr, head, body):
         raise ValueError('report head must be a full commit SHA')
     if not isinstance(body, str) or not body.strip():
         raise ValueError('report text is required')
+    return {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
+
+
+def report(c, ref, kind, pr, head, body):
+    """Typed action requests share question ownership, ambiguity and reply guards."""
+    payload = _report_payload(ref, kind, pr, head, body)
     _, _, _, attempt = current(c, ref, identity(c))
     actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
     if head.lower() != actual_head.lower():
         raise ValueError('report head differs from current task slot HEAD')
-    payload = {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
     return question(c, ref, body, f'{ref}: {kind}', payload=payload)
 
 

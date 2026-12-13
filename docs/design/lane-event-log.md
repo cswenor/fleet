@@ -290,8 +290,10 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
-Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished STARTED probes. The disposable
+Launch requires Linux descriptor-based execution and manual publication policy.
+It assigns the actual Pad task using the shared builder prompt with log-mode
+instructions for waits, handoff and PARK. `retire` remains a disposable-only
+operator-confirmed teardown, not a real-task completion gate. The disposable
 [task-thread commands](#task-thread-delivery) do not fall back to legacy.
 Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
@@ -453,8 +455,16 @@ after merge or the investigation handoff boundary. Needs-next needs no handoff.
 For new investigation sends, check the exact Pad item again after capability
 preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
-Apart from [disposable PARK](#disposable-park), other `thread` commands remain
-unavailable. Legacy does not accept `--pr`.
+`thread question` and typed `thread report` send one native question on a unique
+subthread. An unresolved decision blocks another question, `result` and PARK.
+Run bounded `thread wait` from the builder terminal: it reads native history
+without consuming it or holding the slot lease, then rechecks the exact attempt
+and question before recording a matching Main reply. A failed Pad write can
+be repaired by another wait without a duplicate send. There is no automatic wake.
+Main can use `thread send` for normal steering. `thread check` lists exact-attempt
+steering receipts as JSON lines; acknowledge a token only after processing.
+Neither command types into the pane. `thread reopen`, `stop` and `pending`
+remain unavailable. Legacy does not accept `--pr`.
 
 The exact slot lease spans proof and delivery. A current accepted `STARTED`
 launch must identify the caller's unbound pane, incarnation, worktree and live
