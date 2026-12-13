@@ -498,7 +498,7 @@ def _stuck_progress_unknown(current, number):
 
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     """Persist observed semantic progress, ignoring comments and updated_at."""
-    timers = ledger.get('pr_progress', {})
+    timers = ledger.setdefault('pr_progress', {})
     repo_id = current.get('repo_id')
     active = {}
     result = []
@@ -538,7 +538,7 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
                        if critical else f'PR #{p["number"]} stuck')
             body = p['url'] if critical else p['url'] + f'\nNo state/check/review progress for {minutes:g} minutes.'
             result.append({'key': 'pr_stuck:' + key, 'subject': subject, 'body': body,
-                           'branch': p['branch'], 'pr': p['number'], 'repo_id': repo_id})
+                           'branch': p['branch'], 'pr': p['number']})
     ledger['pr_progress'] = active
     return result
 
@@ -946,13 +946,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
+    # Churn retries are projections of the current observation/config, not stale mail.
+    pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
-    repo_id = current_g.get('repo_id') if current_g is not None else None
-    # Churn retries are current projections; stuck retries belong to the observed repo.
-    pending[:] = [event for event in pending
-                  if not event['key'].startswith('pr_churn:')
-                  and not (current_g is not None and event['key'].startswith('pr_stuck:')
-                           and event.get('repo_id') != repo_id)]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -1177,8 +1173,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
             if owning_terminal:
                 recipients.append(owning_terminal)
-        if (event['key'].startswith('pr_stuck:') and
-                (current_g is None or _stuck_progress_unknown(current_g, event.get('pr')))):
+        if (event['key'].startswith('pr_stuck:') and current_g is not None
+                and _stuck_progress_unknown(current_g, event.get('pr'))):
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
             continue
@@ -1204,8 +1200,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key]['churn_pr'] = event['pr']
-                if event['key'].startswith('pr_stuck:'):
-                    ledger['sent'][key]['stuck_event'] = event['key']
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
@@ -1219,13 +1213,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
-    # A pending stall retains its successful receipts even while its owner is unknown.
-    pending_stalls = {event['key'] for event in remaining if event['key'].startswith('pr_stuck:')}
+    # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
     # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if ('churn_pr' in v or k in protected or v.get('stuck_event') in pending_stalls
-                          or v['at'] > cutoff)}
+                      if 'churn_pr' in v or k in protected or v['at'] > cutoff}
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:

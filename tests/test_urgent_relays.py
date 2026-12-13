@@ -280,42 +280,6 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                                  ['[urgent] PR #1 stuck'] * 2)
 
-    def test_pending_stall_waits_for_identity_and_does_not_cross_repositories(self):
-        for new_id in (123, 456):
-            with self.subTest(new_id=new_id):
-                self.calls.clear()
-                self.s = snapshot()
-                state.write(self.c, 'supervisor', {
-                    'pending': [], 'sent': {}, 'github': {}, 'active_alerts': {}})
-                self.cycle(0)
-                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-                    _, report = self.cycle(2700)
-                self.assertEqual(report['pending'], 1)
-                current = self.s.pop('github')
-                self.cycle(2701)
-                self.assertEqual(self.urgent_calls(), [])
-                current['repo_id'] = new_id
-                self.s['github'] = current
-                _, report = self.cycle(2702)
-                expected = ['[urgent] PR #1 stuck'] * 2 if new_id == 123 else []
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()], expected)
-                self.assertEqual(report['pending'], 0)
-
-    def test_enterprise_legacy_stall_keeps_its_timer_and_pending_notice(self):
-        self.s['github']['repo_id'] = None
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        ledger = state.read(self.c, 'supervisor')
-        ledger['pr_progress']['1'].pop('repo_id', None)
-        ledger['pending'][0].pop('repo_id', None)
-        state.write(self.c, 'supervisor', ledger)
-
-        self.cycle(2701)
-        self.assertEqual([r for _, r in self.urgent_calls()], ['run:r', 'builder'])
-        self.cycle(5401)
-        self.assertEqual([r for _, r in self.urgent_calls()], ['run:r', 'builder'])
-
     def test_critical_path_replaces_ordinary_alert_until_progress(self):
         from fleet import critical_path
         pr = self.s['github']['prs'][0]
@@ -569,24 +533,6 @@ class UrgentRelayTests(unittest.TestCase):
         self.cycle(8 * 86400 + 1)
         self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
                          ['run:r', 'builder'])
-
-    def test_pending_stall_keeps_builder_receipt_while_github_and_owner_are_unknown(self):
-        self.cycle(0)
-
-        def fail_main(c, event, recipient):
-            if recipient == 'run:r':
-                raise CommandError('offline')
-            return self.enqueue(c, event, recipient)
-
-        with patch.object(supervisor, 'enqueue', side_effect=fail_main):
-            self.cycle(2700)
-        current = self.s.pop('github')
-        self.cycle(2701)
-        inventory = self.s.pop('inventory')
-        self.cycle(8 * 86400)
-        self.s.update(github=current, inventory=inventory)
-        self.cycle(8 * 86400 + 1)
-        self.assertEqual([r for _, r in self.urgent_calls()], ['builder', 'run:r'])
 
     def test_merge_group_failure_initial_delivery_dedup_recovery_and_recurrence(self):
         group = {'id': 42, 'conclusion': 'failure', 'prs': [1],
