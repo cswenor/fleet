@@ -2,6 +2,12 @@
 
 ## Quota and PARK
 
+If a live lane reports a different provider than Fleet uses for its quota,
+status shows `wrong_model` and unknown quota for that lane. This blocks new
+starts and withholds new and queued PARK delivery to that lane. Other lanes
+still use their own quota evidence. A same-provider model or thinking mismatch
+does not invalidate quota.
+
 Settled canonical attempts are not PARK candidates. A verified retirement plus
 newer guarded slot launch supersedes an obsolete park; unknown incarnation alone
 still blocks. Each new blocked quota episode relays once as ordinary status.

@@ -150,7 +150,8 @@ def advance(c, s, ledger, now=None):
     if not q.get('known'):
         return events
     if q.get('may_start'):
-        if g['episode'] is not None:
+        if g['episode'] is not None and not any(
+                b.get('quota', {}).get('known') is False for b in builders):
             tasks = sorted({p['ref'] for p in g['parked']})
             outstanding = g['active']['ref'] if g['active'] else 'none'
             report(g['episode'] + ':recovery', 'Fleet quota capacity recovered',
@@ -169,7 +170,7 @@ def advance(c, s, ledger, now=None):
     candidates = []
     parked = {p['launch_id'] for p in g['parked'] if p['episode'] == g['episode']}
     for b in builders:
-        if not health.active(b):
+        if not health.active(b) or b.get('quota', {}).get('known') is False:
             continue
         launch = launches.get(b.get('path'), {})
         matching = (launch.get('terminal') == b['terminal'] and launch.get('ref') == b.get('task')
@@ -248,4 +249,7 @@ def deliverable(c, event, s, ledger):
     return bool(active and active['key'] == event['park'] and inventory and not inventory.get('errors')
                 and health.owner(inventory, active['branch']) == active['terminal']
                 and same_attempt(c, active, inventory['builders'])
+                and not any(b['terminal'] == active['terminal']
+                            and b.get('quota', {}).get('known') is False
+                            for b in inventory['builders'])
                 and q.get('known') and not q.get('may_start'))

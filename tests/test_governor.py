@@ -129,6 +129,25 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(self.advance(), [])
         self.assertIsNone(self.ledger['governor']['active'])
 
+    def test_provider_mismatch_withholds_queued_park_and_skips_lane_on_next_selection(self):
+        event, = self.advance()
+        self.assertEqual(event['recipients'][0], 'b')
+        self.builders[1]['quota'] = {'known': False, 'may_start': False}
+        self.assertFalse(governor.deliverable(self.c, event, self.s, self.ledger))
+        self.ledger = {}
+        event, = self.advance()
+        self.assertEqual(event['recipients'][0], 'a')
+        self.assertTrue(governor.deliverable(self.c, event, self.s, self.ledger))
+
+    def test_capacity_recovery_waits_for_provider_mismatch_to_clear(self):
+        self.advance()
+        self.s['quota']['may_start'] = True
+        self.builders[1]['quota'] = {'known': False, 'may_start': False}
+        self.assertEqual(self.advance(now=1), [])
+        del self.builders[1]['quota']
+        event, = self.advance(now=2)
+        self.assertEqual(event['subject'], 'Fleet quota capacity recovered')
+
     def test_disconnected_or_changed_owner_cannot_receive_pending_park(self):
         event = self.advance()[0]
         self.builders[1]['connected'] = False

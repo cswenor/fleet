@@ -143,10 +143,23 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     providers = set()
     if c.get('lane_log') != 'log':
         launches = state.read(c, 'launches', {})
-        providers = {quota.bound_provider(c, b, launches)
-                     for b in (result.get('inventory') or {}).get('builders', [])
-                     if health.active(b)}
-    providers.discard(None)
+        for b in (result.get('inventory') or {}).get('builders', []):
+            if not health.active(b):
+                continue
+            provider = quota.bound_provider(c, b, launches)
+            if provider:
+                providers.add(provider)
+            model_id = b.get('model')
+            if not isinstance(model_id, str):
+                continue
+            observed, _, model = model_id.partition('/')
+            if observed and model:
+                expected = provider or c['builder']['resolved_model'].split('/')[0]
+                if observed != expected:
+                    b['quota'] = {'provider': expected, 'windows': [], 'known': False,
+                                  'may_start': False,
+                                  'reason': (f"{b['path']}: wrong_model; quota unknown "
+                                             f"(observed provider {observed}, expected {expected})")}
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
     if providers:
@@ -224,7 +237,12 @@ def may_start(c, s):
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
     if c.get('lane_log') != 'log':
-        active = sum(health.active(b) for b in inventory.get('builders', []))
+        active = 0
+        for b in inventory.get('builders', []):
+            if health.active(b):
+                active += 1
+                if b.get('quota', {}).get('may_start') is False:
+                    reasons.append(b['quota']['reason'])
         pending = pending_dispatches(c)
         # A pane in the same slot may not belong to the unresolved dispatch.
         capped = active + len(pending) >= c['builder']['max']
@@ -267,6 +285,8 @@ def render(s):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
     for b in s.get('inventory', {}).get('builders', []):
         lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+        if lane_quota := b.get('quota'):
+            lines.append(f"    {lane_quota['reason']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)
