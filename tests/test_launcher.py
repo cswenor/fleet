@@ -111,7 +111,7 @@ class RestartTests(unittest.TestCase):
                 raise preparation
             inventory = launcher._untracked(slot)
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
-            return branch, inventory
+            return branch, inventory, None
 
         with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
@@ -1049,7 +1049,8 @@ class RestartTests(unittest.TestCase):
 
     def test_eight_connected_terminals_with_one_exited_session_reuse_its_shell(self):
         self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
-        receipt = self.launch()
+        with patch.object(launcher, 'gh', side_effect=AssertionError('unexpected GitHub lookup')):
+            receipt = self.launch()
         self.assertEqual(receipt['receipt']['send']['handle'], 'old-shell')
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(self.created, 0)
@@ -1215,7 +1216,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0))), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -1335,7 +1336,7 @@ class BranchPreparationTests(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def prepare(self, **kwargs):
-        branch, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
+        branch, _, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
         return branch
 
     def commit(self):
@@ -1362,7 +1363,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         user = self.slot / 'user-file'
         user.write_text('user content')
-        branch, (names, count) = launcher._prepare_branch(
+        branch, (names, count), _ = launcher._prepare_branch(
             self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
         self.assertEqual(branch, 'task-123-fix-branch')
         self.assertEqual((names, count), ([user.name], 1))
@@ -1534,6 +1535,8 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
 
     def plan_piece(self, *, retired=False):
+        # These branch/pin tests use a local transport; restart tests exercise URL validation.
+        self.enterContext(patch.object(launcher, '_check_next_piece_origin'))
         self.git('switch', '-c', 'task-123-previous')
         state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
         piece = 'task-123-piece-100'

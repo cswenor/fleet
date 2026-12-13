@@ -198,16 +198,31 @@ def _check_next_piece_submodules(slot, destination):
             raise ValueError(reason)
 
 
-def _require_github_main(c, repo_id, destination):
+def _check_next_piece_origin(c, slot):
+    slug = re.escape(c['repo'])
+    canonical = re.compile(r'(?:https://github\.com/|git@github\.com:)'
+                           rf'(?ai:{slug})(?:\.git)?')
+    fetch = run(['git', 'remote', 'get-url', 'origin'], slot).removesuffix('\n')
+    if not canonical.fullmatch(fetch):
+        raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
+    push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot).removesuffix('\n')
+    if not canonical.fullmatch(push):
+        raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
+
+
+def _require_piece_github_repo(c, repo_id, *, destination=None):
     owner, name = c['repo'].split('/', 1)
+    main = ' ref(qualifiedName: "refs/heads/main") { prefix name target { oid } }' if destination is not None else ''
     query = ('query($owner: String!, $name: String!) {'
              ' repository(owner: $owner, name: $name, followRenames: false) {'
-             ' databaseId ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }')
+             f' databaseId{main} }} }}')
     result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
                 '-f', f'owner={owner}', '-f', f'name={name}')
     remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
     if not remote or remote.get('databaseId') != repo_id:
-        raise ValueError('next-piece preparation requires the GitHub repository ID from the merged PR')
+        raise ValueError('next-piece requires the GitHub repository ID from the merged PR')
+    if destination is None:
+        return
     ref = remote.get('ref')
     if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != 'main'
             or (ref.get('target') or {}).get('oid') != destination):
@@ -227,6 +242,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     if (type(repo_id) is not int or repo_id < 1
             or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
         raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
+    _check_next_piece_origin(c, slot)
     replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
     grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
     if replacements or os.path.lexists(os.path.join(slot, grafts)):
@@ -254,7 +270,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
-        _require_github_main(c, repo_id, destination)
+        _require_piece_github_repo(c, repo_id, destination=destination)
     unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
     if multiple:
         allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
@@ -299,7 +315,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
-    """Return the branch and user-file inventory, or the selected proof for a fresh-piece dry run."""
+    """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
@@ -328,7 +344,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
-        return next_piece_branch, selected if dry_run else _untracked(slot)
+        return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
     # Ordinary launches retain the inventory from before preparation can hide files.
     inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
@@ -338,7 +354,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
-        return current, inventory
+        return current, inventory, None
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -389,7 +405,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         else:
             run(['git', 'switch', '--track', '-c', branch, 'origin/' + branch], slot)
         break
-    return branch, inventory
+    return branch, inventory, None
 
 
 def _imported_lane(log, path):
@@ -637,7 +653,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        branch, (untracked_files, untracked_count) = _prepare_branch(
+        branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
@@ -834,6 +850,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                     'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
                     'session_id': outcome.session_id, 'session_dir': str(session_dir),
                     'phase': outcome.phase, 'seq': outcome.seq}
+        if piece_repo_id is not None:
+            _require_piece_github_repo(c, piece_repo_id)
         handle = None
         terminal = None
         reason = 'no_ready_shell'

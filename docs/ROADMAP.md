@@ -129,7 +129,9 @@ records the fresh-branch plan before exit and creates the branch from fetched
 `origin/main` after verifying exit. The new attempt can PARK on that branch;
 PARK resume keeps the parked branch. TASK-306 selects the qualifying reachable
 merge with the latest GitHub `mergedAt`, breaking ties by highest PR number.
-Without a reachable merge it refuses before exit. Shared rollout is Main-owned.
+Without a reachable merge it refuses before exit. TASK-308 verifies the lane's
+canonical GitHub.com fetch and push URLs and rechecks the pinned GitHub
+repository ID before starting the replacement. Shared rollout is Main-owned.
 
 | Phase | Status | PR / evidence |
 |---|---|---|
