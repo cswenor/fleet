@@ -457,8 +457,8 @@ def _wait_until(c, args, caller, timeout, result):
             if not isinstance(messages, list) or history.get('count') != len(messages):
                 raise ValueError('invalid terminal inbox')
             result['messages'] = messages
-            reply = next((m for m in messages if threads._matches_reply(c, {'terminal': caller}, question, m)
-                          and m.get('id') and isinstance(m.get('body'), str)), None)
+            reply = next((m for m in messages if threads._matches_native_reply(c, {'terminal': caller}, question, m)
+                          and isinstance(m.get('body'), str)), None)
         with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
             question = attempt.get('question', {})
             if scope != attempt['scope'] or token != question.get('thread_id'):

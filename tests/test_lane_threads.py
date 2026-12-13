@@ -517,8 +517,14 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             self.park()
         reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
-                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status'}
-        messages = [dict(reply, id='msg_old', thread_id='prior'), dict(reply, from_handle='other'), reply]
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
+        messages = [
+            dict(reply, id='msg_old', thread_id='prior'),
+            dict(reply, id='msg_other', from_handle='other'),
+            dict(reply, id='msg_status', subject='CI still running', body='Not a ruling'),
+            dict(reply, id='msg_wrong_run', run_id='other-run'),
+        ]
 
         def inbox(c, *args, **kwargs):
             self.assertEqual(args, ('inbox', '--terminal', 'pane', '--limit', '1000'))
@@ -527,6 +533,13 @@ class LaneThreadTests(unittest.TestCase):
             return {'messages': messages, 'count': len(messages)}
 
         self.native.side_effect = inbox
+        with (patch.object(lane_threads.time, 'monotonic', return_value=0) as clock,
+              patch.object(lane_threads.time, 'sleep', side_effect=lambda _: setattr(clock, 'return_value', 1))):
+            self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+        self.assertNotIn('reply', self.receipt()['question'])
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.thread('result', body='done')
+        messages.append(reply)
         self.pad.side_effect = OSError('Pad unavailable after native reply')
         with self.assertRaisesRegex(OSError, 'Pad unavailable'):
             self.thread('wait', timeout=1)
@@ -544,7 +557,8 @@ class LaneThreadTests(unittest.TestCase):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
         reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
-                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status'}
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
         now = 0
 
         def advance(seconds):
@@ -571,7 +585,8 @@ class LaneThreadTests(unittest.TestCase):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
         reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
-                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status'}
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
 
         def inbox(*args, **kwargs):
             with lanelog.locked(self.c, self.slot, existing=True) as log:

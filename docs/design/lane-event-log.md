@@ -460,8 +460,10 @@ subthread. An unresolved decision blocks another question, `result` and PARK.
 Run `thread wait` from the builder terminal. Its timeout budgets native reads,
 slot lease acquisition, live checks and Pad recording. It reads native history
 without consuming it or holding the lease, then rechecks the exact attempt and
-question before recording a matching Main reply. Another wait can finish
-recording after a timeout or Pad failure without sending again. No automatic wake.
+question before recording a matching native Main reply (including the Run
+and `Re:` subject of the original question). An in-thread status is not a
+decision. Another wait can finish recording after a timeout or Pad failure
+without sending again. No automatic wake.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
 steering receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`
@@ -514,7 +516,8 @@ before the append allows completing the same receipt without another send.
 Disposable `retire` refuses while a PARK receipt is pending on the exact
 launch, even if the fold still says `STARTED`. After the append the same
 PARK command returns the recorded receipt. `PARKED`
-remains occupied and does not qualify for log-mode ready or needs-next.
+remains occupied; disposable mode cannot retire or reassign a parked lane.
+It does not qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
@@ -522,8 +525,11 @@ Legacy restart and reconcile instructions do not apply.
 
 Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
 or omit `--once` for repeated observations. The command reports `lane_log`
-and publishes it in the local snapshot. Each configured slot is folded under
-its existing lease; logs are not created, repaired or appended by the reader.
+and publishes it in the local snapshot. Assign disposable PR work only with
+a continuously refreshed matching supervisor snapshot or a resolved GitHub App
+for `watch-pr` fallback. A one-shot observation is not enough for PR work.
+Each configured slot is folded under its existing lease; logs are not created,
+repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
 or invalid folds and conflicts with Orca inventory withhold the partial capacity
 result; `UNAVAILABLE` is never vacant. A conflict attributable to specific

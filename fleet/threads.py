@@ -374,21 +374,21 @@ def pending_questions(c, slot, launch):
             yield ref, q
 
 
+def _matches_native_reply(c, attempt, question, message):
+    return (_matches_reply(c, attempt, question, message)
+            and message.get('run_id') == c['coordinator']['run']
+            and message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+
+
 def decision_reply(c, launch, question):
     """Native unique-question subthread evidence; never consume or acknowledge mail."""
     history = request(c, 'inbox', '--terminal', launch['terminal'], '--limit', '1000')
     messages = history.get('messages')
     if not isinstance(messages, list) or history.get('count') != len(messages):
         raise ValueError('invalid terminal inbox')
-    replies = [m for m in messages if
-               m.get('thread_id') == question['thread_id']
-               and m.get('from_handle') == c['coordinator']['terminal']
-               and m.get('to_handle') == launch['terminal']
-               and m.get('run_id') == c['coordinator']['run']
-               and m.get('type') == 'status'
-               and m.get('subject') == 'Re: ' + question['subject']
-               and isinstance(m.get('id'), str)
-               and re.fullmatch(r'msg_[A-Za-z0-9_-]+', m['id'])]
+    replies = [m for m in messages if _matches_native_reply(c, launch, question, m)]
     return min(replies, key=lambda m: (m['created_at'], m['id'])) if replies else None
 
 
