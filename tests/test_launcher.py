@@ -368,6 +368,45 @@ class RestartTests(unittest.TestCase):
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
 
+    def test_log_launch_withholds_when_nearest_plan_changes_during_preparation(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        self.c['builder'].update(
+            plan_models={'PLAN-2': {'model': 'other/planned', 'thinking': 'high'}},
+            allowed_models={'other/planned': ['high']})
+        parent_plan = 'PLAN-1'
+
+        def pad_item(c, *args):
+            row = type(self).pad_item(self, c, *args)
+            if args[1] == 'show':
+                if args[2] == 'TASK-123':
+                    row['parent_ref'] = 'TASK-456'
+                elif args[2] == 'TASK-456':
+                    row['parent_ref'] = parent_plan
+                elif args[2] == 'PLAN-2':
+                    row['fields']['status'] = 'active'
+            return row
+
+        def reparent(*_):
+            nonlocal parent_plan
+            parent_plan = 'PLAN-2'
+            return 'task-123-test'
+
+        with (patch.object(self, 'pad_item', side_effect=pad_item),
+              patch.object(self, 'orca', side_effect=self._native_logged_start)):
+            with self.assertRaisesRegex(ValueError, 'task reparented during launch; retry'):
+                self.launch(preparation=reparent)
+            self.assertEqual(path.read_bytes(), seed)
+            self.assertEqual(self.created, 0)
+            parent_plan = 'PLAN-1'
+            receipt = self.launch()
+
+        self.assertEqual(receipt['phase'], 'STARTED')
+        with path.open('rb') as records:
+            self.assertEqual(lanelog.fold(records).request['argv'][1:5],
+                             ['--model', 'provider/model', '--thinking', 'medium'])
+        self.assertEqual(self.created, 1)
+
     def test_log_launch_rechecks_final_report_age_after_native_reads(self):
         path = self._log_mode()
         seed = path.read_bytes()
