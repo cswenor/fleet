@@ -2,6 +2,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -634,8 +635,9 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_pause_discards_pending_stuck_but_keeps_other_relays(self):
         self.c['github'] = {'relay_status_events': True}
-        for pause in ({'draft': True}, {'labels': ['parked']}):
-            with self.subTest(pause=pause):
+        for pause, legacy in (({'draft': True}, False), ({'labels': ['parked']}, False),
+                              ({'labels': ['parked']}, True)):
+            with self.subTest(pause=pause, legacy=legacy):
                 self.s = snapshot()
                 self.calls.clear()
                 state.write(self.c, 'supervisor', {
@@ -643,7 +645,11 @@ class UrgentRelayTests(unittest.TestCase):
                 self.cycle(0)
                 with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
                     self.cycle(2700)
-                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
+                ledger = state.read(self.c, 'supervisor')
+                notice, = ledger['pending']
+                if legacy:
+                    del notice['repo_id']
+                    state.write(self.c, 'supervisor', ledger)
                 self.s['github']['prs'][0].update(
                     **pause, checks=[{'id': 1, 'name': 'CI', 'conclusion': 'failure'}])
                 self.cycle(2701)
@@ -737,25 +743,69 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def test_replacement_drops_pending_stuck_notice_before_delivery_hooks(self):
+    def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
+        for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
+            with self.subTest(case=case):
+                self.s = snapshot()
+                self.calls.clear()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                self.cycle(0)
+                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+                    self.cycle(2700)
+                ledger = state.read(self.c, 'supervisor')
+                notice, = ledger['pending']
+                if case == 'legacy_notice':
+                    del notice['repo_id']
+                ledger['pending'].insert(0, {'key': 'unrelated', 'subject': 'Other notice',
+                                             'body': 'Other notice', 'branch': None})
+                state.write(self.c, 'supervisor', ledger)
+                if case == 'replacement':
+                    self.s['github']['repo_id'] = 456
+                elif case != 'active':
+                    self.s['github']['prs'][0]['labels'] = ['parked']
+                    if case == 'unknown_repo':
+                        del self.s['github']['repo_id']
+                self.c.update(root=self.c['_state'],
+                              hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
+                with self.assertRaisesRegex(CommandError, 'exited 23'):
+                    self.cycle(2701)
+                self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
+
+                self.c['hooks'].clear()
+                del self.s['github']
+                self.cycle(2702)  # Reload the on-disk ledger without a fresh PR observation.
+                expected = [('unrelated', 'run:r')]
+                if case not in ('replacement', 'parked'):
+                    expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
+                self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
+
+    def test_parked_stuck_retry_after_wake_and_snapshot_write_failure(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
             self.cycle(2700)
-        ledger = state.read(self.c, 'supervisor')
-        ledger['pending'].append({'key': 'unrelated', 'subject': 'Other notice',
-                                  'body': 'Other notice', 'branch': None})
-        state.write(self.c, 'supervisor', ledger)
+        self.s['github']['prs'][0]['labels'] = ['parked']
+        write = state.write
 
-        self.c.update(root=self.c['_state'], hooks={'event': ['hook']})
-        self.s['github']['repo_id'] = 456
-        with (patch.object(supervisor, 'run', side_effect=CommandError('hook failed')),
-              self.assertRaises(CommandError)):
+        def fail_snapshot(c, key, value):
+            if key == 'snapshot':
+                raise OSError('snapshot write failed')
+            return write(c, key, value)
+
+        mailbox = {'valid': True, 'run': {'coordinator_handle': 'main'}, 'messages': [
+            {'id': 'q', 'type': 'question', 'created_at': '1970-01-01T00:00:00Z'}]}
+        with (patch('fleet.orca_capture._mailbox', return_value=mailbox),
+              patch.object(health, 'main_wake_proof', return_value={}),
+              patch.object(supervisor, 'orca', return_value={}) as orca,
+              patch.object(state, 'write', side_effect=fail_snapshot),
+              self.assertRaisesRegex(OSError, 'snapshot write failed')):
             self.cycle(2701)
+        orca.assert_called_once()
 
-        self.c['hooks'].clear()
+        self.c['coordinator']['wake'] = False
         del self.s['github']
         self.cycle(2702)
-        self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
+        self.assertEqual(self.calls, [])
 
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)

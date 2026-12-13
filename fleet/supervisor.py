@@ -971,7 +971,14 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         ledger['github_budget_window'] = reset
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
+    paused_prs = set()
     if current_g is not None:
+        paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
+        if paused_prs and repo_id is not None:
+            # Only a verified same-repository pause can drop a retry before wake journaling.
+            pending[:] = [event for event in pending if not (
+                event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs
+                and event.get('repo_id') == repo_id)]
         if (current_g.get('merge_group_unknown')
                 and current_g.get('repo_id') == ledger['github'].get('repo_id')):
             # Keep same-repository failures when permissions go away, not history
@@ -1120,7 +1127,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     remaining = []
     failures = []
     protected = set()
-    paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)} if current_g else set()
     if current_g is not None:
         reclassified = []
         for event in pending:
@@ -1150,7 +1156,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             # A newly declared scratch path must not replay an old urgent retry.
             continue
         if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
-            # A newly observed pause also invalidates undelivered old occurrences.
+            # Without matching IDs, retain the existing delivery-time skip.
             continue
         if event.get('lane_free'):
             identity = event['lane_free']
