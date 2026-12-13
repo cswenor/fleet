@@ -345,13 +345,12 @@ fleet --config CONFIG retire --slot SLOT --launch ID --pr N
 fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
-Omit `--pr` for a canonical `No-PR:` result with the exact Pad item done, or a
-completed PARK with a matching durable receipt. A merged PR must be attributable
-to this launch and the exact task thread must be settled. An unsettled result
-or in-flight PARK does not qualify. Under the slot lease `retire` also checks
+Omit `--pr` for a completed PARK with a matching durable receipt or for a
+historical startup probe. A merged PR must be attributable to this launch and
+the exact task thread must be settled. A `No-PR:` result, an unsettled result,
+or an in-flight PARK does not qualify. Under the slot lease `retire` also checks
 the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
-live session lease and exact foreground process. It rechecks Pad-done after
-native preflight, before recording exit intent. The intent carries completion
+live session lease and exact foreground process. The intent carries completion
 through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
@@ -364,7 +363,8 @@ does not prepare a same-task branch or resume parked WIP. If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
 Main launches a given ref into only one slot at a time; even a refused launch
-can leave that slot's checkout changed, so reconcile it before reuse.
+can leave that slot's checkout changed. If the lane is still `FREE`, inspect
+the checkout before reuse; `fleet reconcile` applies only to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|

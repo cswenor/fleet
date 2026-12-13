@@ -40,16 +40,14 @@ class LaneRetirementTests(unittest.TestCase):
         self.start({'repo': self.c['repo'], 'repo_id': 9, 'run': 'run_test',
                     'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item'})
         self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}))
-        self.enterContext(patch.object(lane_completion, '_require_clock'))
-        self.pad_item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
-        self.enterContext(patch.object(lane_completion, 'json_run', return_value=self.pad_item))
         lane = self.fold()
         name, attempt = lane_threads._read_attempt(self.c, lane)
-        self.settled_at = lane.accepted_at + 60
+        self.merge = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
+                      'merged_at': lane.accepted_at + 60}
+        self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
         self.attempt = attempt | {'result': {
             'recorded': True, 'status': 'sent', 'message_id': 'result',
-            'body': 'No-PR: verified behavior', 'settled_at': self.settled_at,
-            'handoff_boundary': self.settled_at,
+            'body': 'Verified behavior in PR 42.', 'settled_at': self.merge['merged_at'],
         }}
         state.write(self.c, name, self.attempt)
         self.process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
@@ -121,8 +119,8 @@ class LaneRetirementTests(unittest.TestCase):
             case _:
                 self.fail(f'unexpected Orca action: {args}')
 
-    def retire(self, **kw):
-        return lane_retirement.retire(self.c, self.slot, 'launch', **kw)
+    def retire(self, *, pr=42):
+        return lane_retirement.retire(self.c, self.slot, 'launch', pr=pr)
 
     def assert_no_replay(self, phase, actions, *, diagnostic=None):
         self.assertEqual(self.fold().phase, phase)
@@ -136,20 +134,10 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().shell['state'], 'WITNESSED-CLOSED')
         self.assertTrue(self.show_after_exit)
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
-        self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
-    def test_completed_investigation_cannot_restart_same_ref_after_reopen(self):
-        self.assertEqual(self.retire()['phase'], 'FREE')
-        self.pad_item['fields']['status'] = 'open'
-        self.c['builder']['max'] = 1
-        with patch.object(launcher, 'resolve_model', side_effect=AssertionError('reopened task bypassed guard')):
-            for slot in (self.slot, None):
-                with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'different task after log-mode retirement'):
-                    launcher.launch(self.c, 'TASK-1', slot)
-        launcher._lane_admission(self.c, 'TASK-2', self.slot)
-
-    def test_refuses_non_main_and_incomplete_investigation_before_input(self):
+    def test_refuses_non_main_and_unsettled_or_no_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             with self.assertRaisesRegex(ValueError, 'configured Main'):
                 self.retire()
@@ -157,21 +145,11 @@ class LaneRetirementTests(unittest.TestCase):
         state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
         with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
             self.retire(pr=42)
-        state.write(self.c, name, self.attempt)
-        self.pad_item['fields']['status'] = 'in-progress'
-        with self.assertRaisesRegex(ValueError, 'task to be done'):
-            self.retire()
-        self.assertEqual(self.actions, [])
-        self.assertEqual(self.fold().phase, 'STARTED')
-
-    def test_pad_reopened_during_native_preflight_blocks_exit(self):
-        def reopen(*args):
-            self.pad_item['fields']['status'] = 'in-progress'
-            return {'process': self.process}
-
-        self.idle.side_effect = reopen
-        with self.assertRaisesRegex(ValueError, 'task to be done'):
-            self.retire()
+        state.write(self.c, name, {**self.attempt, 'result': {
+            **self.attempt['result'], 'body': 'No-PR: verified behavior',
+        }})
+        with self.assertRaisesRegex(ValueError, 'requires --pr or a completed PARK'):
+            self.retire(pr=None)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'STARTED')
 
@@ -183,7 +161,7 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'startup probe does not accept a PR'):
             self.retire(pr=42)
         self.assertEqual(self.actions, [])
-        self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertIsNone(self.fold().released_completion)
 
@@ -205,12 +183,9 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().phase, 'FREE')
 
     def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
-        proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
-                 'merged_at': self.settled_at}
         self.sent = CommandError('lost exit reply')
-        with patch.object(lane_completion, 'select_merge', return_value=proof):
-            with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
-                self.retire(pr=42)
+        with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
+            self.retire()
         self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
         self.assertEqual(self.reconcile(7)['phase'], 'FREE')
         release = self.fold().released_completion
@@ -233,7 +208,7 @@ class LaneRetirementTests(unittest.TestCase):
         with lanelog.locked(self.c, self.slot, existing=True) as log:
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'}, expected_seq=5)
         with self.assertRaisesRegex(ValueError, 'exact recorded PARK'):
-            self.retire()
+            self.retire(pr=None)
         self.assertEqual(self.actions, [])
         state.write(self.c, name, {'scope': self.attempt['scope'], 'park': {
             'recorded': True, 'resume_note': 'note', 'branch': 'task', 'head': 'd' * 40,
@@ -241,7 +216,7 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not accept a PR'):
             self.retire(pr=42)
         self.assertEqual(self.fold().phase, 'PARKED')
-        self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
         proof = self.fold().released_completion
         self.assertEqual((proof['kind'], proof['branch'], proof['head']), ('park', 'task', 'd' * 40))
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])

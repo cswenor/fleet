@@ -2,8 +2,9 @@
 from pathlib import Path
 import sys
 
-from . import health, lane_completion, lane_threads, lanelog, steering
+from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, orca
+from .lane_completion import select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
 
@@ -98,10 +99,11 @@ def _completion(c, lane, pr):
     else:
         if 'park' in attempt:
             raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
+        if pr is None:
+            raise ValueError('real-task retirement requires --pr or a completed PARK')
         if 'settled_at' not in attempt.get('result', {}):
             raise ValueError('retirement requires the exact canonical attempt to be settled')
-        proof = lane_threads._completion(c, lane, attempt, next_ref=None, pr=pr)
-        proof.pop('evidence', None)  # Keep the no-PR narrative in its canonical thread.
+        proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
@@ -137,8 +139,6 @@ def retire(c, slot, launch_id, *, pr=None):
         process = _idle(c, _process_record(lane), tree, lane.terminal)['process']
         intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
         if completion is not None:
-            if completion['kind'] == 'investigation':
-                lane_completion.require_investigation_done(c, lane)
             intent['completion'] = completion
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
         try:
