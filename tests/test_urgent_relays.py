@@ -34,7 +34,7 @@ class UrgentRelayTests(unittest.TestCase):
                   'builder': {'slots': ['/slot']},
                   'repo': 'owner/project', 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = snapshot()
-        self.launch = {'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder', 'branch': 'feature',
+        self.launch = {'id': 'launch', 'at': 1, 'ref': 'TASK-37', 'terminal': 'builder', 'branch': 'feature',
                        'terminal_incarnation_id': 'pane', 'worktree': {'path': '/slot'}}
         state.write(self.c, 'launches', {'/slot': self.launch})
         self.real_enqueue = supervisor.enqueue
@@ -737,17 +737,17 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
         self.assertEqual(self.calls[0][0]['key'], self.calls[1][0]['key'])
 
-    def test_stuck_builder_copy_waits_for_first_known_owner(self):
+    def test_initially_disconnected_stall_keeps_original_main_only_behavior(self):
         self.cycle(0)
         owner = self.s['inventory']['builders'][0]
         owner['connected'] = False
         _, report = self.cycle(2700)
-        self.assertEqual(report['pending'], 1)
+        self.assertEqual(report['pending'], 0)
         self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
         owner['connected'] = True
         _, report = self.cycle(2701)
         self.assertEqual(report['pending'], 0)
-        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
 
     def test_stuck_main_retry_uses_builder_receipt_without_owner(self):
         self.cycle(0)
@@ -813,17 +813,25 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
         hook.assert_called_once_with(['hook'], self.c['root'])
 
-    def test_initially_disconnected_stall_is_not_redirected_to_replacement(self):
-        owner = self.s['inventory']['builders'][0]
+    def test_stuck_notice_follows_existing_owner_on_carried_branch(self):
+        state.write(self.c, 'launches', {'/slot': {**self.launch, 'branch': 'primary'}})
         self.cycle(0)
-        owner['connected'] = False
+        _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+
+    def test_stall_finishes_main_only_if_owner_retires_before_discovery(self):
+        self.cycle(0)
+        inventory = self.s.pop('inventory')
         _, report = self.cycle(2700)
         self.assertEqual(report['pending'], 1)
-        owner.update(connected=True, launch_id='replacement')
-        state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
+        self.s['inventory'] = inventory
+        inventory['builders'][0]['shell_ready'] = True
+        state.write(self.c, 'reconciliations', {'launch': {'launch_id': 'launch', 'slot': '/slot'}})
         _, report = self.cycle(2701)
-        self.assertEqual(report['pending'], 1)
-        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for event, recipient in self.calls
+                          if event['key'].startswith('pr_stuck:')], ['run:r'])
 
     def test_stuck_notice_ignores_retired_launch_seen_with_new_branch(self):
         self.cycle(0)
@@ -858,20 +866,6 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(report['pending'], 0)
         self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
 
-    def test_stuck_builder_waits_for_late_launch_receipt(self):
-        owner = self.s['inventory']['builders'][0]
-        owner['launch_id'] = None
-        state.write(self.c, 'launches', {})
-        self.cycle(0)
-        _, report = self.cycle(2700)
-        self.assertEqual(report['pending'], 1)
-        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
-        owner['launch_id'] = 'launch'
-        state.write(self.c, 'launches', {'/slot': self.launch})
-        _, report = self.cycle(2701)
-        self.assertEqual(report['pending'], 0)
-        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
-
     def test_stuck_builder_retry_checks_lease_launch_binding_and_receipt(self):
         self.queue_stuck_builder_retry()
         owner = self.s['inventory']['builders'][0]
@@ -896,11 +890,23 @@ class UrgentRelayTests(unittest.TestCase):
             send.assert_not_called()
 
             binding.return_value = {'state': 'none'}
+            send.return_value = {'message': {'id': 'msg_builder', 'to_handle': 'builder'}}
+            def defer_after_ambiguous_dispatch(c, event, recipient):
+                state.write(c, 'launch-preparations', {'/slot': {
+                    'stage': 'launch-attempted', 'session_id': 'replacement', 'started_at': 2705}})
+                return self.real_enqueue(c, event, recipient)
+
+            with patch.object(supervisor, 'enqueue', side_effect=defer_after_ambiguous_dispatch):
+                _, report = self.cycle(2705)
+            self.assertEqual(report['pending'], 1)
+            send.assert_not_called()
+            state.write(self.c, 'launch-preparations', {})
+
             send.return_value = {'message': {'id': 'msg_run', 'to_handle': 'run:r'}}
-            _, report = self.cycle(2705)
+            _, report = self.cycle(2706)
             self.assertEqual(report['pending'], 1)
             send.return_value = {'message': {'id': 'msg_builder', 'to_handle': 'builder'}}
-            _, report = self.cycle(2706)
+            _, report = self.cycle(2707)
             self.assertEqual(report['pending'], 0)
             self.assertEqual([call.args[-1] for call in send.call_args_list], ['builder', 'builder'])
 

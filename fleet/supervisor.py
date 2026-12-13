@@ -543,41 +543,30 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     return result
 
 
-def _stuck_branch_builder(c, inventory, branch):
-    """Distinguish a known builderless branch from unresolved lane ownership."""
-    if inventory is None:
-        return False, None
-    slots = set(c.get('builder', {}).get('slots', ()))
-    observed = [w for w in inventory['worktrees'] if w.get('path') in slots]
-    branch = health.branch(branch)
-    lanes = [w for w in observed if w['branch'] == branch]
-    if not lanes:
-        return not inventory.get('errors') and slots == {w['path'] for w in observed}, None
-    if len(lanes) != 1:
-        return False, None
-    candidates = [b for b in inventory['builders'] if b['worktree'] == lanes[0]['id'] and health.active(b)]
-    if len(candidates) != 1 or not candidates[0].get('incarnation_id'):
-        return False, None
-    return False, candidates[0]
+def _stuck_builder_launch(c, target):
+    """Check under the slot lease, including a replacement without an acceptance receipt."""
+    slot = target['slot']
+    launch = state.read(c, 'launches', {}).get(slot, {})
+    if (launch.get('id') != target['launch'] or launch.get('terminal') != target['terminal']
+            or launch.get('terminal_incarnation_id') != target['incarnation']
+            or _stuck_builder_retired(c, target)):
+        return None
+    pending = snapshot.pending_dispatches(c).get(slot)
+    if pending and pending['started_at'] > launch['at']:
+        return None
+    return launch
 
 
 def _pin_stuck_builder(c, ledger, event, owner):
-    launch_id = owner.get('launch_id')
-    if not launch_id:
-        return None
     slot = owner['path']
+    target = {'terminal': owner['terminal'], 'slot': slot,
+              'incarnation': owner['incarnation_id'], 'launch': owner['launch_id']}
     try:
         with state.slot_lock(c, slot):
-            launch = state.read(c, 'launches', {}).get(slot, {})
-            if (launch.get('id') != launch_id or launch.get('terminal') != owner['terminal']
-                    or launch.get('terminal_incarnation_id') != owner['incarnation_id']
-                    or health.branch(launch.get('branch')) != health.branch(event.get('branch'))):
+            launch = _stuck_builder_launch(c, target)
+            if launch is None:
                 return None
-            target = {'terminal': owner['terminal'], 'slot': slot,
-                      'incarnation': owner['incarnation_id'], 'launch': launch_id, 'ref': launch['ref']}
-            if _stuck_builder_retired(c, target):
-                # A restart can leave the old receipt visible while inventory sees a new pane owner.
-                return None
+            target['ref'] = launch['ref']
             event['stuck_builder'] = target
             state.write(c, 'supervisor', ledger)
             return target
@@ -612,10 +601,7 @@ def enqueue(c, event, recipient):
     if builder and recipient == builder['terminal']:
         slot = builder['slot']
         with state.slot_lock(c, slot):
-            launch = state.read(c, 'launches', {}).get(slot, {})
-            if (launch.get('id') != builder['launch']
-                    or launch.get('terminal') != recipient
-                    or launch.get('terminal_incarnation_id') != builder['incarnation']):
+            if _stuck_builder_launch(c, builder) is None:
                 raise CommandError('stall notice builder launch changed')
             if health.binding(c, recipient)['state'] != 'none':
                 raise CommandError('stall notice builder binding unavailable or bound')
@@ -1271,12 +1257,20 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         # watch-pr already exposes PR/group transitions to builders. Only the
         # supervisor's inactivity timer has no watch-pr equivalent.
         if stuck:
-            builderless, owner = _stuck_branch_builder(c, inventory, event.get('branch'))
+            branch = event.get('branch')
+            terminal = health.owner(inventory, branch) if inventory and branch else None
+            owner = next((b for b in inventory['builders'] if b['terminal'] == terminal), None) if terminal else None
             builder = event.get('stuck_builder')
+            resolved = inventory is not None
             if builder is None and owner is not None:
-                builder = _pin_stuck_builder(c, ledger, event, owner)
-            resolved = builder is not None or builderless
+                if owner.get('launch_id') and owner.get('incarnation_id'):
+                    builder = _pin_stuck_builder(c, ledger, event, owner)
+                    resolved = builder is not None
+                else:
+                    # No exact launch to bind; retain the existing unpinned send.
+                    recipients.append(terminal)
             if builder:
+                resolved = True
                 recipients.append(builder['terminal'])
                 builder_reachable = (owner is not None and owner['connected']
                                      and owner['terminal'] == builder['terminal']

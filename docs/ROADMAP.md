@@ -184,9 +184,10 @@ A legacy churn receipt may re-advise once; a legacy auto-merge baseline cannot
 prove a disarm. TASK-315 allows the same disarm to relay again after the PR
 leaves tracking or is observed armed again. See the
 [supervisor relay notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
-TASK-316 preserves a queued stall notice's builder copy across disconnects
-without resending Main's copy. Exact lane settlement or retirement clears
-the outstanding builder copy; unresolved copies do not expire.
+TASK-316 preserves an identified builder's queued stall notice across
+disconnects without resending Main's copy. Exact lane settlement, retirement
+or reconciliation clears the outstanding builder copy. Initial recipient
+discovery is unchanged.
 
 ## Remaining work and concrete acceptance
 
