@@ -957,7 +957,30 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def cycle(c, deliver=True, *, github_scheduler=None):
+def _push_logged(c, s):
+    # Central renders inventory.builders, not lane_log. Include unreadable lanes
+    # so contention is not shown as zero builders. Omit branch: Central's
+    # branch-only join cannot identify the head repository of a same-name PR.
+    builders = []
+    for lane in s['lane_log']['lanes']:
+        if lane['phase'] == 'FREE':
+            continue
+        row = {'state': lane['phase']}
+        if ref := lane.get('ref'):
+            row['task'] = ref
+        else:
+            row['title'] = lane['slot']
+        if 'reason' in lane:
+            row['flags'] = [lane['reason']]
+        builders.append(row)
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
+
+
+def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -965,13 +988,18 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     collection_started = time.time()
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
-        # of this observation-only slice, even if old supervisor state exists.
+        # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
+        if push_status:
+            try:
+                _push_logged(c, s)
+            except Exception:
+                # As in legacy mode, preserve the local snapshot and redact push errors.
+                report['delivery_failures'].append('snapshot push unavailable')
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
@@ -1285,7 +1313,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     return s, report
 
 
-def serve(c, deliver=True, once=False):
+def serve(c, deliver=True, once=False, *, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1295,7 +1323,7 @@ def serve(c, deliver=True, once=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break

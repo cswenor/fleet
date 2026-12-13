@@ -623,8 +623,13 @@ acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane
 still having an idle empty composer. Native Run mail and replies are unchanged.
-No legacy automation, event hooks or central push run. The observation-only
-supervisor sends no PR-stuck, urgent, or routine PR relays. Builders keep
+Only `serve --no-deliver --push-status` enables configured Central pushes in
+log mode. Leave `--push-status` off for disposable observations, even if they
+inherit the live Central URL and token. The builder table shows lane tasks and
+states, including unreadable lanes. It does not link log-mode builder rows to
+PRs: branch names alone do not identify the PR source repository.
+A push failure does not stop local snapshots. No legacy automation, hooks or PR
+relays run. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
 checks the snapshot and GitHub directly for unattended PRs, inactivity and
 urgent failures. `watch-pr` does not replace the PR-stuck timer.

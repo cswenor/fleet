@@ -9,7 +9,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
+from fleet import (
+    central, cli, critical_path, dispatcher, health, lane_import, lanelog, launcher,
+    mailbox, relays, snapshot, state, supervisor,
+)
 from fleet.commands import CommandError
 
 
@@ -27,7 +30,8 @@ class LaneSupervisorTests(unittest.TestCase):
                   'repo': 'owner/scratch', 'orca_repo_id': 'scratch',
                   'builder': {'slots': [self.a, self.b], 'max': 2},
                   'coordinator': {'terminal': 'main', 'run': 'run-scratch'},
-                  'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0}}
+                  'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0},
+                  'status': {'url': '', 'token_env': '', 'push_seconds': 300}}
         lane_import.import_legacy({**self.c, '_state': root / 'unused'}, self.directory)
         # If any old lane authority is consulted at all, parsing fails.
         for key in ('supervisor', 'launches', 'last-launch', 'launch-preparations',
@@ -75,7 +79,6 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(snapshot, '_github', side_effect=self.collect_github),
               patch.object(snapshot.quota, 'collect', side_effect=self.collect_quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
-              patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
               redirect_stdout(out), redirect_stderr(err)):
             return cli.main(), out.getvalue(), err.getvalue()
 
@@ -83,7 +86,9 @@ class LaneSupervisorTests(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         code, out, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
-        view = json.loads(out)['lane_log']
+        report = json.loads(out)
+        self.assertEqual(report['delivery_failures'], [])
+        view = report['lane_log']
         saved = state.read(self.c, 'snapshot')
         self.assertEqual(saved['lane_log'], view)
         for error in view['errors']:
@@ -100,7 +105,7 @@ class LaneSupervisorTests(unittest.TestCase):
             reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
                                   'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
                                   'journal_dir': '/journal', 'authority': {'id': 'approved'},
-                                  'worktree': 'left'}}, expected_seq=1)
+                                  'branch': 'task-1-builder', 'worktree': 'left'}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'L', 'intent': {
                 'mode': 'create', 'slot': reserved.slot, 'session_id': 'S', 'worktree': 'left'}},
                 expected_seq=reserved.seq)
@@ -528,8 +533,74 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(result['error'], 'caller_not_configured_main')
         self.assertEqual(result['batches'], [])
 
+    def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
+        self.dispatch(accepted=True)
+        self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
+                           'incarnationId': 'exact'}]
+        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder'}]
+        self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        args = ('serve', '--once', '--no-deliver', '--push-status')
+
+        with (patch.dict(os.environ, {'FLEET_TEST_TOKEN': 'test-token'}),
+              patch.object(supervisor.urllib.request, 'build_opener') as opener):
+            transport = opener.return_value.open
+            transport.return_value.__enter__.return_value.status = 204
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            report = json.loads(out)
+            self.assertFalse(report['delivery_enabled'])
+            self.assertEqual(report['delivery_failures'], [])
+            req = transport.call_args.args[0]
+            self.assertEqual((req.method, req.selector), ('POST', '/snapshots'))
+            self.assertEqual(req.get_header('Authorization'), 'Bearer test-token')
+            payload = json.loads(req.data)
+            self.assertEqual(payload['lane_log'], report['lane_log'])
+            projected = central.project(payload, central.SCHEMA)
+            row, = projected['inventory']['builders']
+            self.assertEqual((row['task'], row['state']), ('TASK-1', 'DISPATCHED'))
+            self.assertNotEqual(row.get('branch'), projected['github']['prs'][0]['branch'])
+            self.assertEqual(payload['generated_at'], state.read(self.c, 'snapshot')['generated_at'])
+
+            with lanelog.locked(self.c, self.a, existing=True):
+                code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            row, = json.loads(transport.call_args.args[0].data)['inventory']['builders']
+            self.assertEqual((row['state'], row['flags']), ('UNAVAILABLE', ['slot lease busy']))
+            self.assertNotIn('task', row)
+
+            self.terminals.clear()
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            row, = json.loads(transport.call_args.args[0].data)['inventory']['builders']
+            self.assertEqual(row['state'], 'UNAVAILABLE')
+            self.assertIn('journaled Orca pane missing from inventory', row['flags'])
+
+            receipt = state.read(self.c, 'snapshot-push')
+            last_snapshot = state.read(self.c, 'snapshot')
+            transport.side_effect = OSError('private transport detail')
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)['delivery_failures'], ['snapshot push unavailable'])
+            self.assertNotIn('private transport detail', out + err)
+            self.assertEqual(state.read(self.c, 'snapshot-push'), receipt)
+            self.assertNotEqual(state.read(self.c, 'snapshot'), last_snapshot)
+
+        after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        for name in ('snapshot.json', 'snapshot-push.json', 'supervisor.lock'):
+            after.pop(name)
+        self.assertEqual(after, before)
+
+    def test_scratch_serve_does_not_push_with_inherited_central_credentials(self):
+        self.c['status'].update(url='https://central.example/snapshots', token_env='FLEET_TEST_TOKEN')
+        with (patch.dict(os.environ, {'FLEET_TEST_TOKEN': 'test-token'}),
+              patch.object(supervisor.urllib.request, 'build_opener') as opener):
+            self.observe()
+        opener.assert_not_called()
+
     def test_delivery_is_refused_before_any_snapshot(self):
-        code, _, err = self.run_cli('serve', '--once')
-        self.assertEqual(code, 2)
-        self.assertIn('requires --no-deliver', err)
-        self.assertFalse((self.directory / 'snapshot.json').exists())
+        for options in ((), ('--push-status',)):
+            code, _, err = self.run_cli('serve', '--once', *options)
+            self.assertEqual(code, 2)
+            self.assertIn('requires --no-deliver', err)
+            self.assertFalse((self.directory / 'snapshot.json').exists())
