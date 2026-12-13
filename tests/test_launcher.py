@@ -547,7 +547,7 @@ class RestartTests(unittest.TestCase):
                 proofs += 1
             return native(c, *args)
 
-        self.collect_native = lambda _: changed if proofs >= 2 else inventory
+        self.collect_native = lambda _: changed if proofs >= 3 else inventory
         with patch.object(self, 'orca', side_effect=open_shell_during_late_binding):
             with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                 self.launch()

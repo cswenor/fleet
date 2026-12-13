@@ -50,8 +50,9 @@ class LaneSupervisorTests(unittest.TestCase):
                 return {'terminals': self.terminals,
                         'hostScope': {'omittedHostIds': self.inventory_omitted}}
             if group == 'orchestration' and verb in ('run-show', 'run-current'):
-                if self.on_run_read:
-                    self.on_run_read()
+                if callback := self.on_run_read:
+                    self.on_run_read = None
+                    callback()
                 if self.run_id is None:
                     raise CommandError('run_not_found')
                 return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
@@ -215,6 +216,20 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
                 self.on_run_read = lambda: setattr(self, 'main', after)
                 self.assertAdmission(reason)
+
+    def test_plain_admission_rechecks_run_after_final_liveness(self):
+        def after_first_binding():
+            self.on_run_read = lambda: setattr(self, 'run_owner', 'replacement-main')
+
+        self.on_run_read = after_first_binding
+        self.assertAdmission('configured Main Run binding unproven')
+
+    def test_plain_admission_rejects_missing_journaled_pane_with_other_slot_free(self):
+        self.dispatch(accepted=True)
+        self.assertAdmission('journaled Orca pane missing from inventory')
+        self.terminals = [{'handle': 'pane', 'incarnationId': 'exact',
+                           'worktreeId': 'left', 'worktreePath': self.a}]
+        self.assertAdmission()
 
     def test_plain_admission_refreshes_inventory_after_main_proof(self):
         def open_diagnostic_shell():

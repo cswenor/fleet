@@ -525,6 +525,9 @@ def _veto_unowned_panes(inventory, folds):
                 pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
             raise ValueError(f'launch withheld: unjournaled or ambiguous pane in slot {path}')
         seen.add(path)
+    for path, lane in folds.items():
+        if path not in seen and lane.phase in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED'):
+            raise ValueError(f'launch withheld: journaled Orca pane missing from inventory in slot {path}')
 
 
 def _exact_tree(inventory, path):
@@ -556,22 +559,27 @@ def _log_snapshot_admission(c, s):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
-def _require_log_main(c, before):
+def _require_log_main_binding(c):
     from .mailbox import _binding
 
-    if reason := _log_main_refusal(before):
-        raise ValueError('launch withheld: ' + reason)
     main = c['coordinator']
     try:
         bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
         _binding(bound.get('run'), main['run'], main['terminal'])
     except CommandError as error:
         raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+
+
+def _require_log_main(c, before):
+    if reason := _log_main_refusal(before):
+        raise ValueError('launch withheld: ' + reason)
+    _require_log_main_binding(c)
     after = health.coordinator(c, require_current_agent=True)
     if reason := _log_main_refusal(after):
         raise ValueError('launch withheld: ' + reason)
     if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
         raise ValueError('launch withheld: configured Main incarnation changed or unproven')
+    _require_log_main_binding(c)
 
 
 def _log_project_admission(c, s):
