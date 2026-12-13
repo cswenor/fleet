@@ -67,6 +67,7 @@ def main():
     action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
     p = action.add_parser('attest', help='record evidence for an exact, vacant legacy claim set')
     p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
+    p.add_argument('--pad-ref', required=True, metavar='TASK-N', help='Pad task with the recorded claims and dispositions')
     p.add_argument('--evidence', required=True, help='non-secret disposition with the STOP and PARK IDs from claims')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
@@ -230,7 +231,7 @@ def main():
         if args.command == 'lane-cutover':
             from . import lane_cutover
             result = (lane_cutover.claims(c) if args.cutover_command == 'claims'
-                      else lane_cutover.attest(c, args.digest, args.evidence))
+                      else lane_cutover.attest(c, args.digest, args.evidence, pad_ref=args.pad_ref))
             print(json.dumps(result, indent=2))
             return 0
         if args.command == 'retire':

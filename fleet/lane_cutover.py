@@ -51,8 +51,10 @@ def claims(c):
     }
 
 
-def attest(c, digest, evidence):
+def attest(c, digest, evidence, *, pad_ref):
     actor = _authorize(c, 'attest')
+    if not lane_import._pad_ref(pad_ref):
+        raise ValueError('lane-cutover attest requires --pad-ref TASK-N')
     evidence = evidence.strip()
     if not evidence or not evidence.isprintable():
         raise ValueError('lane-cutover attest requires printable, non-secret evidence')
@@ -84,6 +86,6 @@ def attest(c, digest, evidence):
             if missing := [key for key in dispositions[name] if key not in words]:
                 raise ValueError(f'cutover evidence must name exact {label} IDs: ' + ', '.join(missing))
         receipt = {'version': 1, 'actor': actor, 'at': time.time(), 'evidence': evidence,
-                   'claim_digest': claim_digest}
+                   'claim_digest': claim_digest, 'pad_ref': pad_ref}
         state.write(c, lane_import.ATTESTATION, receipt)
         return receipt

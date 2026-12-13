@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -37,10 +38,12 @@ class LaneCutoverTests(unittest.TestCase):
         with patch.object(lane_cutover.steering, '_main', return_value='main'):
             return lane_cutover.claims(self.c)
 
-    def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad', *, digest=None):
+    def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad',
+               *, digest=None, pad_ref='TASK-9'):
         with (patch.object(lane_cutover.steering, '_main', return_value='main'),
               patch.object(lane_cutover.health, 'collect', return_value=self.inventory)):
-            return lane_cutover.attest(self.c, self.claims()['claim_digest'] if digest is None else digest, evidence)
+            return lane_cutover.attest(self.c, self.claims()['claim_digest'] if digest is None else digest,
+                                      evidence, pad_ref=pad_ref)
 
     def test_exact_disposition_imports_free_without_rewriting_history(self):
         stops = state.read(self.c, 'stops')
@@ -51,7 +54,9 @@ class LaneCutoverTests(unittest.TestCase):
         imported = lane_import.import_legacy(self.c, scratch)
         self.assertEqual(list(imported.values()), [{'phase': 'FREE', 'seq': 1}] * 2)
         logged = {**self.c, '_state': scratch}
-        self.assertEqual(lanelog.read_snapshot(logged, self.left).evidence['disposition'], 'LEGACY-RELEASED')
+        proof = lanelog.read_snapshot(logged, self.left).evidence
+        self.assertEqual(proof['disposition'], 'LEGACY-RELEASED')
+        self.assertEqual(proof['proof']['pad_ref'], 'TASK-9')
         self.assertTrue(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
         self.inventory['panes'] = [{'path': self.left, 'terminal': 'unexpected-shell'}]
         self.assertFalse(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
@@ -60,7 +65,8 @@ class LaneCutoverTests(unittest.TestCase):
 
     def test_stale_missing_or_malformed_attestation_retains_holds(self):
         self.attest()
-        for change in ('receipt changed', 'attestation missing', 'attestation ambiguous', 'repo changed'):
+        for change in ('receipt changed', 'attestation missing', 'attestation ambiguous', 'repo changed',
+                       'pad ref missing', 'pad ref malformed'):
             with self.subTest(change=change), tempfile.TemporaryDirectory(dir=self.root) as dest:
                 scratch = Path(dest) / 'copy'
                 shutil.copytree(self.c['_state'], scratch)
@@ -72,6 +78,13 @@ class LaneCutoverTests(unittest.TestCase):
                     receipt.unlink()
                 elif change == 'attestation ambiguous':
                     receipt.write_text(receipt.read_text().replace('{', '{"version":1,', 1))
+                elif change.startswith('pad ref'):
+                    document = json.loads(receipt.read_text())
+                    if change == 'pad ref missing':
+                        del document['pad_ref']
+                    else:
+                        document['pad_ref'] = 'PLAN-9'
+                    receipt.write_text(json.dumps(document))
                 else:
                     config = {**self.c, 'orca_repo_id': 'other'}
                 rows = lane_import.import_legacy(config, scratch)
@@ -84,8 +97,14 @@ class LaneCutoverTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     lane_cutover.claims(config)
                 with self.assertRaisesRegex(ValueError, reason):
-                    lane_cutover.attest(config, 'unreviewed', 'STOP old')
+                    lane_cutover.attest(config, 'unreviewed', 'STOP old', pad_ref='TASK-9')
                 self.assertIsNone(state.read(self.c, 'lane-cutover'))
+
+    def test_rejects_missing_or_malformed_pad_ref(self):
+        for pad_ref in ('', 'PLAN-9', 'TASK-0', 'TASK-9 ', 'TASK-９'):
+            with self.subTest(pad_ref=pad_ref), self.assertRaisesRegex(ValueError, 'requires --pad-ref TASK-N'):
+                self.attest(pad_ref=pad_ref)
+        self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
     def test_requires_all_slots_empty_and_exact_stop_named(self):
         self.inventory['panes'] = [{'path': self.slots[1], 'terminal': 'ready-shell'}]

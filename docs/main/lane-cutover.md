@@ -51,16 +51,18 @@ waits; do not rely on supervisor wake, automatic PARK, or relay delivery.
 
 From bound Main, with all writers frozen and all configured slots empty,
 inspect `fleet --config "$CONFIG" lane-cutover claims`. Review the complete
-claim summary against the private source receipts. Record its digest and an
-explicit disposition for **every** claim on Pad, including retirement,
-STOP and PARK. Retain the reviewed digest; do not substitute a fresh one.
-In the non-secret evidence text include the Pad reference and every ID listed
+claim summary against the private source receipts. First post the output,
+reviewed digest and explicit disposition for **every** claim as a comment
+on the selected Pad task. Retain the reviewed digest; do not substitute a
+fresh one. Fleet records the task reference; Main verifies the comment and
+its contents. In the non-secret evidence text include every ID listed
 by `claims` as a whitespace-delimited word. For every governor PARK, use
 its request key and the identity the governor actually selected, with its
 slot and pane incarnation. The slot's last launch receipt may be unrelated.
 
 ```sh
-fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" --evidence "$DISPOSITION"
+fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" \
+  --pad-ref "$PAD_TASK" --evidence "$DISPOSITION"
 ```
 
 Attest compares the reviewed digest under lock and writes `lane-cutover.json`

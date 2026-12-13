@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import stat
 
 from . import lanelog, state
@@ -32,6 +33,10 @@ def _read_attestation(scratch):
     except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _pad_ref(value):
+    return isinstance(value, str) and re.fullmatch(r'TASK-[1-9][0-9]*', value) is not None
 
 
 def _text(value):
@@ -259,6 +264,7 @@ def import_legacy(c, scratch_dir):
     attestation = _read_attestation(scratch)
     released = (type(attestation.get('version')) is int and attestation['version'] == 1
                 and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
+                and _pad_ref(attestation.get('pad_ref'))
                 and attestation.get('claim_digest') == _claim_digest(c, sources))
     c = {**c, '_state': scratch}
     result = {}
@@ -270,7 +276,7 @@ def import_legacy(c, scratch_dir):
                 if released:
                     kind, evidence = 'import_free', {
                         'disposition': 'LEGACY-RELEASED',
-                        'proof': {'claim_digest': attestation['claim_digest']},
+                        'proof': {'claim_digest': attestation['claim_digest'], 'pad_ref': attestation['pad_ref']},
                     }
                 else:
                     kind, evidence = _event(_collect(sources, slot))
