@@ -54,7 +54,7 @@ def main():
     p.add_argument('--thinking', help='one-shot replacement builder thinking level; requires --model')
     p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch or unresolved dispatch')
     p.add_argument('--slot', required=True)
-    p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch session ID')
+    p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
     p.add_argument('--evidence', required=True, help='non-secret proof the launch exited or the dispatch cannot take effect')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')

@@ -1,4 +1,5 @@
 """One snapshot contract for CLI, daemon, and central status."""
+from hashlib import sha256
 import json
 import os
 import re
@@ -155,6 +156,12 @@ def collect(c, *, shared_github=False, github_scheduler=None):
     return result
 
 
+def dispatch_id(slot, row):
+    # Pre-UUID receipts still need an exact operator acknowledgement.
+    return row.get('session_id') or 'dispatch-' + sha256(
+        json.dumps([slot, row], sort_keys=True).encode()).hexdigest()
+
+
 def pending_dispatches(c):
     """Legacy dispatch intents not settled by exact acceptance or Main reconciliation."""
     if c.get('lane_log') == 'log':
@@ -166,21 +173,21 @@ def pending_dispatches(c):
     launches = state.read(c, 'launches', {})
     reconciled = state.read(c, 'reconciliations', {})
     for slot in c['builder']['slots']:
-        session_id = pending.get(slot, {}).get('session_id')
-        if not session_id:
+        if not (row := pending.get(slot)):
             continue
-        resolution = reconciled.get(session_id, {})
+        session_id = row.get('session_id')
+        token = dispatch_id(slot, row)
+        resolution = reconciled.get(token, {})
         # The per-slot record is durable; the global last-launch pointer can
         # be overwritten by a launch in a different slot.
-        if (launches.get(slot, {}).get('session_id') == session_id or
-                (resolution.get('slot') == slot and resolution.get('launch_id') == session_id)):
+        if ((session_id and launches.get(slot, {}).get('session_id') == session_id) or
+                (resolution.get('slot') == slot and resolution.get('launch_id') == token)):
             del pending[slot]
     return pending
 
 
 def dispatch_reason(slot, row):
-    return (f"{slot} has unresolved dispatch; reconcile OMP session "
-            f"{row.get('session_id') or 'unknown'} ({row['ref']})")
+    return f"{slot} has unresolved dispatch; reconcile with --launch {dispatch_id(slot, row)} ({row['ref']})"
 
 
 def may_start(c, s):

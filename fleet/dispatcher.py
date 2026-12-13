@@ -150,10 +150,10 @@ def reconcile(c, slot, launch_id, evidence):
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')
         receipts = list(state.read(c, 'launches', {}).values()) + [state.read(c, 'last-launch', {})]
-        pending = snapshot.pending_dispatches(c).get(slot, {})
+        pending = snapshot.pending_dispatches(c).get(slot)
         if (not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts)
-                and pending.get('session_id') != launch_id):
-            raise ValueError('reconcile requires an exact recorded launch ID or unresolved dispatch session ID and slot')
+                and not (pending and snapshot.dispatch_id(slot, pending) == launch_id)):
+            raise ValueError('reconcile requires an exact recorded launch or unresolved dispatch ID and slot')
         receipt = {'slot': slot, 'launch_id': launch_id, 'at': time.time(),
                    'actor': actor, 'evidence': evidence.strip()}
         reconciled = state.read(c, 'reconciliations', {})
