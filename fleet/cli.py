@@ -39,8 +39,11 @@ def main():
     p = sub.add_parser('retire', help='Main retires one completed disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
-    p.add_argument('--pr', type=int,
-                   help='known merged PR; omit for a Pad-done investigation, completed PARK or historical startup probe')
+    pr = p.add_mutually_exclusive_group()
+    pr.add_argument('--pr', type=int,
+                    help='known merged PR; omit for a Pad-done investigation, completed PARK or historical startup probe')
+    pr.add_argument('--attest-pr', type=int, help='Run-bound Main attests the exact merged PR; requires --evidence')
+    p.add_argument('--evidence', help='non-secret evidence for --attest-pr')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -230,7 +233,7 @@ def main():
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)
         usage_token = github_usage.configure(
-            c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None),
+            c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None) or getattr(args, 'attest_pr', None),
             ref=getattr(args, 'ref', None))
         if args.command == 'lane-cutover':
             from . import lane_cutover
@@ -240,7 +243,8 @@ def main():
             return 0
         if args.command == 'retire':
             from .lane_retirement import retire
-            print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr), indent=2))
+            print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr,
+                                    attest_pr=args.attest_pr, evidence=args.evidence), indent=2))
             return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':

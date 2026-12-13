@@ -20,7 +20,6 @@ class LaneMergeProofTests(unittest.TestCase):
                      'repo': {'id': 100, 'full_name': 'OWNER/project'}},
             'base': {'repo': {'id': 100}},
         }
-        self.activity = []
         self.commit = {
             'sha': self.sha, 'committer': {'date': self.date(60)}, 'author': {'date': self.date(-3600)},
         }
@@ -33,8 +32,6 @@ class LaneMergeProofTests(unittest.TestCase):
     def api(self, config, command, endpoint):
         return {
             'https://api.github.com/repos/Owner/Project/pulls/42': self.pull,
-            ('https://api.github.com/repos/Owner/Project/activity?ref=refs%2Fheads%2Ftask-12-docs'
-             '&activity_type=branch_creation&direction=desc&per_page=1'): self.activity,
             f'https://api.github.com/repos/Owner/Project/git/commits/{self.sha}': self.commit,
         }[endpoint]
 
@@ -75,7 +72,7 @@ class LaneMergeProofTests(unittest.TestCase):
             ({'number': 43}, 'exact PR'),
             ({'merged_at': None}, 'PR evidence unavailable'),
             ({'head': {**head, 'repo': {'id': 100, 'full_name': 'fork/project'}}}, 'exact PR'),
-            ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact launch Pad ref'),
+            ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact PR'),
             ({'head': {**head, 'repo': None}}, 'PR evidence unavailable'),
             ({'head': {**head, 'sha': None}}, 'no valid final head SHA'),
         ):
@@ -86,32 +83,19 @@ class LaneMergeProofTests(unittest.TestCase):
                     self.select()
                 self.github.assert_called_once()
 
-    def test_moved_branch_requires_github_creation_after_launch_and_by_pr_opening(self):
-        self.pull['head']['ref'] = branch = 'task-12-docs'
-        self.pull['created_at'] = self.date(30)
-        self.pull['title'] = 'docs: document fixes (TASK-12)'
-        activity = {'ref': f'refs/heads/{branch}', 'activity_type': 'branch_creation'}
-        for activity_rows, reason in (
-            ([], 'creation evidence unavailable'),
-            ([{**activity, 'timestamp': self.date(0)}], 'created after launch'),
-            ([{**activity, 'timestamp': self.date(31)}], 'by PR opening'),
-            ([{**activity, 'ref': 'refs/heads/another', 'timestamp': self.date(30)}], 'evidence unavailable'),
-        ):
-            with self.subTest(activity=activity_rows), self.assertRaisesRegex(ValueError, reason):
-                self.activity = activity_rows
-                self.select()
-        self.activity = [{**activity, 'timestamp': self.date(30)}]
-        proof = self.select()
-        self.assertEqual((proof['source_branch'], proof['branch_created_at']),
-                         (branch, self.lane.accepted_at + 30))
-
-    def test_moved_branch_refuses_unrelated_or_partial_title_refs(self):
-        self.pull['head']['ref'] = 'task-12-docs'
-        for title in ('docs (TASK-120)', 'docs (OTHER-TASK-12)', 'docs (TASK-12-extra)', 'docs (task-12)', None):
-            with self.subTest(title=title):
-                self.pull['title'] = title
-                with self.assertRaisesRegex(ValueError, 'exact launch Pad ref as a whole token'):
-                    self.select()
+    def test_attestation_requires_post_launch_merge_in_same_repository(self):
+        self.pull['head']['ref'] = 'replacement'
+        for offset in (-1, 0):
+            with self.subTest(offset=offset):
+                self.pull['merged_at'] = self.date(offset)
+                with self.assertRaisesRegex(ValueError, 'merged after launch'):
+                    lane_completion.select_attested_merge(self.config, self.lane, pr=42)
+        self.pull['merged_at'] = self.date(1)
+        self.assertEqual(lane_completion.select_attested_merge(self.config, self.lane, pr=42)['source_branch'],
+                         'replacement')
+        self.pull['base']['repo']['id'] = 999
+        with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
+            lane_completion.select_attested_merge(self.config, self.lane, pr=42)
 
     def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
         exact, head = self.pull, self.pull['head']

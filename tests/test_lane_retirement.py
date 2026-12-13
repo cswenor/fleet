@@ -45,7 +45,7 @@ class LaneRetirementTests(unittest.TestCase):
         name, attempt = lane_threads._read_attempt(self.c, lane)
         self.merge = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
                       'merged_at': lane.accepted_at + 60}
-        self.select_merge = self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
+        self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
         self.attempt = attempt | {'result': {
             'recorded': True, 'status': 'sent', 'message_id': 'result',
             'body': 'Verified behavior in PR 42.', 'settled_at': self.merge['merged_at'],
@@ -138,28 +138,54 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
-    def test_moved_branch_retires_only_for_the_same_repository_and_task_title(self):
+    def attest(self, evidence='Verified #42 against the exact launch and result.'):
+        return lane_retirement.retire(self.c, self.slot, 'launch', attest_pr=42, evidence=evidence)
+
+    def test_run_bound_main_attestation_survives_exit_intent_and_release(self):
         lane = self.fold()
-        head, branch = 'a' * 40, 'task-1-docs'
+        head, branch = 'a' * 40, 'replacement'
         finished_at = datetime.fromtimestamp(lane.accepted_at + 120, timezone.utc).isoformat()
-        pull = {'number': 42, 'title': 'docs: clarify operation (TASK-1)',
-                'created_at': finished_at, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+        pull = {'number': 42, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
                 'head': {'ref': branch, 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
-        commit = {'sha': head, 'committer': {'date': finished_at}}
-        unrelated = {**pull, 'number': 43, 'title': 'docs: clarify another operation (TASK-10)'}
         fork = {**pull, 'head': {**pull['head'], 'repo': {'id': 42, 'full_name': 'fork/project'}}}
-        activity = [{'ref': f'refs/heads/{branch}', 'activity_type': 'branch_creation', 'timestamp': finished_at}]
-        self.select_merge.side_effect = lane_completion.select_merge
+        expected = {'terminal': 'main', 'run': 'run_test', 'result_message_id': 'result',
+                    'evidence': 'Verified #42 against the exact launch and result.'}
+
+        def observe_intent(c, *args):
+            if args[1] == 'send':
+                self.assertEqual(self.fold().intent['completion']['attestation'], expected)
+            return self.native(c, *args)
+
         with (patch.object(lane_completion, '_require_clock'),
-              patch.object(lane_completion, 'gh', side_effect=[unrelated, fork, pull, activity, commit])):
-            with self.assertRaisesRegex(ValueError, 'exact launch Pad ref'):
-                self.retire(pr=43)
+              patch.object(lane_completion, 'gh', side_effect=[fork, pull]),
+              patch.object(lane_retirement, 'orca', side_effect=observe_intent),
+              patch.object(lane_retirement.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'},
+              })):
             with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
-                self.retire()
+                self.attest()
             self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
-            self.assertEqual(self.retire()['phase'], 'FREE')
+            self.assertEqual(self.attest()['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion['source_branch'], branch)
-        self.assertEqual(self.fold().released_completion['branch_created_at'], lane.accepted_at + 120)
+        self.assertEqual(self.fold().released_completion['attestation'], expected)
+
+    def test_attestation_rejects_bad_evidence_unbound_main_and_unsettled_result(self):
+        with patch.object(lane_retirement.steering, 'request', return_value={'run': None}) as binding:
+            for evidence in (None, '', 'not\nprintable', 'x' * 2001):
+                with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'printable line'):
+                    self.attest(evidence)
+            with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+                with self.assertRaisesRegex(ValueError, 'configured Main terminal'):
+                    self.attest()
+            binding.assert_not_called()
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.attest()
+            binding.return_value = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+            name, _ = lane_threads._read_attempt(self.c, self.fold())
+            state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.attest()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
     def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):

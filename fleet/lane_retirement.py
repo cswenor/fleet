@@ -4,7 +4,7 @@ import sys
 
 from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, orca
-from .lane_completion import _NO_PR, select_merge
+from .lane_completion import _NO_PR, select_attested_merge, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
 
@@ -79,7 +79,7 @@ def _release(c, log, settled, tree, *, previous=None):
     }}, expected_seq=settled.seq)
 
 
-def _completion(c, lane, pr):
+def _completion(c, lane, pr, *, attestation=None):
     parked = lane.phase == 'PARKED'
     _, attempt = lane_threads._read_attempt(c, lane, parked_replay=parked)
     if parked:
@@ -104,21 +104,39 @@ def _completion(c, lane, pr):
     if pr is None:
         proof = lane_threads._investigation_completion(c, lane, attempt)
         return {**proof, 'launch_id': lane.launch_id}
-    if _NO_PR.search(result['body']):
-        raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
-    proof = select_merge(c, lane, pr=pr)
+    if attestation is None:
+        if _NO_PR.search(result['body']):
+            raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
+        proof = select_merge(c, lane, pr=pr)
+    else:
+        if not result.get('recorded') or not result.get('message_id'):
+            raise ValueError('attested retirement requires the recorded canonical result message')
+        proof = select_attested_merge(c, lane, pr=pr)
+        proof['attestation'] = {**attestation, 'result_message_id': result['message_id']}
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
     return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
 
 
-def retire(c, slot, launch_id, *, pr=None):
+def retire(c, slot, launch_id, *, pr=None, attest_pr=None, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
         raise ValueError('log-mode retirement requires local Linux process proof')
-    actor = steering._main_terminal(c, operation='retire')
+    attestation = None
+    if attest_pr is None:
+        if evidence is not None:
+            raise ValueError('retire --evidence requires --attest-pr')
+        actor = steering._main_terminal(c, operation='retire')
+    else:
+        if pr is not None:
+            raise ValueError('retire --attest-pr and --pr are mutually exclusive')
+        if evidence is None or not evidence.strip() or len(evidence) > 2000 or not evidence.isprintable():
+            raise ValueError('retire --attest-pr requires one non-empty printable line of evidence (at most 2000 characters)')
+        actor = steering._main(c, operation='retire --attest-pr')
+        pr = attest_pr
+        attestation = {'evidence': evidence, 'terminal': actor, 'run': c['coordinator']['run']}
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:
         raise ValueError('retire requires the exact canonical configured slot path')
     with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
@@ -132,7 +150,7 @@ def retire(c, slot, launch_id, *, pr=None):
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
         # Resolve all completion evidence before proving the composer is idle.
-        completion = _completion(c, lane, pr)
+        completion = _completion(c, lane, pr, attestation=attestation)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}
