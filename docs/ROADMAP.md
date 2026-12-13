@@ -159,9 +159,10 @@ TASK-301 isolates watch ownership and receipts by repository and PR, so another
 PR holding its lock cannot block an active watch from reporting a live change.
 TASK-303 refuses to create a second project state directory if a single existing
 path matches except for casing. A different repository reusing that name needs
-[isolated state](main/installation.md#repository-name-reuse). TASK-305 prevents
-overlapping first use from creating case-variant roots on case-sensitive storage.
-Config loading is unchanged and no state is migrated. On case-insensitive storage,
+[isolated state](main/installation.md#repository-name-reuse). TASK-305 serializes
+overlapping first use, preventing case-variant roots when Fleet can list the
+state parent on case-sensitive storage. Config loading is unchanged and no
+state is migrated. On case-insensitive storage,
 [watch keys still use the configured spelling](main/github-watch.md#watch-events-and-baselines).
 TASK-307 binds `watch-pr` snapshots, receipts and baselines to the GitHub.com
 repository ID. If a slug is reused, the watch ignores snapshots from the old
