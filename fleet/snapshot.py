@@ -231,9 +231,6 @@ def may_start(c, s):
     if lanes := s.get('lane_log'):
         # The projection's errors are already present in the snapshot.
         reasons.extend(lanes['reasons'][len(lanes['errors']):])
-        main = s.get('coordinator', {})
-        if main.get('state') == 'down':
-            reasons.append(f"Main: {main['reason']}")
         repo_id = s.get('github', {}).get('repo_id')
         if type(repo_id) is not int or repo_id < 1:
             reasons.append('GitHub repository ID unavailable')

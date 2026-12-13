@@ -171,14 +171,20 @@ class LaneSupervisorTests(unittest.TestCase):
                 if in_flight:
                     self.assertTrue(any('dispatch input is unresolved' in r for r in result['reasons']))
 
-    def test_missing_main_withholds_admission_without_hiding_free_lanes(self):
-        self.main_health = {'state': 'down', 'reason': 'terminal missing'}
-        code, output, err = self.run_cli('may-start', '--json')
-        result = json.loads(output)
-        self.assertEqual(code, 1, err)
-        self.assertFalse(result['may_start'])
-        self.assertIn('Main: terminal missing', result['reasons'])
-        self.assertTrue(result['lane_log']['lane_capacity_available'])
+    def test_admission_requires_positive_main_health_without_hiding_free_lanes(self):
+        for state, reason, allowed in (
+                ('up', 'omp present', True),
+                ('suspect', 'bare shell prompt', False),
+                ('unknown', 'terminal observation unavailable', False),
+                ('down', 'terminal missing', False)):
+            with self.subTest(state=state):
+                self.main_health = {'state': state, 'reason': reason}
+                code, output, err = self.run_cli('may-start', '--json')
+                result = json.loads(output)
+                self.assertEqual(code, 0 if allowed else 1, err)
+                self.assertEqual(result['may_start'], allowed)
+                self.assertEqual(result['reasons'], [] if allowed else [f'Main: {reason}'])
+                self.assertTrue(result['lane_log']['lane_capacity_available'])
 
     def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
         self.dispatch()

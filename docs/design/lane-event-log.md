@@ -569,6 +569,8 @@ for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
 Plain `status` and `may-start` use the same inventory-checked projection.
+Plain log-mode `may-start` also requires Main health `up`: a suspect, unknown
+or down Main withholds admission without changing the lane capacity view.
 `may-start` also withholds on failed health, quota, disk or GitHub gates; it
 does not check a specific ref, branch or replacement. Explicit file-only
 previews are unchanged. A bound Main uses the ordinary native Run `wait`;

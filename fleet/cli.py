@@ -376,6 +376,12 @@ def main():
             print(json.dumps({'github_requests': s.get('github_requests', {})}), file=sys.stderr)
         if args.command == 'may-start':
             result = snapshot.may_start(c, s)
+            if c.get('lane_log') == 'log':
+                main = s.get('coordinator', {})
+                if main.get('state') != 'up':
+                    reason = main.get('reason') or 'terminal observation unavailable'
+                    result['reasons'].append(f'Main: {reason}')
+                    result['may_start'] = False
             print(json.dumps(result))
             return 0 if result['may_start'] else 1
         print(json.dumps(s, indent=2) if args.json else snapshot.render(s))
