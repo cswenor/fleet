@@ -53,8 +53,9 @@ From bound Main, with all writers frozen and all configured slots empty,
 inspect `fleet --config "$CONFIG" lane-cutover claims`. Review the complete
 claim summary against the private source receipts. First post the output,
 reviewed digest and explicit disposition for **every** claim as a comment
-on the selected Pad task. Retain the reviewed digest; do not substitute a
-fresh one. Fleet records the task reference; Main verifies the comment and
+on the selected task in the Pad workspace shown by `claims`. Retain the
+reviewed digest; do not substitute a fresh one. Fleet records the workspace
+and task reference; Main verifies the comment and
 its contents. In the non-secret evidence text include every ID listed
 by `claims` as a whitespace-delimited word. For every governor PARK, use
 its request key and the identity the governor actually selected, with its
@@ -76,7 +77,7 @@ attestation or legacy receipts to manufacture vacancy.
    steps 2–3 with the legacy config and quiescent canonical source. Include the
    matching attestation. Require every slot `FREE` at sequence 1 (`import_free`) and
    successful previews. Keep the originals and the private copy.
-2. In a separate private config with the same project and slots, set
+2. In a separate private config with the same project, slots and Pad workspace, set
    `lane_log: log`. Against only the copied state (`XDG_STATE_HOME="$DRILL/xdg"`),
    run plain `fleet --config "$LOG_CONFIG" status --json` from the exact
    candidate build. Require every `.lane_log.lanes[]` to be `FREE` at sequence

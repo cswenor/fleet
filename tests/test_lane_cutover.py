@@ -16,7 +16,7 @@ class LaneCutoverTests(unittest.TestCase):
         self.slots = [str(self.root / name) for name in ('left', 'right')]
         for path in self.slots:
             Path(path).mkdir()
-        self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo',
+        self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo', 'pad_workspace': 'test-space',
                   '_state': self.root / 'legacy', 'builder': {'slots': self.slots, 'max': 2}}
         self.left = self.slots[0]
         self.launch = {'id': 'current', 'ref': 'TASK-2', 'terminal': 'current-pane',
@@ -56,7 +56,7 @@ class LaneCutoverTests(unittest.TestCase):
         logged = {**self.c, '_state': scratch}
         proof = lanelog.read_snapshot(logged, self.left).evidence
         self.assertEqual(proof['disposition'], 'LEGACY-RELEASED')
-        self.assertEqual(proof['proof']['pad_ref'], 'TASK-9')
+        self.assertEqual((proof['proof']['pad_workspace'], proof['proof']['pad_ref']), ('test-space', 'TASK-9'))
         self.assertTrue(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
         self.inventory['panes'] = [{'path': self.left, 'terminal': 'unexpected-shell'}]
         self.assertFalse(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
@@ -66,7 +66,7 @@ class LaneCutoverTests(unittest.TestCase):
     def test_stale_missing_or_malformed_attestation_retains_holds(self):
         self.attest()
         for change in ('receipt changed', 'attestation missing', 'attestation ambiguous', 'repo changed',
-                       'pad ref missing', 'pad ref malformed'):
+                       'pad ref missing', 'pad ref malformed', 'pad workspace changed', 'receipt workspace missing'):
             with self.subTest(change=change), tempfile.TemporaryDirectory(dir=self.root) as dest:
                 scratch = Path(dest) / 'copy'
                 shutil.copytree(self.c['_state'], scratch)
@@ -84,6 +84,12 @@ class LaneCutoverTests(unittest.TestCase):
                         del document['pad_ref']
                     else:
                         document['pad_ref'] = 'PLAN-9'
+                    receipt.write_text(json.dumps(document))
+                elif change == 'pad workspace changed':
+                    config = {**self.c, 'pad_workspace': 'another-space'}
+                elif change == 'receipt workspace missing':
+                    document = json.loads(receipt.read_text())
+                    del document['pad_workspace']
                     receipt.write_text(json.dumps(document))
                 else:
                     config = {**self.c, 'orca_repo_id': 'other'}
@@ -146,7 +152,9 @@ class LaneCutoverTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: governor-park'):
             self.attest('STOP old and PARK older and request disposed on Pad', digest=reviewed['claim_digest'])
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
-        self.attest('STOP old and PARK older and governor-park disposed on Pad', digest=reviewed['claim_digest'])
+        with self.assertRaisesRegex(ValueError, 'exact PARK request IDs: window'):
+            self.attest('STOP old PARK older governor-park disposed on Pad', digest=reviewed['claim_digest'])
+        self.attest('STOP old PARK older governor-park window disposed on Pad', digest=reviewed['claim_digest'])
 
     def test_governor_parked_history_is_bound_even_without_park_receipts(self):
         before = self.claims()

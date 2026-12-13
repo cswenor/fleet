@@ -218,7 +218,7 @@ Import does not consult Orca or infer a result by joining legacy files.
 Log-mode reconcile cannot resolve legacy claims. Main attests the exact
 project, slots and claim digest under legacy authority, after complete native
 vacancy checks. A missing, invalid or mismatched attestation cannot lift a
-hold. The fold records the matching digest and Pad task reference without
+hold. The fold records the matching digest and workspace-qualified Pad task without
 copying operator prose.
 See the [Main-only cutover runbook](../main/lane-cutover.md).
 

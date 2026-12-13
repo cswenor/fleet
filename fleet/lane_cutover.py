@@ -21,10 +21,11 @@ def _disposition_ids(sources):
             raise ValueError(f'cutover withheld: {source} lacks an exact PARK identity')
         target.add(value)
 
+    request_ids = set()
     for row in sources['park-reconciliations'].values():
         if row:
             add(park_ids, row.get('launch_id'), 'park-reconciliations')
-    request_ids = set()
+            add(request_ids, row.get('park_key'), 'park-reconciliations')
     for key, row in sources[lane_import._GOVERNOR_HISTORY].items():
         # launch_id is the governor's chosen identity. launch_record_id is
         # only the slot's receipt at the time and need not match the pane.
@@ -45,6 +46,7 @@ def claims(c):
     sources = _read_sources(c)
     return {
         'claim_digest': lane_import._claim_digest(c, sources),
+        'pad_workspace': c['pad_workspace'],
         **_disposition_ids(sources),
         'slots': {slot: lane_import._event(lane_import._collect(sources, slot))[1].get('claims', {})
                   for slot in c['builder']['slots']},
@@ -86,6 +88,6 @@ def attest(c, digest, evidence, *, pad_ref):
             if missing := [key for key in dispositions[name] if key not in words]:
                 raise ValueError(f'cutover evidence must name exact {label} IDs: ' + ', '.join(missing))
         receipt = {'version': 1, 'actor': actor, 'at': time.time(), 'evidence': evidence,
-                   'claim_digest': claim_digest, 'pad_ref': pad_ref}
+                   'claim_digest': claim_digest, 'pad_ref': pad_ref, 'pad_workspace': c['pad_workspace']}
         state.write(c, lane_import.ATTESTATION, receipt)
         return receipt

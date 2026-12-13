@@ -18,7 +18,8 @@ ATTESTATION = 'lane-cutover'
 
 
 def _claim_digest(c, sources):
-    scope = [c['repo'], c.get('orca_repo_id'), sorted(set(c['builder']['slots'])), sources]
+    scope = [c['repo'], c.get('orca_repo_id'), c.get('pad_workspace'),
+             sorted(set(c['builder']['slots'])), sources]
     return sha256(json.dumps(scope, sort_keys=True).encode('ascii')).hexdigest()
 
 
@@ -264,7 +265,8 @@ def import_legacy(c, scratch_dir):
     attestation = _read_attestation(scratch)
     released = (type(attestation.get('version')) is int and attestation['version'] == 1
                 and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
-                and _pad_ref(attestation.get('pad_ref'))
+                and _pad_ref(attestation.get('pad_ref')) and _text(attestation.get('pad_workspace'))
+                and attestation['pad_workspace'] == c.get('pad_workspace')
                 and attestation.get('claim_digest') == _claim_digest(c, sources))
     c = {**c, '_state': scratch}
     result = {}
@@ -276,7 +278,8 @@ def import_legacy(c, scratch_dir):
                 if released:
                     kind, evidence = 'import_free', {
                         'disposition': 'LEGACY-RELEASED',
-                        'proof': {'claim_digest': attestation['claim_digest'], 'pad_ref': attestation['pad_ref']},
+                        'proof': {'claim_digest': attestation['claim_digest'], 'pad_ref': attestation['pad_ref'],
+                                  'pad_workspace': attestation['pad_workspace']},
                     }
                 else:
                     kind, evidence = _event(_collect(sources, slot))
