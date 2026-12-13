@@ -153,11 +153,8 @@ def advance(c, s, ledger, now=None):
         if g['episode'] is not None:
             tasks = sorted({p['ref'] for p in g['parked']})
             outstanding = g['active']['ref'] if g['active'] else 'none'
-            admission = ('New starts remain withheld: builder provider mismatch.'
-                         if any(b.get('quota', {}).get('known') is False for b in builders)
-                         else 'New starts pass the quota gate; relaunch requires Main confirmation and a fresh session.')
             report(g['episode'] + ':recovery', 'Fleet quota capacity recovered',
-                   f"Parked tasks: {', '.join(tasks) or 'none'}. Outstanding park: {outstanding}. {admission} {CONSENT}")
+                   f"Parked tasks: {', '.join(tasks) or 'none'}. Outstanding park: {outstanding}. New starts pass the quota gate; relaunch requires Main confirmation and a fresh session. {CONSENT}")
             g['episode'] = None
         return events
     if g['episode'] is None:
@@ -172,14 +169,12 @@ def advance(c, s, ledger, now=None):
     candidates = []
     parked = {p['launch_id'] for p in g['parked'] if p['episode'] == g['episode']}
     for b in builders:
-        if not health.active(b) or b.get('quota', {}).get('known') is False:
+        if not health.active(b):
             continue
         launch = launches.get(b.get('path'), {})
         matching = (launch.get('terminal') == b['terminal'] and launch.get('ref') == b.get('task')
                     and bool(b.get('incarnation_id'))
                     and launch.get('terminal_incarnation_id') == b['incarnation_id'])
-        if matching and b.get('model') and b.get('launch_id') != launch['id']:
-            continue
         if pools and quota.bound_provider(c, b, launches) not in exhausted:
             continue
         launch_id = launch['id'] if matching else b['terminal'] + ':' + str(b.get('task'))
@@ -253,7 +248,4 @@ def deliverable(c, event, s, ledger):
     return bool(active and active['key'] == event['park'] and inventory and not inventory.get('errors')
                 and health.owner(inventory, active['branch']) == active['terminal']
                 and same_attempt(c, active, inventory['builders'])
-                and not any(b['terminal'] == active['terminal']
-                            and b.get('quota', {}).get('known') is False
-                            for b in inventory['builders'])
                 and q.get('known') and not q.get('may_start'))

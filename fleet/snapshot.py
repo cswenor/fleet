@@ -139,23 +139,29 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
+    # Compare both models from the same exact-launch observation, never from
+    # the branch label or the config selected for a prospective launch.
+    builders = (result.get('inventory') or {}).get('builders', [])
+    for b in builders:
+        progress = b.get('progress')
+        if not progress or not health.active(b):
+            continue
+        expected_model, observed_model = progress.get('expected_model'), progress.get('model')
+        if not isinstance(expected_model, str) or not isinstance(observed_model, str):
+            continue
+        expected, _, expected_name = expected_model.partition('/')
+        observed, _, observed_name = observed_model.partition('/')
+        if expected and expected_name and observed and observed_name and expected != observed:
+            b['quota'] = {'provider': expected, 'windows': [], 'known': False, 'may_start': False,
+                          'reason': (f"{b['path']}: wrong_model; quota unknown "
+                                     f"(observed provider {observed}, expected {expected})")}
+
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
     providers = set()
     if c.get('lane_log') != 'log':
         launches = state.read(c, 'launches', {})
-        for b in (result.get('inventory') or {}).get('builders', []):
-            if not health.active(b):
-                continue
-            provider = quota.bound_provider(c, b, launches)
-            if provider:
-                providers.add(provider)
-            if b.get('model') and b.get('launch_id') == launches.get(b['path'], {}).get('id'):
-                expected = provider or c['builder']['resolved_model'].split('/')[0]
-                if observed := quota.mismatched_provider(expected, b['model']):
-                    b['quota'] = {'provider': expected, 'windows': [], 'known': False,
-                                  'may_start': False,
-                                  'reason': (f"{b['path']}: wrong_model; quota unknown "
-                                             f"(observed provider {observed}, expected {expected})")}
+        providers = {quota.bound_provider(c, b, launches) for b in builders if health.active(b)}
+    providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
     if providers:

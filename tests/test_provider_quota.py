@@ -33,7 +33,7 @@ class ProviderQuotaTests(unittest.TestCase):
                 raise pool
             return copy.deepcopy(pool)
         with patch.object(snapshot.health, 'collect', return_value={
-                'builders': copy.deepcopy(self.builders), 'errors': []}), patch.object(
+                'builders': self.builders, 'errors': []}), patch.object(
                 snapshot.health, 'coordinator', return_value={}), patch.object(
                 snapshot.health, 'add_pr_stalls'), patch.object(
                 snapshot, '_github', return_value={}), patch.object(
@@ -48,40 +48,15 @@ class ProviderQuotaTests(unittest.TestCase):
         result = self.collect()
         self.assertFalse(snapshot.may_start(self.c, result)['may_start'])
 
-    def test_known_provider_mismatch_blocks_admission_without_querying_it(self):
-        self.pools['alternate'] = {'provider': 'alternate', 'known': True, 'may_start': True}
-        for model in ('unexpected/model', 'alternate/different-model', None):
-            with self.subTest(model=model):
-                self.builders[0]['model'] = model
-                result = self.collect()
-                admission = snapshot.may_start(self.c, result)
-                self.assertEqual(admission['may_start'], model != 'unexpected/model')
-                if model == 'unexpected/model':
-                    lane_quota = result['inventory']['builders'][0]['quota']
-                    self.assertFalse(lane_quota['known'])
-                    self.assertIn('wrong_model; quota unknown', admission['reasons'][0])
-                self.assertEqual(result['quota_by_provider'], self.pools)
-
-    def test_legacy_overlay_provider_is_not_replaced_by_prospective_launch_provider(self):
-        self.c['builder']['resolved_model'] = 'alternate/model'
-        self.pools['alternate'] = {'provider': 'alternate', 'known': True, 'may_start': True}
-        self.receipt.pop('resolved_model')
-        self.receipt['id'] = 'legacy'
-        state.write(self.c, 'launches', {'/lane': self.receipt})
-        self.builders[0].update(launch_id='legacy', model='default/model',
-                                progress={'launch_id': 'legacy', 'expected_model': 'default/model'})
-        result = self.collect()
-        self.assertTrue(snapshot.may_start(self.c, result)['may_start'])
-
     def test_cli_status_and_admission_use_the_bound_session_model_event(self):
         path = self.c['root']
         self.c.update(orca_repo_id='repo', coordinator={'terminal': 'main'})
-        self.c['builder'].update(slots=[path], idle_seconds=600)
-        branch = 'task-1-provider'
+        self.c['builder'].update(slots=[path], idle_seconds=600, resolved_model='prospective/model')
+        overlay = Path(path, 'overlay.yml')
+        overlay.write_text('compaction:\n  modelThresholds:\n    default/model: f200000\n')
         self.receipt.update(id='launch', session_dir=path, worktree={'path': path},
-                            resolved_model='default/model')
-        state.write(self.c, 'launches', {path: self.receipt})
-        tree = {'id': 'tree', 'repoId': 'repo', 'path': path, 'branch': branch}
+                            overlay=str(overlay))
+        tree = {'id': 'tree', 'repoId': 'repo', 'path': path, 'branch': 'task-2-renamed'}
         terminal = {'handle': 'builder', 'worktreeId': 'tree',
                     'incarnationId': 'one', 'connected': True}
         replies = {'worktree': {'worktrees': [tree]}, ('terminal', 'list'): {'terminals': [terminal]},
@@ -93,19 +68,32 @@ class ProviderQuotaTests(unittest.TestCase):
                 replies.get((group, cmd), replies.get(group))), patch.object(
                 health, 'coordinator', return_value={}), patch.object(
                 snapshot, '_github', return_value={}), patch.object(
-                quota, 'collect', return_value=self.pools['default']):
-            for model in ('unexpected/model', 'default/model'):
-                with self.subTest(model=model):
-                    Path(path, 'session.jsonl').write_text(
-                        json.dumps(header) + '\n' + json.dumps(dict(event, model=model)) + '\n')
-                    status, gate = io.StringIO(), io.StringIO()
-                    with patch('sys.argv', ['fleet', 'status']), redirect_stdout(status):
-                        self.assertEqual(cli.main(), 0)
-                    with patch('sys.argv', ['fleet', 'may-start']), redirect_stdout(gate):
-                        self.assertEqual(cli.main(), int(model != 'default/model'))
-                    self.assertEqual('wrong_model; quota unknown' in status.getvalue(),
-                                     model != 'default/model')
-                    self.assertEqual(json.loads(gate.getvalue())['may_start'], model == 'default/model')
+                quota, 'collect') as usage:
+            usage.side_effect = lambda c: (
+                {'provider': 'prospective', 'known': True, 'may_start': True,
+                 'reason': 'capacity available', 'windows': []}
+                if c['builder']['resolved_model'] == 'prospective/model'
+                else self.fail('unexpected provider lookup'))
+            for pin in ('default/model', None):
+                self.receipt['resolved_model'] = pin
+                state.write(self.c, 'launches', {path: self.receipt})
+                for observed, blocked in (('prospective/model', True), ('default/model', False),
+                                          ('default/different-model', False), (None, False)):
+                    with self.subTest(pin=pin, observed=observed):
+                        events = [header, dict(event, model=observed)] if observed else [header]
+                        Path(path, 'session.jsonl').write_text(
+                            ''.join(json.dumps(row) + '\n' for row in events))
+                        status, gate = io.StringIO(), io.StringIO()
+                        with patch('sys.argv', ['fleet', 'status']), redirect_stdout(status):
+                            self.assertEqual(cli.main(), 0)
+                        with patch('sys.argv', ['fleet', 'may-start']), redirect_stdout(gate):
+                            self.assertEqual(cli.main(), int(blocked))
+                        self.assertEqual('wrong_model; quota unknown' in status.getvalue(), blocked)
+                        admission = json.loads(gate.getvalue())
+                        self.assertEqual(admission['may_start'], not blocked)
+                        if blocked:
+                            self.assertIn('observed provider prospective, expected default',
+                                          admission['reasons'][0])
 
     def test_failed_alternate_collection_is_unknown_without_global_error(self):
         self.pools['alternate'] = CommandError('unavailable')

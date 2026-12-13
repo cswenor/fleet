@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, quota, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 
@@ -586,14 +586,8 @@ def _enqueue(c, event, recipient):
                 return {'deduplicated': True, 'report': notice}
             if _lane_free_reported(c, identity) is not False:
                 raise CommandError('lane-free launch or report changed')
-        if builder_park:
-            if not governor.same_attempt(c, attempt, [current]):
-                raise CommandError('park owner identity unavailable or changed')
-            progress = health._progress(c, {**t, 'handle': recipient}, attempt['path'], time.time())
-            if progress and progress['model']:
-                provider = attempt.get('provider') or c['builder']['resolved_model'].split('/')[0]
-                if quota.mismatched_provider(provider, progress['model']):
-                    raise CommandError('wrong_model; PARK withheld because lane quota is unknown')
+        if builder_park and not governor.same_attempt(c, attempt, [current]):
+            raise CommandError('park owner identity unavailable or changed')
         if event.get('lane_free'):
             notice = {'ref': identity['ref'], 'slot': identity['slot'],
                       'channel': 'supervisor', 'status': 'sending',

@@ -130,9 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-244:** A live lane's observed provider mismatch blocks new starts and
-[PARK for the affected lane](main/supervisor-health.md#quota-and-park) without
-querying the unexpected provider. Shared rollout is Main-owned.
+**TASK-244:** A live lane's observed provider mismatch [blocks new starts](main/supervisor-health.md#quota-and-park)
+without querying the unexpected provider. TASK-336 tracks PARK handling.
+Shared rollout is Main-owned.
 
 **TASK-255:** Legacy [builder wake](main/supervisor-health.md#health-signals-and-wake-delivery)
 withholds a reminder while a replacement dispatch is unresolved, even if the
