@@ -501,6 +501,58 @@ class RestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'TASK-123 already assigned'):
             launcher.launch(self.c, 'TASK-123')
 
+    def test_log_launch_withholds_when_another_launch_is_accepted_during_final_inventory(self):
+        journal = self._log_mode()
+        seed = journal.read_bytes()
+        other = Path(self.directory.name).resolve() / 'other'
+        other.mkdir()
+        (other / 'RULES.md').write_text('rules')
+        subprocess.run(['git', 'init', str(other)], check=True, capture_output=True)
+        self.c['builder']['slots'].append(str(other))
+        self.s['inventory']['worktrees'].append({'path': str(other), 'id': 'other-tree'})
+        self._log_mode(str(other))
+
+        begin, dispatching, resume = Event(), Event(), Event()
+        other_job = None
+
+        def native(c, *args):
+            if args[:4] == ('terminal', 'create', '--worktree', 'id:other-tree'):
+                dispatching.set()
+                self.assertTrue(resume.wait(10), 'first launch did not sample inventory')
+                return self._native_logged_start(c, *args, slot=str(other), tree='other-tree', ref='TASK-456')
+            return self._native_logged_start(c, *args)
+
+        def snapshots(_c, **kwargs):
+            nonlocal other_job
+            if not begin.is_set():
+                begin.set()
+                other_job = pool.submit(launcher.launch, self.c, 'TASK-456', str(other))
+                self.assertTrue(dispatching.wait(10), 'other launch did not reserve before preparation')
+            return self.s
+
+        def collect(_c):
+            observed = deepcopy(self.s['inventory'])
+            if gather.call_count == 4:
+                resume.set()
+                second = other_job.result(timeout=10)
+                self.assertEqual(second['phase'], 'STARTED')
+                self.s['inventory']['panes'].append({
+                    'path': str(other), 'terminal': second['terminal'],
+                    'incarnation_id': second['terminal_incarnation_id'],
+                })
+            return observed
+
+        with (patch.object(self, 'collect_native', side_effect=collect) as gather,
+              patch.object(self, 'orca', side_effect=native),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            try:
+                with self.assertRaisesRegex(ValueError, 'accepted a launch during Orca inventory'):
+                    self.launch(snapshots=snapshots, preparation=lambda c, ref, item, slot: ref.lower())
+            finally:
+                resume.set()
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual(self.created, 1)
+
     def test_log_launch_refuses_wrong_or_missing_caller_before_mutation(self):
         path = self._log_mode()
         seed = path.read_bytes()

@@ -695,6 +695,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             # Only this exact proven old launch is exempt; competing receipts still block.
             item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
             s['inventory']['builders'] = [b for b in s['inventory']['builders'] if b['terminal'] != target['terminal']]
+            # The normal launch rechecks after exit. Don't let the session
+            # we're retiring veto its own replacement's preflight.
+            s.get('lane_quota_mismatches', {}).pop(slot, None)
             admission = snapshot.may_start(c, s)
             if not admission['may_start']:
                 raise ValueError('; '.join(admission['reasons']))

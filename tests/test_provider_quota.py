@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lanelog, launcher, quota, snapshot, state
+from fleet import cli, dispatcher, health, lanelog, launcher, quota, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -128,6 +129,7 @@ class ProviderQuotaTests(unittest.TestCase):
         spare.mkdir()
         self.c.update(lane_log='log', orca_repo_id='repo', coordinator={'terminal': 'main'})
         self.c['builder'].update(slots=[path, str(spare)], resolved_model='prospective/model')
+        self.c['quota']['max_age_seconds'] = 60
         overlay = Path(path, 'overlay.yml')
         overlay.write_text('compaction:\n  modelThresholds:\n    default/model: f200000\n')
         trees = [{'id': tree, 'repoId': 'repo', 'path': slot}
@@ -206,6 +208,14 @@ class ProviderQuotaTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn(reason, error)
             self.assertEqual(lanelog.read_snapshot(self.c, str(spare)).phase, 'FREE')
+            with (patch.object(dispatcher, '_proposal_tasks',
+                               return_value=([{'ref': 'TASK-2', 'reasons': []}], {})),
+                  patch.object(dispatcher, '_sample_proposal_pools', return_value=(
+                      {'TASK-2': 'prospective'},
+                      {'prospective': {'may_start': True, 'fetched_at': time.time()}}))):
+                code, output, _ = invoke('next', '--json')
+                self.assertEqual(code, 1)
+                self.assertIn(reason, output)
             # The pane and stale journal may still be visible after a verified exit.
             with lanelog.locked(self.c, path, existing=True) as log:
                 log.append('settled_outcome', {**lanelog._launch_observation(started),

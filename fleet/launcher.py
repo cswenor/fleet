@@ -589,15 +589,22 @@ def _log_project_admission(c, s, *, with_quota=True):
     return repo_id
 
 
-def _veto_log_quota(c, inventory, folds):
+def _veto_log_quota(c, inventory, folds, *, inventory_started_at=None):
+    if inventory_started_at is not None:
+        sampled = {pane['path'] for pane in inventory.get('panes', [])}
+        for path, lane in folds.items():
+            if (lane.phase in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED')
+                    and lane.accepted_at is not None and lane.accepted_at >= inventory_started_at
+                    and path not in sampled):
+                raise ValueError(f'launch withheld: {path} accepted a launch during Orca inventory; retry')
     reasons = [report['reason'] for _, report in snapshot._log_quota_mismatches(c, inventory, folds=folds)]
     if reasons:
         raise ValueError('launch withheld: ' + '; '.join(reasons))
 
 
-def _log_slot_admission(c, inventory, folds, requested):
+def _log_slot_admission(c, inventory, folds, requested, *, inventory_started_at=None):
     _veto_unowned_panes(inventory, folds)
-    _veto_log_quota(c, inventory, folds)
+    _veto_log_quota(c, inventory, folds, inventory_started_at=inventory_started_at)
     chosen = requested or next((path for path, lane in folds.items()
                                 if lane.phase == 'FREE' and Path(path).is_dir()), None)
     if not chosen or not Path(chosen).is_dir():
@@ -617,12 +624,14 @@ def log_proposal_preflight(c):
 
 
 def log_proposal_lanes(c):
+    inventory_started_at = time.time()
     inventory = health.collect(c)
     if inventory.get('errors'):
         raise ValueError('terminal health incomplete')
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, None, None)
         _veto_unowned_panes(inventory, folds)
+        _veto_log_quota(c, inventory, folds, inventory_started_at=inventory_started_at)
     slots = []
     for path, lane in folds.items():
         reasons = []
@@ -646,12 +655,13 @@ def log_may_start(c):
         _require_log_launch_mode(c)
         s = snapshot.collect(c)
         _log_project_admission(c, s)
+        inventory_started_at = time.time()
         inventory = health.collect(c)
         # Match the reservation boundary: observe folds after the slow native
         # and network reads, and don't wait on slot leases under this lock.
         with state.lock(c, 'lane-admission', track_holder=False):
             folds = _lane_admission(c, None, None)
-            _log_slot_admission(c, inventory, folds, None)
+            _log_slot_admission(c, inventory, folds, None, inventory_started_at=inventory_started_at)
     except (ValueError, CommandError, OSError) as error:
         result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
     else:
@@ -688,7 +698,7 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot):
+                     command, item, repo_id, *, quota_snapshot, inventory_started_at):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -703,7 +713,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
         _veto_unowned_panes(inventory, folds)
-        _veto_log_quota(c, inventory, folds)
+        _veto_log_quota(c, inventory, folds, inventory_started_at=inventory_started_at)
         # Recheck the already-admitted reports before the first journal write.
         # Nothing external runs between this check and the dispatch intent.
         now = time.time()
@@ -1080,12 +1090,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             # Finish the slower Main proof before sampling native lane
             # membership for the local reservation.
             _require_log_main(c)
+            inventory_started_at = time.time()
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh)
+                                       quota_snapshot=fresh, inventory_started_at=inventory_started_at)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

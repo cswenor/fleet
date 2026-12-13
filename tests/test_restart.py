@@ -410,7 +410,15 @@ class RetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'RULES.md.*--keep-uncommitted'):
             self.run_relaunch()
         self.assertEqual(self.sent, [])
-        result = self.run_relaunch(keep_uncommitted=True)
+        collect = restart.snapshot.collect.side_effect
+
+        def mismatched(c):
+            return {**collect(c), 'lane_quota_mismatches': {
+                self.slot: {'reason': 'wrong_model: quota unknown'},
+            }}
+
+        with patch.object(restart.snapshot, 'collect', side_effect=mismatched):
+            result = self.run_relaunch(keep_uncommitted=True)
         self.assertEqual(result['retirement']['relaunch']['tracked_files'], ['RULES.md'])
         self.assertEqual(rules.read_text(), 'unstaged work')
         self.assertEqual(git('show', ':RULES.md'), before_index)
