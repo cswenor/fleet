@@ -164,9 +164,11 @@ Pad-done investigation and optional handoff evidence without delivery.
 The merge attribution slice checks the journal's repository ID and exact task
 branch against a known GitHub PR, and requires both the merge and final head
 committer timestamps to be at least 60 seconds after accepted dispatch.
-Next: log-mode thread open, result and next-ref delivery; then PARK with
-conservative submodule refusal, reconcile, and supervisor before any live
-project flip. Then remove legacy lifecycle records.
+Disposable log-mode task threads record open, result and one next-ref report
+under the exact slot lease. Ready and needs-next accept a known merged PR
+(`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.
+Next: PARK with conservative submodule refusal, reconcile, and supervisor
+before any live project flip. Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

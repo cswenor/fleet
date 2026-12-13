@@ -127,8 +127,10 @@ def main():
     t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
+    t.add_argument('--pr', type=int, help='log mode only: known merged PR; omit for a Pad-done investigation')
     t = commands.add_parser('needs-next', help='request a next ref after completed task settlement')
     t.add_argument('ref')
+    t.add_argument('--pr', type=int, help='log mode only: known merged PR; omit for a Pad-done investigation')
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
     t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
@@ -189,9 +191,15 @@ def main():
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
-        if c.get('lane_log') == 'log' and args.command not in ('launch', 'retire'):
-            raise ValueError('only launch, retire and explicit --lane-log previews are available in log mode; '
-                             'use a disposable project until the full cutover')
+        if c.get('lane_log') == 'log':
+            if args.command == 'thread':
+                from . import lane_threads
+                print(json.dumps(lane_threads.execute(c, args)))
+                return 0
+            if args.command not in ('launch', 'retire'):
+                raise ValueError('command unavailable in disposable log mode until full cutover')
+        elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
+            raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
         if args.command == 'retire':
             from .lane_retirement import retire
             print(json.dumps(retire(c, args.slot, args.launch_id), indent=2))

@@ -339,6 +339,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
                'branch': w['branch'], 'repo': c['repo'], 'repo_id': repo_id,
                'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
+               'run': c['coordinator']['run'],
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact

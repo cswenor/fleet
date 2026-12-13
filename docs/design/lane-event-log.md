@@ -291,8 +291,9 @@ replacement during send.
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished probes. Task-thread commands
-are not enabled yet; no operation falls back to legacy. Explicit `status --lane-log` and
+a task assignment. `retire` releases finished probes. The four disposable
+[task-thread commands](#task-thread-delivery) do not fall back to legacy.
+Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -365,10 +366,8 @@ log as evidence and do not retry retirement.
 The read-only `fleet.lane_completion.select` API consumes the current accepted
 `STARTED` fold and the exact settled investigation receipt. It
 does not open a task thread, read or write legacy lifecycle state, or send
-messages. The subsequent delivery slice owns validating the live caller,
-creating settlement receipts, and holding the lane lease across proof and
-submission. Log-mode `thread open`, `result`, `ready` and `needs-next` remain
-disabled.
+messages. The delivery command owns validating the live caller, creating the
+settlement receipt and holding the slot lease across proof and submission.
 
 The selector checks host NTP synchronization and requires the current Pad
 workspace slug to match the one recorded at reservation before reading evidence.
@@ -414,8 +413,37 @@ exists, not that it names concrete work. Main checks it before restart and
 withholds restart for a missing action, placeholder or otherwise unapproved
 scope. Without NEXT, no handoff is needed.
 
-Do not flip a live project before task-thread delivery, PARK, reconcile and
-supervisor all support `log`. Main owns the project flip: quiesce writers,
+### Task-thread delivery
+
+`thread open REF [--slot SLOT]` records a canonical Pad thread. `thread result
+REF --body TEXT` sends one status and settles after the native ID and Pad
+record are durable. Then use `thread ready NEXT [--pr N] [--body TEXT]` or
+`thread needs-next REF [--pr N]` to send one shared next-ref question. Supply
+`--pr` for merged work; that selects the known-PR proof only, even when the
+result mentions `No-PR:`. Otherwise an exact settled Pad-done investigation
+is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
+after merge or the investigation handoff boundary. Needs-next needs no handoff.
+For new investigation sends, check the exact Pad item again after capability
+preflight, immediately before committing intent. This is not a Pad transaction.
+These commands prove enqueue, not wake, launch approval or retirement.
+Other `thread` commands remain unavailable; legacy does not accept `--pr`.
+
+The exact slot lease spans proof and delivery. A current accepted `STARTED`
+launch must identify the caller's unbound pane, incarnation, worktree and live
+foreground OMP session. The reservation freezes the destination Run and Pad
+workspace. Older probes without that Run cannot open threads. Each launch has
+a separate atomic thread receipt with the exact folded sequence and identity.
+The thread receipt does not change lane ownership or release capacity.
+
+| Durable delivery state | Retry after interruption |
+|---|---|
+| No send receipt | Re-prove current completion and handoff. Cold capability/preflight failure writes no send receipt. |
+| `SENDING` | Do not resend. Only a proven local process-creation refusal removes this exact receipt; a crash before removal, post-start error, missing reply or timeout leaves it fenced. |
+| `SENT` with native ID | Record the same ID on Pad if needed, never resend or re-prove the historical send. A Pad write with a lost reply may leave a duplicate copy of the same ID. |
+| Pad recorded | Return the existing receipt. For result, finish durable settlement before sampling the separate investigation handoff boundary. |
+
+Do not flip a live project before PARK, reconcile and supervisor all support
+`log`. Main owns the project flip: quiesce writers,
 import and verify under the existing leases, then activate with owner approval.
 Rollback also requires quiescence. Never run old writers alongside log authority.
 Task-thread and delivery receipts are separate protocols, not lane authority.
