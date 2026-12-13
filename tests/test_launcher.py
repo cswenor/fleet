@@ -1516,6 +1516,23 @@ class BranchPreparationTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
 
+    def test_verified_same_ref_retirement_preserves_piece_plan_across_launch_retry(self):
+        old = 'task-123-previous'
+        piece = 'task-123-piece-100'
+        self.git('switch', '-c', old)
+        state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
+        retirement = {'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece}
+        state.write(self.c, 'retirements', {str(self.slot): retirement})
+        self.assertEqual(self.prepare(), old)
+
+        state.write(self.c, 'retirements', {str(self.slot): dict(retirement, retired=True)})
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
+        self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
+        self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
+        self.assertEqual(self.prepare(), piece)
+        self.assertIn('local work on prepared branch', self.git('log', '-1', '--format=%s'))
+
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')

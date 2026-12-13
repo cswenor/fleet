@@ -1368,8 +1368,10 @@ Other terminals, slots and receipts still block.
 For publication-based completion, different-ref restart requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
 restart requires a PR carrying OLD merged strictly after launch and a concrete
-handoff on the same ref strictly after the merge. A valid park receipt for the
-current launch also qualifies for either restart without a merge.
+handoff on the same ref strictly after the merge. It starts the next piece on a
+fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
+A valid park receipt also qualifies for either restart without a merge;
+same-ref PARK resume keeps its branch.
 A concrete handoff includes a non-empty next-piece description after the
 ref (not just a bare handoff marker).
 

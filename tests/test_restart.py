@@ -39,6 +39,7 @@ class RetirementTests(unittest.TestCase):
         self.c['builder']['rules_file'] = 'RULES.md'
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
+        self.launch_builder = restart.launcher.launch
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -487,6 +488,7 @@ class RetirementTests(unittest.TestCase):
     def test_finished_idle_session_exits_once_then_launches(self):
         result = self.run_restart()
         self.assertEqual(result['retirement']['stage'], 'launched')
+        self.assertNotIn('next_piece_branch', result['retirement'])
         self.assertEqual(result['retirement']['session']['id'], 'session')
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -508,6 +510,97 @@ class RetirementTests(unittest.TestCase):
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+
+    def same_ref_repo(self):
+        self.same_ref()
+        self.item = {'fields': {'status': 'in-progress'}}
+        git = self.relaunch_repo()
+        old_head = git('rev-parse', 'HEAD').strip()
+        origin = Path(self.slot) / 'origin.git'
+        git('init', '--bare', str(origin))
+        git('remote', 'add', 'origin', str(origin))
+        if git('branch', '--list', 'main'):
+            git('switch', 'main')
+        else:
+            git('switch', '-c', 'main')
+        git('commit', '--allow-empty', '-m', 'published next base')
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        return git, old_head
+
+    def test_cli_same_ref_restart_and_park_use_fresh_branch(self):
+        from fleet import cli, parking
+        git, old_head = self.same_ref_repo()
+        self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
+        self.terminal['handle'] = 'target'
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota']['reserve_percent'] = 10
+        self.c['builder']['footer'] = ''
+        self.c['builder']['idle_seconds'] = 2700
+        user_file = Path(self.slot) / 'private-note'
+        user_file.write_text('leave intact')
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'set'):
+                return {}
+            if args[:2] == ('terminal', 'send'):
+                if args[-2] != '/exit':
+                    self.assertTrue(self.exited)
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
+                    return {'accepted': True}
+                self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+                reply = self.orca(c, *args)
+                self.builder['shell_ready'] = True
+                return reply
+            return self.orca(c, *args)
+
+        def invoke(*args):
+            output, errors = io.StringIO(), io.StringIO()
+            with patch.object(cli.sys, 'argv', ['fleet', *args]), redirect_stdout(output), redirect_stderr(errors):
+                self.assertEqual(cli.main(), 0, errors.getvalue())
+            return json.loads(output.getvalue())
+
+        with patch.object(cli, 'load', return_value=self.c), \
+                patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'check_saved_resets'), \
+                patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
+                patch.object(restart.launcher, 'orca', side_effect=native), \
+                patch.object(restart, 'orca', side_effect=native):
+            self.launch.side_effect = self.launch_builder
+            result = invoke('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            launch = result['launch']
+            self.assertEqual(launch['branch'], 'task-1-piece-old')
+            self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'))
+            self.assertEqual(git('rev-parse', 'task-1-wip').strip(), old_head)
+            self.assertEqual(user_file.read_text(), 'leave intact')
+            git('push', 'origin', 'HEAD')
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'), \
+                    patch.object(restart.threads, 'request', return_value={'run': None}), \
+                    patch.object(restart.threads, 'orca', side_effect=self.orca), \
+                    patch.object(restart.threads, 'pad'), \
+                    patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}), \
+                    patch.object(parking, 'json_run', return_value=[{
+                        'id': 'resume', 'body': 'Resume on the pushed branch.',
+                        'created_at': '2099-01-01T00:00:00Z'}]):
+                opened = invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
+                parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+            self.assertEqual(opened['attempt'], launch['id'])
+            self.assertEqual(parked['branch'], launch['branch'])
+            self.assertEqual(parked['head'].encode(), git('rev-parse', 'HEAD').strip())
+            self.assertEqual(parking.completion(self.c, 'TASK-1', launch)['park'], parked)
+
+    def test_same_ref_next_piece_refuses_dirty_or_existing_destination_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        rules = Path(self.slot) / 'RULES.md'
+        rules.write_text('user edit')
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
+            self.refused('uncommitted tracked.*old session untouched')
+            self.assertEqual(rules.read_text(), 'user edit')
+            rules.write_text('rules')
+            git('branch', 'task-1-piece-old')
+            self.refused('next-piece branch already exists.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
 
     def test_same_ref_new_publication_and_concrete_brief_allow_restart(self):
         self.same_ref()

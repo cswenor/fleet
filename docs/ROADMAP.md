@@ -141,6 +141,12 @@ Project config updates and consumer resync are Main-owned.
 
 ## Remaining work and concrete acceptance
 
+### TASK-269 — Fresh legacy branches for published same-ref pieces
+
+A [guarded same-ref restart after publication](main/retire-builders.md#guarded-retirement)
+creates a fresh branch from fetched `origin/main` after verifying exit. The new
+attempt can PARK on that branch; PARK resume keeps the parked branch.
+
 ### TASK-256 — One append-only event log per lane
 
 Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot

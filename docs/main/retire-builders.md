@@ -34,8 +34,11 @@ carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
 restart requires a PR carrying OLD merged strictly after the retiring launch
 and a concrete handoff on that ref strictly after the merge. For that same-ref
 PR path, a comment starting with `TASK-N brief:` followed by the next piece on
-the same line also qualifies. A valid park receipt for the current launch
-qualifies for either restart without a merge.
+the same line also qualifies. After verified exit, Fleet creates
+`task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
+in the new launch. PARK uses the branch opened by that attempt. A valid park
+receipt qualifies for either restart without a merge; a same-ref PARK resume
+keeps its existing branch.
 
 For an investigation finished without a PR, Main may instead run:
 

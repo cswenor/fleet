@@ -630,6 +630,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if no_pr_evidence is None:
                 steering._main(c)
             completion['actor'] = c['coordinator']['terminal']
+        next_piece_branch = (f'{ref.lower()}-piece-{record["id"]}'
+                             if ref == finished_ref and completion.get('pr') else None)
         # Validate next task and gates before retiring, then again inside normal launch.
         try:
             s = snapshot.collect(c)
@@ -645,8 +647,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True, **(
-                {'keep_uncommitted': True} if keep_uncommitted else {}))
+            branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                              keep_uncommitted=keep_uncommitted,
+                                              next_piece_branch=next_piece_branch)
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
@@ -660,6 +663,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                    'finished_ref': finished_ref, 'terminal': target['terminal'],
                    'terminal_incarnation_id': record['terminal_incarnation_id'],
                    'session': proof, 'completion': completion, 'stage': 'exit-attempted'}
+        if next_piece_branch:
+            receipt['next_piece_branch'] = next_piece_branch
         if completion.get('kind') == 'investigation':
             threads.pad(c, finished_ref, 'Main authorized investigation-only restart:\n' +
                         json.dumps(completion, ensure_ascii=True, sort_keys=True))

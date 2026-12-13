@@ -178,18 +178,29 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False):
+def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
+                    next_piece_branch=None):
     """Check preparation without switching a live session's branch during preflight."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
-    same_ref = (c.get('lane_log') != 'log' and
-                state.read(c, 'launches', {}).get(slot, {}).get('ref') == ref)
+    previous = (state.read(c, 'launches', {}).get(slot, {})
+                if c.get('lane_log') != 'log' else {})
+    same_ref = previous.get('ref') == ref
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
     if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
-    if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+    if same_ref and not dry_run:
+        # Also honor the plan if Main has to retry with ordinary `fleet launch`
+        # after a verified exit but before replacement dispatch.
+        retirement = state.read(c, 'retirements', {}).get(slot, {})
+        if (retirement.get('retired') is True and retirement.get('launch_id') == previous.get('id')
+                and retirement.get('next_ref') == ref):
+            next_piece_branch = retirement.get('next_piece_branch')
+        if current == next_piece_branch:
+            return current  # Preparation already switched; preserve that checkout on retry.
+    if not next_piece_branch and (same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
                 if not (Path(slot) / c['builder']['rules_file']).is_file():
@@ -206,6 +217,20 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if not published or published[0].get('headRefOid') != head:
             raise ValueError('launch withheld: current branch has unpushed work')
+    if next_piece_branch:
+        # The suffix identifies the retiring launch, not the mutable Pad title.
+        # An existing local or remote name is not a fresh branch.
+        if run(['git', 'for-each-ref', '--format=%(refname)',
+                'refs/heads/' + next_piece_branch, 'refs/remotes/origin/' + next_piece_branch], slot).strip():
+            raise ValueError(f'launch withheld: next-piece branch already exists: {next_piece_branch}')
+        destination = 'origin/main'
+        run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
+        if c.get('builder', {}).get('rules_file'):
+            _rules_after_checkout(c, slot, destination)
+        if not dry_run:
+            run(['git', 'switch', '--no-overwrite-ignore', '--no-track',
+                 '-c', next_piece_branch, destination], slot)
+        return next_piece_branch
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
     refs = set(run(['git', 'for-each-ref', '--format=%(refname)',
