@@ -123,17 +123,13 @@ result for any next step; exit settlement and vacancy are separate
 observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
-If stock evidence is inconclusive, Main may use `--operator-vacate TEXT`
-on that same command **only after independently verifying** that the probe
-is gone and any in-flight native action is settled and cannot still take
-effect. Supply a non-secret single-line explanation of that verification.
-Fleet checks for an empty registered worktree and no matching local launch
-process, then records `operator_settled` with the attestation and observations.
-This is explicit operator settlement, not evidence that dispatch or `/exit`
-was accepted or refused. Unavailable inventory, any pane in the slot or a
-matching live process blocks the override. Do not use it to bypass PARK:
-finish the same known-ID receipt with `thread parked`; an unknown PARK
-send keeps the attempt fenced. This is not a live-project cutover procedure.
+There is no override for an inconclusive native outcome. If the lane is stuck,
+retain its log and escalate to Main. The fallback is an **owner-approved
+per-project rollback to `lane_log: legacy`**, only after quiescing writers and
+reconciling native state before enabling legacy admission. Flipping the switch
+alone does not settle a pending action or make the legacy files current.
+Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
+`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
 
 Legacy reconcile still requires `--evidence`.
 

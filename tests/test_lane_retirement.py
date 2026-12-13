@@ -2,7 +2,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from fleet import lane_reconcile, lane_retirement, lane_threads, lanelog, state
@@ -192,9 +191,9 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
 
-    def reconcile(self, seq, reason=None, launch='launch'):
+    def reconcile(self, seq, launch='launch'):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            return lane_reconcile.reconcile(self.c, self.slot, launch, seq, reason)
+            return lane_reconcile.reconcile(self.c, self.slot, launch, seq)
 
     def cut_journal(self, seq):
         # Model interruption before the next record reaches its commit LF.
@@ -275,54 +274,26 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.reconcile(7)['phase'], 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
 
-    def test_override_requires_main_exact_launch_vacancy_and_no_process(self):
+    def test_empty_inventory_cannot_release_an_unproved_dispatch(self):
         self.cut_journal(3)
-        reason = 'Orca confirmed native requests drained; probe gone'
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'other'}):
             with self.assertRaisesRegex(ValueError, 'configured Main'):
-                lane_reconcile.reconcile(self.c, self.slot, 'launch', 3, reason)
+                lane_reconcile.reconcile(self.c, self.slot, 'launch', 3)
         with self.assertRaisesRegex(ValueError, 'exact current imported launch'):
-            self.reconcile(3, reason, launch='predecessor')
-        with self.assertRaisesRegex(ValueError, 'still contains a pane'):
-            self.reconcile(3, reason)
+            self.reconcile(3, launch='predecessor')
         self.inventory['panes'] = []
         with self.assertRaisesRegex(ValueError, 'requires exactly one worktree pane'):
             self.reconcile(3)
-        proc = Path(self.slot, 'proc')
-        (proc / 'sys/kernel/random').mkdir(parents=True)
-        (proc / 'sys/kernel/random/boot_id').write_text('boot\n')
-        (proc / '24').mkdir()
-        cmdline = proc / '24/cmdline'
-        cmdline.write_bytes(b'python\x00--exec-pinned-builder\x00[1,2,3,4]\x00/bin/omp\x00--session-id\x00uuid\x00')
-        original_stat = Path.stat
-
-        def proc_stat(path, *args, **kwargs):
-            if path == proc / '24':
-                return SimpleNamespace(st_uid=-1)  # Different from caller, as for nondumpable /proc.
-            return original_stat(path, *args, **kwargs)
-
-        with patch('fleet.lane_reconcile.PROC', proc):
-            with patch.object(Path, 'stat', proc_stat):
-                with self.assertRaisesRegex(ValueError, 'matching local launch process'):
-                    self.reconcile(3, reason)
-            with patch.object(Path, 'read_bytes', side_effect=PermissionError('process argv unavailable')):
-                with self.assertRaisesRegex(PermissionError, 'process argv unavailable'):
-                    self.reconcile(3, reason)
-            self.assertEqual(self.fold().phase, 'DISPATCHING')
-            cmdline.write_bytes(b'/bin/omp\x00--session-id\x00other\x00')
-            self.assertEqual(self.reconcile(3, reason)['event'], 'operator_settled')
-        self.assertEqual(self.fold().evidence['reason'], reason)
-        self.assertEqual(self.fold().evidence['matching_processes'], [])
-        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertEqual(self.fold().phase, 'DISPATCHING')
         self.assertEqual(self.actions, [])
 
-    def test_override_cannot_bypass_exact_pending_park_receipt(self):
+    def test_reconcile_cannot_bypass_exact_pending_park_receipt(self):
         lane = self.fold()
         name, attempt = lane_threads._read_attempt(self.c, lane)
         self.inventory['panes'] = []
         for receipt in ({'state': 'SENDING'}, {'state': 'SENT', 'message_id': 'msg_1'}):
             state.write(self.c, name, {**attempt, 'park': receipt})
             with self.assertRaisesRegex(ValueError, 'PARK in progress'):
-                self.reconcile(lane.seq, 'no pane remains')
+                self.reconcile(lane.seq)
         self.assertEqual(self.fold().phase, 'STARTED')
         self.assertEqual(self.actions, [])

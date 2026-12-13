@@ -6,7 +6,7 @@ import sys
 
 from . import health, lane_retirement, lane_threads, lanelog
 from .launcher import _exact_tree, _observe_startup
-from .restart import PROC, _foreground
+from .restart import _foreground
 
 
 def _startup(c, log, lane, tree, panes):
@@ -36,44 +36,7 @@ def _startup(c, log, lane, tree, panes):
     return log.append('reconcile_started', {**observed, 'proof': proof}, expected_seq=lane.seq)
 
 
-def _vacant_processes(lane):
-    boot = (PROC / 'sys/kernel/random/boot_id').read_text().strip()
-    if not boot:
-        raise ValueError('local boot identity unavailable; vacancy withheld')
-    process = (lane.intent or {}).get('process')
-    if process and process.get('boot_id') == boot and not lane_retirement._process_exited(process):
-        raise ValueError('vacancy withheld: the exact retirement process is still present')
-    # Match the entire invocation including the private session dir and UUID.
-    # Include the pinned bootstrap and do not filter by proc directory owner:
-    # Linux can make a same-user non-dumpable process's entry root-owned.
-    argv = [os.fsencode(arg) for arg in lane.request['argv']]
-    for proc in PROC.iterdir():
-        if not proc.name.isdecimal():
-            continue
-        try:
-            cmdline = (proc / 'cmdline').read_bytes().split(b'\0')[:-1]
-        except (FileNotFoundError, ProcessLookupError):
-            continue  # Exited during enumeration.
-        if cmdline[-len(argv):] == argv:
-            raise ValueError('vacancy withheld: a matching local launch process is present')
-    return boot
-
-
-def _operator_settle(c, log, lane, tree, panes, reason):
-    if lane.phase not in lanelog._OPERATOR_SETTLE:
-        raise ValueError(f'operator vacancy is unavailable in {lane.phase}')
-    if not reason.strip() or len(reason) > 2000 or not reason.isprintable():
-        raise ValueError('--operator-vacate requires a non-secret printable reason (1–2000 characters)')
-    if panes:
-        raise ValueError('vacancy withheld: the recorded worktree still contains a pane')
-    boot = _vacant_processes(lane)
-    return log.append('operator_settled', {**lanelog._launch_observation(lane), 'evidence': {
-        'actor': c['coordinator']['terminal'], 'reason': reason, 'worktree': tree['id'],
-        'boot_id': boot, 'panes': [], 'matching_processes': [],
-    }}, expected_seq=lane.seq)
-
-
-def reconcile(c, slot, launch_id, seq, operator_reason=None):
+def reconcile(c, slot, launch_id, seq):
     actor = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not actor or actor != c['coordinator']['terminal']:
         raise ValueError('reconcile requires the configured Main terminal identity')
@@ -96,7 +59,7 @@ def reconcile(c, slot, launch_id, seq, operator_reason=None):
             raise ValueError('reconciliation requires a disposable create-only exec-OMP launch')
         if lane.phase == 'STARTED':
             lane_threads.require_no_pending_park(c, lane)
-        if lane.phase == 'RESERVED' and operator_reason is None:
+        if lane.phase == 'RESERVED':
             updated = log.append('cancel_reservation', {'launch_id': launch_id,
                                  'reason': 'no committed dispatch intent'}, expected_seq=seq)
         else:
@@ -105,9 +68,7 @@ def reconcile(c, slot, launch_id, seq, operator_reason=None):
             if tree['id'] != request['worktree']:
                 raise ValueError('reconcile requires the recorded worktree')
             panes = [pane for pane in inventory['panes'] if pane['path'] == slot]
-            if operator_reason is not None:
-                updated = _operator_settle(c, log, lane, tree, panes, operator_reason)
-            elif lane.phase in ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED'):
+            if lane.phase in ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED'):
                 updated = _startup(c, log, lane, tree, panes)
             elif lane.phase == 'RETIRING':
                 expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}

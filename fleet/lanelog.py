@@ -115,7 +115,6 @@ _LAUNCH = 'launch_id ref session_id request'
 _ACCEPTANCE = 'terminal incarnation'
 _LEGACY_ACCEPTANCE = f'{_LAUNCH} {_ACCEPTANCE} evidence'
 _POST_DISPATCH = ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING')
-_OPERATOR_SETTLE = ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED', 'STARTED', 'RETIRING', 'SETTLED')
 _TRANSITIONS = {
     'import_free': (('FREE',), 'FREE', 'evidence'),
     'import_unresolved': (('FREE',), 'LEGACY_UNRESOLVED', 'evidence'),
@@ -137,7 +136,6 @@ _TRANSITIONS = {
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
     'record_residue': (('SETTLED',), 'RESIDUE', 'launch_id shell'),
     'release': (('SETTLED', 'RESIDUE'), 'FREE', 'launch_id shell'),
-    'operator_settled': (_OPERATOR_SETTLE, 'FREE', 'launch_id evidence'),
     'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
     'reconcile_legacy_parked': (
         ('LEGACY_UNRESOLVED',), 'PARKED', f'{_LEGACY_ACCEPTANCE} proof resume_note'),
@@ -325,15 +323,6 @@ def _apply(current, event):
             intent_seq = evidence.get('intent_seq')
             if type(intent_seq) is not int or intent_seq != current.seq:
                 raise LaneLogError('abort receipt must name the pending exit intent sequence')
-    if kind == 'operator_settled':
-        evidence = payload['evidence']
-        reason = evidence.get('reason')
-        if (evidence.keys() != {'actor', 'reason', 'worktree', 'boot_id', 'panes', 'matching_processes'}
-                or not _text(evidence['actor']) or not _text(evidence['boot_id'])
-                or not _text(evidence['worktree']) or evidence['worktree'] != current.request.get('worktree')
-                or evidence['panes'] != [] or evidence['matching_processes'] != []
-                or not _text(reason) or not reason.strip() or len(reason) > 2000 or not reason.isprintable()):
-            raise LaneLogError('operator settlement requires exact vacancy observations and a reason')
     if kind in _SHELL_STATES:
         shell = payload['shell']
         _validate_exact(current, shell)

@@ -116,7 +116,6 @@ environments.
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
 | `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
-| `DISPATCHING`, `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `RETIRING`, `SETTLED` | `operator_settled` | `FREE` | Exact Main attestation, complete vacant worktree inventory and no matching local launch process; not proof of the native outcome |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
@@ -379,9 +378,8 @@ hooks. It uses only imported, create-only exec-OMP launches:
 
 A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
-normal command appends nothing. For last-resort operator settlement see the
-[runbook](../main/retire-builders.md#disposable-log-mode-reconcile). A
-pending PARK receipt cannot be bypassed; known native IDs are recovered with
+command appends nothing. There is no operator override. A pending PARK receipt
+cannot be bypassed; known native IDs are recovered with
 the same `thread parked` invocation, not this command. PARKED and legacy import
 claims are not resolved here.
 
