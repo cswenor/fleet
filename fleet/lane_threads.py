@@ -214,8 +214,11 @@ def _park_evidence(c, lane, slot, resume_note):
 
     git_cmd = ['git', '--no-replace-objects']
 
+    def inspect(argv, *, text=True):
+        return run(argv, slot, text=text, require_silent_stderr=True)
+
     def git(*args):
-        return run([*git_cmd, *args], slot).strip()
+        return inspect([*git_cmd, *args]).strip()
 
     overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
     if overrides:
@@ -233,7 +236,7 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
         raise ValueError('log-mode PARK does not support sparse checkouts; leave this lane unparked')
-    index = run([*git_cmd, 'ls-files', '-v', '--stage', '-z'], slot, text=False)
+    index = inspect([*git_cmd, 'ls-files', '-v', '--stage', '-z'], text=False)
     if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
         raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
@@ -247,12 +250,12 @@ def _park_evidence(c, lane, slot, resume_note):
     # cached stat fields. Verify against HEAD with no cached stat data.
     with TemporaryDirectory(prefix='fleet-park-index-') as scratch:
         fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *git_cmd, '-c', 'core.splitIndex=false']
-        run([*fresh_git, 'read-tree', '--no-sparse-checkout', head], slot)
-        dirty = run([*fresh_git, *status], slot).strip()
+        inspect([*fresh_git, 'read-tree', '--no-sparse-checkout', head])
+        dirty = inspect([*fresh_git, *status]).strip()
     if dirty:
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    paths = run([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-                 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
+    paths = inspect([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                     'ls-files', '--others', '--exclude-standard', '-z'], text=False)
     return branch, head, paths
 
 

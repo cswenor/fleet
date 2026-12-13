@@ -454,8 +454,9 @@ proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
 repository's stable ID and exact task branch head, without following renames.
 The ID must match the launch, and the returned head must match local HEAD.
-PARK never consults local Git
-remotes. It then verifies the local branch, head, index and tracked status.
+PARK never consults local Git remotes. It then verifies the local branch,
+head, index and tracked status. Git inspection diagnostics on stderr withhold
+PARK even when Git exits successfully.
 Sparse checkouts and gitlinks are refused without entering any submodule.
 So are assume-unchanged or skip-worktree entries and
 Git environment overrides that can redirect the checkout or index. Fleet also

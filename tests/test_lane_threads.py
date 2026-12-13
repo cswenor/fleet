@@ -332,6 +332,29 @@ class LaneThreadTests(unittest.TestCase):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'current primary'):
                 self.thread(command, body='cannot replace park')
 
+    def test_park_withholds_when_git_inspection_reports_an_error_with_exit_zero(self):
+        self.park_checkout()
+        from fleet import commands
+
+        execute = commands._execute
+        for match in ('status', 'fresh status', '--others'):
+            def diagnostic(argv, *args, **kwargs):
+                if (match == 'status' and argv[0] == 'git' and 'status' in argv
+                        or match == 'fresh status' and argv[0] == 'env' and 'status' in argv
+                        or match == '--others' and '--others' in argv):
+                    text = kwargs.get('text', True)
+                    error = 'work/file: Permission denied'
+                    return subprocess.CompletedProcess(argv, 0, '' if text else b'',
+                                                       error if text else error.encode())
+                return execute(argv, *args, **kwargs)
+
+            with (self.subTest(inspection=match),
+                  patch.object(commands, '_execute', side_effect=diagnostic),
+                  self.assertRaisesRegex(commands.CommandError, 'reported diagnostics on stderr')):
+                self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
     def test_park_preserves_all_long_paths_but_bounds_escaped_receipt_inventory(self):
         self.park_checkout()
         Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
