@@ -611,9 +611,28 @@ acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane
 still having an idle empty composer. Native Run mail and replies are unchanged.
-No legacy automation, event hooks or central push run. Service installation
-and live project cutover remain out of scope. Main coordinates any future
-project flip; the owner approves it. Use the
+No legacy automation, event hooks or central push run. The observation-only
+supervisor sends no PR-stuck, urgent, or routine PR relays. Builders keep
+[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
+checks the snapshot and GitHub directly for unattended PRs, inactivity and
+urgent failures. `watch-pr` does not replace the PR-stuck timer.
+
+`next` uses the journal and the log-launch preflight to propose a task and a
+vacant worktree, not a legacy shell. It excludes occupied task refs and refs
+still fenced by retirement. It neither reserves a slot nor prepares a branch.
+`relays clear-stale --dry-run` uses the current journal pane and dispatch intent
+time, not legacy launch receipts. `orca-restart` still checks native terminal
+and Run preservation; it does not use either lane authority. `critical-path`
+can manage the local list against a fresh GitHub snapshot, but designations do
+not trigger alerts in log mode.
+
+Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
+retirement or reconciliation as applicable, and a separate eligible `launch`.
+`carry` has no log-mode equivalent; do not attach a second task to the lease.
+`review-bot` commands remain refused; Fleet publishes manually.
+
+Service installation and live project cutover remain out of scope. Main
+coordinates any future project flip; the owner approves it. Use the
 [disposable migration and rollback rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.

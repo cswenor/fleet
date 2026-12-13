@@ -1,13 +1,15 @@
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lanelog, launcher, mailbox, snapshot, state
+from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -102,6 +104,124 @@ class LaneSupervisorTests(unittest.TestCase):
             if accepted:
                 log.append('dispatch_accepted', lanelog._launch_acceptance(
                     pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
+
+    def test_log_next_uses_journal_claims_and_vacant_worktrees(self):
+        def pad(_, *args):
+            if args[:2] == ('item', 'list'):
+                return [{'ref': f'TASK-{i}', 'title': f'Task {i}', 'parent_ref': 'PLAN-1',
+                         'created_at': str(i), 'fields': {'status': 'open', 'priority': 'high'}}
+                        for i in (1, 2)]
+            if args == ('item', 'show', 'PLAN-1'):
+                return {'ref': 'PLAN-1', 'fields': {'status': 'active'}}
+            if args[:2] == ('item', 'deps'):
+                return []
+            self.fail(f'unexpected Pad call: {args}')
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(dispatcher, 'pad', side_effect=pad),
+              patch.object(dispatcher, 'status_policy', return_value={
+                  'not_started': ['open'], 'in_progress': [], 'terminal': ['done']})):
+            code, out, err = self.run_cli('next')
+            self.assertEqual(code, 0, err)
+            self.assertIn(f'Proposed: TASK-1 --slot {self.a}', out)
+            self.assertIn('verified vacant worktree', out)
+            self.dispatch()
+            code, out, err = self.run_cli('next', '--json')
+            self.assertEqual(code, 1, err)
+            data = json.loads(out)
+            self.assertIsNone(data['proposal'])
+            self.assertIn('unresolved ownership or native input', ' '.join(data['admission']['reasons']))
+
+            with lanelog.locked(self.c, self.a, existing=True) as log:
+                lane = log.snapshot()
+                lane = log.append('dispatch_accepted', lanelog._launch_acceptance(
+                    lane, 'pane', 'exact', {'source': 'native'}), expected_seq=lane.seq)
+            code, out, err = self.run_cli('next', '--json')
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data['proposal'], {'slot': self.b, 'ref': 'TASK-2'})
+            self.assertIn('current lane log', ' '.join(data['tasks'][0]['reasons']))
+            self.assertEqual(data['slots'][0]['reasons'], ['slot is DISPATCHED'])
+
+            with lanelog.locked(self.c, self.a, existing=True) as log:
+                exact = {'launch_id': lane.launch_id, 'session_id': lane.session_id,
+                         'terminal': lane.terminal, 'incarnation': lane.incarnation}
+                lane = log.append('settled_outcome', {**lanelog._launch_observation(lane), 'evidence': {
+                    **exact, 'disposition': 'EXITED', 'proof': {'source': 'native'},
+                    'completion': {'kind': 'park', 'finished_ref': 'TASK-1'}}}, expected_seq=lane.seq)
+                log.append('release', {'launch_id': lane.launch_id, 'shell': {
+                    **exact, 'observed_slot': lane.slot, 'observed_seq': lane.seq,
+                    'state': 'WITNESSED-CLOSED', 'proof': {'source': 'native'}}}, expected_seq=lane.seq)
+            code, out, err = self.run_cli('next', '--json')
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data['proposal'], {'slot': self.a, 'ref': 'TASK-2'})
+            self.assertIn('different task after log-mode retirement', ' '.join(data['tasks'][0]['reasons']))
+
+    def test_log_relay_assessment_uses_dispatch_intent_and_refuses_a_replaced_pane(self):
+        self.dispatch(accepted=True)
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            lane = log.snapshot()
+
+        def relay(at):
+            return {'created_at': datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                    'type': 'status', 'to_handle': 'pane', 'from_handle': 'main',
+                    'run_id': self.c['coordinator']['run'], 'body': '[fleet owner/scratch] notice'}
+
+        def native(_, verb, *args):
+            if verb == 'run-current':
+                return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
+            self.assertEqual((verb, *args), ('inbox', '--terminal', 'pane', '--limit', '1000'))
+            return {'messages': [relay(lane.dispatch_intent_at - 10), relay(lane.dispatch_intent_at)]}
+
+        pane = {'handle': 'pane', 'worktreePath': self.a, 'worktreeId': 'left',
+                'incarnationId': 'exact', 'connected': True, 'orphaned': False}
+        args = ('relays', 'clear-stale', '--terminal', 'pane', '--dry-run')
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(relays, 'request', side_effect=native),
+              patch.object(relays, 'orca', return_value={'terminal': pane})):
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data['stale_relays'], 1)
+            self.assertFalse(data['would_be_all_stale'])
+            self.assertFalse(data['mutation_supported'])
+            pane['incarnationId'] = 'replacement'
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 2)
+            self.assertIn('current journal terminal incarnation', err)
+
+    def test_log_critical_path_manages_only_matching_github_designations(self):
+        now = time.time()
+        state.write(self.c, 'snapshot', {'repo': self.c['repo'], 'generated_at': now,
+                                       'github': self.github, 'collection': {'finished_at': now}})
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(critical_path, 'gh', return_value={
+                  'id': 123, 'url': 'https://api.github.com/repos/owner/scratch'}) as repo):
+            for args, expected in ((('add', '42'), [42]), (('list',), [42]), (('remove', '42'), [])):
+                code, out, err = self.run_cli('critical-path', *args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out), expected)
+            repo.return_value['id'] = 456
+            code, _, err = self.run_cli('critical-path', 'add', '42')
+            self.assertEqual(code, 2)
+            self.assertIn('No fresh matching GitHub.com snapshot', err)
+            self.assertEqual(state.read(self.c, 'critical-path'), {'repo_id': 123, 'prs': []})
+
+    def test_log_mode_still_refuses_legacy_mutations_and_supervisor_delivery(self):
+        for args in (
+            ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
+            ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
+            ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
+            ('park-reconcile', '--launch', 'L', '--evidence', 'approved'),
+            ('review-bot', 'status'),
+            ('serve', '--once'),
+        ):
+            with self.subTest(args=args):
+                code, _, err = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertIn('requires --no-deliver' if args[0] == 'serve' else
+                              'command unavailable in disposable log mode', err)
 
     def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
         view = self.observe()

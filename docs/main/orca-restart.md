@@ -8,6 +8,8 @@ reviewed checkout first. Version 2 needs only ID, private journal directory,
 stock service name and project config paths, with optional timeout/stop-policy
 approval. The [operator runbook](../orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
 defines the schema and service identity/privilege checks.
+Both lane modes use the same native terminal, supervisor and Run-mail
+preservation checks. The conductor does not read or update lane journals.
 
 After owner approval and notice to each project Main, execute directly from the
 configured Main terminal bound to its Run; it survives the service restart.

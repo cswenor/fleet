@@ -315,32 +315,60 @@ def check_launch(c, ref, inventory, slot, *, retiring=None):
     return item
 
 
+def _proposal(c, admission, claims, slots):
+    statuses = status_policy(c)
+    tasks = pad(c, 'item', 'list', 'tasks', '--all', '--full', '--limit', '1000')
+    if len(tasks) >= 1000:
+        raise ValueError('Pad inventory may be truncated; refusing partial proposal')
+    ancestors = {item['ref']: item for item in tasks}
+    rows = []
+    for item in tasks:
+        f = fields(item)
+        reasons = eligibility(c, item, statuses, cache=ancestors)
+        reasons.extend(dependencies(c, item['ref'], statuses))
+        reasons.extend(duplicate_reasons(item['ref'], claims))
+        rows.append({'ref': item['ref'], 'title': item['title'], 'priority': f.get('priority'),
+                     'created_at': item['created_at'], 'not_before': f.get('not_before'), 'reasons': reasons})
+    rows.sort(key=lambda r: (-PRIORITY.get(r['priority'], 0), r['created_at'], r['ref']))
+    eligible = next((row for row in rows if not row['reasons']), None)
+    free = next((slot for slot in slots if not slot['reasons']), None)
+    proposal = {'ref': eligible['ref'], 'slot': free['path']} if eligible and free and admission['may_start'] else None
+    return {'mode': 'main-confirmed', 'proposal': proposal, 'admission': admission,
+            'tasks': rows, 'slots': slots}
+
+
+def _log_proposal(c):
+    from .launcher import log_proposal_lanes
+
+    try:
+        folds, slots = log_proposal_lanes(c)
+    except (ValueError, CommandError, OSError) as error:
+        # Without authoritative lane observations, don't rank tasks as eligible.
+        return {'mode': 'main-confirmed', 'proposal': None, 'lane_log': 'log',
+                'admission': {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]},
+                'tasks': [], 'slots': []}
+    claims = []
+    for path, lane in folds.items():
+        if lane.phase != 'FREE' and lane.ref is not None:
+            claims.append((lane.ref, path, 'current lane log'))
+        if released := lane.released_completion:
+            claims.append((released['finished_ref'], path, 'select a different task after log-mode retirement'))
+    admission = {'may_start': True, 'reasons': []}
+    if not any(not slot['reasons'] for slot in slots):
+        admission = {'may_start': False, 'reasons': ['no verified vacant log-mode slot']}
+    return {**_proposal(c, admission, claims, slots), 'lane_log': 'log'}
+
+
 def propose(c):
+    if c.get('lane_log') == 'log':
+        return _log_proposal(c)
     with state.lock(c, 'launcher', operation='next'):
         s = snapshot.collect(c)
         admission = snapshot.may_start(c, s)
         inventory = s.get('inventory', {})
         claims = assignments(c, inventory)
-        statuses = status_policy(c)
-        tasks = pad(c, 'item', 'list', 'tasks', '--all', '--full', '--limit', '1000')
-        if len(tasks) >= 1000:
-            raise ValueError('Pad inventory may be truncated; refusing partial proposal')
-        ancestors = {item['ref']: item for item in tasks}
         slots = [{'path': path, 'reasons': slot_reasons(c, inventory, path)} for path in c['builder']['slots']]
-        rows = []
-        for item in tasks:
-            f = fields(item)
-            reasons = eligibility(c, item, statuses, cache=ancestors)
-            reasons.extend(dependencies(c, item['ref'], statuses))
-            reasons.extend(duplicate_reasons(item['ref'], claims))
-            rows.append({'ref': item['ref'], 'title': item['title'], 'priority': f.get('priority'),
-                         'created_at': item['created_at'], 'not_before': f.get('not_before'), 'reasons': reasons})
-        rows.sort(key=lambda r: (-PRIORITY.get(r['priority'], 0), r['created_at'], r['ref']))
-        eligible = [r for r in rows if not r['reasons']]
-        free = [slot for slot in slots if not slot['reasons']]
-        proposal = {'ref': eligible[0]['ref'], 'slot': free[0]['path']} if eligible and free and admission['may_start'] else None
-        return {'mode': 'main-confirmed', 'proposal': proposal, 'admission': admission,
-                'tasks': rows, 'slots': slots}
+        return _proposal(c, admission, claims, slots)
 
 
 def render(result):
@@ -350,6 +378,7 @@ def render(result):
     lines.extend('WITHHELD: ' + reason for reason in result['admission']['reasons'])
     for row in result['tasks']:
         lines.append(row['ref'] + ': ' + ('; '.join(row['reasons']) or 'eligible'))
+    vacant = 'verified vacant worktree' if result.get('lane_log') == 'log' else 'verified free shell'
     for row in result['slots']:
-        lines.append(row['path'] + ': ' + ('; '.join(row['reasons']) or 'verified free shell'))
+        lines.append(row['path'] + ': ' + ('; '.join(row['reasons']) or vacant))
     return '\n'.join(lines)
