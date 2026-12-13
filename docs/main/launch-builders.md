@@ -42,6 +42,11 @@ without fetch or switch, except for a [published next piece](retire-builders.md#
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
+Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
+URL (`git remote get-url origin`) must name the configured GitHub.com
+repository. Do not define a fetch group named `origin` (`remotes.origin`):
+Git can select that group instead of the remote when Fleet fetches. These
+are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
 `task-<n>-<title-slug>` from `origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
@@ -50,6 +55,9 @@ agree before builder input. Keep OLD's branch intact until restart verifies exit
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,
 `fleet restart`, or `fleet retire` runs. Violations are out of contract and
 classified as FOLLOW-UP in review.
+
+During those commands, keep the lane's remotes and other shared Git
+configuration unchanged from every checkout.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
