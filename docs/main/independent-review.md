@@ -64,7 +64,11 @@ mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 review_git show "$TARGET_COMMIT:scripts/write_review_receipt.py" > "$REVIEW_DIR/write_review_receipt.py" &&
 REVIEW_SHARED_POLICY=.omp/skills/fleet/references/review-policy.md &&
-review_git cat-file -e "$TARGET_COMMIT:$REVIEW_SHARED_POLICY" &&
+{ read -r mode _ _ size _ < <(
+    review_git --literal-pathspecs ls-tree -l --full-tree "$TARGET_COMMIT" -- "$REVIEW_SHARED_POLICY"
+  ) &&
+  [[ $mode == 100644 || $mode == 100755 ]] && [[ $size =~ ^[1-9][0-9]*$ ]] ||
+  { printf '%s\n' "Pinned shared policy must be a nonempty regular file: $REVIEW_SHARED_POLICY" >&2; false; }; } &&
 REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
