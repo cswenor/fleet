@@ -712,7 +712,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             branch, selected, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
                                                            keep_uncommitted=keep_uncommitted,
                                                            next_piece_branch=next_piece_branch,
-                                                           next_piece_candidates=next_piece_candidates)
+                                                           next_piece_candidates=next_piece_candidates,
+                                                           resume_park=reason is None)
             if next_piece_branch:
                 completion = selected
         except (ValueError, CommandError) as exc:

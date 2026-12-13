@@ -250,8 +250,8 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     return report
 
 
-def _require_pushed(c, launch, head):
-    repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
+def _require_pushed(c, launch, branch, head):
+    repo, repo_id = launch.get('repo'), launch.get('repo_id')
     if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1):
         raise ValueError('park requires the GitHub repository and ID recorded at launch')
@@ -305,11 +305,12 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
         raise ValueError('park requires the exact launched Git worktree')
-    branch = launch['branch']
-    if git('branch', '--show-current') != branch:
-        raise ValueError('park requires the journaled task branch')
+    from .parking import _require_resume_branch
+
+    branch = git('branch', '--show-current')
+    _require_resume_branch(git, branch, launch['branch'], lane.accepted_at, note['body'])
     head = git('rev-parse', 'HEAD')
-    _require_pushed(c, launch, head)
+    _require_pushed(c, launch, branch, head)
     # The sole branch writer keeps the checkout quiescent through PARK. The
     # final inventory follows Pad I/O and the GitHub branch observation.
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
@@ -357,7 +358,7 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
     if report is None:
         branch, head, paths = _park_evidence(c, lane, slot, resume_note)
         body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
-                f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
+                f'Resume branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
                 'Committed WIP is pushed; fresh session required for resume.')
         count = paths.count(b'\0')
         files, rendered = [], []
@@ -378,7 +379,7 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
             body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):'
                      + ''.join('\n' + line for line in rendered))
         report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
-                  'untracked_files': files, 'untracked_count': count}
+                  'resume_branch': branch, 'untracked_files': files, 'untracked_count': count}
     _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
              subject=f'{lane.ref}: PARKED', label='Park report')
     log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,
@@ -387,10 +388,29 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
     return report
 
 
+def _attempt_name(slot_key, launch_id):
+    return f'{slot_key}-thread-{sha256(launch_id.encode()).hexdigest()}'
+
+
+def _resume_branch(c, ref, folds):
+    key = (c.get('pad_workspace'), ref)
+    completed = ((entry, lane.slot) for lane in folds.values()
+                 if (entry := (lane.park_history or {}).get(key)) is not None)
+    latest = max(completed, default=None)
+    if latest is None:
+        return None
+    (_, launch_id, seq, note), slot_key = latest
+    attempt = state.read(c, _attempt_name(slot_key, launch_id), {})
+    scope, receipt = attempt.get('scope', {}), attempt.get('park', {})
+    if (scope.get('slot') != slot_key or scope.get('launch_id') != launch_id or scope.get('seq') != seq
+            or receipt.get('recorded') is not True or receipt.get('resume_note') != note):
+        raise ValueError('launch withheld: latest completed PARK is missing its exact receipt')
+    return receipt.get('resume_branch')
+
+
 def _read_attempt(c, lane, *, parked_replay=False):
     # The slot lease covers the read and every atomic replacement.
-    digest = sha256(lane.launch_id.encode()).hexdigest()
-    name = f'{lane.slot}-thread-{digest}'
+    name = _attempt_name(lane.slot, lane.launch_id)
     scope = {field: getattr(lane, field) for field in (
         'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
     if parked_replay:

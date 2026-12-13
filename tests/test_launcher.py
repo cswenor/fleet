@@ -16,7 +16,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import config, dispatcher, health, lane_threads, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -1607,6 +1607,32 @@ class BranchPreparationTests(unittest.TestCase):
         (self.slot / 'file').write_text('changed')
         self.git('add', '.')
         self.git('commit', '-m', 'change')
+
+    def test_admitted_launch_uses_latest_park_branch_from_another_lane(self):
+        self.c.update(lane_log='log', pad_workspace='scratch')
+        other = self.root / 'other'
+        self.git('switch', '-c', 'replacement/wip')
+        self.commit()
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        self.git('branch', '-D', 'replacement/wip')
+        old_key, new_key = state.slot_key(str(self.slot)), state.slot_key(str(other))
+        older = lanelog.Snapshot(slot=old_key, park_history={('scratch', 'TASK-123'): (1, 'earlier', 5, 'old')})
+        newer = lanelog.Snapshot(slot=new_key, park_history={('scratch', 'TASK-123'): (2, 'parked', 10, 'new')})
+        state.write(self.c, lane_threads._attempt_name(new_key, 'parked'), {
+            'scope': {'slot': new_key, 'launch_id': 'parked', 'seq': 10},
+            'park': {'recorded': True, 'resume_note': 'new', 'resume_branch': 'replacement/wip'},
+        })
+        folds = {str(self.slot): older, str(other): newer}
+        self.assertEqual(self.prepare(log_folds=folds), 'replacement/wip')
+        self.assertEqual((self.slot / 'file').read_text(), 'changed')
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
+
+        self.git('push', 'origin', '--delete', 'replacement/wip')
+        self.git('update-ref', 'refs/remotes/origin/replacement/wip', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'recorded PARK resume branch.*from origin'):
+            self.prepare(log_folds=folds)
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
 
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'

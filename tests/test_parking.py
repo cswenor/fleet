@@ -67,6 +67,8 @@ class ParkingTests(unittest.TestCase):
             return self.branch
         if argv[1:] == ['rev-parse', 'HEAD']:
             return self.head
+        if argv[1] == 'reflog':
+            return f'{self.branch}@{{{self.created}}}\tbranch: Created from HEAD\n'
         if argv[1:5] == ['ls-remote', '--exit-code', '--heads', 'origin']:
             return self.remote_head + '\trefs/heads/' + self.branch + '\n'
         self.fail('unexpected git command: ' + repr(argv))
@@ -99,11 +101,25 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(state.read(self.c, 'parks', {}), {})
 
-    def test_changed_and_detached_branches_refuse(self):
+    def test_detached_and_pre_launch_branches_refuse(self):
+        self.created = self.launch['at'] - 1
         for branch in ('', 'main', 'task-10-other'):
             self.branch = branch
             with self.assertRaisesRegex(ValueError, 'task branch'):
                 self.park()
+
+    def test_moved_branch_uses_latest_completed_park_after_lane_reuse(self):
+        self.branch = 'replacement/wip'
+        self.created = self.launch['at'] + 1
+        self.comments[0]['body'] += '\nResume branch: replacement/wip'
+        receipt = self.park()
+        self.assertEqual(receipt['resume_branch'], self.branch)
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
+        state.write(self.c, 'launches', {self.slot: {'id': 'successor', 'ref': 'TASK-2'}})
+        state.write(self.c, 'parks', {'launch': receipt, 'incomplete': {
+            **receipt, 'at': receipt['at'] + 1, 'launch_id': 'incomplete', 'resume_branch': 'wrong',
+        }})
+        self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
 
     def test_opened_task_branch_need_not_embed_the_task_ref(self):
         self.branch = 'scratch/task-83-proof'

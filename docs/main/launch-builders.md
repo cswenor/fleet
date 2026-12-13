@@ -39,7 +39,8 @@ independent read-only unadvised Sol review then final-head green CI, small PR.
 
 Check slot state and preserve user work. Same-ref recovery (last launch ref or
 current task-branch ref matches) keeps the exact branch and committed/unpushed WIP,
-without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
+without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement)
+or a [recorded PARK branch](../../.omp/skills/fleet/references/quota-and-park.md).
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.

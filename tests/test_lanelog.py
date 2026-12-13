@@ -702,9 +702,14 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
     def test_park_survives_exit_and_failed_successor_until_later_acceptance(self):
         for accepted_b in (False, True):
             with self.subTest(accepted_b=accepted_b):
-                self.path.write_bytes(log_bytes((*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome')))
+                events = log_bytes((*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome'))
+                self.path.write_bytes(events)
                 with lanelog.locked(self.config, self.slot) as lane:
-                    self.assertEqual(lane.snapshot().phase, 'SETTLED')  # Still occupies capacity.
+                    settled = lane.snapshot()
+                    self.assertEqual(settled.phase, 'SETTLED')  # Still occupies capacity.
+                    key = (IDENTITY['request'].get('pad_workspace'), IDENTITY['ref'])
+                    self.assertEqual(settled.park_history[key][1:], (
+                        PARK['launch_id'], 4, PARK['resume_note']))
                     result = append_fixture(lane, 'release', CLEAN, expected_seq=7)
                     self.assertEqual((result.phase, result.park), ('FREE', PARK))
                     self.assertEqual((result.evidence, result.shell),
@@ -744,8 +749,9 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                             append_fixture(lane, 'release', shell_observation('CLEAN', 'B'),
                                            expected_seq=seq + 3)
                             seq += 4
-                    self.assertEqual((lane.snapshot().phase, lane.snapshot().launch_id,
-                                      lane.snapshot().park), ('UNCONFIRMED', 'C', None))
+                    result = lane.snapshot()
+                    self.assertEqual((result.phase, result.launch_id, result.park), ('UNCONFIRMED', 'C', None))
+                    self.assertEqual(result.park_history, settled.park_history)
 
     def test_imported_exit_preserves_parked_builder_hold_until_distinct_input_resolution(self):
         self.path.write_bytes(log_bytes(PREFIXES['LEGACY_INPUT_PENDING']))
