@@ -123,11 +123,15 @@ result for any next step; exit settlement and vacancy are separate
 observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
-If normal recovery is inconclusive, Main can use the last-resort override:
+If normal recovery is inconclusive, Main can use the last-resort override
+only in a maintenance window coordinated with the host owner. The host owner
+must not remount or otherwise reconfigure procfs (including `hidepid` or
+`subset`) while the command runs. Fleet checks visibility before and after the
+scan; it cannot detect a change that is rolled back between those checks.
 
 ```sh
 fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N \
-  --operator-vacate 'Non-secret evidence that the old native action cannot still take effect'
+  --operator-vacate 'Host maintenance window confirmed; verified the old request cannot still take effect'
 ```
 
 Before using it, quiesce the native action and verify it cannot still take
@@ -135,11 +139,10 @@ effect; the command observes vacancy, not whether a request is still queued.
 It requires a local Main and slot, no listed slot or recorded pane, and no
 matching process on the current boot. It refuses without the host PID
 namespace and a readable scan bracketed by checks of the same unrestricted
-`/proc` root (no `hidepid` or `subset`). Do not change procfs configuration
-during this command. It records `operator_settled`, not proof of dispatch
-refusal or exit. No terminal input, close or retry. It cannot bypass a pending
-PARK or release a `PARKED` fold; finish a known-ID PARK via the same
-`thread parked` invocation.
+`/proc` root. It records `operator_settled`, not proof of dispatch refusal or
+exit. No terminal input, close or retry. It cannot bypass a pending PARK or
+release a `PARKED` fold; finish a known-ID PARK via the same `thread parked`
+invocation.
 
 If vacancy cannot be established, keep the lane occupied. The fallback is
 **owner-approved per-project rollback to `lane_log: legacy`**, after
