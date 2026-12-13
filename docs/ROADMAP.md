@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-382:** Main-approved [Review Bot work from Fleet log-mode lanes](main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+uses a private clone, a repository-explicit stock checks watch and no-Fleet-PR
+retirement. Fleet's own PR watch and publication gates remain unchanged.
+
 **TASK-351:** The [log-mode decision drain](main/task-threads.md#log-mode-decision-drain-before-rebind)
 uses per-builder confirmation against the live roster. Main keeps the old
 binding until pending replies have been recorded on Pad; native reply matching

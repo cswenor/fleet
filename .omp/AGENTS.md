@@ -104,7 +104,9 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   `fleet --config CONFIG thread needs-next REF` the last lane action and end the
   turn. It sends one next-ref decision request after new-merge/park/no-PR proof;
   never substitute an ordinary status report.
-- On a durable quota PARK request: finish the current step, commit and push WIP
+- On a durable quota PARK request for a [cross-repo bot task](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane),
+  follow that procedure instead of `thread parked`.
+- For other durable quota PARK requests: finish the current step, commit and push WIP
   to the task branch, write a concrete Pad resume comment, then make
   `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last
   lane action. It verifies clean tracked pushed WIP; all non-ignored untracked
@@ -159,10 +161,12 @@ installation or wake delivery. Retain evidence as source-bound where appropriate
 
 ## Events and threads
 
-No model-turn polling. Use async builds and CI watches. While owning an open PR,
+No model-turn polling. Use async builds and CI watches. While owning an open Fleet PR,
 builders MUST keep `fleet --config CONFIG watch-pr PR` armed as an async background
 command, process each event, and re-arm after every completion (including
-timeout/error) until merged or closed. Never rely on retired `pr-wait.sh` scripts
+timeout/error) until merged or closed. For an explicitly briefed log-mode Review Bot
+task, follow the [cross-repo procedure](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+instead. Never rely on retired `pr-wait.sh` scripts
 or a single-workflow `gh run watch` alone. Fix named failures even if an initial
 failure returns again. Orca send means durable enqueue, not guaranteed wake. Check mail at natural
 checkpoints without hiding status/replies behind type filters. Process a Delivery

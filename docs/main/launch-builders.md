@@ -123,6 +123,11 @@ without discarding or stashing it. Paired `--model`/`--thinking` flags use the
 same one-shot allowlist and nearest-PLAN precedence as launch/restart.
 
 
+### Review Bot tasks from a Fleet lane
+
+Follow the [cross-repo bot runbook](cross-repo-bot.md) for Main-briefed
+manual log-mode work in Fleet Review Bot.
+
 ### Per-launch builder model selection (TASK-121)
 
 `builder.model`, `resolved_model` and `thinking` remain project defaults.
