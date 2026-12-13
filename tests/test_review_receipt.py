@@ -37,15 +37,51 @@ class ReviewReceiptTests(unittest.TestCase):
                    dict(MODEL, role='review'), THINKING, *messages]
         self.log.write_text(''.join(json.dumps(row) + '\n' for row in records))
 
-    def receipt(self, exit_code=0):
-        proc = subprocess.run(
-            [sys.executable, '-I', str(WRITER), 'owner/project', 'main', 'a' * 40,
-             'b' * 40, 'c' * 40, ' 3', str(exit_code), 'AGENTS.md', 'policy/path with spaces.md'],
-            cwd=self.directory, capture_output=True, text=True, check=True,
+    def run_review(self, *command, interpreter=sys.executable):
+        return subprocess.run(
+            [str(interpreter), '-I', str(WRITER), 'owner/project', 'main', 'a' * 40,
+             'b' * 40, 'c' * 40, ' 3', 'AGENTS.md', 'policy/path with spaces.md',
+             '--', *command],
+            cwd=self.directory, capture_output=True, text=True,
         )
+
+    def read_receipt(self, proc):
         path = self.directory / 'review-receipt.json'
         self.assertIn(str(path), proc.stdout)
         return json.loads(path.read_text())
+
+    def receipt(self, exit_code=0):
+        proc = self.run_review('/bin/sh', '-c', 'exit "$1"', 'omp', str(exit_code))
+        self.assertEqual(proc.returncode, exit_code, proc.stderr)
+        return self.read_receipt(proc)
+
+    def test_receipt_survives_removal_of_the_shell_interpreter(self):
+        interpreter = self.directory / 'python3'
+        interpreter.symlink_to(sys.executable)
+        self.journal(answer('PASS'))
+        proc = self.run_review('/bin/sh', '-ec', 'rm "$1"; echo reviewer-out; echo reviewer-err >&2',
+                               'omp', str(interpreter), interpreter=interpreter)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(interpreter.is_symlink())
+        self.assertIn('reviewer-out', proc.stdout)
+        self.assertEqual(proc.stderr, 'reviewer-err\n')
+        self.assertEqual(self.read_receipt(proc)['verdict'], 'PASS')
+
+    def test_launch_failure_and_signal_do_not_accept_a_verdict(self):
+        self.journal(answer('PASS'))
+        not_executable = self.directory / 'not-executable'
+        not_executable.touch()
+        for argv, status in (
+            ((str(self.directory / 'missing-omp'),), 127),
+            ((str(not_executable),), 126),
+            (('/bin/sh', '-c', 'kill -TERM "$$"'), 143),
+        ):
+            with self.subTest(argv=argv):
+                proc = self.run_review(*argv)
+                self.assertEqual(proc.returncode, status, proc.stderr)
+                receipt = self.read_receipt(proc)
+                self.assertEqual(receipt['reviewer_exit_code'], status)
+                self.assertIsNone(receipt['verdict'])
 
     def test_pins_artifacts_and_observed_session_without_copying_private_metadata(self):
         self.policy.write_bytes(b'actual target policy\n' * 4096)
@@ -83,6 +119,11 @@ class ReviewReceiptTests(unittest.TestCase):
                 self.journal(answer('PASS'), message)
                 receipt = self.receipt(exit_code)
                 self.assertEqual((receipt['reviewer_exit_code'], receipt['verdict']), (exit_code, expected))
+
+    def test_stock_print_session_exit_preserves_the_final_verdict(self):
+        # omp 19.5.1 --print appends this top-level event after the final answer.
+        self.journal(answer('PASS'), {'type': 'custom', 'customType': 'session_exit'})
+        self.assertEqual(self.receipt()['verdict'], 'PASS')
 
     def test_missing_truncated_or_ambiguous_journal_has_no_verdict(self):
         self.assertIsNone(self.receipt(1)['session_jsonl'])
