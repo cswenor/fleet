@@ -620,20 +620,25 @@ Orca confirms its binding. After rebinding Main, update the configured
 terminal before resuming the wait; stale log-mode config cannot check or
 acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 
-Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
-PTY input in log mode: stock Orca cannot condition input on the exact pane
-still having an idle empty composer. Native Run mail and replies are unchanged.
-No legacy automation, event hooks or central push run. The observation-only
-supervisor sends no PR-stuck, urgent, or routine PR relays. Builders keep
-[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
-checks the snapshot and GitHub directly for unattended PRs, inactivity and
-urgent failures. `watch-pr` does not replace the PR-stuck timer.
+Disposable `serve` still requires `--no-deliver`. Add `--run-mail` on Orca
+1.4.309 or later to send supervisor notices only to the configured Main Run.
+This includes urgent, stuck-PR and churn notices; routine PR status mail
+still requires `github.relay_status_events: true`. No unattended PTY input,
+builder wakes, other destinations, automatic PARK, event hooks or central
+push are enabled by this flag. Builders keep
+[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
+
+Run-mail mode keeps its own relay state under the supervisor lock. It records
+pending notices before sending and saves successful native receipts for
+deduplication after restart; failures retry under the normal relay rules.
+The first enabled cycle starts with no legacy relay history or pending mail.
+Omitting `--run-mail` pauses relay processing and leaves its ledger untouched.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`
-can manage the local list against a fresh GitHub snapshot, but designations do
-not trigger alerts in log mode.
+can manage the local list against a fresh GitHub snapshot. Designations affect
+stuck-PR notices when Run mail is enabled.
 
 Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.

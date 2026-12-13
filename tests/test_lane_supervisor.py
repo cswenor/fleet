@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
+from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state, supervisor
 from fleet.commands import CommandError
 
 
@@ -47,8 +47,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.collect_github = lambda *_: self.github
         self.collect_quota = lambda *_, **__: self.quota
 
-
-    def run_cli(self, *args):
+    def run_cli(self, *args, send=None):
         def native(_, group, verb, *rest):
             if (group, verb) == ('worktree', 'list'):
                 return {'worktrees': self.trees}
@@ -74,8 +73,12 @@ class LaneSupervisorTests(unittest.TestCase):
                            (self.strict_main if require_current_agent else None) or self.main),
               patch.object(snapshot, '_github', side_effect=self.collect_github),
               patch.object(snapshot.quota, 'collect', side_effect=self.collect_quota),
-              patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
-              patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
+              patch.object(supervisor, 'orca', side_effect=send or native),
+              patch.object(supervisor, 'enqueue', side_effect=AssertionError('unexpected legacy delivery')),
+              patch.object(supervisor, 'wake_main', side_effect=AssertionError('unexpected Main wake')),
+              patch.object(supervisor, 'wake_builders', side_effect=AssertionError('unexpected builder wake')),
+              patch.object(supervisor, 'run', side_effect=AssertionError('unexpected event hook')),
+              patch.object(supervisor, 'push', side_effect=AssertionError('unexpected push')),
               redirect_stdout(out), redirect_stderr(err)):
             return cli.main(), out.getvalue(), err.getvalue()
 
@@ -529,7 +532,70 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(result['batches'], [])
 
     def test_delivery_is_refused_before_any_snapshot(self):
-        code, _, err = self.run_cli('serve', '--once')
-        self.assertEqual(code, 2)
-        self.assertIn('requires --no-deliver', err)
-        self.assertFalse((self.directory / 'snapshot.json').exists())
+        for mode, flags, reason in (
+                ('log', (), 'requires --no-deliver'),
+                ('log', ('--run-mail',), 'requires --no-deliver'),
+                ('legacy', ('--no-deliver', '--run-mail'), 'requires lane_log: log')):
+            with self.subTest(mode=mode, flags=flags), patch.dict(self.c, {'lane_log': mode}):
+                code, _, err = self.run_cli('serve', '--once', *flags)
+                self.assertEqual(code, 2)
+                self.assertIn(reason, err)
+                self.assertFalse((self.directory / 'snapshot.json').exists())
+
+    def test_run_mail_retries_and_deduplicates_without_legacy_side_effects(self):
+        self.c['hooks'] = {'event': ['never-run']}
+        self.c['coordinator']['escalation_run'] = 'another-run'
+        self.c['urgent'] = {'pr_stuck_minutes': 1}
+        self.quota = {'known': True, 'may_start': True}
+        self.main = {'terminal': 'main', 'state': 'down', 'reason': 'scratch outage'}
+        pr = {'number': 42, 'url': 'https://example.test/pr/42', 'branch': 'feature',
+              'head': 'sha', 'state': 'open', 'merge_state': 'DIRTY', 'labels': [],
+              'churn': {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 40}}
+        self.github = {'repo_id': 123, 'prs': [pr], 'merge_group_runs': []}
+        received = []
+        reject_stuck = True
+
+        def send(_, group, verb, *args):
+            self.assertEqual((group, verb), ('orchestration', 'send'))
+            options = dict(zip(args[::2], args[1::2]))
+            self.assertEqual(options['--from'], 'main')
+            self.assertEqual(options['--to'], 'run:run-scratch')
+            self.assertEqual(options['--run'], 'run-scratch')
+            subject = options['--subject']
+            if subject.endswith(' stuck') and reject_stuck:
+                raise CommandError('explicit test refusal', code='test_refused')
+            received.append((subject, options['--type']))
+            return {'message': {'id': f'msg-{len(received)}'}}
+
+        def serve(now, *, mail=True):
+            flags = ('--run-mail',) if mail else ()
+            with patch.object(supervisor.time, 'time', return_value=now):
+                code, out, err = self.run_cli('serve', '--once', '--no-deliver', *flags, send=send)
+            self.assertEqual(code, 0, err)
+            return json.loads(out)
+
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.assertTrue(serve(100)['run_mail_enabled'])
+        self.assertCountEqual(received, [('[urgent] PR #42 churn advisory', 'question'),
+                                         ('[urgent] Main main_down', 'question')])
+        self.assertEqual(serve(160)['delivery_failures'],
+                         [{'recipient': 'run:run-scratch', 'code': 'test_refused'}])
+        self.assertEqual(state.read(self.c, 'supervisor-run-mail')['pending'][0]['pr'], 42)
+        reject_stuck = False
+        self.assertEqual(serve(220, mail=False)['pending'], 0)
+        self.assertEqual(len(received), 2)
+        self.assertEqual(serve(280)['pending'], 0)
+        self.assertEqual(received[-1], ('[urgent] PR #42 stuck', 'question'))
+
+        self.c['github'] = {'relay_status_events': True}
+        pr['labels'] = ['triaged']
+        serve(281)
+        self.assertEqual(received[-1], ('PR #42 labels changed', 'status'))
+        serve(282)
+        self.assertEqual(len(received), 4)
+        ledger = state.read(self.c, 'supervisor-run-mail')
+        self.assertEqual({row['receipt']['message']['id'] for row in ledger['sent'].values()},
+                         {'msg-1', 'msg-2', 'msg-3', 'msg-4'})
+        self.assertEqual({p.name: p.read_bytes() for p in self.directory.iterdir()
+                          if p.name not in {'snapshot.json', 'supervisor.lock', 'supervisor-run-mail.json'}},
+                         before)

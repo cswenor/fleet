@@ -298,7 +298,7 @@ conflicts. TASK-352 adds plain [log-mode admission](design/lane-event-log.md#dis
 using the same project preflight as launch, distinct from capacity preview.
 Slice 3 enables bound Main `wait` with stock Orca delivery.
 [Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
-remains observation-only. Fleet adds no unattended PTY input; builders keep a
+is observation-only by default. Fleet adds no unattended PTY input; builders keep a
 bounded decision wait because native enqueue does not prove wake.
 TASK-334 starts the live cutover in disposable mode: the shared task prompt,
 exact-attempt decisions, typed reports, waits and steering are now available.
@@ -322,8 +322,10 @@ TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervi
 without consulting legacy lane state. TASK-365 enables the read-only
 [ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
 ranks tasks by Pad priority and requires fresh quota for the effective provider
-and an imported vacant lane. Main owns cutover and legacy retirement. The
-log-mode supervisor remains observation-only.
+and an imported vacant lane. Main owns cutover and legacy retirement.
+TASK-374 adds opt-in [log-mode Run mail](design/lane-event-log.md#disposable-supervisor-projection)
+for supervisor notices to Main. It does not enable PTY input, builder wakes
+or lane automation.
 TASK-370 rechecks quota report age after the last external observation and before
 the log-mode reservation and dispatch intent. If a report is stale at that check,
 Fleet leaves the lane journal unchanged. A passing check does not guarantee

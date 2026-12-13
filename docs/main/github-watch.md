@@ -159,8 +159,9 @@ are unchanged. Merge does not authorize shared installation or service restart.
 ## Supervisor PR relays and critical paths
 
 The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
-does not send these relays. `critical-path` can still manage the local
-designations, but they do not enable alerts in log mode.
+requires `serve --no-deliver --run-mail` for relays. It sends only to the
+configured Main Run, with no builder copy, event hook, or terminal input.
+Plain `serve --no-deliver` remains observation-only.
 
 Supervisors do not enqueue routine PR status mail by default. Set
 `github.relay_status_events: true` to opt in to PR status changes.

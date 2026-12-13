@@ -4,8 +4,9 @@ Main executes this in a project-specific, owner-approved window, from the
 configured Run-bound terminal. Use one pinned Fleet revision for CLI and
 supervisor. This is not a shared Orca restart. Log mode does not provide full
 legacy parity: `next` only proposes work and `restart` is unavailable; `serve --no-deliver` is
-observation-only. Central snapshot push stops. Use bounded task-thread decision
-waits; do not rely on supervisor wake, automatic PARK, or relay delivery.
+observation-only unless [Run mail is enabled](../design/lane-event-log.md#disposable-supervisor-projection).
+Central snapshot push stops. Use bounded task-thread decision waits; do not
+rely on supervisor wake or automatic PARK.
 
 ## Quiesce and retire under legacy authority
 

@@ -595,12 +595,9 @@ def _enqueue(c, event, recipient):
             notices[identity['id']] = notice
             # Reserve before native I/O; ambiguous sends still forbid duplicates.
             state.write(c, 'needs-next', notices)
-    # Explicit sender permits a systemd process. Never inject terminal input.
     target_run = (recipient[4:] if event['key'].startswith('main:') and recipient.startswith('run:')
                   else c['coordinator']['run'])
-    receipt = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                   '--to', recipient, '--run', target_run, '--type', event.get('type', 'status'),
-                   '--subject', prefix + event['subject'], '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
+    receipt = _send_mail(c, event, recipient, target_run, prefix)
     if event.get('lane_free'):
         message_id = receipt.get('message', {}).get('id')
         if not isinstance(message_id, str) or not message_id:
@@ -617,6 +614,13 @@ def _enqueue(c, event, recipient):
             state.write(c, 'supervisor', ledger)
             receipt['pending_receipts'] = pending
     return receipt
+
+
+def _send_mail(c, event, recipient, target_run, prefix):
+    # Explicit sender permits a systemd process. Never inject terminal input.
+    return orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
+                '--to', recipient, '--run', target_run, '--type', event.get('type', 'status'),
+                '--subject', prefix + event['subject'], '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
 
 
 def push(c, s, receipt):
@@ -957,34 +961,39 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def cycle(c, deliver=True, *, github_scheduler=None):
+def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
+    if run_mail and not logged:
+        raise ValueError('--run-mail requires lane_log: log and --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
-        # of this observation-only slice, even if old supervisor state exists.
-        lanes = s['lane_log']
-        _collection_timing(c, s, previous_snapshot, collection_started)
-        state.write(c, 'snapshot', s)
-        report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
-                  'lane_log': lanes}
-        if c.get('_github_debug'):
-            report['github_requests'] = s.get('github_requests', {})
-        return s, report
-    s = (snapshot.collect(c, github_scheduler=github_scheduler)
-         if github_scheduler is not None else snapshot.collect(c))
-    ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
-    from .threads import _record_next_report
-    for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):
-        try:
-            _record_next_report(c, launch_id, notice)
-        except ValueError:
-            break
-        del ledger['pending_receipts'][launch_id]
+        if not run_mail:
+            _collection_timing(c, s, previous_snapshot, collection_started)
+            state.write(c, 'snapshot', s)
+            report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
+                      'lane_log': s['lane_log']}
+            if c.get('_github_debug'):
+                report['github_requests'] = s.get('github_requests', {})
+            return s, report
+    else:
+        s = (snapshot.collect(c, github_scheduler=github_scheduler)
+             if github_scheduler is not None else snapshot.collect(c))
+
+    # Never replay pending legacy deliveries or import their lane authority.
+    ledger_name = 'supervisor-run-mail' if logged else 'supervisor'
+    ledger = state.read(c, ledger_name, {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
+    if not logged:
+        from .threads import _record_next_report
+        for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):
+            try:
+                _record_next_report(c, launch_id, notice)
+            except ValueError:
+                break
+            del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
     # Churn retries are projections of the current observation/config, not stale mail.
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
@@ -1042,13 +1051,14 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
                           if 'churn_pr' not in receipt or (
                               receipt.get('repo_id') == repo_id and receipt['churn_pr'] not in terminal_prs)}
-    pending.extend(governor.advance(c, s, ledger))
-    s['governor'] = ledger['governor']
     lane_free = {}
-    for builder in (s.get('inventory') or {}).get('builders', []):
-        candidate = _lane_free_candidate(c, builder)
-        if candidate:
-            lane_free[builder['path']] = candidate
+    if not logged:
+        pending.extend(governor.advance(c, s, ledger))
+        s['governor'] = ledger['governor']
+        for builder in (s.get('inventory') or {}).get('builders', []):
+            candidate = _lane_free_candidate(c, builder)
+            if candidate:
+                lane_free[builder['path']] = candidate
     failures = {error for error in s.get('errors', [])
                 if error.endswith(' collection unavailable')}
     previous_failures = ledger.get('collection_failure_streaks', {})
@@ -1141,11 +1151,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 next_missing[key] = absent
     ledger['active_alerts'] = next_active
     ledger['health_absent_cycles'] = next_missing
-    pending.extend(lane_free_reports(c, lane_free, ledger))
-    pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
-    pending.extend(_turn_limit_reports(c, s, ledger))
-    pending.extend(wake_main(c, ledger, time.time(), deliver))
-    pending.extend(wake_builders(c, ledger, time.time(), deliver))
+    if not logged:
+        pending.extend(lane_free_reports(c, lane_free, ledger))
+        pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
+        pending.extend(_turn_limit_reports(c, s, ledger))
+        pending.extend(wake_main(c, ledger, time.time(), deliver))
+        pending.extend(wake_builders(c, ledger, time.time(), deliver))
     _collection_timing(c, s, previous_snapshot, collection_started)
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without
@@ -1154,7 +1165,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                    if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
         ledger['pending'] = pending
     state.write(c, 'snapshot', s)
-    state.write(c, 'supervisor', ledger)
+    state.write(c, ledger_name, ledger)
     inventory = s.get('inventory')
     remaining = []
     failures = []
@@ -1221,10 +1232,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
-        recipients = list(event.get('recipients', ['run:' + c['coordinator']['run']]))
-        # watch-pr already exposes PR/group transitions to builders. Only the
-        # supervisor's inactivity timer has no watch-pr equivalent.
-        if event['key'].startswith('pr_stuck:'):
+        main_run = c['coordinator']['run']
+        main_recipient = 'run:' + main_run
+        recipients = [main_recipient] if logged else list(event.get('recipients', [main_recipient]))
+        # Legacy only: the inactivity timer has no builder watch-pr equivalent.
+        if not logged and event['key'].startswith('pr_stuck:'):
             owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
             if owning_terminal:
                 recipients.append(owning_terminal)
@@ -1245,27 +1257,31 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                     if obsolete:
                         ledger['sent'][key] = {'at': time.time(), 'suppressed': 'obsolete builder attempt'}
                     continue
-            if not deliver:
+            if not (deliver or run_mail):
                 continue
             try:
-                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
-                receipt = enqueue(c, outgoing, recipient)
-                if isinstance(receipt, dict) and receipt.get('pending_receipts'):
-                    ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
+                if logged:
+                    prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
+                    receipt = _send_mail(c, event, main_recipient, main_run, prefix)
+                else:
+                    outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
+                    receipt = enqueue(c, outgoing, recipient)
+                    if isinstance(receipt, dict) and receipt.get('pending_receipts'):
+                        ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
-                state.write(c, 'supervisor', ledger)
+                state.write(c, ledger_name, ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
                                  'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
-        # Only supervisor-only inactivity alerts need branch ownership discovery.
-        resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
+        # Only the legacy inactivity copy needs branch ownership discovery.
+        resolved = logged or not event['key'].startswith('pr_stuck:') or inventory is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
-        elif c['hooks'].get('event'):
+        elif not logged and c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
@@ -1273,19 +1289,22 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
                       if 'churn_pr' in v or k in protected or v['at'] > cutoff}
-    try:
-        ledger['push'] = push(c, s, ledger.get('push', {}))
-    except Exception:
-        # External endpoint availability never disables local supervision; redact URL/token/errors.
-        failures.append('snapshot push unavailable')
-    state.write(c, 'supervisor', ledger)
+    if not logged:
+        try:
+            ledger['push'] = push(c, s, ledger.get('push', {}))
+        except Exception:
+            # External endpoint availability never disables local supervision; redact URL/token/errors.
+            failures.append('snapshot push unavailable')
+    state.write(c, ledger_name, ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
+    if logged:
+        report.update(lane_log=s['lane_log'], run_mail_enabled=True)
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report
 
 
-def serve(c, deliver=True, once=False):
+def serve(c, deliver=True, once=False, *, run_mail=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1295,7 +1314,7 @@ def serve(c, deliver=True, once=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler, run_mail=run_mail)
             print(json.dumps(report), flush=True)
             if once:
                 break
