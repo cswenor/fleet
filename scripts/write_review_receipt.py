@@ -1,8 +1,9 @@
-"""Write local evidence after the pinned manual review recipe invokes omp."""
+"""Run stock omp and write local evidence from the same Python process."""
 
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -65,13 +66,22 @@ def _artifact(path):
 
 
 def _main():
-    if sys.argv[1:] == ['--check']:
-        json.dumps(_artifact(Path(__file__)))
-        return
-
-    repo, branch, target, base, head, count, status, *policy_paths = sys.argv[1:]
+    args = sys.argv[1:]
+    separator = args.index('--')
+    repo, branch, target, base, head, count, *policy_paths = args[:separator]
+    command = args[separator + 1:]
     directory = Path.cwd()
-    exit_code = int(status)
+    count = int(count)
+    json.dumps(_artifact(Path(__file__)))
+
+    try:
+        exit_code = subprocess.run(command).returncode
+    except OSError as error:
+        print(f'{command[0]}: {error}', file=sys.stderr)
+        exit_code = 127 if isinstance(error, FileNotFoundError) else 126
+    if exit_code < 0:
+        exit_code = 128 - exit_code
+
     receipt = {
         'target_repo': repo,
         'target_branch': branch,
@@ -80,14 +90,15 @@ def _main():
         'head_sha': head,
         'policy': {**_artifact(directory / 'target-policy.md'), 'source_paths': policy_paths},
         'overlay': {**_artifact(directory / 'review.yml'), 'source_path': '.omp/unadvised-review.yml'},
-        'diff_file_count': int(count),
+        'diff_file_count': count,
         'reviewer_exit_code': exit_code,
         **_session_evidence(directory / 'session', exit_code),
     }
     path = directory / 'review-receipt.json'
     path.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print(f'Review receipt: {path}')
+    return exit_code
 
 
 if __name__ == '__main__':
-    _main()
+    sys.exit(_main())
