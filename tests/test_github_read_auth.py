@@ -1,4 +1,6 @@
 import copy
+from http.client import BadStatusLine
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from fleet import commands, critical_path, github_api, github_auth, github_usage, snapshot, state, watcher
-from fleet.review_bot_api import APIError
+from fleet.review_bot_api import APIError, GitHub
 from test_initial_events import history, pull
 
 
@@ -94,17 +96,19 @@ class ReadAuthTests(unittest.TestCase):
                     return self.request(method, path, body, timeout=timeout)
 
                 def installation_client(token, **kw):
-                    def request(method, path, *, timeout):
+                    def open_request(request, *, timeout):
                         nonlocal now
-                        if method == 'DELETE':
+                        if request.method == 'DELETE':
                             revoked.append((token, timeout))
                             if now >= end and slow == 'read_mint':
-                                raise APIError()  # A failed late revoke still returns timeout.
-                            return None
+                                raise BadStatusLine('HTTP/')
+                            return io.BytesIO()
                         self.assertEqual(timeout, min(30, end - now))
                         now += timeout if slow == 'scope' else 0.125
-                        return self.repositories
-                    return Mock(request=request)
+                        return io.BytesIO(json.dumps(self.repositories).encode())
+                    client = GitHub(token, **kw)
+                    client.opener = Mock(open=open_request)
+                    return client
 
                 def collect(c, *args, **kw):
                     nonlocal now

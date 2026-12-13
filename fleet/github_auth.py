@@ -2,7 +2,9 @@
 from collections import OrderedDict
 from datetime import datetime
 import hashlib
+from http.client import HTTPException
 import os
+import sys
 import time
 
 from .github_api import CollectionDeadlineExpired
@@ -29,13 +31,19 @@ def _remaining(deadline):
     return min(REQUEST_TIMEOUT, remaining)
 
 
-def _revoke(client, deadline):
+def _revoke(client, deadline, *, debug):
     if deadline is None:
         client.request('DELETE', '/installation/token')
-    else:
-        # Cleanup is not collection: give it at least one second even after expiry.
-        timeout = min(REQUEST_TIMEOUT, max(1, deadline - time.monotonic()))
+        return
+    # Cleanup is not collection: give it at least one second even after expiry.
+    timeout = min(REQUEST_TIMEOUT, max(1, deadline - time.monotonic()))
+    try:
         client.request('DELETE', '/installation/token', timeout=timeout)
+    except (APIError, HTTPException):
+        if time.monotonic() < deadline:
+            raise
+        if debug:
+            print('{"github_auth_cleanup": "late token revocation failed"}', file=sys.stderr)
 
 
 def resolve(c, *, deadline=None):
@@ -85,7 +93,7 @@ def resolve(c, *, deadline=None):
                 from .review_bot_apps import verify_repository_scope
                 verify_repository_scope(probe, c['repo'], timeout=_remaining(deadline))
             finally:
-                _revoke(probe, deadline)
+                _revoke(probe, deadline, debug=c.get('_github_debug'))
             issued = client.request('POST', token_path, {'permissions': READ_PERMISSIONS},
                                     timeout=_remaining(deadline))
             token = _token(issued)
@@ -97,10 +105,7 @@ def resolve(c, *, deadline=None):
                     raise ValueError()
             finally:
                 if deadline is not None and time.monotonic() >= deadline:
-                    try:
-                        _revoke(GitHub(token, identity=identity), deadline)
-                    except APIError:
-                        pass
+                    _revoke(GitHub(token, identity=identity), deadline, debug=c.get('_github_debug'))
                     raise CollectionDeadlineExpired()
             _TOKENS[key] = (token, expires.timestamp())
             _TOKENS.move_to_end(key)
