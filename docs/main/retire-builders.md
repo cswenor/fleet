@@ -137,6 +137,8 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
+For disposable log mode, use [guarded retire and separate launch](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
+
 ### Disposable log-mode reconcile
 
 From the configured Main terminal, inspect the disposable lane log and use the

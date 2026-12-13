@@ -456,6 +456,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.created, 0)
 
+    def test_log_launch_refuses_free_sequence_change_before_any_checkout(self):
+        self._log_mode()
+
+        def collect_snapshot(c):
+            with lanelog.locked(c, self.slot, existing=True) as log:
+                lane = log.snapshot()
+                reserved = log.append('reserve', {
+                    'launch_id': 'other', 'ref': 'TASK-789', 'session_id': 'other-id',
+                    'request': {'argv': ['/bin/omp', '--session-id', 'other-id'],
+                                'journal_dir': self.slot, 'authority': {'executable': '/bin/omp'}},
+                }, expected_seq=lane.seq)
+                log.append('cancel_reservation', {'launch_id': 'other', 'reason': 'before input'},
+                           expected_seq=reserved.seq)
+            return self.s
+
+        with patch.object(launcher.snapshot, 'collect', side_effect=collect_snapshot), \
+                patch.object(launcher, 'orca', side_effect=self.orca), \
+                patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')):
+            with self.assertRaisesRegex(ValueError, 'slot sequence changed'):
+                launcher.launch(self.c, 'TASK-123', self.slot)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
         changed = deepcopy(self.s)

@@ -292,8 +292,8 @@ legacy lifecycle files. Use `log` **only** on a disposable project with a verifi
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution and manual publication policy.
 It assigns the actual Pad task using the shared builder prompt with log-mode
-instructions for waits, handoff and PARK. `retire` remains a disposable-only
-operator-confirmed teardown, not a real-task completion gate. The disposable
+instructions for waits, handoff and PARK. `retire` checks real-task completion
+in disposable lanes only. The disposable
 [task-thread commands](#task-thread-delivery) do not fall back to legacy.
 Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
@@ -336,18 +336,42 @@ and then OMP. The launch request records this process model. Retirement also
 verifies via Linux `/proc` that OMP leads the foreground controlling PTY
 session, not a foreground job under a returning shell.
 
-For a finished disposable probe, run `fleet retire --slot SLOT --launch EXACT_ID`
-from outside the lane. The command verifies the recorded worktree, pane,
-incarnation, final OMP turn, empty idle composer, live session lease and exact
-foreground process under the slot lease. An explicit retire request is the
-operator's confirmation that the probe is finished; there is no replacement
-admission, Pad completion or legacy restart in this mode.
+### Disposable log-mode retire and launch
+
+Run from the configured Main terminal after the builder settles and stops:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --pr N
+fleet --config CONFIG launch NEXT --slot SLOT
+```
+
+Omit `--pr` only for a historical startup probe. A merged PR must be attributable
+to this launch and the exact task thread must be settled. A `No-PR:` result,
+an unsettled result, or a pending or completed PARK does not qualify. Under
+the slot lease `retire` also checks
+the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
+live session lease and exact foreground process. The intent carries completion
+through reconcile, release, and any canceled reservation. It no longer
+constrains the slot after an accepted successor dispatch.
+
+The second command is a separate Main decision with full launch admission.
+Do not launch until retirement or reconcile reports `FREE`. Choose a different
+eligible task: a released completion blocks a same-ref continuation across
+configured slots while its receipt is outstanding. Launching into a lane
+with a released completion requires the configured Main caller. This slice
+does not prepare a same-task branch or resume parked WIP. If launch refuses
+before input, correct the refusal and use `launch` again; after a dispatch
+intent use reconcile, not replay. No `restart` wrapper or live flip.
+Main launches a given ref into only one slot at a time; even a refused launch
+can leave that slot's checkout changed. If the lane is still `FREE`, inspect
+the checkout before reuse; `fleet reconcile` applies only to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
 | Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
-| Same pane witnessed disconnected and worktree empty | `FREE` | A new create-only launch needs no manual cleanup |
+| Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
+| Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
 
 The stock send reply names the pane handle and process incarnation, not an
 OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
@@ -387,8 +411,8 @@ A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
 command appends nothing. There is no operator override. A pending PARK receipt
 cannot be bypassed; known native IDs are recovered with
-the same `thread parked` invocation, not this command. PARKED and legacy import
-claims are not resolved here.
+the same `thread parked` invocation, not this command. `PARKED` and legacy
+import claims are not resolved here.
 
 ### Readiness proof selection
 
@@ -401,9 +425,9 @@ settlement receipt and holding the slot lease across proof and submission.
 The selector checks host NTP synchronization and requires the current Pad
 workspace slug to match the one recorded at reservation before reading evidence.
 The live item must match both the Pad workspace ID and item ID recorded then,
-and a NEXT comment must carry that workspace ID. Older disposable launches
-without these identities can still be read and retired but cannot supply
-completion proof. The exact settled investigation
+and a NEXT comment must carry that workspace ID. A historical startup probe
+(recorded without a Run) may still be retired by Main without `--pr` under
+the same native guards, but it does not supply task completion proof. The exact settled investigation
 receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate

@@ -267,8 +267,12 @@ or conflicts. Run `serve --no-deliver`; no legacy lane automation or central
 push runs in this mode.
 TASK-334 starts the live cutover in disposable mode: the shared task prompt,
 exact-attempt decisions, typed reports, waits and steering are now available.
-Next: guarded completion and replacement of real tasks, log-backed operator
-status/admission/inbox and supervisor delivery, then a rehearsed migration and
+Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+for settled merges, still in disposable mode. Historical startup probes can drain.
+A separate launch can only pick a different eligible task while the completion
+receipt is outstanding. Same-task branch preparation, PARK retirement (TASK-348),
+and Pad-done investigation retirement (TASK-347) are not supported in this slice.
+Next: log-backed operator status/admission/inbox and supervisor delivery, then a rehearsed migration and
 rollback runbook. Last-resort vacancy (TASK-296) is deferred. No live flip yet;
 Main owns cutover and legacy retirement.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.

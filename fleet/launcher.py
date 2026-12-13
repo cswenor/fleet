@@ -506,6 +506,8 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
     if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    if any((lane.released_completion or {}).get('finished_ref') == ref for lane in folds.values()):
+        raise ValueError('launch withheld: select a different task after log-mode retirement')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
     return folds
@@ -673,6 +675,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             current = _imported_lane(log, chosen)
             if current.phase != 'FREE':
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
+            if current.seq != folds[chosen].seq:
+                raise ValueError('launch withheld: slot sequence changed during admission')
+            if current.released_completion is not None:
+                from .steering import _main_terminal
+                _main_terminal(c, operation='launch into a retired slot')
         elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
