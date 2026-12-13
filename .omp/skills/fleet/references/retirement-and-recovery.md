@@ -47,9 +47,10 @@ non-empty next-piece description. It must follow the new merge or, for a
 validated no-PR result, settlement. Those are legacy examples. For disposable
 log-mode proof, attest on line one with
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after completion. Proof checks only the prefix and timestamp;
-Main reads the comment and withholds restart for missing or vague work. The future log-mode
-PARK note uses `TASK-123 resume: Next-Action: rerun the focused checks`.
+60 seconds after the investigation handoff boundary. Merge proof is not enabled.
+The selector checks only the prefix and timestamp; Main reads the comment and
+withholds restart for missing or vague work. The future log-mode PARK note uses
+`TASK-123 resume: Next-Action: rerun the focused checks`.
 Log-mode thread commands are not enabled yet. Pad done
 alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still

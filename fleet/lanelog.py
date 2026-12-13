@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
-import re
 from threading import current_thread
 
 from . import state
@@ -146,10 +145,6 @@ def _text(value):
     return isinstance(value, str) and bool(value)
 
 
-def _git_commit(value):
-    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}', value) is not None
-
-
 def _validate_action(current, slot, kind, payload):
     if 'request' in payload:
         request = payload['request']
@@ -161,8 +156,6 @@ def _validate_action(current, slot, kind, payload):
             raise LaneLogError('request requires argv, journal_dir and authority')
         if 'pad_workspace' in request and not _text(request['pad_workspace']):
             raise LaneLogError('request Pad workspace must be nonempty text')
-        if 'branch_start_oid' in request and not _git_commit(request['branch_start_oid']):
-            raise LaneLogError('request branch start must be a full GitHub commit ID')
         session_option = False
         for index in range(1, len(argv)):
             arg = argv[index]

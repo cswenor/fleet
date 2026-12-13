@@ -358,7 +358,7 @@ log as evidence and do not retry retirement.
 ### Readiness proof selection
 
 The read-only `fleet.lane_completion.select` API consumes the current accepted
-`STARTED` fold and, optionally, the exact settled investigation receipt. It
+`STARTED` fold and the exact settled investigation receipt. It
 does not open a task thread, read or write legacy lifecycle state, or send
 messages. The subsequent delivery slice owns validating the live caller,
 creating settlement receipts, and holding the lane lease across proof and
@@ -368,28 +368,18 @@ disabled.
 The selector checks host NTP synchronization and requires the current Pad
 workspace to match the one recorded at reservation before reading evidence.
 Older disposable launches without a recorded workspace can still be read and
-retired but cannot supply completion proof. Accepted dispatch is the launch
-boundary. A merge of the exact launch branch in the configured repository
-must carry the task ref and occur at least 60 seconds after dispatch. The
-final PR head must differ from the branch tip captured at launch. An older
-open PR can qualify, including on PARK resume, if this launch changes its head.
-If the head is unchanged, it is inherited work: Main handles retirement and
-launch manually rather than using FRESH-READY. A reservation without a recorded
-tip cannot credit a merge. Alternatively, the exact settled investigation receipt
-must name the folded launch, sequence, slot, session, terminal and incarnation,
-contain a standalone `No-PR:` line, and show settlement at least 60 seconds
-after dispatch. A separate handoff boundary cannot predate settlement and Pad
-must report the task done. An ineligible investigation or a failed Pad item
-lookup does not veto an independently qualifying merge. Unavailable source
-reads cannot supply proof; a failed handoff read still prevents READY proof.
-If no independent proof qualifies after a failed item lookup, the selector
-returns the original item error with any alternate read failure as its cause.
+retired but cannot supply completion proof. The exact settled investigation
+receipt must name the folded launch, sequence, slot, session, terminal and
+incarnation, contain a standalone `No-PR:` line, and show settlement at least
+60 seconds after accepted dispatch. A separate handoff boundary cannot predate
+settlement and Pad must report the task done. Unavailable Pad reads cannot
+supply proof. This slice does not select merge evidence.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
-the prefix and a timestamp at least 60 seconds after the merge or investigation
-handoff boundary. This proves a timely declaration exists, not that it names
+the prefix and a timestamp at least 60 seconds after the investigation handoff
+boundary. This proves a timely declaration exists, not that it names
 concrete work. Main reads the comment and withholds restart for a missing
 action, placeholder or otherwise unapproved scope. Without NEXT, no handoff
 is needed.

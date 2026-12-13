@@ -9,93 +9,56 @@ from fleet.commands import CommandError
 
 class LaneCompletionTests(unittest.TestCase):
     def setUp(self):
-        self.config = {'repo': 'owner/project', 'pad_workspace': 'test', 'root': '.'}
+        self.config = {'pad_workspace': 'test', 'root': '.'}
         self.lane = lanelog.Snapshot(seq=5, slot='slot', phase='STARTED', launch_id='launch',
                                     session_id='session', terminal='terminal', incarnation='incarnation',
-                                    ref='TASK-12', request={'branch': 'task-12-piece', 'pad_workspace': 'test',
-                                                            'branch_start_oid': '1' * 40},
+                                    ref='TASK-12', request={'pad_workspace': 'test'},
                                     origin='import_free', accepted_at=1_800_000_000)
         self.settlement = lane_completion.Settlement(
             self.lane.launch_id, self.lane.slot, self.lane.seq, self.lane.session_id,
             self.lane.terminal, self.lane.incarnation, 'Finished\r\nNo-PR: inspected the lane\r\n',
             self.lane.accepted_at + 60, self.lane.accepted_at + 65)
         self.clock = self.enterContext(patch.object(lane_completion, 'run', return_value='yes\n'))
-        self.merges = self.enterContext(patch.object(lane_completion, '_merged_prs', return_value=[]))
         self.pad_status = 'done'
         self.comments = []
         self.pad_reads = self.enterContext(patch.object(lane_completion, 'json_run', side_effect=self.pad_read))
 
     def pad_read(self, argv, cwd):
+        ref = 'TASK-12' if argv[4] == 'show' else 'TASK-13'
+        self.assertEqual(argv[5], ref)
+        self.assertEqual(argv[2], self.config['pad_workspace'])
         return {'fields': {'status': self.pad_status}} if argv[4] == 'show' else self.comments
 
-    def select(self, **kwargs):
-        return lane_completion.select(self.config, self.lane, **kwargs)
-
-    @staticmethod
-    def timestamp(at):
-        return datetime.fromtimestamp(at, timezone.utc).isoformat()
-
-    def merge(self, **kwargs):
-        return {'title': 'Ship TASK-12', 'body': '', 'headRefName': 'task-12-piece',
-                'headRefOid': '2' * 40,
-                'headRepository': {'nameWithOwner': self.config['repo']},
-                'mergedAt': self.timestamp(self.lane.accepted_at + 60),
-                'url': 'https://example.test/pr', **kwargs}
+    def select(self, *, settlement=None, next_ref=None):
+        return lane_completion.select(self.config, self.lane, settlement=settlement or self.settlement,
+                                      next_ref=next_ref)
 
     def handoff(self, body, offset=60):
-        return {'id': 'comment', 'body': body,
-                'created_at': self.timestamp(self.settlement.handoff_boundary + offset)}
+        at = self.settlement.handoff_boundary + offset
+        return {'id': 'comment', 'body': body, 'created_at': datetime.fromtimestamp(at, timezone.utc).isoformat()}
 
-    def test_requires_ref_exact_source_branch_and_qualifying_merge_time(self):
-        for pr in (self.merge(title='Ship TASK-123'), self.merge(headRefName='another-task'),
-                   self.merge(headRepository={'nameWithOwner': 'fork/project'}),
-                   self.merge(headRepository=None),
-                   self.merge(mergedAt=self.timestamp(self.lane.accepted_at + 59))):
-            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, 'no qualifying'):
-                self.merges.return_value = [pr]
-                self.select()
-        self.merges.return_value = [self.merge(title='Ship this', body='Pad-Ref: TASK-12',
-                                              headRepository={'nameWithOwner': 'Owner/Project'})]
-        self.assertEqual(self.select()['pr'], 'https://example.test/pr')
+    def test_receipt_identity_must_match_exact_fold_before_reading_pad(self):
+        for field in ('launch_id', 'slot', 'session_id', 'terminal', 'incarnation', 'seq'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'exact launch settlement'):
+                self.select(settlement=replace(self.settlement, **{field: 4 if field == 'seq' else 'wrong'}))
         self.pad_reads.assert_not_called()
 
-    def test_inherited_unchanged_merge_does_not_count_as_work_from_this_launch(self):
-        same_pr = self.merge(headRefOid=self.lane.request['branch_start_oid'])
-        self.merges.return_value = [same_pr]
-        with self.assertRaisesRegex(ValueError, 'no qualifying'):
-            self.select()
-        self.merges.return_value = [{**same_pr, 'headRefOid': '3' * 40}]
-        self.assertEqual(self.select()['pr'], same_pr['url'])
-        request = dict(self.lane.request)
-        del request['branch_start_oid']
-        self.lane = replace(self.lane, request=request)
-        self.merges.reset_mock()
-        with self.assertRaisesRegex(ValueError, 'no qualifying'):
-            self.select()
-        self.merges.assert_not_called()
-
-    def test_pad_done_receipt_requires_exact_fold_scope_and_separate_ordered_boundary(self):
-        for field in ('launch_id', 'slot', 'session_id', 'terminal', 'incarnation', 'seq',
-                      'handoff_boundary', 'settled_at', 'result'):
-            bad = {'seq': 4, 'handoff_boundary': self.settlement.settled_at - 1,
-                   'settled_at': self.lane.accepted_at + 59, 'result': 'prefix No-PR: ignored'}
-            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'no qualifying'):
-                self.select(settlement=replace(self.settlement, **{field: bad.get(field, 'wrong')}))
-        with self.assertRaisesRegex(ValueError, 'no qualifying'):
-            self.select(settlement=replace(self.settlement, handoff_boundary=None))
+    def test_requires_standalone_marker_and_post_launch_settlement(self):
+        for changed in ({'settled_at': self.lane.accepted_at + 59},
+                        {'handoff_boundary': self.settlement.settled_at - 1},
+                        {'handoff_boundary': None}, {'result': 'prefix No-PR: ignored'},
+                        {'result': 'No-PR:\nUnresolved: awaiting confirmation'},
+                        {'result': 'No-PR:\r\nUnresolved: awaiting confirmation'}):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'ordered settlement boundaries'):
+                self.select(settlement=replace(self.settlement, **changed))
         self.pad_reads.assert_not_called()
-        self.merges.reset_mock()
-        self.assertEqual(self.select(settlement=self.settlement)['evidence'], 'inspected the lane')
-        self.merges.assert_not_called()
 
-    def test_invalid_pad_state_does_not_veto_independent_merge(self):
+    def test_read_only_investigation_without_next_requires_pad_done_not_comments(self):
         self.pad_status = 'in-progress'
-        with self.assertRaisesRegex(ValueError, 'no qualifying'):
-            self.select(settlement=self.settlement)
-        self.merges.return_value = [self.merge()]
-        self.assertEqual(self.select(settlement=self.settlement)['pr'], 'https://example.test/pr')
-        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
-        self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
+        with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
+            self.select()
+        self.pad_status = 'done'
+        self.assertEqual(self.select()['evidence'], 'inspected the lane')
 
     def test_ready_requires_a_timely_first_line_declaration_not_a_status_note(self):
         action = 'TASK-12 handoff: Next-Action: verify the disposable boundary'
@@ -104,9 +67,9 @@ class LaneCompletionTests(unittest.TestCase):
                         self.handoff('TASK-12 handoff: no next piece selected yet')):
             with self.subTest(comment=comment), self.assertRaisesRegex(ValueError, 'no structured handoff'):
                 self.comments = [comment]
-                self.select(settlement=self.settlement, next_ref='TASK-13')
+                self.select(next_ref='TASK-13')
         self.comments = [self.handoff(action)]
-        proof = self.select(settlement=self.settlement, next_ref='TASK-13')
+        proof = self.select(next_ref='TASK-13')
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
 
@@ -114,71 +77,29 @@ class LaneCompletionTests(unittest.TestCase):
         for action in ('', 'TBD\u2028Context: awaiting Main', '<next piece>'):
             with self.subTest(action=action):
                 self.comments = [self.handoff('TASK-12 handoff: Next-Action: ' + action)]
-                proof = self.select(settlement=self.settlement, next_ref='TASK-13')
-                self.assertEqual(proof['handoff'], 'comment')
+                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'comment')
 
-    def test_ready_can_use_merge_when_handoff_precedes_investigation_boundary(self):
-        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary', 55)]
-        self.merges.return_value = [self.merge()]
-        self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['pr'],
-                         'https://example.test/pr')
-
-    def test_unknown_clock_or_unaccepted_fold_refuses_before_reading_sources(self):
+    def test_unknown_clock_or_unaccepted_fold_refuses_before_reading_pad(self):
         self.clock.return_value = 'no'
         with self.assertRaisesRegex(ValueError, 'NTP-synchronized'):
-            self.select(settlement=self.settlement)
+            self.select()
         self.lane = replace(self.lane, phase='PARKED')
         with self.assertRaisesRegex(ValueError, 'STARTED'):
-            self.select(settlement=self.settlement)
+            self.select()
         self.pad_reads.assert_not_called()
-        self.merges.assert_not_called()
 
-    def test_wrong_or_missing_workspace_refuses_before_reading_sources(self):
-        for request in ({'branch': 'task-12-piece', 'pad_workspace': 'other'},
-                        {'branch': 'task-12-piece'}):
+    def test_wrong_or_missing_workspace_refuses_before_reading_pad(self):
+        for request in ({'pad_workspace': 'other'}, {}):
             with self.subTest(request=request), self.assertRaisesRegex(ValueError, 'recorded at launch'):
                 self.lane = replace(self.lane, request=request)
-                self.select(settlement=self.settlement, next_ref='TASK-13')
+                self.select(next_ref='TASK-13')
         self.clock.assert_not_called()
         self.pad_reads.assert_not_called()
-        self.merges.assert_not_called()
 
-    def test_failed_investigation_lookup_still_allows_independent_merge(self):
-        def pad_read(argv, cwd):
-            if argv[4] == 'show':
-                raise CommandError('Pad item lookup unavailable')
-            return self.comments
-
-        self.pad_reads.side_effect = pad_read
-        with self.assertRaisesRegex(CommandError, 'Pad item lookup unavailable'):
-            self.select(settlement=self.settlement)
-        self.merges.return_value = [self.merge()]
-        self.assertEqual(self.select(settlement=self.settlement)['pr'], 'https://example.test/pr')
-        with self.assertRaisesRegex(CommandError, 'Pad item lookup unavailable'):
-            self.select(settlement=self.settlement, next_ref='TASK-13')
-        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
-        self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
-
-    def test_preserves_item_failure_if_the_independent_source_also_fails(self):
-        item_error = CommandError('Pad item lookup unavailable')
-        merge_error = ValueError('incomplete PR search')
-        self.pad_reads.side_effect = item_error
-        self.merges.side_effect = merge_error
-        with self.assertRaises(CommandError) as raised:
-            self.select(settlement=self.settlement)
-        self.assertIs(raised.exception, item_error)
-        self.assertIs(raised.exception.__cause__, merge_error)
-
-        handoff_error = CommandError('Pad comments unavailable')
-        self.pad_reads.side_effect = [item_error, handoff_error]
-        self.merges.side_effect = None
-        self.merges.return_value = [self.merge()]
-        with self.assertRaises(CommandError) as raised:
-            self.select(settlement=self.settlement, next_ref='TASK-13')
-        self.assertIs(raised.exception, item_error)
-        self.assertIs(raised.exception.__cause__, handoff_error)
-
-    def test_unavailable_merge_source_cannot_establish_proof(self):
-        self.merges.side_effect = ValueError('incomplete PR search')
-        with self.assertRaisesRegex(ValueError, 'incomplete PR search'):
-            self.select()
+    def test_unavailable_item_or_comment_source_cannot_establish_proof(self):
+        for responses in ([CommandError('item lookup unavailable')],
+                          [self.pad_read(['pad', '--workspace', 'test', 'item', 'show', 'TASK-12'], '.'),
+                           CommandError('comments unavailable')]):
+            with self.subTest(responses=responses), self.assertRaisesRegex(CommandError, 'unavailable'):
+                self.pad_reads.side_effect = responses
+                self.select(next_ref='TASK-13')

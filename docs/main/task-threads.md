@@ -53,12 +53,10 @@ wake nor approval.
 The disposable log-mode selector does not enable task-thread commands. Its
 [readiness proof](../design/lane-event-log.md#readiness-proof-selection) uses
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules` on NEXT, at least
-60 seconds after completion. The proof checks prefix and timing only; Main
-reads the comment and refuses vague or missing actions before restart. The future log-mode PARK note uses
+60 seconds after the investigation handoff boundary. The proof checks prefix
+and timing only; Main reads the comment and refuses vague or missing actions
+before restart. Merge proof is not enabled. The future log-mode PARK note uses
 `TASK-123 resume: Next-Action: rerun the focused checks`. Legacy notes are unchanged.
-For log-mode merge proof, an earlier PR can qualify only if its final head
-differs from the recorded launch-start tip. If a new session only merges
-the inherited head, Main handles retirement and launch manually; no FRESH-READY.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding

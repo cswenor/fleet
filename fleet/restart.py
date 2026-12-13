@@ -156,16 +156,16 @@ def _timestamp(value):
     raise ValueError('publication/handoff timestamp is missing, malformed, or lacks timezone')
 
 
-def _merged_prs(c, finished, date_filter, *, with_head=False):
+def _merged_prs(c, finished, date_filter):
     """Search is only a prefilter; prove every page arrived before using it."""
     query = '''
     query($search: String!, $cursor: String) {
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url%s } }
+        nodes { ... on PullRequest { number title body mergedAt url } }
       }
-    }''' % (' headRefName headRefOid headRepository { nameWithOwner }' if with_head else '')
+    }'''
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
     prs, numbers, cursors = [], set(), set()
     cursor, total = None, None
