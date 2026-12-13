@@ -440,13 +440,18 @@ Telemetry alone is not a wake or a gate.
 `github.pr_churn` alerts Main once per observed open PR on a review divergence
 marker or when a configured threshold is reached: `commits: 10`,
 `review_rounds: 6`, `max_finding: 15`, `diff_lines: 0`. Diff size counts additions
-plus deletions; a finding threshold compares numeric finding IDs, not the
-number of unresolved findings. Fleet reads markers from PR reviews and comments,
-not shared-head check output. Use `0` or `null` to disable a threshold and
+plus deletions. When a replacement PR keeps the latest earlier closed PR's
+head on the same source branch and target, Fleet counts commits and changed
+lines after that head, capped at the current PR's totals. An unavailable
+comparison keeps the PR-wide totals; if the compare file list hits GitHub's
+limit, the line count stays PR-wide. Finding thresholds compare numeric finding
+IDs, not the number of unresolved findings. Fleet reads markers from PR reviews
+and comments, not shared-head check output. Use `0` or `null` to disable a threshold and
 `enabled: false` to disable churn alerts (watch telemetry stays available).
 Draft and parked PRs do not alert. The default urgent advisory is independent of
-routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
-its GitHub state or alters any publication gate.
+routine PR relays. It uses existing GitHub reads plus a cached commit comparison
+for reused history. It never freezes a PR, changes its GitHub state or alters
+any publication gate.
 Alerts dedupe unchanged content until recovery; content changes and recurrence
 alert again. Consecutive identical GitHub relay content dedupes per transition
 stream (A→B→A still notifies); failed recipient deliveries remain pending.

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import github, watcher
+from fleet import github, supervisor, watcher
 from fleet.commands import CommandError
 from test_workflow_checks import check
 
@@ -114,6 +114,95 @@ class PermissionTests(unittest.TestCase):
                          {'commits': 10, 'diff_lines': 50, 'review_rounds': 2, 'max_finding': 22,
                           'divergence': divergence})
         self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 6})
+
+    def test_replacement_pr_only_alerts_for_new_churn_in_both_collections(self):
+        self.pr.update(deletions=0)
+        self.pr['head']['repo'] = {'node_id': 'source'}
+        self.pr['base']['ref'] = 'main'
+        closed = {'pageInfo': {'hasNextPage': False}, 'nodes': [
+            {'number': 5, 'closedAt': '2026-11-05T00:00:00Z', 'headRefOid': 'prior',
+             'headRepository': {'id': 'source'}},
+            {'number': 6, 'closedAt': '2026-11-04T00:00:00Z', 'headRefOid': 'older-closure',
+             'headRepository': {'id': 'source'}},
+            {'number': 4, 'closedAt': '2026-11-06T00:00:00Z', 'headRefOid': 'fork',
+             'headRepository': {'id': 'different-source'}},
+        ]}
+        compares = []
+        compare_cases = {
+            'prior...sha': (2, 10, 'prior', 1),
+            'prior...next': (10, 75, 'prior', 1),
+            'prior...rewritten': (1, 1, 'fork-point', 1),
+            'prior...unavailable': None,
+            'prior...capped-files': (2, 0, 'prior', 300),
+            'prior...larger-range': (22, 400, 'prior', 1),
+            # PR-wide and range totals observed on actual Fleet replacements.
+            'prior...fleet-133': (2, 190, 'prior', 1),
+            'prior...fleet-147': (1, 104, 'prior', 1),
+            'prior...fleet-163': (1, 261, 'prior', 1),
+        }
+
+        def response(c, *args):
+            endpoint = args[-1]
+            if args[1] == 'graphql':
+                query = args[3]
+                if 'pullRequests(states:[CLOSED]' in query:
+                    self.assertIn('branch=feature', args)
+                    self.assertIn('target=main', args)
+                    return {'data': {'repository': {
+                        'pullRequest': {'mergeQueueEntry': None}, 'closed': closed}}}
+                return {'data': {'repository': {'mergeQueue': None}}}
+            if '/compare/' in endpoint:
+                pair = endpoint.split('/compare/')[1].split('?')[0]
+                compares.append(pair)
+                if compare_cases[pair] is None:
+                    raise denied(endpoint)
+                commits, lines, base, count = compare_cases[pair]
+                return {'merge_base_commit': {'sha': base}, 'total_commits': commits,
+                        'files': [{'additions': lines, 'deletions': 0}] * count}
+            if endpoint == 'repos/owner/repo':
+                return {'id': 1234, 'full_name': 'owner/repo', 'default_branch': 'main',
+                        'url': 'https://api.github.com/repos/owner/repo'}
+            if '/pulls?state=all' in endpoint:
+                return [self.pr]
+            if '/pulls?state=open' in endpoint:
+                return [[self.pr]]
+            if '/actions/runs?event=merge_group' in endpoint:
+                return [{'workflow_runs': []}]
+            if '/check-runs?' in endpoint:
+                return [{'check_runs': []}]
+            if '/commits?sha=main' in endpoint:
+                return [[]]
+            return self.response(c, *args)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(github, 'gh', side_effect=response), \
+                patch.dict(github._pr_churn_compare_cache, clear=True):
+            c = {'repo': 'owner/repo', '_state': directory,
+                 'github': {'pr_churn': {'diff_lines': 50}}}
+            for head, raw, expected, signals in [
+                ('sha', (23, 392), (2, 10), ''),
+                ('next', (23, 392), (10, 75), 'commits>=10, diff_lines>=50'),
+                ('rewritten', (23, 392), (23, 392), 'commits>=10, diff_lines>=50'),
+                ('unavailable', (23, 392), (23, 392), 'commits>=10, diff_lines>=50'),
+                ('capped-files', (23, 392), (2, 392), 'diff_lines>=50'),
+                ('larger-range', (5, 24), (5, 24), ''),
+                ('fleet-133', (5, 24), (2, 24), ''),
+                ('fleet-147', (4, 14), (1, 14), ''),
+                ('fleet-163', (4, 172), (1, 172), 'diff_lines>=50'),
+                ('prior', (23, 392), (0, 0), ''),
+            ]:
+                self.pr['head']['sha'] = head
+                self.pr.update(commits=raw[0], additions=raw[1])
+                with self.subTest(head=head):
+                    for number in (None, 7):
+                        data = github.collect(c, number, expected_repo_id=1234)
+                        churn = data['prs'][0]['churn']
+                        self.assertEqual((churn['commits'], churn['diff_lines']), expected)
+                        alerts = supervisor.alerts({'github': data, 'quota': {'may_start': True}}, c)
+                        self.assertEqual(bool(alerts), bool(signals))
+                        if signals:
+                            self.assertIn(f'signals={signals}.', alerts[0]['body'])
+        self.assertEqual(compares, list(compare_cases))
 
     def test_inline_finding_and_issue_marker_work_without_bot_reviews(self):
         def response(c, *args):

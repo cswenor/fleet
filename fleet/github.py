@@ -11,6 +11,7 @@ from . import groups
 
 _workflow_check_cache = {}
 _pr_group_cache = {}
+_pr_churn_compare_cache = {}
 
 
 def repo_move_error(c, repository=None):
@@ -34,16 +35,37 @@ def _permission_unknown(error, unavailable):
     return False
 
 
-def _pr_queue(c, number):
+def _pr_queue_data(c, number, *, branch=None, target=None):
     owner, name = c['repo'].split('/')
-    query = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid mergeQueueEntry{id headCommit{oid}}}}}'
+    variables = selection = ''
+    args = ()
+    if branch and target:
+        variables = ',$branch:String!,$target:String!'
+        selection = '''
+          closed: pullRequests(states:[CLOSED], headRefName:$branch, baseRefName:$target, first:100) {
+            nodes { number closedAt headRefOid headRepository { id } }
+            pageInfo { hasNextPage }
+          }
+        '''
+        args = ('-f', f'branch={branch}', '-f', f'target={target}')
+    query = f'''
+      query($owner:String!,$name:String!,$number:Int!{variables}) {{
+        repository(owner:$owner,name:$name) {{
+          pullRequest(number:$number) {{ headRefOid mergeQueueEntry {{ id headCommit {{ oid }} }} }}
+          {selection}
+        }}
+      }}
+    '''
     data = gh(c, 'api', 'graphql', '-f', 'query=' + query,
-              '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}')
+              '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}', *args)
     if data.get('errors'):
         raise ValueError('GitHub PR queue query failed')
-    pull = data['data']['repository']['pullRequest']
-    entry = pull['mergeQueueEntry']
-    return pull.get('headRefOid'), entry
+    return data['data']['repository']
+
+
+def _pr_queue(c, number):
+    pull = _pr_queue_data(c, number)['pullRequest']
+    return pull.get('headRefOid'), pull['mergeQueueEntry']
 
 
 def _review_snapshot(c, reviews, head, carrier=None):
@@ -379,7 +401,54 @@ def _divergence_markers(body):
                 yield value
 
 
-def _pr_churn(p, reviews, comments):
+def _closed_pr_head(p, source_id, history):
+    # A fork can use the same branch name. Do not select a predecessor from
+    # another source repository, or guess which is latest from a partial page.
+    if not history or history['pageInfo']['hasNextPage']:
+        return None
+    prior = max((row for row in history['nodes']
+                 if row['number'] < p['number'] and row['closedAt']
+                 and (row['headRepository'] or {}).get('id') == source_id),
+                key=lambda row: (row['closedAt'], row['number']), default=None)
+    return prior['headRefOid'] if prior else None
+
+
+def _churn_size(c, p, prior_head, repo_id):
+    # Pull detail already measures the PR against its target. Narrow it only
+    # when the previous closed PR's head actually belongs to the new history.
+    commits = int(p.get('commits') or 0)
+    lines = int(p.get('additions') or 0) + int(p.get('deletions') or 0)
+    if not prior_head:
+        return commits, lines
+    head = p['head']['sha']
+    if prior_head == head:
+        return 0, 0
+    key = (repo_id if repo_id is not None else c['repo'], prior_head, head)
+    if key not in _pr_churn_compare_cache:
+        size = None
+        try:
+            comparison = gh(c, 'api', f'repos/{c["repo"]}/compare/{prior_head}...{head}?per_page=1')
+        except CommandError as error:
+            if error.code in ('github_budget_low', 'app_read_unavailable'):
+                raise
+        else:
+            if (comparison.get('merge_base_commit') or {}).get('sha') == prior_head:
+                files = comparison.get('files')
+                # GitHub caps files at 300, even on a paginated compare.
+                size = (comparison['total_commits'], sum(f['additions'] + f['deletions'] for f in files)
+                        if files is not None and len(files) < 300 else None)
+        if len(_pr_churn_compare_cache) >= 512:
+            _pr_churn_compare_cache.pop(next(iter(_pr_churn_compare_cache)))
+        _pr_churn_compare_cache[key] = size
+    size = _pr_churn_compare_cache[key]
+    if size is None:
+        return commits, lines
+    # The closed-head range can pick up target history or rework. It must not
+    # introduce a size advisory the current PR would not have triggered.
+    return min(commits, size[0]), lines if size[1] is None else min(lines, size[1])
+
+
+def _pr_churn(reviews, comments, size):
     rounds = max_finding = 0
     latest = None
     divergence = None
@@ -397,8 +466,7 @@ def _pr_churn(p, reviews, comments):
             if latest is None or order >= latest:
                 for marker in _divergence_markers(body):
                     latest, divergence = order, marker
-    return {'commits': int(p.get('commits') or 0),
-            'diff_lines': int(p.get('additions') or 0) + int(p.get('deletions') or 0),
+    return {'commits': size[0], 'diff_lines': size[1],
             'review_rounds': rounds, 'max_finding': max_finding,
             **({'divergence': divergence} if divergence is not None else {})}
 
@@ -540,12 +608,18 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             comments = pages(c, f'repos/{repo}/pulls/{number}/comments?per_page=100')
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
-            churn = {'churn': _pr_churn(p, reviews, comments)}
+            prior_head = None
+            source_id = (p['head'].get('repo') or {}).get('node_id')
             try:
-                _, queue_entry = _pr_queue(c, number)
+                data = _pr_queue_data(c, number, branch=p['head']['ref'] if source_id else None,
+                                      target=(p.get('base') or {}).get('ref'))
+                queue_entry = data['pullRequest']['mergeQueueEntry']
+                if source_id:
+                    prior_head = _closed_pr_head(p, source_id, data.get('closed'))
             except (CommandError, ValueError, KeyError, TypeError) as error:
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
+            churn = {'churn': _pr_churn(reviews, comments, _churn_size(c, p, prior_head, repo_id))}
         merged = p.get('merged_at')
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
                        **churn,
