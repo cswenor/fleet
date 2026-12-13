@@ -37,7 +37,8 @@ def main():
     p = sub.add_parser('retire', help='retire one finished disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
-    p = sub.add_parser('restart')
+    p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
+                       'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
     p.add_argument('--slot', required=True)
     p.add_argument('--finished-ref', required=True)
@@ -57,6 +58,8 @@ def main():
     p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
     p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
+    p.add_argument('--clear-fresh-plan', action='store_true',
+                   help='legacy only: abandon the exact stale fresh-piece plan when a PARK record exists')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -303,6 +306,8 @@ def main():
             return 0 if result['proposal'] else 1
         if args.command == 'reconcile':
             if c.get('lane_log') == 'log':
+                if args.clear_fresh_plan:
+                    raise ValueError('--clear-fresh-plan is available only in legacy mode')
                 if args.seq is None or args.evidence is not None:
                     raise ValueError('log-mode reconcile requires --seq and does not accept --evidence')
                 from .lane_reconcile import reconcile
@@ -311,7 +316,7 @@ def main():
                 if args.evidence is None or args.seq is not None:
                     parser.error('legacy reconcile requires --evidence and does not accept --seq')
                 from .dispatcher import reconcile
-                result = reconcile(c, args.slot, args.launch_id, args.evidence)
+                result = reconcile(c, args.slot, args.launch_id, args.evidence, clear_fresh_plan=args.clear_fresh_plan)
             print(json.dumps(result, indent=2))
             return 0
         if args.command == 'park-reconcile':

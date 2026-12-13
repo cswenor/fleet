@@ -31,11 +31,35 @@ checks still use the authoritative launch slot, not the invocation directory.
 
 For publication-based completion, different-ref `restart` requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after the retiring launch
-and a concrete handoff on that ref strictly after the merge. For that same-ref
-PR path, a comment starting with `TASK-N brief:` followed by the next piece on
-the same line also qualifies. A valid park receipt for the current launch
-qualifies for either restart without a merge.
+restart requires a PR carrying OLD merged into `main` strictly after the retiring
+launch, its merge commit reachable from fetched `main`, and a concrete handoff
+on that ref strictly after the merge. Lane `origin` must be the configured
+GitHub.com repository. Before exit and whenever it fetches a new piece base,
+Fleet checks the fetched tip equals the configured repository's `main` and the
+repository ID matches the merged PR. If `main` moved between reads, retry after
+checking the retirement receipt. Fresh-piece preparation refuses if either tree
+has a submodule or the lane contains a populated submodule checkout.
+Run Fleet commands without Git environment overrides. Fresh-piece preparation
+refuses repository-local overrides and checks that Git's worktree is the lane.
+Use ordinary Git object semantics: no replace refs, grafts, alternates-based
+object substitution, or other object rewriting. Fleet refuses replace refs
+and grafts; reconcile manually before retrying. The Pad handoff's first line
+must name the finished ref and a real action, for example
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
+For this path Fleet rejects `TBD`, angle-enclosed placeholders, and values
+without an ASCII letter or digit outside angle spans. Main reads the action
+before restarting; Fleet does not interpret it.
+If Fleet cannot durably record the fresh-branch plan, it sends no `/exit`.
+Inspect the retirement receipt before taking any recovery action.
+After verified exit, Fleet creates
+`task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
+in the new launch. Fleet lists the non-ignored untracked files from the
+prepared branch, including files its ignore rules have made visible.
+Local commits stay on the old branch. A retry accepts an
+existing piece branch only at the pinned base; extra commits are preserved and
+require Main reconciliation. PARK uses the branch opened by that attempt. A
+valid park receipt qualifies for either restart without a merge; a same-ref
+PARK resume keeps its existing branch.
 
 For an investigation finished without a PR, Main may instead run:
 
@@ -82,10 +106,12 @@ cleanliness, rules availability and branch checkout feasibility before journalin
 `/exit`; preflight never switches the old session's branch. A refusal leaves the
 old session untouched. It verifies the same-incarnation shell, then rechecks normal
 launch gates under one lock. Hooks and concurrent changes can still cause a later
-refusal. Inspect `retirements.json` and launch receipts on any partial error.
-After verified retirement and no replacement launch, fix admission and run
-`fleet --config CONFIG launch NEXT --slot PATH`, **not restart**. No recreated
-terminal is needed; never retry retirement blindly.
+refusal. Fresh-piece preflight does not certify ignored-path collisions; the
+switch refuses to overwrite an ignored file. Inspect retirement and launch
+receipts on any partial error. With the owner's agreement, Main moves a
+conflicting ignored file to a safe location outside the lane, preserving it.
+After verified retirement with no replacement, retry the same plan with
+`fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
 Pre-binding/legacy sessions without proof remain manual reconciliation, not
 permission for forced retirement. This does not restart Orca or the supervisor.
 
@@ -205,3 +231,10 @@ remains uncertain, stop.
    then run `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
    If the original restart supplied `--model` and `--thinking`, pass the same
    override pair to `launch`.
+
+If `launch` reports `stale fresh-piece plan plus PARK record; Main reconciles`,
+do not retry blindly. After verifying exact exit and the clean shell, Main
+can abandon only that plan with
+`fleet reconcile --slot PATH --launch EXACT_ID --clear-fresh-plan --evidence TEXT`.
+Fleet keeps the retirement facts and PARK record. Verify the PARK is complete
+and the lane is on its parked branch before resuming with ordinary `launch`.

@@ -3,6 +3,7 @@ import json
 import os
 import time
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from . import config, health, snapshot, state
 from .commands import CommandError, json_run, run
@@ -138,18 +139,21 @@ def receipt_reasons(c, inventory, path, *, retiring=None):
     return reasons
 
 
-def reconcile(c, slot, launch_id, evidence):
+def reconcile(c, slot, launch_id, evidence, *, clear_fresh_plan=False):
     slot = str(Path(slot).expanduser().resolve())
     actor = os.environ.get('ORCA_TERMINAL_HANDLE')
     if actor != c['coordinator']['terminal']:
         raise ValueError('reconcile requires the configured Main terminal identity')
     if slot not in c['builder']['slots'] or not evidence.strip():
         raise ValueError('reconcile requires a configured slot and non-empty exit evidence')
-    with state.lock(c, 'launcher', operation='reconcile'):
+    with state.lock(c, 'launcher', operation='reconcile'), (
+        state.slot_lock(c, slot, wait_seconds=15, operation='reconcile') if clear_fresh_plan else nullcontext()
+    ):
         inventory = health.collect(c)
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')
-        receipts = list(state.read(c, 'launches', {}).values()) + [state.read(c, 'last-launch', {})]
+        launches = state.read(c, 'launches', {})
+        receipts = list(launches.values()) + [state.read(c, 'last-launch', {})]
         pending = snapshot.pending_dispatches(c).get(slot)
         if (not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts)
                 and not (pending and snapshot.dispatch_id(slot, pending) == launch_id)):
@@ -157,8 +161,31 @@ def reconcile(c, slot, launch_id, evidence):
         receipt = {'slot': slot, 'launch_id': launch_id, 'at': time.time(),
                    'actor': actor, 'evidence': evidence.strip()}
         reconciled = state.read(c, 'reconciliations', {})
+        prior = reconciled.get(launch_id, {})
+        if prior.get('slot') == slot and 'abandoned_fresh_plan' in prior:
+            receipt['abandoned_fresh_plan'] = prior['abandoned_fresh_plan']
+        if clear_fresh_plan:
+            current = launches.get(slot, {})
+            plan = state.read(c, 'retirements', {}).get(slot, {})
+            branch = plan.get('next_piece_branch')
+            if (current.get('id') != launch_id or plan.get('launch_id') != launch_id
+                    or plan.get('next_ref') != current.get('ref') or not branch):
+                raise ValueError('reconcile --clear-fresh-plan requires the exact current fresh-piece plan')
+            if launch_id not in state.read(c, 'parks', {}):
+                raise ValueError('reconcile --clear-fresh-plan requires a PARK record for that launch')
+            abandoned = receipt.get('abandoned_fresh_plan', {})
+            if abandoned.get('branch') != branch:
+                receipt['abandoned_fresh_plan'] = {
+                    'branch': branch, 'at': receipt['at'], 'actor': actor, 'evidence': receipt['evidence'],
+                }
         reconciled[launch_id] = receipt
         state.write(c, 'reconciliations', reconciled)
+        if clear_fresh_plan:
+            fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return receipt
 
 

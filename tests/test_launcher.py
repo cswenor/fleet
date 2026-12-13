@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+import io
 import json
 import os
 import shlex
+import stat
 import sys
 import tempfile
 import unittest
@@ -103,7 +106,14 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, *, current_branch='task-123', **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        def prepare(c, ref, item, slot, **kwargs):
+            if isinstance(preparation, Exception):
+                raise preparation
+            inventory = launcher._untracked(slot)
+            branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
+            return branch, inventory
+
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -971,17 +981,6 @@ class RestartTests(unittest.TestCase):
         self.assertIn(json.dumps(user.name), prompt)
         self.assertEqual(user.read_bytes(), b'user\x00content')
 
-    def test_user_file_notice_survives_checkout_ignore_changes(self):
-        user = Path(self.slot) / 'user-file'
-        user.write_text('user content')
-        def prepare(*args):
-            (Path(self.slot) / '.git/info/exclude').write_text('user-file\n')
-            return 'task-123-test'
-        receipt = self.launch(preparation=prepare)
-        self.assertIn(user.name, receipt['untracked_files'])
-        self.assertIn(json.dumps(user.name), Path(receipt['prompt']).read_text())
-        self.assertEqual(user.read_text(), 'user content')
-
     def test_launch_recovers_after_retirement_then_withheld_launch(self):
         old = {'id': 'old', 'ref': 'TASK-122', 'terminal': 'old-shell',
                'terminal_incarnation_id': 'inc', 'worktree': {'path': self.slot}}
@@ -1216,7 +1215,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0))), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -1306,7 +1305,7 @@ class BranchPreparationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.remote = self.root / 'origin.git'
         self.slot = self.root / 'lane'
         subprocess.run(['git', 'init', '--bare', str(self.remote)], check=True, capture_output=True)
@@ -1320,16 +1319,24 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', '-u', 'origin', 'main')
         self.base = self.git('rev-parse', 'HEAD').strip()
         self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state')}
-        self.github = patch.object(launcher, 'gh', return_value=[])
+        self.github = patch.object(launcher, 'gh', side_effect=self.github_response)
         self.github.start()
         self.addCleanup(self.github.stop)
+
+    def github_response(self, c, *args):
+        if args[:2] == ('api', 'graphql'):
+            oid = self.git('--git-dir=' + str(self.remote), 'rev-parse', 'refs/heads/main').strip()
+            return {'data': {'repository': {
+                'databaseId': 123, 'ref': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': oid}}}}}
+        return []
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.slot, check=True,
                               capture_output=True, text=True).stdout
 
-    def prepare(self):
-        return launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+    def prepare(self, **kwargs):
+        branch, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
+        return branch
 
     def commit(self):
         (self.slot / 'file').write_text('changed')
@@ -1340,12 +1347,26 @@ class BranchPreparationTests(unittest.TestCase):
         user = self.slot / 'user notes'
         user.write_bytes(b'private\x00bytes')
         before = self.git('rev-parse', 'HEAD')
-        branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                          str(self.slot), dry_run=True)
+        branch = self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.prepare(), branch)
         self.assertEqual(user.read_bytes(), b'private\x00bytes')
+
+    def test_ordinary_branch_preparation_inventories_files_newly_ignored_by_target(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        (self.slot / '.gitignore').write_text('user-file\n')
+        self.git('add', '.gitignore')
+        self.git('commit', '-m', 'ignore local file')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        user = self.slot / 'user-file'
+        user.write_text('user content')
+        branch, (names, count) = launcher._prepare_branch(
+            self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+        self.assertEqual(branch, 'task-123-fix-branch')
+        self.assertEqual((names, count), ([user.name], 1))
+        self.assertEqual(user.read_text(), 'user content')
 
     def test_conflicting_untracked_file_refuses_without_switching(self):
         self.git('switch', '-c', 'task-123-fix-branch')
@@ -1369,8 +1390,7 @@ class BranchPreparationTests(unittest.TestCase):
         for path in paths:
             path.write_text('user instructions')
             self.c['builder'] = {'rules_file': str(path) if path.parent == self.root else path.name}
-            branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                              str(self.slot), dry_run=True)
+            branch = self.prepare(dry_run=True)
             self.assertEqual(branch, 'task-123-fix-branch')
             self.assertEqual(path.read_text(), 'user instructions')
             self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
@@ -1384,8 +1404,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'new-rules'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertFalse((self.slot / 'new-rules').exists())
         self.c['builder']['rules_file'] = 'file'
         with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -1404,8 +1423,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'rules-link'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         for name in ('bad-link', 'loop-link'):
             self.c['builder']['rules_file'] = name
             with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -1446,8 +1464,7 @@ class BranchPreparationTests(unittest.TestCase):
             launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
                                      str(self.slot), dry_run=True)
         self.c['builder']['rules_file'] = 'good-rules'
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_same_ref_dirty_unpushed_recovery_preserves_everything(self):
@@ -1515,6 +1532,285 @@ class BranchPreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unpushed'):
                 self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
+
+    def plan_piece(self, *, retired=False):
+        self.git('switch', '-c', 'task-123-previous')
+        state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
+        piece = 'task-123-piece-100'
+        state.write(self.c, 'retirements', {str(self.slot): {
+            'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
+            'completion': {'main_merge': self.base, 'main_repo_id': 123},
+            'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
+        return piece
+
+    def test_recovered_piece_plan_refuses_complete_and_incomplete_parks(self):
+        from fleet import cli, dispatcher, parking
+
+        piece = self.plan_piece()
+        slot, ref, launch_id = str(self.slot), 'TASK-123', '100'
+        branch = 'task-123-previous'
+        launch = {'id': launch_id, 'ref': ref, 'at': 1, 'terminal': 'builder',
+                  'terminal_incarnation_id': 'incarnation', 'worktree': {'path': slot}}
+        self.c['builder'] = {'slots': [slot]}
+        self.c['coordinator'] = {'terminal': 'main'}
+        state.write(self.c, 'launches', {slot: launch})
+        state.write(self.c, 'reconciliations', {launch_id: {'launch_id': launch_id, 'slot': slot}})
+        receipt = {'launch_id': launch_id, 'ref': ref, 'slot': slot, 'at': 2, 'terminal': 'builder',
+                   'terminal_incarnation_id': 'incarnation', 'attempt': launch_id, 'branch': branch,
+                   'head': self.base, 'resume_note': 'resume', 'message_id': 'park-message',
+                   'recorded': True, 'body': 'Parked published WIP'}
+        state.write(self.c, f'threads-{ref}', {ref: {'attempts': {launch_id: {
+            'attempt_id': launch_id, 'branch': branch, 'terminal': 'builder', 'slot': slot,
+            'settled': True, 'settled_at': 2, 'result': receipt['body']}}}})
+
+        for record in (receipt, {'status': 'sending'}, {}):
+            with self.subTest(record=record):
+                state.write(self.c, 'parks', {launch_id: record})
+                if record is receipt:
+                    self.assertEqual(parking.completion(self.c, ref, launch)['park'], receipt)
+                with self.assertRaisesRegex(ValueError, 'stale fresh-piece plan plus PARK record'):
+                    self.prepare()
+                self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+                self.assertEqual(self.git('branch', '--list', piece), '')
+        retirements = state.read(self.c, 'retirements')
+        args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
+                '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
+        with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \
+                patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
+                patch.object(dispatcher.health, 'collect', return_value={'builders': []}):
+            state.write(self.c, 'parks', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires a PARK record', errors.getvalue())
+
+            state.write(self.c, 'parks', {launch_id: receipt})
+            state.write(self.c, 'retirements', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the exact current fresh-piece plan', errors.getvalue())
+            self.assertEqual(self.prepare(), branch)
+
+            state.write(self.c, 'retirements', retirements)
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the configured Main terminal', errors.getvalue())
+            fsync = os.fsync
+
+            def fail_sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    self.assertEqual(state.read(self.c, 'reconciliations')[launch_id]
+                                     ['abandoned_fresh_plan']['branch'], piece)
+                    raise OSError('injected reconciliation directory sync failure')
+                fsync(fd)
+
+            with patch.object(os, 'fsync', side_effect=fail_sync), \
+                    redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('injected reconciliation directory sync failure', errors.getvalue())
+            self.assertEqual(result.getvalue(), '')
+            with redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(json.loads(result.getvalue())['abandoned_fresh_plan']['branch'], piece)
+            dispatcher.reconcile(self.c, slot, launch_id, 'verified shell again')
+            self.assertEqual(self.prepare(), branch)
+        self.assertEqual(state.read(self.c, 'retirements'), retirements)
+        self.assertEqual(state.read(self.c, 'parks'), {launch_id: receipt})
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_reconciled_same_ref_retirement_recovers_post_checkout_failure(self):
+        piece = self.plan_piece()
+        state.write(self.c, 'reconciliations', {'100': {'launch_id': '100', 'slot': str(self.slot)}})
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o755)
+        with self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
+        hook.unlink()
+        self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
+        self.assertEqual(self.prepare(), piece)
+
+    def test_next_piece_refuses_git_worktree_override_in_recovery(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        with patch.dict(os.environ, GIT_WORK_TREE=str(other)):
+            with self.assertRaisesRegex(ValueError, 'Git environment overrides.*GIT_WORK_TREE'):
+                self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_configured_worktree_outside_lane(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        self.git('config', 'core.worktree', str(other))
+        self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
+
+    def test_next_piece_refuses_changes_made_by_successful_checkout_hook(self):
+        piece = self.plan_piece(retired=True)
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nprintf staged > file\ngit add file\nprintf unstaged > file\n')
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'checkout left uncommitted tracked work'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('show', ':file'), 'staged')
+        self.assertEqual((self.slot / 'file').read_text(), 'unstaged')
+
+    def test_next_piece_does_not_create_branch_if_pin_directory_sync_fails(self):
+        piece = self.plan_piece(retired=True)
+        fsync = os.fsync
+
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('pin directory sync failed')
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', side_effect=sync), \
+                self.assertRaisesRegex(OSError, 'pin directory sync failed'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+        self.assertEqual(self.prepare(), piece)
+
+    def test_retry_refuses_piece_with_additional_commits_without_moving_it(self):
+        piece = self.plan_piece(retired=True)
+        self.assertEqual(self.prepare(), piece)
+        self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
+        head = self.git('rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'outside its pinned base'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+
+    def test_checked_out_piece_name_without_a_pin_refuses(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', '-c', piece)
+        with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
+            self.prepare()
+
+    def test_next_piece_fetch_does_not_apply_configured_local_branch_mapping(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'local work on main')
+        local_main = self.git('rev-parse', 'main')
+        self.git('switch', 'task-123-previous')
+        self.git('config', 'remote.origin.fetch', '+refs/heads/main:refs/heads/main')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'main'), local_main)
+
+    def test_next_piece_fetch_does_not_prune_local_tags(self):
+        piece = self.plan_piece(retired=True)
+        self.git('tag', 'local-keep')
+        tagged = self.git('rev-parse', 'refs/tags/local-keep')
+        self.git('config', 'fetch.prune', 'true')
+        self.git('config', 'fetch.pruneTags', 'true')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'refs/tags/local-keep'), tagged)
+
+    def add_piece_submodule(self):
+        source = self.root / 'submodule-source'
+        self.git('init', '-b', 'main', str(source))
+        self.git('-C', str(source), 'config', 'user.email', 'test@example.invalid')
+        self.git('-C', str(source), 'config', 'user.name', 'Test')
+        (source / '.gitignore').write_text('notes\n')
+        self.git('-C', str(source), 'add', '.gitignore')
+        self.git('-C', str(source), 'commit', '-m', 'ignore local notes')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'add', str(source), 'sub')
+        self.git('commit', '-m', 'add submodule')
+        self.git('push', 'origin', 'main')
+
+    def assert_piece_refuses(self, piece, reason):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, reason):
+                    if dry_run:
+                        self.prepare(dry_run=True, next_piece_branch=piece,
+                                     next_piece_proof={'main_merge': self.base, 'main_repo_id': 123})
+                    else:
+                        self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_submodule_in_head_before_replacing_directory(self):
+        self.add_piece_submodule()
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.git('rm', '-f', 'sub')
+        (self.slot / 'sub').write_text('published')
+        self.git('add', 'sub')
+        self.git('commit', '-m', 'replace submodule')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '--no-recurse-submodules', 'task-123-previous')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
+        notes = self.slot / 'sub' / 'notes'
+        notes.write_text('private')
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+        self.assertEqual(notes.read_text(), 'private')
+
+    def test_next_piece_refuses_submodule_in_main_even_when_not_populated(self):
+        self.add_piece_submodule()
+        self.git('switch', '--recurse-submodules', '--detach', self.base)
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+
+    def test_next_piece_refuses_populated_submodule_left_behind_by_checkout(self):
+        self.add_piece_submodule()
+        self.git('update-index', '--force-remove', 'sub')
+        self.git('rm', '.gitmodules')
+        self.git('commit', '-m', 'remove gitlink, leave local checkout')
+        self.git('push', 'origin', 'main')
+        self.assertTrue((self.slot / 'sub' / '.git').is_file())
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+
+    def test_next_piece_refuses_published_commit_with_replacement_tree(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        published = self.git('rev-parse', 'HEAD').strip()
+        replacement = self.git('commit-tree', f'{self.base}^{{tree}}', '-p', self.base, '-m', 'alternate tree').strip()
+        self.git('switch', 'task-123-previous')
+        self.git('replace', published, replacement)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(self.git('rev-parse', f'refs/replace/{published}').strip(), replacement)
+
+    def test_next_piece_refuses_grafts_without_rewriting_them(self):
+        piece = self.plan_piece(retired=True)
+        grafts = self.slot / '.git' / 'info' / 'grafts'
+        contents = self.base + '\n'
+        grafts.write_text(contents)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(grafts.read_text(), contents)
+
+    def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
+        piece = self.plan_piece(retired=True)
+        self.git('push', 'origin', 'HEAD')
+        self.git('config', 'remote.origin.fetch',
+                 '+refs/heads/task-123-previous:refs/remotes/origin/task-123-previous')
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'new remote main')
+        self.git('push', 'origin', 'main')
+        expected = self.git('rev-parse', 'HEAD')
+        stale = self.git('rev-parse', 'origin/main')
+        self.assertNotEqual(stale, expected)
+        self.git('switch', 'task-123-previous')
+        run = launcher.run
+
+        def concurrent_fetch(argv, *args, **kwargs):
+            result = run(argv, *args, **kwargs)
+            if argv[:3] == ['git', 'fetch', '--no-tags']:
+                self.git('fetch', 'origin', 'refs/heads/task-123-previous')
+            return result
+
+        with patch.object(launcher, 'run', side_effect=concurrent_fetch):
+            self.assertEqual(self.prepare(), piece)
+        self.assertNotEqual(self.git('rev-parse', 'FETCH_HEAD'), expected)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')

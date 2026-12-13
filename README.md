@@ -1281,8 +1281,10 @@ For other vocabularies set a complete `pad.statuses` mapping with `not_started`,
 There are **no automatic starts**. Main inspects `next`, writes the Pad brief,
 and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
 launch ref matches, or its current branch starts with the exact task ref) keeps
-the existing branch and committed/unpushed WIP: no fetch or switch, even if
-the Pad title changed. Tracked modifications and staged changes withhold launch.
+the existing branch and committed/unpushed WIP without fetching or switching,
+even if the Pad title changed. The exception is recovery of a published
+same-ref next piece planned by `restart`. Tracked modifications and staged
+changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
 moving or deleting them. A target checkout that conflicts with them refuses.
@@ -1383,11 +1385,14 @@ NEXT's task branch; no branch switch occurs before `/exit`.
 Other terminals, slots and receipts still block.
 For publication-based completion, different-ref restart requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after launch and a concrete
-handoff on the same ref strictly after the merge. A valid park receipt for the
-current launch also qualifies for either restart without a merge.
-A concrete handoff includes a non-empty next-piece description after the
-ref (not just a bare handoff marker).
+restart requires a PR carrying OLD merged into `main` strictly after launch,
+its merge commit reachable from fetched `main`, and a concrete handoff on the
+same ref strictly after the merge. It starts the next piece on a
+fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
+A valid park receipt also qualifies for either restart without a merge;
+same-ref PARK resume keeps its branch.
+For a fresh piece, the handoff's first line must declare the action, e.g.
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
 
 Ordinary restart also recognizes Pad OLD done plus an exact launch/slot/terminal
 canonical result settled after launch with a standalone `No-PR: reason` line.

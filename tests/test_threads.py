@@ -311,7 +311,7 @@ class ReadyTests(unittest.TestCase):
                      'mergedAt': '2026-01-01T00:00:00Z'}]
         self.comments = [{'id': 'handoff-1', 'body': 'TASK-1 handoff: implement the next CLI piece',
                           'created_at': '2026-01-01T00:00:01Z'}]
-        self.proof = patch.object(restart, '_merged_prs', side_effect=lambda *a: self.prs)
+        self.proof = patch.object(restart, '_merged_prs', side_effect=lambda *a, **k: self.prs)
         self.proof.start()
         self.addCleanup(self.proof.stop)
         self.pad_reads = patch.object(restart, 'json_run',

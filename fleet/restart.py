@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -156,14 +157,17 @@ def _timestamp(value):
     raise ValueError('publication/handoff timestamp is missing, malformed, or lacks timezone')
 
 
-def _merged_prs(c, finished, date_filter):
+def _merged_prs(c, finished, date_filter, *, fresh_piece=False):
     """Search is only a prefilter; prove every page arrived before using it."""
     query = '''
     query($search: String!, $cursor: String) {
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url } }
+        nodes { ... on PullRequest {
+          number title body mergedAt url baseRefName mergeCommit { oid }
+          repository { nameWithOwner databaseId }
+        } }
       }
     }'''
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
@@ -171,6 +175,8 @@ def _merged_prs(c, finished, date_filter):
     cursor, total = None, None
     while True:
         args = ['api', 'graphql', '-f', 'query=' + query, '-f', 'search=' + search]
+        if fresh_piece:
+            args += ['--hostname', 'github.com']
         if cursor is not None:
             args += ['-f', 'cursor=' + cursor]
         try:
@@ -285,19 +291,37 @@ def _investigation_completion(c, finished, record, evidence=None):
             'result': result}
 
 
-def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False):
+def _has_handoff_action(action):
+    if action.casefold() == 'tbd' or (action.startswith('<') and action.endswith('>')):
+        return False
+    # Matched angle spans can nest. Only text outside them counts as action.
+    open_spans = []
+    for char in action:
+        if char == '<':
+            open_spans.append(False)
+        elif char == '>' and open_spans:
+            open_spans.pop()
+        elif char.isascii() and char.isalnum():
+            if not open_spans:
+                return True
+            open_spans[-1] = True
+    return any(open_spans)
+
+
+def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
-    brief = (re.compile(r'[ \t]*(?:Pad-Ref:[ \t]*)?([A-Z]+-\d+)'
-                        r'[ \t]+(?:Main[ \t]+)?brief:(.*)', re.I)
-             if allow_brief else None)
+    prefix = f'{finished} handoff: Next-Action:'
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          ref, '--format', 'json'], c['root'])
     for comment in comments:
         body = comment.get('body', '')
-        declaration = brief.fullmatch(next(iter(body.splitlines()), '')) if brief else None
-        if declaration:
-            if declaration[1] != finished or not declaration[2].strip():
+        if structured:
+            line = next(iter(body.splitlines()), '')
+            if not line.startswith(prefix):
+                continue
+            action = line[len(prefix):].strip()
+            if not _has_handoff_action(action):
                 continue
         else:
             task_ref = pattern.search(body)
@@ -337,7 +361,8 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     def matches(prs):
         return [p for p in prs if pattern.search(p['title'] + '\n' + (p['body'] or ''))]
-    prs = matches(_merged_prs(c, finished, '>=' + boundary))
+    fresh_piece = same_ref and not require_handoff
+    prs = matches(_merged_prs(c, finished, '>=' + boundary, fresh_piece=fresh_piece))
     if not prs and not same_ref:
         prs = matches(_merged_prs(c, finished, '<' + boundary))
     if not prs:
@@ -356,18 +381,35 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         fields = json.loads(fields)
     if not same_ref and not require_handoff and fields.get('status') == 'done':
         return {'finished_ref': finished, 'pr': prs[0]['url'], 'pad_status': 'done'}
-    handoff = _handoff_after(c, ref, finished, [
-        (_timestamp(pr['mergedAt']), {'finished_ref': finished, 'pr': pr['url']})
-        for pr in prs], concrete=same_ref or require_handoff, allow_brief=same_ref and not require_handoff)
+    boundaries = []
+    for pr in prs:
+        proof = {'finished_ref': finished, 'pr': pr['url']}
+        if fresh_piece:
+            merge = pr.get('mergeCommit') or {}
+            oid = merge.get('oid')
+            if pr.get('baseRefName') != 'main' or not isinstance(oid, str) or not re.fullmatch(r'[0-9a-f]{40}', oid):
+                continue
+            repository = pr.get('repository') or {}
+            name, repo_id = repository.get('nameWithOwner'), repository.get('databaseId')
+            if (not isinstance(name, str) or name.casefold() != c['repo'].casefold()
+                    or type(repo_id) is not int or repo_id < 1):
+                raise ValueError('same-ref restart requires the GitHub repository ID of the merged PR')
+            proof.update(main_merge=oid, main_repo_id=repo_id)
+        boundaries.append((_timestamp(pr['mergedAt']), proof))
+    if fresh_piece and not boundaries:
+        raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
+    handoff = _handoff_after(c, ref, finished, boundaries,
+                             concrete=same_ref or require_handoff, structured=fresh_piece)
     if handoff:
         return handoff
     if require_handoff:
         raise ValueError(f'ready report requires a concrete handoff on {ref} after the new merge')
     if same_ref:
-        pr = max(prs, key=lambda pr: _timestamp(pr['mergedAt']))
+        _, latest = max(boundaries, key=lambda entry: entry[0])
+        pr = next(pr for pr in prs if pr['url'] == latest['pr'])
         raise ValueError(f"same-task restart needs a concrete next-piece note on {ref} posted after "
                          f"PR #{pr['number']} merged at {pr['mergedAt']} ({pr['url']}); post a Pad comment "
-                         f'whose first line is "{ref} handoff: <next piece>" or "{ref} brief: <next piece>", '
+                         f'whose first line is "{ref} handoff: Next-Action: <action>", '
                          'then rerun the same command.')
     raise ValueError('finished task is neither Pad done nor handed off after publication on next task')
 
@@ -630,6 +672,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if no_pr_evidence is None:
                 steering._main(c)
             completion['actor'] = c['coordinator']['terminal']
+        next_piece_branch = (f'{ref.lower()}-piece-{record["id"]}'
+                             if ref == finished_ref and completion.get('pr') else None)
         # Validate next task and gates before retiring, then again inside normal launch.
         try:
             s = snapshot.collect(c)
@@ -645,8 +689,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True, **(
-                {'keep_uncommitted': True} if keep_uncommitted else {}))
+            branch, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                                 keep_uncommitted=keep_uncommitted,
+                                                 next_piece_branch=next_piece_branch,
+                                                 next_piece_proof=completion)
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
@@ -660,6 +706,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                    'finished_ref': finished_ref, 'terminal': target['terminal'],
                    'terminal_incarnation_id': record['terminal_incarnation_id'],
                    'session': proof, 'completion': completion, 'stage': 'exit-attempted'}
+        if next_piece_branch:
+            receipt['next_piece_branch'] = next_piece_branch
         if completion.get('kind') == 'investigation':
             threads.pad(c, finished_ref, 'Main authorized investigation-only restart:\n' +
                         json.dumps(completion, ensure_ascii=True, sort_keys=True))
@@ -709,6 +757,13 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         receipt['session'] = proof = latest
         with state.lock(c, 'retirements', wait_seconds=0):
             journal_retirement()
+            if next_piece_branch:
+                # A crash after exit must not let recovery mistake this for an ordinary same-ref launch.
+                fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')

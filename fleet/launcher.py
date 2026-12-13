@@ -178,17 +178,143 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False):
-    """Check preparation without switching a live session's branch during preflight."""
+def _check_next_piece_submodules(slot, destination):
+    reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
+    for tree in ('HEAD', destination):
+        entries = run(['git', 'ls-tree', '-r', '-z', tree], slot, text=False)
+        if re.search(rb'(?:^|\x00)160000 ', entries):
+            raise ValueError(reason)
+
+    # A previous checkout can leave a populated submodule behind even when
+    # neither tree has its gitlink. In the worktree it is a nested repository.
+    def unreadable(exc):
+        raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
+
+    for root, directories, files in os.walk(slot, onerror=unreadable):
+        if root == slot:
+            if '.git' in directories:
+                directories.remove('.git')
+        elif '.git' in directories or '.git' in files:
+            raise ValueError(reason)
+
+
+def _require_github_main(c, repo_id, destination):
+    owner, name = c['repo'].split('/', 1)
+    query = ('query($owner: String!, $name: String!) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
+             ' databaseId ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}')
+    remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('next-piece preparation requires the GitHub repository ID from the merged PR')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != 'main'
+            or (ref.get('target') or {}).get('oid') != destination):
+        raise ValueError('next-piece fetched main does not match the configured GitHub repository main; '
+                         'check lane origin and retry')
+
+
+def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
+    overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
+                 if key in os.environ]
+    if overrides:
+        raise ValueError('next-piece preparation refuses Git environment overrides: ' + ', '.join(overrides))
+    worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
+    if Path(worktree).resolve() != Path(slot).resolve():
+        raise ValueError('next-piece Git worktree is not the configured lane')
+    merge, repo_id = proof.get('main_merge'), proof.get('main_repo_id')
+    if not merge or type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: next-piece plan is missing its main merge commit or repository ID')
+    replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
+    grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
+    if replacements or os.path.lexists(os.path.join(slot, grafts)):
+        raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
+    pins = state.read(c, 'piece-branches', {})
+    pin = pins.get(slot, {})
+    destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
+                   and pin.get('branch') == branch else None)
+    ref = 'refs/heads/' + branch
+    existing = run(['git', 'for-each-ref', '--format=%(refname) %(objectname)', ref], slot).strip()
+    if existing and (not destination or existing != f'{ref} {destination}'):
+        raise ValueError(f'launch withheld: next-piece branch already exists outside its pinned base: {branch}')
+    if not existing and run(['git', 'ls-remote', '--heads', 'origin', ref], slot).strip():
+        raise ValueError(f'launch withheld: next-piece branch already exists on origin: {branch}')
+    if not destination:
+        # A narrow fetch refspec can leave origin/main stale. FETCH_HEAD can
+        # belong to a concurrent fetch in the same checkout.
+        temporary = 'refs/fleet/next-piece/' + str(uuid4())
+        run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
+             'origin', 'refs/heads/main:' + temporary], slot)
+        try:
+            destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
+        finally:
+            run(['git', 'update-ref', '-d', temporary], slot)
+        _require_github_main(c, repo_id, destination)
+    try:
+        run(['git', 'merge-base', '--is-ancestor', merge, destination], slot)
+    except CommandError as exc:
+        raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main') from exc
+    _check_next_piece_submodules(slot, destination)
+    if current != branch:
+        run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
+    if c.get('builder', {}).get('rules_file'):
+        _rules_after_checkout(c, slot, destination)
+    if dry_run:
+        return branch
+    if not existing:
+        pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
+        state.write(c, 'piece-branches', pins)
+        fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', '-c', branch, destination], slot)
+    elif current != branch:
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', branch], slot)
+    if current != branch and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+        raise ValueError('launch withheld: next-piece checkout left uncommitted tracked work')
+    if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref
+            or run(['git', 'rev-parse', 'HEAD'], slot).strip() != destination):
+        raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
+    return branch
+
+
+def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
+                    next_piece_branch=None, next_piece_proof=None):
+    """Return the branch and user-file inventory; a dry run neither switches nor inventories."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
-    same_ref = (c.get('lane_log') != 'log' and
-                state.read(c, 'launches', {}).get(slot, {}).get('ref') == ref)
+    previous = (state.read(c, 'launches', {}).get(slot, {})
+                if c.get('lane_log') != 'log' else {})
+    same_ref = previous.get('ref') == ref
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
     if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
+    if same_ref and not dry_run:
+        # Launch admission already proved the old session no longer owns the
+        # slot, including recovery through an exact Main reconciliation.
+        retirement = state.read(c, 'retirements', {}).get(slot, {})
+        if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
+            next_piece_branch = retirement.get('next_piece_branch')
+            next_piece_proof = retirement.get('completion', {})
+            if next_piece_branch:
+                resolution = state.read(c, 'reconciliations', {}).get(previous['id'], {})
+                if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
+                        and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
+                    next_piece_branch = None
+    if next_piece_branch:
+        if previous['id'] in state.read(c, 'parks', {}):
+            raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
+        branch = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
+                                     next_piece_proof, dry_run=dry_run)
+        # Published ignore rules determine what the fresh builder can see.
+        return branch, None if dry_run else _untracked(slot)
+    # Ordinary launches retain the inventory from before preparation can hide files.
+    inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -196,7 +322,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
-        return current
+        return current, inventory
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -247,7 +373,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         else:
             run(['git', 'switch', '--track', '-c', branch, 'origin/' + branch], slot)
         break
-    return branch
+    return branch, inventory
 
 
 def _imported_lane(log, path):
@@ -495,9 +621,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        untracked_files, untracked_count = _untracked(w['path'])
-        branch = _prepare_branch(c, ref, item, w['path'], **(
-            {'keep_uncommitted': True} if _keep_uncommitted else {}))
+        branch, (untracked_files, untracked_count) = _prepare_branch(
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
