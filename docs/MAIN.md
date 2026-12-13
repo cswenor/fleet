@@ -71,7 +71,7 @@ Keep repository decisions and phase status in the [roadmap](ROADMAP.md).
 
 | When you are… | The rule that applies | Open |
 |---|---|---|
-| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. Drain legacy decisions before transferring the Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
+| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. Drain decisions before transferring the Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
 | Choosing, briefing, launching, relaunching, or changing the next builder model | Post the confirmed Pad brief first; a proposal reserves nothing. Verify the actual model/thinking. | [Launch and hand off builders](main/launch-builders.md#brief-and-launch-builders) and [quota admission](main/supervisor-health.md#quota-and-park) |
 | Reading risk alerts, diagnosing a wake, or resolving quota/PARK | Unknown evidence is not permission; never stop a builder on quota evidence alone. | [Supervisor health, quota and wakes](main/supervisor-health.md) |
 | Receiving or recovering inbox deliveries, changing wake filters, or inspecting stale mail | A bound terminal and its Run share one native Delivery; ack only after processing all rows, never replay a lost consuming request. | [Inbox waits and read-only stale mail](main/inbox-wait.md) |

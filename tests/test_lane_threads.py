@@ -532,7 +532,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertEqual(len(self.delivered), 1)
 
-    def decision_drain(self, expected_exit):
+    def decision_drain(self, expected_exit, *, row=0):
         with (patch.object(cli, 'load', return_value=self.c),
               patch.object(sys, 'argv', ['fleet', 'thread', 'pending', '--decisions']),
               redirect_stdout(StringIO()) as out,
@@ -541,7 +541,7 @@ class LaneThreadTests(unittest.TestCase):
         native.assert_not_called()
         result = json.loads(out.getvalue())
         self.assertEqual(result['drained'], expected_exit == 0)
-        return result['lanes'][0]
+        return result['lanes'][row]
 
     def test_question_fences_settlement_and_uses_only_exact_nonconsuming_reply(self):
         self.thread('open')
@@ -705,6 +705,21 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.thread('check', ack=first['token'])['messages'], [second])
         self.assertEqual(self.thread('check', ack=second['token'])['messages'], [])
         self.assertEqual(self.thread('check', ack=None)['messages'], [])
+
+    def test_decision_drain_withholds_if_stale_config_omits_an_occupied_lane(self):
+        free_slot = str(Path(self.slot) / 'free')
+        Path(free_slot).mkdir()
+        with lanelog.locked(self.c, free_slot) as log:
+            log.append('import_free', {'observed_slot': state.slot_key(free_slot), 'observed_seq': 0,
+                                      'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
+                                                   'proof': {'source': 'fixture'}}}, expected_seq=0)
+        self.decision_drain(0)  # An omitted, imported FREE journal is not a blocker.
+        self.thread('open')
+        self.thread('question', body='Change scope?', subject=None)
+        self.c['builder']['slots'] = [free_slot]
+        omitted = self.decision_drain(1, row=1)
+        self.assertEqual((omitted['slot_key'], omitted['decision']),
+                         (self.lane.slot, 'unconfigured_lane'))
 
     def test_decision_drain_does_not_clear_a_lane_on_the_wrong_run(self):
         self.thread('open')

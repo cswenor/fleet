@@ -452,9 +452,8 @@ def fold(lines):
 
 
 @contextmanager
-def _read_locked_snapshot(c, slot):
-    key = state.slot_key(slot)
-    with state.read_slot_lock(c, slot):
+def _read_locked_snapshot(c, key, *, display_name):
+    with state.read_slot_lock(c, key, display_name=display_name):
         with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
             lane = _scan(file, key)[0]
         yield lane
@@ -462,7 +461,7 @@ def _read_locked_snapshot(c, slot):
 
 def read_snapshot(c, slot):
     """Read an existing log under its slot lease without creating or repairing it."""
-    with _read_locked_snapshot(c, slot) as lane:
+    with _read_locked_snapshot(c, state.slot_key(slot), display_name=slot) as lane:
         return lane
 
 

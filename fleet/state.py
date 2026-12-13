@@ -132,13 +132,13 @@ def open_regular_read(path):
 
 
 @contextmanager
-def read_slot_lock(c, slot):
+def read_slot_lock(c, key, *, display_name):
     """Share an existing slot lease without creating a lock or writing diagnostics."""
-    with open_regular_read(Path(c['_state']) / (slot_key(slot) + '.lock')) as file:
+    with open_regular_read(Path(c['_state']) / (key + '.lock')) as file:
         try:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise LauncherBusy(f'slot {slot} busy') from exc
+            raise LauncherBusy(f'slot {display_name} busy') from exc
         yield
 
 

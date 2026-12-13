@@ -508,8 +508,10 @@ without sending again. Native replies may wake the builder, but enqueue does
 not prove wake. Keep a bounded asynchronous decision wait armed.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
 steering receipts in send order as JSON lines; acknowledge only after processing.
-Neither command types into the pane. `thread reopen`, `stop` and `pending`
-remain unavailable. Legacy does not accept `--pr`.
+Neither command types into the pane. `thread reopen`, `stop` and the legacy
+steering `pending` remain unavailable. For planned Main rebinds, use the
+[read-only `thread pending --decisions` drain](../main/task-threads.md#log-mode-decision-drain-before-rebind).
+Legacy does not accept `--pr`.
 
 The exact slot lease spans proof and delivery. A current accepted `STARTED`
 launch must identify the caller's unbound pane, incarnation, worktree and live
