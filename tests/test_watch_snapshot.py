@@ -209,6 +209,26 @@ class SharedSnapshotTests(unittest.TestCase):
             result = watcher.watch(self.c, 7, timeout=2, terminal='same-caller')
         self.assertIn('draft', result['events'][0]['subject'])
 
+    def test_timely_direct_result_is_delivered_and_recorded_when_local_write_runs_late(self):
+        clock = [1000]
+        self.current['prs'][0]['draft'] = True
+        write = state.write
+
+        def write_slow_baseline(c, name, value):
+            if name == 'watch-pr-checks':
+                clock[0] = 1003
+            write(c, name, value)
+
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.github, 'collect', return_value=self.current):
+            with patch.object(state, 'write', side_effect=write_slow_baseline):
+                result = watcher.watch(self.c, 7, timeout=2, terminal='same-caller')
+            self.assertIn('draft', result['events'][0]['subject'])
+            # The next watch does not redeliver the event after the slow write.
+            result = watcher.watch(self.c, 7, timeout=0, terminal='same-caller')
+            self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 0})
+
     def follow(self, samples):
         clock = [1000]
         samples = iter(samples)

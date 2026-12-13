@@ -90,7 +90,9 @@ queue evidence still permits a real disarm; unavailable queue evidence reports
 ## GitHub read identity and budgets
 
 Direct `watch-pr` PR data requests, including REST pages and GraphQL, use the
-remaining `--timeout`. Expiry during collection returns `timeout` (exit 0).
+remaining `--timeout`. If time expires before the watch accepts the direct
+result, it returns `timeout` (exit 0) without updating the baseline or receipt.
+Once accepted, local writes and the response can finish after the deadline.
 App bootstrap or renewal can exceed a short `--timeout`. Auth can run before
 any direct request, including between REST pages; if it uses up the remaining
 time, no further `gh` request starts.

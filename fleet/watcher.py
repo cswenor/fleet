@@ -207,6 +207,8 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                     return superseded
                 if unavailable:
                     return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+                # Admit a direct result before touching baseline or receipt state.
+                # Once admitted, finish publication even if local writes cross the deadline.
                 if direct and (after is not None or deferred is not None) and timeout and time.monotonic() >= deadline:
                     break
                 if deferred is not None:
