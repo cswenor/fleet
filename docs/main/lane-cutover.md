@@ -52,28 +52,29 @@ Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or r
   `1794439948980524528`. Verify that chain in the source being migrated.
 
 From bound Main, with all writers frozen and all configured slots empty,
-inspect `fleet --config "$CONFIG" lane-cutover claims`. Review the complete
-claim summary against the private source receipts. First post the output,
-reviewed digest and explicit disposition for **every** claim as a comment
-on the selected task in the Pad workspace shown by `claims`. Retain the
-reviewed digest; do not substitute a fresh one. Fleet records the workspace
-and task reference; Main verifies the comment and its contents. Main attests
-the exact item where they posted the claims, uses the same config for import
-and attestation, and keeps that Pad workspace in the log config. In the
-non-secret evidence include every ID from `claims` as a whitespace-delimited
-word. For every governor PARK, use
+run `fleet --config "$CONFIG" lane-cutover claims --pad-ref "$PAD_TASK"`.
+Review the complete summary against the private source receipts. First post the
+output, reviewed digest and explicit disposition for **every** claim as a comment
+on the workspace and task printed by `claims`. Retain the reviewed digest;
+it binds that workspace and task, but Main still verifies the Pad comment.
+Use the same config for import and attestation. In the one-line non-secret
+evidence, include every ID from `claims` as a space-delimited word, without
+quotes or adjacent punctuation. For every governor PARK, use
 its request key and the identity the governor actually selected, with its
 slot and pane incarnation. The slot's last launch receipt may be unrelated.
 
 ```sh
+DISPOSITION="Dispositions verified on $PAD_TASK; EXACT-IDS: $STOP_IDS $PARK_LAUNCH_IDS $PARK_REQUEST_IDS"
 fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" \
   --pad-ref "$PAD_TASK" --evidence "$DISPOSITION"
 ```
 
 Attest compares the reviewed digest under lock and writes `lane-cutover.json`
-only on a match. Existing receipts are unchanged. If a claim changes, repeat
-review, disposition and attestation before taking another copy; never edit
-attestation or legacy receipts to manufacture vacancy.
+only on a match. Set the three ID variables to the space-separated values from
+`stop_ids`, `park_ids` and `park_request_ids` respectively (empty if none).
+If a claim changes, or a not-yet-imported attestation
+predates task-bound digests, repeat review, disposition and attestation before
+taking another copy. Never edit receipts to manufacture vacancy.
 
 ## Import, verify, then switch
 
@@ -88,7 +89,9 @@ attestation or legacy receipts to manufacture vacancy.
    1, no lane errors, and `lane_capacity_available: true`. Require fresh stock
    Orca inventory, not a replay, against the actual cutover slots. Resolve any
    conflicts before proceeding; require `.lane_log.lane_capacity_available`
-   in plain status, not just file-only FREE.
+   in plain status, not just file-only FREE. Log status and launch admission
+   withhold capacity if `pad_workspace` differs from the imported attestation,
+   including after later launches or retirement.
 3. While still frozen, verify the live import inputs are unchanged from the
    copied receipts. Check that **none** of the destination `slot-*.jsonl` names
    exists, including symlinks. Keep each existing legacy `slot-*.lock` in

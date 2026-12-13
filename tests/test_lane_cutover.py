@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import lane_cutover, lane_import, lane_preview, lanelog, state
+from fleet import lane_cutover, lane_import, lane_preview, lanelog, launcher, state
 
 
 class LaneCutoverTests(unittest.TestCase):
@@ -34,9 +34,9 @@ class LaneCutoverTests(unittest.TestCase):
         state.write(self.c, 'stops', {'old': {'ref': 'TASK-1', 'token': 'old-stop'}})
         state.write(self.c, 'parks', {'older': {'slot': self.left, 'resume_note': 'pad-note'}})
 
-    def claims(self):
+    def claims(self, pad_ref='TASK-9'):
         with patch.object(lane_cutover.steering, '_main', return_value='main'):
-            return lane_cutover.claims(self.c)
+            return lane_cutover.claims(self.c, pad_ref=pad_ref)
 
     def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad',
                *, digest=None, pad_ref='TASK-9'):
@@ -66,7 +66,8 @@ class LaneCutoverTests(unittest.TestCase):
     def test_stale_missing_or_malformed_attestation_retains_holds(self):
         self.attest()
         for change in ('receipt changed', 'attestation missing', 'attestation ambiguous', 'repo changed',
-                       'pad ref missing', 'pad ref malformed', 'pad workspace changed', 'receipt workspace missing'):
+                       'pad ref missing', 'pad ref malformed', 'pad ref changed', 'pad workspace changed',
+                       'receipt workspace missing', 'unbound receipt version'):
             with self.subTest(change=change), tempfile.TemporaryDirectory(dir=self.root) as dest:
                 scratch = Path(dest) / 'copy'
                 shutil.copytree(self.c['_state'], scratch)
@@ -83,13 +84,16 @@ class LaneCutoverTests(unittest.TestCase):
                     if change == 'pad ref missing':
                         del document['pad_ref']
                     else:
-                        document['pad_ref'] = 'PLAN-9'
+                        document['pad_ref'] = 'PLAN-9' if change == 'pad ref malformed' else 'TASK-10'
                     receipt.write_text(json.dumps(document))
                 elif change == 'pad workspace changed':
                     config = {**self.c, 'pad_workspace': 'another-space'}
-                elif change == 'receipt workspace missing':
+                elif change in ('receipt workspace missing', 'unbound receipt version'):
                     document = json.loads(receipt.read_text())
-                    del document['pad_workspace']
+                    if change == 'receipt workspace missing':
+                        del document['pad_workspace']
+                    else:
+                        document['version'] = 1
                     receipt.write_text(json.dumps(document))
                 else:
                     config = {**self.c, 'orca_repo_id': 'other'}
@@ -101,16 +105,56 @@ class LaneCutoverTests(unittest.TestCase):
                                ({**self.c, 'coordinator': {'terminal': 'main'}}, 'configured Main')):
             with self.subTest(reason=reason), patch.dict('os.environ', ORCA_TERMINAL_HANDLE='builder'):
                 with self.assertRaisesRegex(ValueError, reason):
-                    lane_cutover.claims(config)
+                    lane_cutover.claims(config, pad_ref='TASK-9')
                 with self.assertRaisesRegex(ValueError, reason):
                     lane_cutover.attest(config, 'unreviewed', 'STOP old', pad_ref='TASK-9')
                 self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
     def test_rejects_missing_or_malformed_pad_ref(self):
         for pad_ref in ('', 'PLAN-9', 'TASK-0', 'TASK-9 ', 'TASK-９'):
-            with self.subTest(pad_ref=pad_ref), self.assertRaisesRegex(ValueError, 'requires --pad-ref TASK-N'):
-                self.attest(pad_ref=pad_ref)
+            with self.subTest(pad_ref=pad_ref):
+                with self.assertRaisesRegex(ValueError, 'claims requires --pad-ref TASK-N'):
+                    self.claims(pad_ref)
+                with self.assertRaisesRegex(ValueError, 'attest requires --pad-ref TASK-N'):
+                    self.attest(pad_ref=pad_ref)
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
+
+    def test_attest_rejects_digest_for_another_pad_task(self):
+        reviewed = self.claims('TASK-9')
+        self.assertEqual((reviewed['pad_workspace'], reviewed['pad_ref']), ('test-space', 'TASK-9'))
+        with self.assertRaisesRegex(ValueError, 'check the Pad workspace and --pad-ref'):
+            self.attest(pad_ref='TASK-10', digest=reviewed['claim_digest'])
+        self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        self.attest(pad_ref='TASK-9', digest=reviewed['claim_digest'])
+
+    def test_log_projection_and_admission_use_workspace_even_after_a_reservation(self):
+        self.attest()
+        scratch = self.root / 'scratch'
+        shutil.copytree(self.c['_state'], scratch)
+        lane_import.import_legacy(self.c, scratch)
+        logged = {**self.c, '_state': scratch, 'lane_log': 'log'}
+        stale = {**logged, 'pad_workspace': 'other-space'}
+        for seq in (1, 2, 3):
+            with self.subTest(seq=seq):
+                view = lane_preview.supervise(stale, self.inventory)
+                self.assertFalse(view['lane_capacity_available'])
+                self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE'] * 2)
+                self.assertIn("expected 'test-space'", view['errors'][0])
+                with self.assertRaisesRegex(ValueError, 'pad_workspace does not match'):
+                    launcher._lane_admission(stale, None, None)
+                self.assertTrue(lane_preview.supervise(logged, self.inventory)['lane_capacity_available'])
+                launcher._lane_admission(logged, None, None)
+            if seq == 1:
+                with lanelog.locked(logged, self.left, existing=True) as log:
+                    log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-42', 'session_id': 'session',
+                                           'request': {'argv': ['omp', '--session-id', 'session'],
+                                                       'journal_dir': '/journal',
+                                                       'authority': {'id': 'approved'}, 'branch': 'task-42',
+                                                       'worktree': self.left}}, expected_seq=seq)
+            elif seq == 2:
+                with lanelog.locked(logged, self.left, existing=True) as log:
+                    log.append('cancel_reservation', {'launch_id': 'launch', 'reason': 'not dispatched'},
+                               expected_seq=seq)
 
     def test_requires_all_slots_empty_and_exact_stop_named(self):
         self.inventory['panes'] = [{'path': self.slots[1], 'terminal': 'ready-shell'}]
@@ -121,8 +165,10 @@ class LaneCutoverTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact registered worktree'):
             self.attest()
         self.inventory['worktrees'].append(worktree)
-        with self.assertRaisesRegex(ValueError, 'exact STOP launch IDs: old'):
-            self.attest('STOP older is not proof')
+        with self.assertRaisesRegex(ValueError, 'exact STOP launch IDs: old; .* EXACT-IDS: old'):
+            self.attest('STOP old, PARK older')
+        with self.assertRaisesRegex(ValueError, 'one line of printable'):
+            self.attest('STOP old\nPARK older')
         with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: older'):
             self.attest('STOP old is settled')
         self.assertIsNone(state.read(self.c, 'lane-cutover'))

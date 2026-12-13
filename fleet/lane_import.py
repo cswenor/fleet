@@ -15,10 +15,11 @@ _GOVERNOR_HISTORY = 'governor-park-history'
 _RECEIPT_FILES = (*_DISK_RECEIPTS, _GOVERNOR_HISTORY)
 _RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_DISK_RECEIPTS)
 ATTESTATION = 'lane-cutover'
+ATTESTATION_VERSION = 2
 
 
-def _claim_digest(c, sources):
-    scope = [c['repo'], c.get('orca_repo_id'), c.get('pad_workspace'),
+def _claim_digest(c, sources, pad_ref):
+    scope = [c['repo'], c.get('orca_repo_id'), c.get('pad_workspace'), pad_ref,
              sorted(set(c['builder']['slots'])), sources]
     return sha256(json.dumps(scope, sort_keys=True).encode('ascii')).hexdigest()
 
@@ -266,11 +267,11 @@ def import_legacy(c, scratch_dir):
     if unknown := _unknown_slots(sources, slots):
         raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(unknown))}')
     attestation = _read_attestation(scratch)
-    released = (type(attestation.get('version')) is int and attestation['version'] == 1
+    released = (type(attestation.get('version')) is int and attestation['version'] == ATTESTATION_VERSION
                 and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
                 and _pad_ref(attestation.get('pad_ref')) and _text(attestation.get('pad_workspace'))
                 and attestation['pad_workspace'] == c.get('pad_workspace')
-                and attestation.get('claim_digest') == _claim_digest(c, sources))
+                and attestation.get('claim_digest') == _claim_digest(c, sources, attestation['pad_ref']))
     c = {**c, '_state': scratch}
     result = {}
     for slot in slots:

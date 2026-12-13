@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-371:** [Lane cutover](main/lane-cutover.md#dispose-of-legacy-claims)
+binds the reviewed claim digest to a Pad workspace and task. Log status
+and admission refuse a workspace mismatch against an attested import.
+Receipts made before task-bound digests need re-attestation only if not yet imported.
+
 **TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.

@@ -41,13 +41,20 @@ def _authorize(c, action):
     return steering._main(c, operation=operation)
 
 
-def claims(c):
+def _require_pad_ref(action, pad_ref):
+    if not lane_import._pad_ref(pad_ref):
+        raise ValueError(f'lane-cutover {action} requires --pad-ref TASK-N')
+
+
+def claims(c, *, pad_ref):
     _authorize(c, 'claims')
+    _require_pad_ref('claims', pad_ref)
     sources = _read_sources(c)
     slots = set(c['builder']['slots'])
     return {
-        'claim_digest': lane_import._claim_digest(c, sources),
+        'claim_digest': lane_import._claim_digest(c, sources, pad_ref),
         'pad_workspace': c['pad_workspace'],
+        'pad_ref': pad_ref,
         **_disposition_ids(sources),
         'slots': {slot: lane_import._event(lane_import._collect(sources, slot, slots))[1].get('claims', {})
                   for slot in c['builder']['slots']},
@@ -56,11 +63,10 @@ def claims(c):
 
 def attest(c, digest, evidence, *, pad_ref):
     actor = _authorize(c, 'attest')
-    if not lane_import._pad_ref(pad_ref):
-        raise ValueError('lane-cutover attest requires --pad-ref TASK-N')
+    _require_pad_ref('attest', pad_ref)
     evidence = evidence.strip()
     if not evidence or not evidence.isprintable():
-        raise ValueError('lane-cutover attest requires printable, non-secret evidence')
+        raise ValueError('lane-cutover attest requires one line of printable, non-secret evidence')
     # The supervisor holds its lock for the life of serve. Main quiesces the
     # other writers and freezes any direct Orca actions through the cutover.
     with state.lock(c, 'supervisor'), state.lock(c, 'launcher', operation='lane-cutover attest'):
@@ -73,9 +79,10 @@ def attest(c, digest, evidence, *, pad_ref):
                     w['path'] == slot and bool(w['id']) for w in inventory['worktrees']) != 1):
                 raise ValueError(f'cutover withheld: no exact registered worktree for {slot}')
         sources = _read_sources(c)
-        claim_digest = lane_import._claim_digest(c, sources)
+        claim_digest = lane_import._claim_digest(c, sources, pad_ref)
         if digest != claim_digest:
-            raise ValueError('cutover withheld: claim digest changed; rerun lane-cutover claims and review')
+            raise ValueError('cutover withheld: claim digest changed; check the Pad workspace and --pad-ref, '
+                             'then rerun lane-cutover claims and review if needed')
         if sources['supervisor']:
             raise ValueError('cutover withheld: active legacy PARK request')
         if snapshot.pending_dispatches(c):
@@ -87,8 +94,9 @@ def attest(c, digest, evidence, *, pad_ref):
         for name, label in (('stop_ids', 'STOP launch'), ('park_ids', 'PARK launch'),
                             ('park_request_ids', 'PARK request')):
             if missing := [key for key in dispositions[name] if key not in words]:
-                raise ValueError(f'cutover evidence must name exact {label} IDs: ' + ', '.join(missing))
-        receipt = {'version': 1, 'actor': actor, 'at': time.time(), 'evidence': evidence,
+                raise ValueError(f'cutover evidence must name exact {label} IDs: {", ".join(missing)}; '
+                                 f'use space-separated words without added punctuation, e.g. EXACT-IDS: {" ".join(missing)}')
+        receipt = {'version': lane_import.ATTESTATION_VERSION, 'actor': actor, 'at': time.time(), 'evidence': evidence,
                    'claim_digest': claim_digest, 'pad_ref': pad_ref, 'pad_workspace': c['pad_workspace']}
         state.write(c, lane_import.ATTESTATION, receipt)
         return receipt
