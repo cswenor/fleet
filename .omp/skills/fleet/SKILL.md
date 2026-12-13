@@ -28,16 +28,17 @@ to project policy do not govern its own review or publication.
 Project policy cannot waive independent review or green CI on the exact final
 PR head. Record that SHA with the review evidence and meet any stricter evidence
 requirements. A changed head requires fresh review and CI. Never arm auto-merge
-before the exact-head independent PASS or bypass the configured release policy.
-Auto-merge requires an independent PASS with no findings, for either release
-mode. A manual-only `BASELINE-ONLY` verdict is not PASS and never authorizes arming.
+before an accepted exact-head independent verdict or bypass the configured
+release policy. `PASS` is the [default](references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+Main may configure `review.accepted_verdicts` only in agreement with the pinned
+target policy. A manual-only `BASELINE-ONLY` verdict never authorizes arming.
 
 This clause governs the skill's recipe, not Fleet's generated launcher policy.
 The configured release mode controls the generated prompt and is not overridden
 by project docs. Main must reconcile any mismatch before launching: use
 `publication.release: main` when project policy requires CI, Review App approval
 or other sign-off before arming. `none` is for projects that permit arming as
-soon as the exact-head PASS is posted, subject to holds and vetoes.
+soon as the accepted exact-head verdict is posted, subject to holds and vetoes.
 
 Project policy cannot weaken Fleet's owner-only approvals or safety invariants:
 record owner consent before spending saved resets, keep secrets out of shared

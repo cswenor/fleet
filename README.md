@@ -2,7 +2,14 @@
 
 Per-project Orca + omp fleet supervision. Generic project configuration; no model
 calls in collection or event diffing. Requires Python 3.11+, PyYAML 6, `gh`, `omp`,
-and a running Orca runtime with its CLI.
+and a running Orca runtime with its CLI. Builder launch and guarded replacement
+require stock omp 19.4.2 or newer for `--session-id`. Fleet checks the version on
+its filtered `PATH` before dispatch or retirement and passes the checked
+absolute path to the pane. The lane's `PATH` still serves other tools but cannot
+select a different omp. The path does not bind file identity or fence updates;
+update omp outside active launch or retirement operations. Later STOP and
+retirement verify the recorded process arguments but query the session lease
+using `omp` on the operator's current `PATH`.
 
 ## Fleet's own project
 
@@ -42,7 +49,26 @@ and restart recovery; it uses project bindings rather than fleet's host names.
 self-publication after independent review + required final-head CI. For Fleet's
 own manual publication, Main can accept a [BASELINE-ONLY review](docs/main/independent-review.md#independent-review)
 with tracked pre-existing findings. It is not PASS. Green CI and exact-head
-Main GO are still required. Opt-in:
+Main GO are still required.
+
+`review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
+`BASELINE-ONLY` verdicts. Omit it to preserve the existing builder prompt:
+`PASS` for auto-merge and project policy for manual publication. An explicit
+list narrows eligibility to verdicts also permitted by the pinned target's
+review policy for that publication action. For example, set
+`review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only if the target permits
+both. The generated prompt accepts `BASELINE-ONLY`
+only with no INTRODUCED findings and every remaining finding confirmed
+PRE-EXISTING on the pinned base, filed on Pad and listed with its ref in the PR
+body. This setting changes builder instructions, not verdict production,
+GitHub enforcement, or `watch-pr` events. Required exact-head CI and, where
+used, Review App approval remain merge gates. Fleet reads the list at launch;
+edits take effect in new prompts, not in running builders. Main tells in-flight
+builders when narrowing the list and checks the current project setting before
+each exact-head GO or RELEASE. For immediate suspension of native auto-merge,
+use hold and verified disarm/dequeue; a config edit does not revoke arming.
+
+Opt-in auto-merge:
 
 ```yaml
 publication:
@@ -75,16 +101,17 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. Both release modes require a clean independent PASS
-(no findings). `publication.release` selects the arming policy:
+add/remove the hold label. Both release modes require an independent final-head
+verdict accepted by the project (`PASS` by default).
+`publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
   `thread report REF --kind release_ready --pr N --head FULL_SHA "evidence"`.
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: immediately after an independent final-head **PASS is posted on the
-  PR**, the builder arms native auto-merge, before CI/App completion, without a
+- `none`: immediately after an accepted independent final-head verdict is posted
+  on the PR, the builder arms native auto-merge, before CI/App completion, without a
   Main ruling. GitHub still enforces the configured Review App's exact-head
   APPROVE, required checks and `app-approval`; arming is not permission to bypass.
 
@@ -94,8 +121,8 @@ protection with operator auth and invokes native auto-merge using only the separ
 Builder App token and configured merge method. Never substitute raw GitHub arming.
 Before **any push after arming**, disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it on the PR before rearming. With `main`,
-also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
+accepted independent exact-head verdict and post it on the PR before rearming.
+With `main`, also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.
@@ -161,6 +188,8 @@ rollout, or prove central ingestion.
 the launch selector, including `@role` if desired; `resolved_model` is the exact
 provider/model expected at runtime. `thinking` is explicit and defaults to medium.
 Slots are absolute checkout paths. The main checkout is not a stray lane.
+Use exactly one private Fleet config per repository. Reconcile unresolved
+launches before removing their slots from that config.
 Only unique normalized PR branch → Orca worktree → connected omp terminal mappings
 have owners. Ambiguous mappings never select the first terminal.
 
@@ -206,8 +235,12 @@ only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
-status extension. Retirement checks OLD receipt argv even after configuration
-changes; the NEW launch uses current config. Legacy identity requires the exact
+status extension. Each new launch passes a fresh `--session-id` and records it
+before dispatching the launch, so an ambiguous send retains the assigned ID.
+Guarded STOP and retirement require the only journal's filename and header to
+match that ID; legacy receipts keep their existing journal checks. Retirement
+checks OLD receipt argv even after configuration changes; the NEW launch uses
+current config. Legacy identity requires the exact
 nonce-scoped `sessions-ID` and `omp-ID.yml` arguments, terminal routing and all
 existing foreground/idle proofs, without matching current model/thinking.
 Absent/ambiguous artifacts refuse; recovery is positively verified idle `/exit`,
@@ -381,11 +414,18 @@ safe restart refusal/manual reconciliation, partial capture and real wait delive
 
 
 One service per project, private state under
-`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Atomic snapshots,
-pending events and successful per-recipient delivery receipts survive process
-restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
-is at-least-once across a crash between Orca accepting a send and the local
-receipt write; no exactly-once guarantee. Read-only runs retain pending
+`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
+capitalization of `repo`. Before creating a project state directory, Fleet refuses
+a new spelling if it finds exactly one existing directory that matches except
+for case. It does not move or change that state. If a different repository
+reused the name, follow the [state isolation procedure](docs/main/installation.md#repository-name-reuse).
+Config loading and existing
+paths are unaffected. A case alias on a case-insensitive volume still uses the
+existing directory, but changing `repo` casing there can reset PR watch continuity.
+Atomic snapshots, pending events and successful per-recipient delivery receipts
+survive process restarts. Supervisor/launcher locks prevent duplicate local
+instances. Delivery is at-least-once across a crash between Orca accepting a
+send and the local receipt write; no exactly-once guarantee. Read-only runs retain pending
 deliverable events until delivery is enabled. Routine PR status mail is off
 by default. Set `github.relay_status_events: true` to receive it,
 including first sightings of DIRTY, failing checks, merged, and closed PRs in
@@ -435,7 +475,16 @@ never authority or permission to restart, stop, merge or deploy.
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
 `remove PR`, or `list` (all return the current sorted JSON list). This changes
 only private project state, not GitHub labels or CI, and takes effect on the
-next supervisor cycle without a restart. Listed open PRs use
+next supervisor cycle without a restart. Critical-path designations are
+GitHub.com-only; GitHub Enterprise Server is not supported for this feature.
+The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
+Each command requires a live GitHub.com ID that matches a fresh supervisor
+snapshot. A failed check leaves state untouched.
+Designations from another repository or a legacy unbound list are ignored.
+For this upgrade, back up `critical-path.json` and restart the project's
+supervisor with owner approval before using `critical-path add` or `remove`.
+On downgrade, restore the backup before starting the older supervisor.
+Re-add any still-relevant legacy PRs after upgrading. Listed open PRs use
 `urgent.critical_path_stall_minutes` (positive finite, default 60) instead of
 `urgent.pr_stuck_minutes` and report `Critical path stalled: PR #N, Xm since last activity`
 with the PR URL. Both use the `pr_stuck` urgency setting, progress timer, and
@@ -573,13 +622,16 @@ Only one watch owns each repo/PR/resolved caller key (anonymous is a key too).
 A replacement registers a new generation; the older process returns
 `event: superseded` at its next interval or after an in-flight collection, without
 signals or kills. Do not re-arm that superseded process.
+Different repository/PR pairs do not contend for ownership or event commits.
+When updating from the project-wide watch lock, let old watches finish and
+re-arm on the updated CLI. Prior watch state is not migrated.
 PR/check/comment/review/merge-group supervisor relays target Main's Run only;
 only the supervisor-specific `pr_stuck` inactivity timer retains a builder copy.
 Supervisor and `watch-pr` check events compare head and overall
 pending/success/failure, not individual job progress. Named callers retain their
 last observed checks across watch invocations, so completion between timeout and
 re-arm emits once. Baselines reset on a new head or merged/closed observation,
-expire after 24 hours, and retain at most 128 caller/repo/PR entries per project.
+expire after 24 hours, and retain at most 128 caller entries per repository/PR.
 Cold-start green remains quiet; anonymous watches have no cross-invocation baseline.
 Check-run failure summaries ignore older
 same-name/head attempts only with matching App/check-suite identity; independent
@@ -622,7 +674,8 @@ An existing `review_bot.apps.builder.env_file` and installation ID can be reused
 by naming them here; no automatic credential discovery or App creation occurs.
 The installation must be active, selected-repository, and cover **only** this
 project repository. Fleet verifies that scope with a temporary unrestricted token
-and revokes it, then mints a token restricted to the exact read permission set:
+and revokes it, then mints a token restricted to the verified repository ID
+and the exact read permission set:
 `metadata`, `contents`, `pull_requests`, `issues`, `checks`, `statuses`, `actions`,
 and `merge_queues`, all `read`. Every grant is verified before any collection;
 an installation's `write` grant satisfies read access, but minted tokens never
@@ -675,29 +728,36 @@ Independent `github_collection` timestamps describe actual normal probes;
 `full_interval_seconds`, `full_finished_at` and `full_expected_at` separately
 describe enrichment backoff. Full reuse does not reset its last-completed time.
 
-`watch-pr` first uses the project's persisted supervisor snapshot when its repo
-matches, the PR is present, and publication age is at most one observed cycle
-plus 15 seconds. Supervisors record collection start/finish, cycle period and
+`watch-pr` snapshot reuse supports GitHub.com only. The watch looks up the
+repository ID once per invocation. It uses
+the supervisor snapshot only when the slug and ID match, the PR is present, and
+publication age is at most one observed cycle plus 15 seconds. A snapshot with
+no ID or a different ID is ignored. Quiesce Fleet before renaming or transferring
+its repository or reassigning the slug; re-arm after the change. Supervisors
+record collection start/finish, cycle period and
 expected next completion. The period includes collection time and the sleep
 interval; legacy snapshots infer collection duration from their publication mtime.
 `--debug` reports source, publication age, period, expected next completion,
-request counts (zero for a fresh snapshot) and budget metadata. Reasons include
-`fresh`, `missing`, `stale`, `repo_mismatch`, `pr_absent` and `unavailable`.
+poll request counts (zero for a fresh snapshot after the ID lookup) and budget
+metadata. Reasons include `fresh`, `missing`, `stale`, `repo_mismatch`,
+`repo_id_missing`, `repo_id_mismatch`, `pr_absent` and `unavailable`.
 Missing merge-group membership does not invalidate a fresh snapshot: only an
 older failure with unresolved newer candidates is deferred. Queue position,
 state and synthetic-head check/job progress still wake the watch; merged/closed
 and proven group failure/ejection remain observable without extra GitHub reads.
 
-Without a resolved App read identity, unavailable evidence waits for supervisor
-publication, never polls using stock/user credentials. After three missed cycles
+With no App configured, the ID lookup uses stock `gh`; only the supervisor
+supplies PR evidence. If a configured App cannot establish the repository ID,
+the watch fails closed without switching to stock credentials. After three missed cycles
 plus 15 seconds, or the requested watch timeout while still waiting, it returns
 `snapshot_unavailable` (exit 6). Missing/malformed snapshots get a bounded wait
-of three configured intervals plus 15 seconds. Diagnose the supervisor before
-re-arming; this event never authorizes a stock-token fallback. With a resolved
-App installation identity, direct per-PR collection is allowed; credential failure
-cannot silently switch those reads to stock. An unchanged armed PR doubles its
-interval up to 300 seconds (never below the requested interval); any observed
-change resets it. Snapshot and App paths share event/receipt semantics.
+of three configured intervals plus 15 seconds. For a legacy snapshot without
+an ID, exit 6 includes a project supervisor restart hint. With a resolved App
+installation identity, direct per-PR collection can replace missing or rejected
+snapshot evidence; the PR's base repository ID must match the verified ID.
+Credential failure never switches those reads to stock. An unchanged armed PR
+doubles its interval up to 300 seconds (never below the requested interval);
+any observed change resets it. Snapshot and App paths share event/receipt semantics.
 `status` also reuses the fresh snapshot's GitHub section and budget, retaining
 current local health/quota collection; admission still collects independently.
 
@@ -960,11 +1020,14 @@ fewer than 100 validated rows proves completeness, while capped/malformed data
 blocks. History count is informational. Concurrent consumption can look like loss;
 Mains must reconcile native Delivery receipts separately.
 
-Outcome notifications use native `question` from the initiating Main identity
-to every project Run, retaining message-ID receipts. Enqueue is not proof of
+Outcome notifications use native `question` from the initiating Main identity.
+A blocked preflight notifies only that Main's Run. Completion notifies the
+project Runs; duplicate Run IDs block preflight. An exception is reported in
+the journal and command result, not sent as a notice. Enqueue is not proof of
 wake/read. Missing/ambiguous receipts or a timed-out restart require manual
 reconciliation, not duplicate sends or restarts. Resume only the unchanged plan
-after inspecting its private journal; never delete state to force retry.
+after inspecting its private journal; never delete state to force retry. If
+preflight remains blocked on an older journal, reconcile from the original checkout.
 After sending results, read-only polling confirms complete zero-pending Run
 inventories, or names undrained/unknown Mains in `attention_required` after
 `consumption_timeout_seconds` (default 120, range 1..600). Empty pending is not
@@ -1207,6 +1270,14 @@ proposal, 1 means none, 2 means collection/command failure; `--json` is structur
 Not-before fields are shown when present; Main applies scheduling/scope/budget
 constraints, including dates expressed only in prose.
 
+In legacy mode, an unresolved dispatch holds its slot even if a ready shell is
+visible. Each unresolved dispatch counts against the cap in addition to observed
+active terminals. Fleet does not assume a visible terminal came from that
+dispatch, so it may temporarily count an attempt twice. If there is no matching
+per-slot launch receipt, Main can use `fleet reconcile --slot PATH --launch
+DISPATCH_ID --evidence TEXT` with the ID shown in the refusal, only after
+verifying the dispatch cannot still take effect.
+
 Task states come from `pad collection list --format json` in `pad_workspace`:
 the tasks collection's status `default` is not-started (`open` or `todo`, for
 example), `terminal_options` supplies terminal states, and only an exact
@@ -1221,8 +1292,10 @@ For other vocabularies set a complete `pad.statuses` mapping with `not_started`,
 There are **no automatic starts**. Main inspects `next`, writes the Pad brief,
 and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
 launch ref matches, or its current branch starts with the exact task ref) keeps
-the existing branch and committed/unpushed WIP: no fetch or switch, even if
-the Pad title changed. Tracked modifications and staged changes withhold launch.
+the existing branch and committed/unpushed WIP without fetching or switching,
+even if the Pad title changed. The exception is recovery of a published
+same-ref next piece planned by `restart`. Tracked modifications and staged
+changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
 moving or deleting them. A target checkout that conflicts with them refuses.
@@ -1323,11 +1396,14 @@ NEXT's task branch; no branch switch occurs before `/exit`.
 Other terminals, slots and receipts still block.
 For publication-based completion, different-ref restart requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after launch and a concrete
-handoff on the same ref strictly after the merge. A valid park receipt for the
-current launch also qualifies for either restart without a merge.
-A concrete handoff includes a non-empty next-piece description after the
-ref (not just a bare handoff marker).
+restart requires a PR carrying OLD merged into `main` strictly after launch,
+its merge commit reachable from fetched `main`, and a concrete handoff on the
+same ref strictly after the merge. It starts the next piece on a
+fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
+A valid park receipt also qualifies for either restart without a merge;
+same-ref PARK resume keeps its branch.
+For a fresh piece, the handoff's first line must declare the action, e.g.
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
 
 Ordinary restart also recognizes Pad OLD done plus an exact launch/slot/terminal
 canonical result settled after launch with a standalone `No-PR: reason` line.

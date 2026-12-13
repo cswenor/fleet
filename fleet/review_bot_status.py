@@ -1,12 +1,13 @@
 """Observe runtime identity, health and App metadata without exposing credentials."""
-from datetime import datetime
+from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from .review_bot_api import GitHub, _NoRedirect, app_client, verify_pin
-from .review_bot_apps import verify_app, verify_installation
+from .review_bot_apps import _hold_label, verify_app, verify_installation
 from .review_bot_config import validate
 from .review_bot_deploy import SERVICES, docker, project_name
 from .review_bot_inputs import inspect_trusted_inputs, trusted_main_revision
@@ -131,19 +132,19 @@ def status(c, *, github=None):
     except (ValueError, KeyError):
         result['blockers'].append('immutable release pin is missing, unverifiable or mismatched')
     ruleset_configured = bool(bot.get('ruleset'))
+    root = '/repos/' + c['repo']
     repository = None
     trusted_revision = None
     if ruleset_configured:
         try:
             github = github or GitHub.owner()
-            repository = github.request('GET', '/repos/' + c['repo'])
+            repository = github.request('GET', root)
             if (not isinstance(repository, dict)
                     or str(repository.get('full_name', '')).lower() != c['repo'].lower()):
                 raise ValueError('repository identity unavailable')
             if repository.get('default_branch') != 'main':
                 result['blockers'].append('The current bot requires the main default branch')
             else:
-                root = '/repos/' + c['repo']
                 revision, blockers = inspect_trusted_inputs(c, github)
                 result['blockers'].extend(blockers)
                 if not blockers:
@@ -189,7 +190,8 @@ def status(c, *, github=None):
                 try:
                     result['deliveries'] = _deliveries(client)
                     if not ruleset_configured:
-                        repository = (github or GitHub.owner()).request('GET', '/repos/' + c['repo'])
+                        github = github or GitHub.owner()
+                        repository = github.request('GET', root)
                     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
                             or type(repository.get('id')) is not int or repository['id'] < 1):
                         raise ValueError('target delivery identity unavailable')
@@ -219,5 +221,15 @@ def status(c, *, github=None):
                 raise ValueError('repository evidence changed')
         except ValueError:
             result['blockers'].append('Repository identity or main default branch changed during status; rerun to verify')
+    name = c.get('publication', {}).get('hold_label', 'hold')
+    try:
+        action = _hold_label(github or GitHub.owner(), root, name)
+    except (ValueError, HTTPException):
+        action = 'unknown'
+    label_state = 'missing' if action == 'create' else 'present' if action == 'keep' else action
+    result['hold_label'] = {'name': name, 'state': label_state,
+                            'observed_at': datetime.now(timezone.utc).isoformat()}
+    if label_state in ('missing', 'archived'):
+        result['warnings'] = [f'configured hold label {name!r} is {label_state}']
     result['healthy'] = not result['blockers'] and result['pin_verified']
     return result

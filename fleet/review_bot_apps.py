@@ -183,14 +183,16 @@ def verify_installation(c, role, client):
     return installation['id']
 
 
-def verify_repository_scope(client, repo):
-    repositories = client.request('GET', '/installation/repositories?per_page=100')
+def verify_repository_scope(client, repo, *, timeout=None):
+    options = {} if timeout is None else {'timeout': timeout}
+    repositories = client.request('GET', '/installation/repositories?per_page=100', **options)
     rows = repositories.get('repositories', []) if isinstance(repositories, dict) else []
     if (not isinstance(repositories, dict) or repositories.get('total_count') != 1
             or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
             or not isinstance(rows[0].get('full_name'), str)
             or rows[0].get('full_name', '').lower() != repo.lower()):
         raise ValueError('App installation must select ONLY this repository')
+    return rows[0].get('id')
 
 
 def _hold_label(github, root, name, *, create=False):
@@ -237,7 +239,7 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
         raise ValueError('repository identity/owner type differs from the private project config')
-    from .review_bot_ruleset import verify_capability, verify_live_ruleset
+    from .review_bot_ruleset import RulesetMergeMethodUnavailable, verify_capability, verify_live_ruleset
     plan = {'operation': 'init', 'apply': apply, 'repository': c['repo'],
             'webhook_url': bot['webhook_url'],
             'create_url': (f'https://github.com/organizations/{bot["apps"]["owner"]}/settings/apps/new'
@@ -380,6 +382,9 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             plan['protection'] = verify_live_ruleset(c, github)
             if trusted_main_revision(root, github) != revision:
                 raise ValueError('trusted main changed during init; rerun before activating publication')
+        except RulesetMergeMethodUnavailable as exc:
+            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged']
+            return plan
         except ValueError as exc:
             plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
             return plan

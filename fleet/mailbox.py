@@ -21,6 +21,10 @@ class MailboxError(CommandError):
         self.metadata = metadata or {}
 
 
+class NativeProcessNotStarted(MailboxError):
+    """Positive evidence from local process creation, not a native rejection."""
+
+
 _UNAVAILABLE = frozenset(('orca_unavailable', 'runtime_unavailable',
                           'service_unavailable', 'connection_lost',
                           'connection_refused', 'transport_error'))
@@ -94,7 +98,28 @@ class _Recovery:
         self.recovered = True
 
 
-def request(c, *args, timeout=60):
+def _journaled_submit(argv, timeout, before_submit, **options):
+    before_submit()
+    try:
+        process = subprocess.Popen(argv, **options)
+    except OSError as exc:
+        # Restrict recovery to local fork/setup/exec refusals. An error after
+        # Popen returns says nothing about whether Orca enqueued the message.
+        if exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOTDIR,
+                         errno.ENOEXEC, errno.ETXTBSY, errno.E2BIG, errno.EAGAIN,
+                         errno.ENOMEM, errno.EMFILE, errno.ENFILE):
+            raise NativeProcessNotStarted('orca_process_not_started') from exc
+        raise
+    with process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout)
+
+
+def request(c, *args, timeout=60, before_submit=None):
     deadline = time.monotonic() + timeout
     try:
         args = orchestration_args(c['orca'], args, timeout=min(30, timeout))
@@ -104,10 +129,13 @@ def request(c, *args, timeout=60):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise MailboxError('orca_unavailable')
+    argv = [c['orca'], 'orchestration', *args, '--json']
+    options = dict(cwd=c['root'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
-        p = subprocess.run([c['orca'], 'orchestration', *args, '--json'],
-                           cwd=c['root'], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, text=True, timeout=remaining)
+        if before_submit is None:
+            p = subprocess.run(argv, timeout=remaining, **options)
+        else:
+            p = _journaled_submit(argv, remaining, before_submit, **options)
     except (FileNotFoundError, PermissionError) as e:
         raise MailboxError('orca_executable_unavailable') from e
     except subprocess.TimeoutExpired as e:
@@ -269,6 +297,8 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
         caller = caller or terminal
         if not caller:
             raise MailboxError('caller_identity_required')
+        if c.get('lane_log') == 'log' and caller != c['coordinator']['terminal']:
+            raise MailboxError('caller_not_configured_main')
         recovery = _Recovery(c, run, caller, limit=retry_deadline)
         bound = recovery.read('run-current', '--from', caller).get('run')
         wait_deadline = time.monotonic() + timeout

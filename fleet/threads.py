@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import state
+from . import snapshot, state
 from .commands import run, orca
 from .mailbox import request, MailboxError
 
@@ -24,7 +24,7 @@ def compact_ledger(c, ledger):
                 if 'inbox' not in attempt:
                     continue
                 # Rescue inbox-only legacy replies before stripping bodies or capping.
-                # Use the same sender/recipient/subthread boundary as thread wait.
+                # Wait separately checks whether the saved candidate is a native reply.
                 for q in attempt.get('questions', {}).values():
                     if q.get('status') != 'pending' or q.get('reply') or q.get('reply_recorded'):
                         continue
@@ -67,22 +67,26 @@ def identity(c):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller:
         raise ValueError('thread commands require ORCA_TERMINAL_HANDLE')
-    bound = request(c, 'run-current', '--from', caller)
+    _require_unbound(c, caller)
+    return caller
+
+
+def _require_unbound(c, caller, **kwargs):
+    bound = request(c, 'run-current', '--from', caller, **kwargs)
     if 'run' not in bound:
         raise ValueError('builder terminal Run binding is unknown')
     if bound['run'] is not None:
         raise ValueError('builder terminal must not be Run-bound')
-    return caller
 
 
-def pad(c, ref, body):
-    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'])
+def pad(c, ref, body, **kwargs):
+    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'], **kwargs)
 
 
-def _record_question(c, ref, task, key, q):
+def _record_question(c, ref, task, key, q, **kwargs):
     if not q.get('question_recorded'):
         typed = '\nFleet typed report: ' + json.dumps(q['payload']) if 'payload' in q else ''
-        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}")
+        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}", **kwargs)
         q['question_recorded'] = True
 
 
@@ -186,12 +190,16 @@ def open_thread(c, ref, slot=None):
     if slot not in c['builder']['slots']:
         raise ValueError('thread slot must be configured')
     branch = run(['git', 'branch', '--show-current'], slot).strip()
-    launch = state.read(c, 'launches', {}).get(slot, {})
-    if not authorized(c, launch, slot, ref) or launch.get('terminal') != caller:
-        raise ValueError('task/terminal must match the authoritative launch receipt')
-    if launch.get('ref') == ref and launch.get('branch') and branch != launch['branch']:
-        raise ValueError('task branch differs from prepared launch branch; restore it before thread open')
-    with state.lock(c, name):
+    with state.lock(c, name, operation='thread open'):
+        # A reused shell's handle can survive dispatch. Its old receipt is
+        # not authority until the new intent has exact per-slot acceptance.
+        if pending := snapshot.pending_dispatches(c).get(slot):
+            raise ValueError(snapshot.dispatch_reason(slot, pending))
+        launch = state.read(c, 'launches', {}).get(slot, {})
+        if not authorized(c, launch, slot, ref) or launch.get('terminal') != caller:
+            raise ValueError('task/terminal must match the authoritative launch receipt')
+        if launch.get('ref') == ref and launch.get('branch') and branch != launch['branch']:
+            raise ValueError('task branch differs from prepared launch branch; restore it before thread open')
         ledger = state.read(c, name, {})
         task = ledger.setdefault(ref, {'id': 'fleet-' + str(uuid.uuid4()), 'attempts': {}})
         attempt = task['attempts'].setdefault(launch['id'], {
@@ -265,8 +273,7 @@ def question(c, ref, body, subject=None, *, payload=None):
 REPORT_KINDS = ('release_ready', 'review_request', 'ci_failed', 'result')
 
 
-def report(c, ref, kind, pr, head, body):
-    """Typed action requests share question ownership, ambiguity and reply guards."""
+def _report_payload(ref, kind, pr, head, body):
     if kind not in REPORT_KINDS:
         raise ValueError('unknown report kind')
     if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
@@ -275,11 +282,16 @@ def report(c, ref, kind, pr, head, body):
         raise ValueError('report head must be a full commit SHA')
     if not isinstance(body, str) or not body.strip():
         raise ValueError('report text is required')
+    return {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
+
+
+def report(c, ref, kind, pr, head, body):
+    """Typed action requests share question ownership, ambiguity and reply guards."""
+    payload = _report_payload(ref, kind, pr, head, body)
     _, _, _, attempt = current(c, ref, identity(c))
     actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
     if head.lower() != actual_head.lower():
         raise ValueError('report head differs from current task slot HEAD')
-    payload = {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
     return question(c, ref, body, f'{ref}: {kind}', payload=payload)
 
 
@@ -300,22 +312,22 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                if not q.get('reply'):
+                if not q.get('reply') or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, q['reply'])):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
                         raise MailboxError('invalid_terminal_inbox')
                     # Return this observation intact; retain only a bounded task index.
                     attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
-                    replies = [m for m in messages if _matches_reply(c, attempt, q, m)]
-                    if replies:
-                        q['reply'] = replies[0]
+                    reply = next((m for m in messages if _matches_reply(c, attempt, q, m)
+                                  and _has_native_reply_envelope(q, m)), None)
+                    if reply is not None:
+                        q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                if q.get('reply'):
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _has_native_reply_envelope(q, m)):
                     if not q.get('reply_recorded'):
-                        m = q['reply']
                         pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
                         state.write(c, name, ledger)
@@ -362,21 +374,25 @@ def pending_questions(c, slot, launch):
             yield ref, q
 
 
+def _has_native_reply_envelope(question, message):
+    return (message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+
+
+def _matches_native_reply(c, attempt, question, message):
+    return (_matches_reply(c, attempt, question, message)
+            and message.get('run_id') == c['coordinator']['run']
+            and _has_native_reply_envelope(question, message))
+
+
 def decision_reply(c, launch, question):
     """Native unique-question subthread evidence; never consume or acknowledge mail."""
     history = request(c, 'inbox', '--terminal', launch['terminal'], '--limit', '1000')
     messages = history.get('messages')
     if not isinstance(messages, list) or history.get('count') != len(messages):
         raise ValueError('invalid terminal inbox')
-    replies = [m for m in messages if
-               m.get('thread_id') == question['thread_id']
-               and m.get('from_handle') == c['coordinator']['terminal']
-               and m.get('to_handle') == launch['terminal']
-               and m.get('run_id') == c['coordinator']['run']
-               and m.get('type') == 'status'
-               and m.get('subject') == 'Re: ' + question['subject']
-               and isinstance(m.get('id'), str)
-               and re.fullmatch(r'msg_[A-Za-z0-9_-]+', m['id'])]
+    replies = [m for m in messages if _matches_native_reply(c, launch, question, m)]
     return min(replies, key=lambda m: (m['created_at'], m['id'])) if replies else None
 
 

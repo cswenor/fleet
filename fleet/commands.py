@@ -104,7 +104,7 @@ def _git_diagnostic(text):
     return _gh_reason(text)
 
 
-def run(argv, cwd=None, timeout=60, *, text=True):
+def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False):
     p = _execute(argv, cwd, timeout, text=text)
     if p.returncode:
         error = CommandError(f'{argv[0].split("/")[-1]} exited {p.returncode}')
@@ -112,12 +112,51 @@ def run(argv, cwd=None, timeout=60, *, text=True):
             error.command = _git_diagnostic(shlex.join(argv))
             error.stderr = _git_diagnostic(p.stderr or '')
         raise error
+    if require_silent_stderr and p.stderr:
+        raise CommandError(f'{argv[0].split("/")[-1]} reported diagnostics on stderr')
     return p.stdout
 
 
-def json_run(argv, cwd=None):
+def git_has_promisor_remote(cwd):
+    legacy = _execute(['git', 'config', '--get', 'extensions.partialClone'], cwd)
+    if legacy.returncode not in (0, 1) or legacy.stderr:
+        raise CommandError('git could not determine partial clone configuration')
+    if legacy.returncode == 0 and legacy.stdout.strip():
+        return True
+    # Git registers the remote from the filter even if promisor is unset or false.
+    filters = _execute(['git', 'config', '--name-only', '--get-regexp',
+                        r'^remote\..*\.partialclonefilter$'], cwd)
+    if filters.returncode not in (0, 1) or filters.stderr:
+        raise CommandError('git could not determine partial clone filter configuration')
+    if filters.returncode == 0:
+        return True
+    remotes = _execute(['git', 'config', '--null', '--type=bool', '--get-regexp',
+                        r'^remote\..*\.promisor$'], cwd)
+    if remotes.returncode not in (0, 1) or remotes.stderr:
+        raise CommandError('git could not determine promisor remote configuration')
+    return any(entry.endswith('\ntrue') for entry in remotes.stdout.split('\0'))
+
+
+def git_is_ancestor(commit, tip, cwd):
+    """Distinguish a missing or unrelated commit from inconclusive ancestry."""
+    # Only the preceding explicit fetch may use a transport, never these probes.
+    local_env = {**os.environ, 'GIT_ALLOW_PROTOCOL': ''}
+    # A merge discarded from main may not be in the fetched objects at all.
+    resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'],
+                        cwd, env=local_env)
+    if not resolved.stderr:
+        if resolved.returncode == 1:
+            return False
+        if resolved.returncode == 0:
+            result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd, env=local_env)
+            if result.returncode in (0, 1) and not result.stderr:
+                return result.returncode == 0
+    raise CommandError('git could not determine merge ancestry')
+
+
+def json_run(argv, cwd=None, timeout=60):
     try:
-        return json.loads(run(argv, cwd))
+        return json.loads(run(argv, cwd, timeout=timeout))
     except json.JSONDecodeError as e:
         raise CommandError('invalid command JSON') from e
 
@@ -193,7 +232,8 @@ def gh(c, *args):
     env = session.read_environment(c, args) if session is not None else None
     options = ({'env': env, 'github_identity': f'app_installation:{session.auth["installation_id"]}'}
                if env is not None else {})
-    process = _execute(['gh', *args], c['root'], **options)
+    execute = session.execute if session is not None and c == session.c else _execute
+    process = execute(['gh', *args], c['root'], **options)
     if process.returncode:
         raise GhError(_gh_target(args), stderr=process.stderr)
     try:

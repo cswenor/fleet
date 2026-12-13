@@ -123,6 +123,15 @@ class PreflightTests(unittest.TestCase):
         }])
         self.assertIn('without another notification', action['description'])
 
+    def test_duplicate_resolved_runs_block_and_plan_only_the_initiating_notice(self):
+        other = self.private('fleet-copy.yml', yaml.safe_dump(self.config_data))
+        data = {**self.plan_data, 'projects': [
+            self.plan_data['projects'][0], {'name': 'fleet-copy', 'config': str(other)}]}
+        result = self.inspect(data)
+        self.assertEqual(result['blockers'], ['duplicate_run_ids'])
+        self.assertEqual([a['run'] for a in result['actions'] if a['action'] == 'notify_run'], ['run'])
+        self.assertEqual([q['run'] for q in result['actions'][-1]['queries']], ['run'])
+
     def test_consumption_timeout_bounds_and_dry_run_override(self):
         for value in (0, 601, True, 2.5, '120', None):
             data = copy.deepcopy(self.plan_data)
@@ -321,9 +330,16 @@ class PreflightTests(unittest.TestCase):
                 raise CommandError('private sudo diagnostics')
             return system_read(argv)
         with patch.object(preflight, 'run', side_effect=denied):
-            result = self.inspect()
-            self.assertIn('service_restart_authority_unproven', result['blockers'])
-            self.assertNotIn('private sudo diagnostics', json.dumps(result))
+            self.assertEqual(self.inspect()['blockers'], ['service_restart_authority_unproven'])
+            caller = self.proc / 'self'
+            caller.mkdir()
+            for value in (0, 1):
+                with self.subTest(no_new_privs=value):
+                    (caller / 'status').write_text(f'NoNewPrivs:\t{value}\n')
+                    expected = ['service_restart_authority_unproven']
+                    if value:
+                        expected.insert(0, 'Caller has NoNewPrivs=1; run the conductor in a PTY or plain terminal.')
+                    self.assertEqual(self.inspect()['blockers'], expected)
 
     def test_systemd_sigkill_needs_explicit_plan_approval(self):
         self.service_text = self.service_text.replace('SendSIGKILL=no', 'SendSIGKILL=yes')

@@ -15,6 +15,9 @@ from .service_env import read_environment
 from .review_bot_files import private_parent
 
 
+REQUEST_TIMEOUT = 30
+
+
 class APIError(ValueError):
     def __init__(self, status=None):
         self.status = status
@@ -44,7 +47,7 @@ class GitHub:
             raise ValueError('GitHub owner authentication unavailable')
         return cls(token)
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, timeout=REQUEST_TIMEOUT):
         if not path.startswith('/') or path.startswith('//') or any(ord(char) < 32 for char in path):
             raise ValueError('invalid GitHub API path')
         headers = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
@@ -59,7 +62,7 @@ class GitHub:
         is_graphql = path.split('?', 1)[0] == '/graphql'
         not_modified = False
         try:
-            with self.opener.open(request, timeout=30) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 not_modified = getattr(response, 'status', None) == 304
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw) > 2 * 1024 * 1024:

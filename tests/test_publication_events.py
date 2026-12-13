@@ -261,6 +261,7 @@ class PublicationEventTests(unittest.TestCase):
                             history(before),
                             history(before | {'updated_at': '2026-11-06T00:01:00Z'}),
                             history(after)]) as collect, \
+                        patch.object(watcher, 'gh', return_value={'id': 1234}), \
                         patch.object(watcher.time, 'sleep'):
                     result = watcher.watch({'repo': 'owner/repo', '_state': directory},
                                            7, timeout=60, include_seen=True)
@@ -306,6 +307,7 @@ class PublicationEventTests(unittest.TestCase):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as directory, \
                     patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': ''}), \
                     patch.object(github, 'collect', side_effect=[history(self.pr()), history(self.pr(**changes))]), \
+                    patch.object(watcher, 'gh', return_value={'id': 1234}), \
                     patch.object(watcher.time, 'sleep'):
                 result = watcher.watch({'repo': 'owner/repo', '_state': directory}, 7, timeout=60)
             self.assertEqual([event['subject'] for event in result['events']], [f'PR #7 {detail}'])

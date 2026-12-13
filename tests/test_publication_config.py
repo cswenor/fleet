@@ -35,6 +35,26 @@ class PublicationConfigTests(unittest.TestCase):
         self.assertEqual(self.load({}), expected)
         self.assertEqual(self.load({'mode': 'manual'}), expected)
 
+    def test_review_verdict_configuration(self):
+        for review, expected in ((None, None), ({}, None),
+                                 ({'accepted_verdicts': ['PASS']}, ['PASS']),
+                                 ({'accepted_verdicts': ['PASS', 'BASELINE-ONLY']},
+                                  ['PASS', 'BASELINE-ONLY']),
+                                 ({'accepted_verdicts': ['BASELINE-ONLY']}, ['BASELINE-ONLY'])):
+            with self.subTest(review=review):
+                raw = self.raw if review is None else dict(self.raw, review=review)
+                self.path.write_text(yaml.safe_dump(raw))
+                self.assertEqual(config.load(self.path)['review'].get('accepted_verdicts'), expected)
+
+    def test_review_verdict_configuration_rejects_malformed_input(self):
+        for review in (None, [], {'accepted_verdict': ['PASS']},
+                       *({'accepted_verdicts': value} for value in (
+                           None, 'PASS', [], ['WITHHOLD'], ['PASS', 'TYPO'],
+                           ['PASS', 'PASS'], [True], [{}]))):
+            with self.subTest(review=review), self.assertRaisesRegex(ValueError, 'review'):
+                self.path.write_text(yaml.safe_dump(dict(self.raw, review=review)))
+                config.load(self.path)
+
     def test_auto_merge_requires_app_and_preserves_project_settings(self):
         for method in ('merge', 'squash', 'rebase'):
             publication = {'mode': 'auto_merge', 'release': 'main',

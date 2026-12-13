@@ -1,4 +1,5 @@
 """One snapshot contract for CLI, daemon, and central status."""
+from hashlib import sha256
 import json
 import os
 import re
@@ -48,12 +49,20 @@ def _collection_reason(error):
     return (type(error).__name__ + ': ' + health._screen_evidence(message))[:200]
 
 
-def shared(c):
-    """Read GitHub evidence age independently of local republication timing."""
+def shared(c, *, repo_id=None):
+    """Read GitHub evidence age, optionally requiring the live GitHub repository ID."""
     try:
         saved = state.read(c, 'snapshot')
         if not isinstance(saved, dict) or saved.get('repo') != c['repo']:
             return None, {'source': 'missing' if saved is None else 'repo_mismatch'}
+        if repo_id is not None:
+            github_data = saved.get('github')
+            if isinstance(github_data, dict):
+                saved_id = github_data.get('repo_id')
+                if saved_id is None:
+                    return None, {'source': 'repo_id_missing'}
+                if type(saved_id) is not int or saved_id != repo_id:
+                    return None, {'source': 'repo_id_mismatch'}
         timing = saved.get('github_collection', saved.get('collection', {}))
         if timing.get('successful') is False:
             return None, {'source': 'unavailable'}
@@ -76,7 +85,7 @@ def shared(c):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -100,7 +109,13 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
-    for key, fn in (('inventory', lambda: health.collect(c, now)),
+
+    def collect_inventory():
+        if lane_projection:
+            return health.collect(c, now, isolate_lane_conflicts=True)
+        return health.collect(c, now)
+
+    for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
         try:
@@ -125,10 +140,12 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
-    launches = state.read(c, 'launches', {})
-    providers = {quota.bound_provider(c, b, launches)
-                 for b in (result.get('inventory') or {}).get('builders', [])
-                 if health.active(b)}
+    providers = set()
+    if c.get('lane_log') != 'log':
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -149,7 +166,46 @@ def collect(c, *, shared_github=False, github_scheduler=None):
         label = 'disk collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
+    if lane_projection:
+        from . import lane_preview
+        lanes = lane_preview.supervise(c, result.get('inventory'))
+        result['lane_log'] = lanes
+        result['errors'].extend(lanes['errors'])
     return result
+
+
+def dispatch_id(slot, row):
+    # Pre-UUID receipts still need an exact operator acknowledgement.
+    return row.get('session_id') or 'dispatch-' + sha256(
+        json.dumps([slot, row], sort_keys=True).encode()).hexdigest()
+
+
+def pending_dispatches(c):
+    """Legacy dispatch intents not settled by exact acceptance or Main reconciliation."""
+    if c.get('lane_log') == 'log':
+        return {}
+    pending = {slot: row for slot, row in state.read(c, 'launch-preparations', {}).items()
+               if row.get('stage') == 'launch-attempted' and slot in c['builder'].get('slots', ())}
+    if not pending:
+        return pending
+    launches = state.read(c, 'launches', {})
+    reconciled = state.read(c, 'reconciliations', {})
+    for slot in c['builder']['slots']:
+        if not (row := pending.get(slot)):
+            continue
+        session_id = row.get('session_id')
+        token = dispatch_id(slot, row)
+        resolution = reconciled.get(token, {})
+        # The per-slot record is durable; the global last-launch pointer can
+        # be overwritten by a launch in a different slot.
+        if ((session_id and launches.get(slot, {}).get('session_id') == session_id) or
+                (resolution.get('slot') == slot and resolution.get('launch_id') == token)):
+            del pending[slot]
+    return pending
+
+
+def dispatch_reason(slot, row):
+    return f"{slot} has unresolved dispatch; reconcile with --launch {dispatch_id(slot, row)} ({row['ref']})"
 
 
 def may_start(c, s):
@@ -172,8 +228,15 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if len([b for b in inventory.get('builders', []) if health.active(b)]) >= c['builder']['max']:
-        reasons.append('builder cap reached')
+    if c.get('lane_log') != 'log':
+        active = sum(health.active(b) for b in inventory.get('builders', []))
+        pending = pending_dispatches(c)
+        # A pane in the same slot may not belong to the unresolved dispatch.
+        capped = active + len(pending) >= c['builder']['max']
+        if capped:
+            reasons.append('builder cap reached')
+        if pending and (capped or pending.keys() == set(c['builder']['slots'])):
+            reasons.extend(dispatch_reason(slot, row) for slot, row in sorted(pending.items()))
     return {'may_start': not reasons, 'reasons': reasons}
 
 
@@ -207,8 +270,14 @@ def render(s):
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
-    for b in s.get('inventory', {}).get('builders', []):
-        lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    if lanes := s.get('lane_log'):
+        lines.append(f"Lane log: {lanes['occupied']}/{lanes['capacity']} occupied (known)")
+        for lane in lanes['lanes']:
+            assignment = f" {lane['ref']} (launch {lane['launch_id']})" if lane.get('launch_id') else ''
+            lines.append(f"  {lane['slot']}: {lane['phase']}{assignment}")
+    else:
+        for b in s.get('inventory', {}).get('builders', []):
+            lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

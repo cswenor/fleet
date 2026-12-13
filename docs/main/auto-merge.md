@@ -1,4 +1,58 @@
-# Opt-in auto-merge and merge queue
+# Publication and merge queue
+
+### Fleet manual publication
+
+Fleet PRs target `main`. Use the same `review-receipt.json` for Main GO and
+the builder's merge check. Set `PR_NUMBER` to the PR number and
+`REVIEW_RECEIPT` to the local receipt path. Main sets `GATED_HEAD`, `GATED_BASE`
+and `GATED_SESSION` from the accepted receipt's `head_sha`, `target_sha` and
+`session_id`. The guard reads the PR's target branch, its live tip
+(`baseRef.target.oid`) and the PR head in one GitHub query. The PR's
+`baseRefOid` can still reflect the base at its last push.
+The guard does not substitute for review or CI.
+
+```bash
+check_manual_pr() {
+  local live
+  live=$(GH_HOST=github.com gh api graphql -F pr="${PR_NUMBER:?}" -f query='
+    query($pr: Int!) {
+      repository(owner: "cswenor", name: "fleet") {
+        pullRequest(number: $pr) { baseRef { name target { oid } } headRefOid }
+      }
+    }' --jq '.data.repository.pullRequest') &&
+  jq -e --arg pr "$PR_NUMBER" --arg head "${GATED_HEAD:?}" \
+    --arg base "${GATED_BASE:?}" --arg session "${GATED_SESSION:?}" \
+    --slurpfile receipt "${REVIEW_RECEIPT:?}" '
+      $receipt[0] as $r |
+      ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
+      ($r.pr_number | tostring) == $pr and $r.session_id == $session and
+      $r.target_branch == "main" and .baseRef.name == $r.target_branch and
+      $r.target_sha == $base and .baseRef.target.oid == $base and
+      .headRefOid == $head and $r.head_sha == $head
+    ' <<< "$live" >/dev/null || {
+      printf '%s\n' 'Withhold publication: live PR base/head or review receipt did not match.' >&2
+      return 1
+    }
+}
+```
+
+Main runs `check_manual_pr` after the [policy recheck](independent-review.md#independent-review)
+and exact-head CI verification, just before recording
+**MERGE GO PR N HEAD FULL_SHA BASE TARGET_SHA REVIEW SESSION_ID**.
+The builder takes `PR_NUMBER`, `GATED_HEAD`, `GATED_BASE` and `GATED_SESSION`
+from that reply, not from a replacement receipt. Run the guard and merge
+together, with no intervening work:
+
+```bash
+check_manual_pr &&
+  GH_HOST=github.com gh pr merge "$PR_NUMBER" --repo github.com/cswenor/fleet \
+    --squash --match-head-commit "$GATED_HEAD"
+```
+
+Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
+`main` and recheck. If the reviewed base SHA or head changed, obtain a fresh
+review and Main GO; CI must still be green for the exact head. GitHub enforces
+the head match at merge time; the base check is a preflight, not an atomic lock.
 
 ### Opt-in native auto-merge publication
 
@@ -12,12 +66,17 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
-Both `auto_merge` release modes require an independent final-head PASS with no
-findings. Fleet's manual-publication exception does not apply.
+Both `auto_merge` release modes require an independent final-head verdict
+accepted by the pinned target's policy and the launch's `review.accepted_verdicts`
+([default `PASS`](../../README.md#publication-policy)). Main notifies in-flight
+builders if the list narrows. A config edit does not revoke arming; use hold
+and verified disarm/dequeue to suspend publication. Fleet's manual review policy
+is not permission to arm elsewhere.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and final-head PASS.
+1. Independent unadvised reviewer/session evidence and a final-head verdict
+   accepted by the project's current `review.accepted_verdicts` and pinned policy.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
@@ -35,8 +94,8 @@ the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, immediately after the independent final-head **PASS is
-posted on the PR**, the builder arms that same native auto-merge command, before
+With `release: none`, immediately after the accepted independent final-head verdict
+is posted on the PR, the builder arms that same native auto-merge command, before
 CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
@@ -44,8 +103,9 @@ changes arming timing, never merge eligibility or bypass authority.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
-Only then push, obtain a fresh independent exact-head PASS and post it on the PR,
-then rearm; `main` additionally requires fresh CI/App gates and a new RELEASE.
+Only then push, obtain a fresh accepted independent verdict, and post it with
+the new head SHA on the PR before rearming. `main` additionally requires fresh
+CI/App gates and a new RELEASE.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.
@@ -125,7 +185,9 @@ Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`.
 Its native `gh pr merge --auto` request enters the queue once GitHub's required
 gates allow it; pending gates may first leave auto-merge armed. Output distinguishes
 `armed`, `queued`, terminal outcomes and unknown queue visibility, retaining the
-observed `merge_queue_entry`. Null actor is unknown, never identity proof.
+observed `merge_queue_entry` only when the queue query's PR head matches the
+REST observation. If the head changes between reads, the receipt is unknown:
+inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
 Rollback: Main pauses publication with hold, disables auto-merge/dequeues and

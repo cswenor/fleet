@@ -14,11 +14,15 @@ chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
 Unresolved receipts withhold the entire slot, including different-task launches.
+Use exactly one private Fleet config per repository; reconcile unresolved
+launches before removing their slots from it.
 Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-Only for positively observed manual retirement, Main may run
+For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
-from its configured terminal; live/unknown/incomplete health refuses. This
-records evidence, never infers exit from missing terminals or stops processes.
+from its configured terminal; live/unknown/incomplete health refuses. For an
+[unresolved legacy dispatch](../../README.md#main-confirmed-ready-queue), use the reported
+dispatch ID only after verifying the dispatch cannot take effect. Reconcile
+records evidence; it never infers exit from missing terminals or stops processes.
 
 ```text
 Pad-Ref: TASK-N
@@ -34,7 +38,8 @@ independent read-only unadvised Sol review then final-head green CI, small PR.
 
 Check slot state and preserve user work. Same-ref recovery (last launch ref or
 current task-branch ref matches) keeps the exact branch and committed/unpushed WIP,
-without fetch or switch. Tracked/staged changes withhold launch. Untracked user
+without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
+Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
@@ -42,6 +47,9 @@ Different-ref launch fetches origin, refuses detached or unpushed work, and prep
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
+Do not run Git commands or edit files in a lane worktree while `fleet launch`,
+`fleet restart`, or `fleet retire` runs. Violations are out of contract and
+classified as FOLLOW-UP in review.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
@@ -49,9 +57,10 @@ states refuse, including stale working screens; never inject Esc or /exit into
 a live builder. No third lane or stash. At most two active builders.
 
 Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
-jobs and actual exit codes. Keep the handoff declaration on line one, including
-`TASK-N brief: <next piece>` when using Main's same-ref restart brief. Put the
-reconciled facts and first concrete action below it. Add short **Choices**,
+jobs and actual exit codes. For a merge-based same-ref restart, use
+`TASK-N handoff: Next-Action: Add the resume regression test` on line one, with
+the actual finished ref and next action. Put the reconciled facts below it.
+Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
@@ -154,6 +163,11 @@ no-PR proof and no report. Neither path requires a next-ref handoff; the
 supervisor question replaces generic idle/missing-ready relays for proven lanes.
 Blocked/stalled/unknown observations retain their existing health treatment.
 Neither path dispatches or authorizes a fresh launch.
+
+For a disposable `lane_log: log` probe, see the
+[log-mode thread commands](task-threads.md#builder-task-threads). Pass `--pr N`
+to `ready` or `needs-next` for merged work; these commands do not launch a
+successor.
 
 Fresh independent read-only unadvised Sol medium reviewer is gate one for every
 PR; record reviewer/session/final-head findings. Fleet has no review bot: final

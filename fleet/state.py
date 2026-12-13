@@ -6,13 +6,63 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import time
 
 
+def project_path(repo):
+    base = os.environ.get('XDG_STATE_HOME')
+    return (Path(base) if base is not None else Path.home() / '.local/state') / 'fleet' / repo.replace('/', '--')
+
+
+def _check_project_root_creation(path, repo):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    else:
+        return
+    folded = path.name.lower()
+    try:
+        with os.scandir(path.parent) as siblings:
+            matches = [entry.name for entry in siblings
+                       if entry.name.lower() == folded and entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    if len(matches) == 1 and matches[0] != path.name:
+        name = matches[0]
+        separator = repo.index('/')
+        original = f'{name[:separator]}/{name[separator + 2:]}'
+        raise ValueError(
+            'repo spelling matches existing state only by case; '
+            f'if this is the same repository, restore the original spelling {original}; '
+            'if this is a different repository reusing the name, use an isolated XDG_STATE_HOME '
+            'or quiesce the old project and archive its state outside the Fleet state parent'
+        )
+
+
+def _create_project_root(path, repo):
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    # All spellings must lock the same inode. Leave the file in place for waiters.
+    fd = os.open(parent / '.project-root.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, 'wb') as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        _check_project_root_creation(path, repo)
+        path.mkdir(mode=0o700, exist_ok=True)
+
+
 def directory(c):
     path = Path(c['_state'])
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    repo = c.get('repo')
+    # Derived paths (e.g. PR shards and scratch state) are not project roots.
+    if repo and path == project_path(repo) and not os.path.lexists(path):
+        _create_project_root(path, repo)
+    else:
+        path.mkdir(parents=True, mode=0o700, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
         raise ValueError('unsafe fleet state directory')
     path.chmod(0o700)
@@ -48,16 +98,54 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
-def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease'):
+def slot_key(slot):
+    return 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
+
+
+def slot_lock(c, slot, wait_seconds=0, *, operation='slot terminal lease', track_holder=True,
+              existing=False):
     """Terminal-mutation lease; interactive callers may wait, supervisors never do."""
-    return lock(c, 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest(),
-                wait_seconds=wait_seconds, operation=operation, display_name=f'slot {slot}')
+    return lock(c, slot_key(slot), wait_seconds=wait_seconds, operation=operation,
+                display_name=f'slot {slot}', track_holder=track_holder, existing=existing)
 
 
-def _busy(c, name, display_name=None):
+def open_private_regular(path, flags):
+    """Open an existing private state file without following a link or blocking on a FIFO."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f'{path.name} must be a regular state file with no other links')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def open_regular_read(path):
+    """Open existing data without waiting on a nonregular entry such as a FIFO."""
+    with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f'{path.name} is not a regular file')
+        yield file
+
+
+@contextmanager
+def read_slot_lock(c, slot):
+    """Share an existing slot lease without creating a lock or writing diagnostics."""
+    with open_regular_read(Path(c['_state']) / (slot_key(slot) + '.lock')) as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LauncherBusy(f'slot {slot} busy') from exc
+        yield
+
+
+def _busy(c, name, display_name=None, *, track_holder=True):
     if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
         return ValueError(f'fleet {name} already running')
-    holder = read(c, name + '-holder', {}) or {}
+    holder = (read(c, name + '-holder', {}) or {}) if track_holder else {}
     if name.startswith('slot-'):
         return LauncherBusy(
             f"{display_name or name} busy: held by pid {holder.get('pid', 'unknown')} "
@@ -76,8 +164,12 @@ def _busy(c, name, display_name=None):
 
 
 @contextmanager
-def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True):
-    with (directory(c) / (name + '.lock')).open('a') as f:
+def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track_holder=True,
+         existing=False):
+    path = directory(c) / (name + '.lock')
+    file = (os.fdopen(open_private_regular(path, os.O_RDWR), 'rb+') if existing
+            else path.open('a'))
+    with file as f:
         if wait_seconds is None:
             wait_seconds = 15 if name.startswith(('threads-', 'thread-wait-')) else 0
         if name == 'launcher':
@@ -93,10 +185,10 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
                 break
             except BlockingIOError as e:
                 if deadline is None:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise _busy(c, name, display_name) from e
+                    raise _busy(c, name, display_name, track_holder=track_holder) from e
                 time.sleep(min(0.1, remaining))
         if not track_holder:
             yield

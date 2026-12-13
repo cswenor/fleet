@@ -4,15 +4,21 @@
 
 Launch prompts require `fleet --config CONFIG thread open REF --slot PATH`.
 This records one canonical Pad task thread, branch, reusable slot and launch
-attempt. Use exactly one decision channel: `fleet thread question REF --body
+attempt. In legacy mode, an unresolved dispatch blocks opening, even if the
+terminal handle is unchanged. An accepted launch opens only its own attempt
+under the task thread. An unsettled predecessor remains unchanged for Main
+to handle separately.
+Use exactly one decision channel: `fleet thread question REF --body
 'proposal/risk/decision'`. It sends the native question itself; no separate direct
 send/ask/question is needed. Success JSON confirms `sent: true` with native
 `message_id`, `thread_id` subthread and a notice. A pending question refuses with
 its ID/subthread; resume `thread wait`, never resend. For ambiguous sends the
 message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
-question. Main replies to the emitted message ID. Native question subthreads are
-unique per attempt/question, so a late reply cannot authorize another decision/task.
+question. Main replies to the emitted message ID. In legacy mode, a plain status
+remains visible but does not resolve the question or reset the wait deadline.
+Native question subthreads are unique per attempt/question, so a late reply
+cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
@@ -50,6 +56,19 @@ An ambiguous send lacking an ID refuses duplicates and requires reconciliation
 with Main/native history, never a raw-send workaround. Enqueue proves neither
 wake nor approval.
 
+[Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
+the primary builder thread, including decisions, typed reports and steering,
+but not continuation, emergency STOP or supervisor wake. A bound Main uses
+the same native Run `fleet wait`; builders keep a bounded decision wait
+because a native reply may enqueue without waking the pane. For merged work pass
+`--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
+investigation. On NEXT, use
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
+60 seconds after the merge or the investigation handoff boundary. The proof
+checks prefix and timing only; Main checks the actual action. Ambiguous native
+sends stay fenced; retry a known ID only to finish recording. Legacy notes and
+publication rules are unchanged.
+
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding
 as unknown. Launch bypasses bound/unknown ready shells for a fresh terminal in
@@ -57,6 +76,33 @@ the same slot and records the selection reason; live/unconfirmed sessions still
 block. Scratch proofs use separate owned terminals, private config/state and a
 scratch coordinator identity, then close only those terminals. Do not borrow the
 live coordinator sender or inject relay probes into the live Run.
+
+### Before a coordinator Run handoff
+
+Before transferring a Run in legacy mode, have affected builders pause new
+decision requests (including typed reports) and confirm their in-flight sends
+have finished. Drain pending decisions with the old coordinator: wait for
+builders to confirm the replies are recorded on Pad before transferring.
+An empty pending list alone does not prove a send has finished. Legacy reply
+matching uses the current coordinator configuration; changing it before the
+drain can strand the old coordinator's reply.
+
+### Pending legacy decisions across a Fleet upgrade
+
+Before upgrading Fleet, drain pending legacy decisions and confirm the replies
+are recorded on Pad. Legacy compaction keeps at most one cached reply per
+question. A cached status, competing reply, or stale coordinator config can
+leave the actual reply unrecoverable after Orca history expires. Upgrading
+does not recover discarded reply bodies.
+
+After upgrading, re-ask for any decision still pending from before the upgrade.
+Use the original subthread to ask the configured coordinator for a fresh native
+reply to the original question ID. Note the fresh reply ID, then run
+`thread wait REF`. A Pad retry can record an older cached reply even after the
+fresh one arrives. Before acting or settling, confirm that Pad records the
+fresh reply ID and ruling. If it records a different reply, or if the original
+question or fresh reply is unavailable, reconcile with Main. Do not start a
+second Fleet question to bypass the pending decision.
 
 ### Typed builder action requests
 

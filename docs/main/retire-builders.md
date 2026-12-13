@@ -2,14 +2,16 @@
 
 ### Guarded retirement
 
-After a builder reports PARKED or successfully sends `thread ready`, it ends its
-turn with a final message and does nothing else: no further tool calls or
-background jobs, especially no job waiting on its own terminal/idle state or
-sending input to its own terminal. Main (or the owner), not the builder, retires
-the idle session. A job waiting for its owning turn to become idle deadlocks.
+After reporting PARKED or sending `thread ready`, the builder ends its turn
+without further tool calls or background jobs. Main or the owner retires the
+idle session; builders must not wait on or send input to their own terminal.
 
-For eligible finished work, use guarded `fleet restart` below. An explicit
-`fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` also makes
+Run `fleet restart` from the configured Main terminal. Merged and PARK restarts
+check terminal identity, not live Run binding. Wait for restart to finish before
+rebinding Main's Run; rebinding does not revoke an in-flight restart.
+`fleet relaunch` and investigation restarts require Run-bound Main.
+
+In legacy mode, `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` makes
 pushed WIP eligible for same-ref resume or different-ref reassignment without a
 fake merge. Tracked changes must be committed and pushed. Non-ignored untracked
 files are preserved regardless of age; up to 50 relative paths and their total
@@ -24,18 +26,43 @@ Legacy PARK reports without this receipt still require positive manual exit and
 reconciliation; unknown liveness never permits input. Resume is always fresh
 and Main-confirmed.
 
-For candidate/source drills, run `python3 -m fleet.cli` from the candidate
-checkout (or a neutral directory with its `PYTHONPATH`), never another Fleet
-checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
-checks still use the authoritative launch slot, not the invocation directory.
+For drills, run `python3 -m fleet.cli` in the candidate checkout or neutral cwd
+with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
 
-For publication-based completion, different-ref `restart` requires a merged PR
-carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after the retiring launch
-and a concrete handoff on that ref strictly after the merge. For that same-ref
-PR path, a comment starting with `TASK-N brief:` followed by the next piece on
-the same line also qualifies. A valid park receipt for the current launch
-qualifies for either restart without a merge.
+For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
+done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
+merged into `main` after launch, reachable from fetched `main`, with a concrete
+same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
+highest PR number, not inferred chronology. Multiple candidates require a
+non-partial clone; fallback also requires non-shallow history.
+The effective lane `origin` fetch URL and its single push URL must both name
+the configured repo as `https://github.com/OWNER/REPO` or
+`git@github.com:OWNER/REPO`, optionally with `.git`. Only owner and repo casing
+may differ. Fleet checks both URLs before exit and again after checkout.
+Fetched `main` must match GitHub, and fresh admission must match the PR's
+repo ID. During restart, don't rename or transfer the repo, reuse its slug,
+or switch `gh` accounts. Inspect the receipt before retrying.
+Submodules in either tree and populated submodule checkouts block preparation.
+No Git environment overrides or concurrent Git mutations in the lane
+repository, including linked worktrees, during restart. Fleet checks Git's
+worktree is the lane and refuses repository-local overrides, replace refs and
+grafts. Do not rewrite objects, including via alternates. Reconcile manually
+before retrying. The Pad handoff's first line
+must name the finished ref and a real action, for example
+`TASK-269 handoff: Next-Action: Add the resume regression test`.
+Fleet rejects `TBD`, angle-enclosed placeholders, and text without ASCII
+alphanumerics outside angle spans. Main judges the action before restart.
+No durable fresh-branch plan means no `/exit`; inspect the retirement receipt
+before recovery.
+After verified exit, Fleet creates
+`task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
+in the new launch. Fleet lists the non-ignored untracked files from the
+prepared branch, including files its ignore rules have made visible.
+Local commits stay on the old branch. A retry accepts an
+existing piece branch only at the pinned base; extra commits are preserved and
+require Main reconciliation. PARK uses the branch opened by that attempt. A
+valid park receipt qualifies for either restart without a merge; a same-ref
+PARK resume keeps its existing branch.
 
 For an investigation finished without a PR, Main may instead run:
 
@@ -43,8 +70,8 @@ For an investigation finished without a PR, Main may instead run:
 fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-evidence 'Investigation closed below threshold; no code change'
 ```
 
-This explicit exception requires the configured Run-bound Main terminal, Pad OLD
-`done`, and OLD's exact launch/slot/terminal canonical settled thread result.
+This exception requires Pad OLD `done` and OLD's exact launch/slot/terminal
+canonical settled thread result.
 No result marker or handoff is needed. Evidence must be a nonempty printable
 single line (at most 2000 characters).
 It records Main's evidence and result on Pad before input and in the ordinary
@@ -52,9 +79,8 @@ retirement receipt. Idle/session/foreground, preflight and verified-shell proofs
 below are unchanged. Use the primary launch ref as OLD, even when NEXT was carried.
 Without the flag, ordinary `restart` recognizes a standalone `No-PR: reason`
 line in OLD's canonical result. Pad OLD must be done and the exact
-launch/slot/terminal result must settle after launch. This path also requires
-the configured Run-bound Main. Same-ref restart's completion check requires a
-concrete Pad handoff on NEXT strictly after settlement; different-ref restart
+launch/slot/terminal result must settle after launch. Same-ref restart requires
+a concrete Pad handoff on NEXT strictly after settlement; different-ref restart
 needs none. The default admission policy rejects a `done` NEXT, so this
 completion check does not enable same-ref restart under that policy. Use an
 eligible different NEXT.
@@ -81,11 +107,13 @@ next-task eligibility, quota/reserve, disk/capacity, coordinator visibility, tra
 cleanliness, rules availability and branch checkout feasibility before journaling
 `/exit`; preflight never switches the old session's branch. A refusal leaves the
 old session untouched. It verifies the same-incarnation shell, then rechecks normal
-launch gates under one lock. Hooks and concurrent changes can still cause a later
-refusal. Inspect `retirements.json` and launch receipts on any partial error.
-After verified retirement and no replacement launch, fix admission and run
-`fleet --config CONFIG launch NEXT --slot PATH`, **not restart**. No recreated
-terminal is needed; never retry retirement blindly.
+launch gates under one lock. Before `/exit`, fresh-piece preflight lists up to
+50 ignored or untracked paths conflicting with the target and refuses. With
+owner agreement, Main moves them outside the lane and retries. Fleet rechecks
+the final fetched tree before the protected switch. Hooks or concurrent
+changes can still block it; inspect receipts on partial error.
+After verified retirement with no replacement, retry the same plan with
+`fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
 Pre-binding/legacy sessions without proof remain manual reconciliation, not
 permission for forced retirement. This does not restart Orca or the supervisor.
 
@@ -94,15 +122,46 @@ Guarded retirement accepts that only when the exact agent is done/idle and not
 interrupted; all composer, launch/session lease and foreground proofs still run.
 Present running/unknown program status and working agent state still refuse.
 
+Before `/exit`, retirement checks the minimum omp version, then rechecks the
+exact slot and idle pane. Replacement uses the checked absolute path, not the
+lane's `PATH`. This does not bind the file across an update. A busy retirement
+ledger after final proof withholds `/exit` or Ctrl-U rather than waiting.
+
 TASK-42 terminal-reply recovery is the only cleanup-input exception: after a
 strict bounded reply body (`16;8t`, cursor `row;columnR`, or standard size reply)
 follows the prompt, restart requires same-boot exact OMP PID/starttime exit and
 the same-incarnation pts occupied solely by a foreground bash/zsh/sh with matching
 terminal routing. Revalidated identity/screen/process proof and a durable
-`residue_cleanup` intent precede **one Ctrl-U, no Enter**. It must then observe the
-exact clean prompt before guarded launch. Any mismatch/failure withholds launch
+`residue_cleanup` intent precede **one Ctrl-U, no Enter**. Cleanup must then
+observe the exact clean prompt before guarded launch. Any mismatch/failure withholds launch
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
+
+For disposable log mode, use [guarded retire and separate launch](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
+
+### Disposable log-mode reconcile
+
+From the configured Main terminal, inspect the disposable lane log and use the
+exact launch ID and current sequence:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
+```
+
+Normal recovery never types into or closes a pane. Use the sequence in the
+result for any next step; exit settlement and vacancy are separate
+observations. Missing or conflicting evidence keeps the lane occupied.
+Do not retry `launch` or `retire` to obtain another native receipt.
+
+There is no override for an inconclusive native outcome. If the lane is stuck,
+retain its log and escalate to Main. The fallback is an **owner-approved
+per-project rollback to `lane_log: legacy`**, only after quiescing writers and
+reconciling native state before enabling legacy admission. Flipping the switch
+alone does not settle a pending action or make the legacy files current.
+Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
+`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
+
+Legacy reconcile still requires `--evidence`.
 
 ### Post-restart clipped screen
 
@@ -176,3 +235,10 @@ remains uncertain, stop.
    then run `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
    If the original restart supplied `--model` and `--thinking`, pass the same
    override pair to `launch`.
+
+If `launch` reports `stale fresh-piece plan plus PARK record; Main reconciles`,
+do not retry blindly. After verifying exact exit and the clean shell, Main
+can abandon only that plan with
+`fleet reconcile --slot PATH --launch EXACT_ID --clear-fresh-plan --evidence TEXT`.
+Fleet keeps the retirement facts and PARK record. Verify the PARK is complete
+and the lane is on its parked branch before resuming with ordinary `launch`.

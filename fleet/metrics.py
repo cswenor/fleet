@@ -203,9 +203,8 @@ def merged_prs(repo, start, end):
       }
     }'''
     owner, name = repo.split('/')
-    from . import github_usage
-    base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    usage_config = {'repo': repo, '_state': str(base / 'fleet' / repo.replace('/', '--'))}
+    from . import github_usage, state
+    usage_config = {'repo': repo, '_state': str(state.project_path(repo))}
     cursor, numbers = None, set()
     while True:
         args = ['gh', 'api', 'graphql', '-f', 'query=' + query,

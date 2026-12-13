@@ -13,6 +13,7 @@ def main():
     for cmd in ('status', 'may-start'):
         p = sub.add_parser(cmd)
         p.add_argument('--json', action='store_true')
+        p.add_argument('--lane-log', action='store_true', help='preview lane-log state; never authorizes launch')
         p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
         p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts')
     p = sub.add_parser('serve')
@@ -33,7 +34,12 @@ def main():
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
     p.add_argument('--plan', required=True, help='absolute path to private version-2 restart plan')
     p.add_argument('--dry-run', action='store_true', help='read-only preflight, exact actions and BEFORE capture')
-    p = sub.add_parser('restart')
+    p = sub.add_parser('retire', help='Main retires one completed disposable log-mode launch')
+    p.add_argument('--slot', required=True)
+    p.add_argument('--launch', required=True, dest='launch_id')
+    p.add_argument('--pr', type=int, help='known merged PR; omit only for a historical startup probe')
+    p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
+                       'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
     p.add_argument('--slot', required=True)
     p.add_argument('--finished-ref', required=True)
@@ -48,10 +54,13 @@ def main():
                    help='preserve tracked/staged WIP and identify it in the fresh builder prompt')
     p.add_argument('--model', help='one-shot replacement builder model; requires --thinking and an allowed pair')
     p.add_argument('--thinking', help='one-shot replacement builder thinking level; requires --model')
-    p = sub.add_parser('reconcile', help='Main records positive exit evidence for an exact launch')
+    p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch or unresolved dispatch')
     p.add_argument('--slot', required=True)
-    p.add_argument('--launch', required=True, dest='launch_id')
-    p.add_argument('--evidence', required=True, help='non-secret positive exit evidence; absence is not exit')
+    p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
+    p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
+    p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
+    p.add_argument('--clear-fresh-plan', action='store_true',
+                   help='legacy only: abandon the exact stale fresh-piece plan when a PARK record exists')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -123,8 +132,10 @@ def main():
     t = commands.add_parser('ready', help='report the next handoff after settling the current attempt')
     t.add_argument('ref', help='next Pad reference')
     t.add_argument('--body', default='')
+    t.add_argument('--pr', type=int, help='log mode only: known merged PR; omit for a Pad-done investigation')
     t = commands.add_parser('needs-next', help='request a next ref after completed task settlement')
     t.add_argument('ref')
+    t.add_argument('--pr', type=int, help='log mode only: known merged PR; omit for a Pad-done investigation')
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
     t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
@@ -177,13 +188,41 @@ def main():
                 from .service import install_central
                 print(json.dumps(install_central(c, args.environment_file)))
             return 0
+        if getattr(args, 'lane_log', False):
+            from . import lane_preview
+            result = lane_preview.collect(load(args.config, require_orca=False))
+            print(json.dumps(result, indent=2) if args.json else lane_preview.render(result, args.command))
+            if args.command == 'may-start':
+                return 0 if result['lane_capacity_available'] else 1
+            return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
+        if c.get('lane_log') == 'log':
+            if args.command == 'thread':
+                from . import lane_threads
+                result = lane_threads.execute(c, args)
+                if args.thread_command == 'check':
+                    for message in result['messages']:
+                        print(json.dumps(message))
+                else:
+                    print(json.dumps(result))
+                return 3 if result.get('event') == 'timeout' else 0
+            if args.command == 'serve' and not args.no_deliver:
+                raise ValueError('disposable log-mode serve requires --no-deliver')
+            if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
+                                    'status', 'wait'):
+                raise ValueError('command unavailable in disposable log mode until full cutover')
+        elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
+            raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)
         usage_token = github_usage.configure(
             c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None),
             ref=getattr(args, 'ref', None))
+        if args.command == 'retire':
+            from .lane_retirement import retire
+            print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr), indent=2))
+            return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
                 from .review_bot_apps import initialize
@@ -273,8 +312,19 @@ def main():
             print(json.dumps(result, indent=2) if args.json else render(result))
             return 0 if result['proposal'] else 1
         if args.command == 'reconcile':
-            from .dispatcher import reconcile
-            print(json.dumps(reconcile(c, args.slot, args.launch_id, args.evidence), indent=2))
+            if c.get('lane_log') == 'log':
+                if args.clear_fresh_plan:
+                    raise ValueError('--clear-fresh-plan is available only in legacy mode')
+                if args.seq is None or args.evidence is not None:
+                    raise ValueError('log-mode reconcile requires --seq and does not accept --evidence')
+                from .lane_reconcile import reconcile
+                result = reconcile(c, args.slot, args.launch_id, args.seq)
+            else:
+                if args.evidence is None or args.seq is not None:
+                    parser.error('legacy reconcile requires --evidence and does not accept --seq')
+                from .dispatcher import reconcile
+                result = reconcile(c, args.slot, args.launch_id, args.evidence, clear_fresh_plan=args.clear_fresh_plan)
+            print(json.dumps(result, indent=2))
             return 0
         if args.command == 'park-reconcile':
             from .governor import reconcile
@@ -316,7 +366,10 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        if c.get('lane_log') == 'log':
+            s = snapshot.collect(c, shared_github=True, lane_projection=True)
+        else:
+            s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):

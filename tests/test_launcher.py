@@ -1,15 +1,19 @@
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+import io
 import json
 import os
 import shlex
+import stat
 import sys
 import tempfile
 import unittest
 import subprocess
 from unittest.mock import patch
+from uuid import UUID
 import yaml
-from fleet import dispatcher, health, launcher, snapshot, state
+from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -19,6 +23,10 @@ class RestartTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name).resolve()
+        self.omp = root / 'omp'
+        self.omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        self.omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
         self.slot = str(root / 'slot')
         Path(self.slot).mkdir()
         (Path(self.slot) / 'RULES.md').write_text('rules')
@@ -41,6 +49,7 @@ class RestartTests(unittest.TestCase):
         self.binding = {'run': None}
         self.calls = []
         self.incarnation = 'inc'
+        self.collect_native = lambda _c: self.s['inventory']
         self.reset_settings = {
             'codexResets.autoRedeem5h': {'value': 'no'},
             'codexResets.autoRedeemWeekly': {'value': 'no'},
@@ -79,7 +88,15 @@ class RestartTests(unittest.TestCase):
             return subprocess.run(argv, cwd=cwd, check=True, capture_output=True).stdout
         return ''
 
+    def pad_item(self, c, *args):
+        if args[1] != 'show':
+            return []
+        return {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'},
+                'parent_ref': 'PLAN-1', 'workspace_id': 'workspace-id', 'id': args[2] + '-id'}
+
     def reset_probe(self, *args, **kwargs):
+        if args[0][1:] == ['--version']:
+            return subprocess.CompletedProcess(args[0], 0, b'omp/19.4.2\n')
         if isinstance(self.reset_settings, bytes):
             return subprocess.CompletedProcess(args[0], 0, self.reset_settings)
         return subprocess.CompletedProcess(args[0], 0, json.dumps(self.reset_settings))
@@ -88,16 +105,732 @@ class RestartTests(unittest.TestCase):
         with patch.object(service_env, 'run', side_effect=self.reset_probe):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
-    def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+    def launch_with_probe(self, snapshots, automatic, preparation, *, current_branch='task-123', **selection):
+        def prepare(c, ref, item, slot, **kwargs):
+            if isinstance(preparation, Exception):
+                raise preparation
+            inventory = launcher._untracked(slot)
+            branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
+            return branch, inventory, None
+
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
-    def test_unset_model_policy_preserves_default_omp_argv(self):
-        receipt = self.launch()
-        self.assertEqual(receipt['argv'], [
-            'omp', '--model', 'provider/model', '--thinking', 'medium',
-            '--config', receipt['overlay'], '--session-dir', receipt['session_dir'],
-            '@' + receipt['prompt']])
+    def test_publication_prompt_uses_configured_review_verdicts(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        self.s['publication'] = {'verified': True}
+        base = dict(self.c, version=1)
+        for mode, release in (('manual', 'main'), ('auto_merge', 'main'), ('auto_merge', 'none')):
+            with self.subTest(mode=mode, release=release):
+                raw = dict(base, publication={'mode': mode, 'release': release, 'review_app': 'example-review'})
+                prompts = []
+                for i, verdicts in enumerate((None, ['PASS'], ['PASS', 'BASELINE-ONLY'])):
+                    if verdicts is not None:
+                        raw['review'] = {'accepted_verdicts': verdicts}
+                    path.write_text(yaml.safe_dump(raw))
+                    self.c = config.load(path) | {'_state': f"{base['_state']}-{mode}-{release}-{i}"}
+                    self.prompt = 'user@host:~/slot$ '
+                    with patch.object(launcher.publication_guard, 'guard', return_value=self.s['publication']):
+                        prompts.append(Path(self.launch()['prompt']).read_bytes())
+                legacy, explicit_pass, baseline_allowed = (prompt.decode() for prompt in prompts)
+                self.assertNotIn('INDEPENDENT REVIEW GATE', legacy)
+                self.assertIn('accepted exact-head verdicts: PASS.', explicit_pass)
+                self.assertNotIn('BASELINE-ONLY', explicit_pass)
+                for prompt in (explicit_pass, baseline_allowed):
+                    self.assertIn('This list is set at launch. Honor any narrower verdict policy communicated by Main.', prompt)
+                    self.assertIn('require a verdict allowed both by this list and by the pinned target review policy for that action', prompt)
+                    self.assertIn('If either disallows it, do not proceed.', prompt)
+                for clause in ('accepted exact-head verdicts: PASS, BASELINE-ONLY',
+                               'no INTRODUCED findings', 'PRE-EXISTING on the pinned base',
+                               'filed on Pad and listed with its Pad ref in the PR body',
+                               "green CI and, where used, the configured Review App's approval"):
+                    self.assertIn(clause, baseline_allowed)
+                if mode == 'manual':
+                    self.assertNotIn('review-bot arm', baseline_allowed)
+                else:
+                    self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
+                    for prompt in (explicit_pass, baseline_allowed):
+                        self.assertIn('does not override the pinned target review policy on verdict eligibility', prompt)
+                    self.assertIn('post its accepted verdict with the full head SHA on the PR, then',
+                                  baseline_allowed)
+                    if release == 'main':
+                        self.assertIn('After independent review with an accepted exact-head verdict and green CI',
+                                      baseline_allowed)
+                        self.assertIn('Only after that exact-head Main RELEASE', baseline_allowed)
+                    else:
+                        self.assertIn('Immediately after that exact-head accepted verdict is posted', baseline_allowed)
+                        self.assertIn('without waiting for CI or the configured Review App', baseline_allowed)
+
+    def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
+        first = self.launch()
+        self.assertEqual(first['argv'], [
+            str(self.omp), '--model', 'provider/model', '--thinking', 'medium',
+            '--config', first['overlay'], '--session-dir', first['session_dir'],
+            '--session-id', first['session_id'], '@' + first['prompt']])
+        sent = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        self.assertIn(first['session_id'], shlex.split(sent[sent.index('--text') + 1]))
+        self.c['_state'] = str(Path(self.directory.name) / 'other-launch')
+        self.prompt = 'user@host:~/slot$ '
+        second = self.launch()
+        self.assertEqual(UUID(first['session_id']).version, 4)
+        self.assertEqual(UUID(second['session_id']).version, 4)
+        self.assertNotEqual(first['session_id'], second['session_id'])
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
+
+    def assert_dispatch_retry_withheld(self):
+        self.prompt = 'user@host:~/slot$ '
+        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+        before = (list(self.calls), list(self.sent), self.created)
+        for automatic in (False, True):
+            with self.assertRaisesRegex(ValueError, 'unresolved dispatch; reconcile'):
+                self.launch(automatic=automatic)
+        self.assertEqual((self.calls, self.sent, self.created), before)
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], preparation)
+        return preparation['session_id']
+
+    def test_interruption_after_intent_before_native_input_holds_slot_until_reconciled(self):
+        original = self.orca
+
+        def interrupted(c, *args):
+            if args[:2] == ('terminal', 'send'):
+                raise KeyboardInterrupt
+            return original(c, *args)
+
+        with patch.object(self, 'orca', side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.launch()
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+        self.assertEqual(self.sent, [])
+        session_id = self.assert_dispatch_retry_withheld()
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}), patch.object(
+                health, 'collect', return_value=self.s['inventory']):
+            with self.assertRaisesRegex(ValueError, 'exact recorded'):
+                dispatcher.reconcile(self.c, self.slot, 'old-session', 'no dispatch observed')
+            dispatcher.reconcile(self.c, self.slot, session_id, 'verified dispatch never took effect')
+        fresh = self.launch(automatic=True)
+        self.assertNotEqual(fresh['session_id'], session_id)
+        self.assertEqual(self.sent, ['old-shell'])
+
+    def test_automatic_launch_does_not_recreate_missing_slot_with_unresolved_dispatch(self):
+        missing = str(Path(self.directory.name) / 'removed-slot')
+        self.c['builder']['slots'].append(missing)
+        self.c['builder']['max'] = 10
+        self.s['inventory']['builders'][0]['shell_ready'] = False
+        preparation = {'slot': missing, 'ref': 'TASK-124', 'stage': 'launch-attempted',
+                       'session_id': 'unresolved-session'}
+        state.write(self.c, 'launch-preparations', {missing: preparation})
+        with self.assertRaisesRegex(ValueError, 'unresolved dispatch; reconcile'):
+            self.launch(automatic=True, current_branch='task-125')
+        self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertEqual(state.read(self.c, 'launch-preparations'), {missing: preparation})
+
+    def test_only_exact_per_slot_acceptance_clears_preparation_hold(self):
+        self.c['builder']['max'] = 1
+        self.s['inventory']['builders'] = self.s['inventory']['builders'][:1]
+        accepted = self.launch()
+        preparation = {'slot': self.slot, 'ref': 'TASK-123', 'stage': 'launch-attempted',
+                       'session_id': accepted['session_id']}
+        # Crash with a stale preparation marker after acceptance. An older
+        # receipt for this same ref and slot must not be mistaken for acceptance.
+        state.write(self.c, 'launch-preparations', {self.slot: preparation})
+        stale = dict(accepted, session_id='older-session')
+        state.write(self.c, 'launches', {self.slot: stale})
+        self.assert_dispatch_retry_withheld()
+        state.write(self.c, 'launches', {self.slot: accepted})
+        self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
+        self.assertEqual(dispatcher.receipt_reasons(self.c, self.s['inventory'], self.slot), [])
+        self.launch()
+        self.assertEqual(self.sent, ['old-shell', 'old-shell'])
+
+    def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
+        original = self.orca
+
+        def lost_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost reply after delivery')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            with self.assertRaisesRegex(CommandError, 'do not retry blindly'):
+                self.launch()
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        argv = shlex.split(send[send.index('--text') + 1])
+        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+        self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+        self.assert_dispatch_retry_withheld()
+
+    def test_missing_create_receipt_counts_in_addition_to_original_bound_pane(self):
+        second = Path(self.directory.name) / 'second'
+        second.mkdir()
+        self.c['builder']['slots'].append(str(second))
+        self.c['builder']['max'] = 2
+        self.s['inventory']['worktrees'].append({'path': str(second), 'id': 'second-tree'})
+        self.s['inventory']['builders'] = [self.s['inventory']['builders'][0]]
+        original_pane = self.s['inventory']['builders'][0]
+        original_pane['binding'] = {'state': 'bound', 'run_id': 'other-run'}
+        original = self.orca
+
+        def lost_create_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'create'):
+                raise CommandError('lost create reply')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_create_reply):
+            with self.assertRaisesRegex(CommandError, 'lost create reply'):
+                self.launch(current_branch='main')
+        self.assertEqual((self.sent, self.created), ([], 1))
+        self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
+        # The original shell runs a command; the separately created pane has
+        # not appeared in the inventory yet.
+        original_pane['shell_ready'] = False
+        admission = snapshot.may_start(self.c, self.s)
+        self.assertFalse(admission['may_start'])
+        self.assertIn('builder cap reached', admission['reasons'])
+
+    def _log_mode(self, slot=None):
+        if sys.platform != 'linux':
+            self.skipTest('descriptor-pinned OMP is Linux-only')
+        self.c['lane_log'] = 'log'
+        self.s['github'] = {'repo_id': 1234}
+        self.s['inventory'].setdefault('panes', [])
+        slot = slot or self.slot
+        key = state.slot_key(slot)
+        with lanelog.locked(self.c, slot) as log:
+            log.append('import_free', {
+                'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'scratch'}},
+                'observed_slot': key, 'observed_seq': 0,
+            }, expected_seq=0)
+        return Path(self.c['_state']) / f'{key}.jsonl'
+
+    def _native_logged_start(self, c, *args):
+        stock = type(self).orca(self, c, *args)
+        self.assertNotEqual(args[:2], ('terminal', 'send'))
+        if args[:2] != ('terminal', 'create'):
+            return stock
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot):
+            self.fail('native dispatch did not hold the exact slot lease')
+        with state.lock(c, 'lane-admission', track_holder=False):
+            pass  # The project lock must not be held across the native call.
+        path = Path(c['_state']) / (state.slot_key(self.slot) + '.jsonl')
+        with path.open('rb') as records:
+            pending = lanelog.fold(records)
+        self.assertEqual(pending.phase, 'DISPATCHING')
+        self.assertEqual(pending.intent['worktree'], 'tree')
+        self.assertEqual(pending.intent['mode'], 'create')
+        self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
+        self.assertEqual(pending.request['run'], c['coordinator']['run'])
+        self.assertEqual(pending.request['repo'], c['repo'])
+        self.assertEqual(pending.request['repo_id'], 1234)
+        self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')
+        self.assertEqual(pending.request['pad_item_id'], 'TASK-123-id')
+        command = shlex.split(args[args.index('--command') + 1])
+        session = command[command.index('--session-id') + 1]
+        self.assertEqual(session, pending.session_id)
+        journal = Path(pending.request['journal_dir']) / f'log_{session}.jsonl'
+        journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
+        return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
+
+    def test_log_launch_creates_in_empty_slot_without_touching_legacy_receipts(self):
+        path = self._log_mode()
+        # A conflicting legacy file must not even be opened.
+        legacy = Path(self.c['_state']) / 'launches.json'
+        legacy.write_bytes(b'not valid JSON')
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch(automatic=True)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertEqual(receipt['phase'], 'STARTED')
+        records = [json.loads(line) for line in path.read_bytes().splitlines()]
+        self.assertEqual([r['type'] for r in records], [
+            'import_free', 'reserve', 'dispatch_intent', 'dispatch_accepted', 'started'])
+        self.assertEqual(records[3]['payload']['evidence']['intent_seq'], records[2]['seq'])
+        self.assertEqual(legacy.read_bytes(), b'not valid JSON')
+        self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
+        self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_does_not_reserve_if_repository_identity_disappears_or_changes(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        unknown = dict(self.s, github={})
+        for before, after, reason in (
+            (unknown, self.s, 'repository ID unavailable'),
+            (self.s, unknown, 'repository identity changed'),
+            (self.s, dict(self.s, github={'repo_id': 5678}), 'repository identity changed'),
+        ):
+            with self.subTest(before=before['github'], after=after['github']):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.launch(snapshots=[before, after])
+                self.assertEqual(path.read_bytes(), seed)
+                self.assertEqual(self.created, 0)
+                self.assertEqual(self.sent, [])
+
+    def test_log_launch_correlates_create_to_the_worktree(self):
+        self._log_mode()
+        self.s['inventory']['builders'] = []
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            receipt = self.launch()
+        self.assertEqual(self.created, 1)
+        self.assertEqual(receipt['terminal'], 'new-terminal')
+        self.assertEqual(receipt['terminal_incarnation_id'], 'created')
+
+    def test_log_launch_never_recreates_on_lost_malformed_or_wrong_worktree_reply(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        original = self.orca
+        replies = (CommandError('lost reply'),
+                   {'terminal': {'handle': 'new-terminal', 'worktreeId': 'tree'}},
+                   {'terminal': {'handle': 'new-terminal', 'incarnationId': 'new', 'worktreeId': 'wrong-tree'}})
+        for bad in replies:
+            with self.subTest(reply=bad):
+                path.write_bytes(seed)
+                self.created = 0
+
+                def dispatch(c, *args):
+                    result = original(c, *args)
+                    if args[:2] == ('terminal', 'create'):
+                        if isinstance(bad, Exception):
+                            raise bad
+                        return bad
+                    return result
+
+                with patch.object(self, 'orca', side_effect=dispatch):
+                    with self.assertRaisesRegex(ValueError, 'do not retry'):
+                        self.launch()
+                    with self.assertRaisesRegex(ValueError, 'DISPATCHING'):
+                        self.launch()
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, 1)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'DISPATCHING')
+
+    def test_log_launch_stops_on_each_interrupted_commit(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        append = lanelog._LockedLog.append
+        for interrupted, phase, dispatched in (
+                ('reserve', 'FREE', False), ('dispatch_intent', 'RESERVED', False),
+                ('dispatch_accepted', 'DISPATCHING', True), ('started', 'DISPATCHED', True)):
+            with self.subTest(event=interrupted):
+                path.write_bytes(seed)
+                self.created = 0
+                self.calls.clear()
+
+                def crash(log, kind, payload, *, expected_seq):
+                    if kind == interrupted:
+                        raise OSError('interrupted append')
+                    return append(log, kind, payload, expected_seq=expected_seq)
+
+                with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+                      patch.object(lanelog._LockedLog, 'append', crash)):
+                    with self.assertRaisesRegex(OSError, 'interrupted append'):
+                        self.launch()
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, phase)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.created, int(dispatched))
+                self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+
+    def test_log_launch_refuses_linked_wrong_slot_and_torn_imports(self):
+        path = self._log_mode()
+        original = path.read_bytes()
+        # No record committed; a complete-looking tail is not a valid import.
+        path.write_bytes(original[:-1])
+        with self.assertRaisesRegex(ValueError, 'no committed lane import'):
+            self.launch()
+        path.write_bytes(original.replace(state.slot_key(self.slot).encode(), b'slot-other', 1))
+        with self.assertRaisesRegex(ValueError, 'does not belong'):
+            self.launch()
+        path.write_bytes(original)
+        link = path.with_suffix('.copy')
+        os.link(path, link)
+        with self.assertRaisesRegex(ValueError, 'no other links'):
+            self.launch()
+        path.unlink()
+        path.symlink_to(link)
+        with self.assertRaises(OSError):
+            self.launch()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.created, 0)
+
+    def test_log_launch_refuses_free_sequence_change_before_any_checkout(self):
+        self._log_mode()
+
+        def collect_snapshot(c):
+            with lanelog.locked(c, self.slot, existing=True) as log:
+                lane = log.snapshot()
+                reserved = log.append('reserve', {
+                    'launch_id': 'other', 'ref': 'TASK-789', 'session_id': 'other-id',
+                    'request': {'argv': ['/bin/omp', '--session-id', 'other-id'],
+                                'journal_dir': self.slot, 'authority': {'executable': '/bin/omp'}},
+                }, expected_seq=lane.seq)
+                log.append('cancel_reservation', {'launch_id': 'other', 'reason': 'before input'},
+                           expected_seq=reserved.seq)
+            return self.s
+
+        with patch.object(launcher.snapshot, 'collect', side_effect=collect_snapshot), \
+                patch.object(launcher, 'orca', side_effect=self.orca), \
+                patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')):
+            with self.assertRaisesRegex(ValueError, 'slot sequence changed'):
+                launcher.launch(self.c, 'TASK-123', self.slot)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
+        self._log_mode()
+        changed = deepcopy(self.s)
+        changed['inventory']['worktrees'][0]['id'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'worktree identity changed'):
+            self.launch([self.s, changed])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_unconfirmed_journal_stays_occupied_without_card_update(self):
+        self._log_mode()
+        observe = launcher._observe_startup
+
+        def wrong_cwd(fold, slot, directory):
+            journal, = directory.glob('*.jsonl')
+            header = json.loads(journal.read_text())
+            journal.write_text(json.dumps({**header, 'cwd': '/wrong-cwd'}) + '\n')
+            return observe(fold, slot, directory, wait_seconds=0)
+
+        with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+              patch.object(launcher, '_observe_startup', side_effect=wrong_cwd)):
+            with self.assertRaisesRegex(ValueError, 'startup unconfirmed'):
+                self.launch()
+        self.assertEqual(self.created, 1)
+        self.assertNotIn(('worktree', 'set'), [call[:2] for call in self.calls])
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'UNCONFIRMED')
+
+    def test_launch_refuses_legacy_slot_symlink_substitution_after_leasing(self):
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+        subprocess.run(['git', 'init', str(target)], check=True, capture_output=True)
+        (target / 'RULES.md').write_text('rules')
+
+        def collect(_c):
+            slot = Path(self.slot)
+            if not slot.is_symlink():
+                slot.rename(slot.with_suffix('.original'))
+                slot.symlink_to(target, target_is_directory=True)
+            return self.s
+
+        with self.assertRaisesRegex(ValueError, 'requested slot is not in builder.slots'):
+            self.launch(snapshots=collect)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_refuses_automatic_slot_substitution_before_preparation(self):
+        self._log_mode()
+        target = Path(self.directory.name) / 'other'
+        target.mkdir()
+
+        def substitute():
+            slot = Path(self.slot)
+            slot.rename(slot.with_suffix('.original'))
+            slot.symlink_to(target, target_is_directory=True)
+
+        def initial(_c):
+            substitute()
+            return self.s
+
+        def under_lease(_c):
+            substitute()
+            return self.s['inventory']
+
+        for snapshots, native in ((initial, self.collect_native), (None, under_lease)):
+            with self.subTest(during_native_read=snapshots is None):
+                self.collect_native = native
+                prepared = []
+                with self.assertRaisesRegex(ValueError, 'slot path changed before preparation'):
+                    self.launch(snapshots=snapshots, automatic=True,
+                                preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                slot = Path(self.slot)
+                slot.unlink()
+                slot.with_suffix('.original').rename(slot)
+
+    def test_log_launch_refuses_unjournaled_pane_even_in_other_free_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        changed = deepcopy(self.s)
+        changed['inventory']['panes'].append({
+            'terminal': 'manual-omp', 'incarnation_id': 'manual-incarnation', 'path': other,
+        })
+        for initial, under_lease in ((changed, changed), (self.s, changed), (self.s, self.s)):
+            with self.subTest(initial_pane=initial is changed, leased_pane=under_lease is changed):
+                observed = iter((under_lease['inventory'], changed['inventory']))
+                self.collect_native = lambda _c: next(observed)
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                    self.launch([initial, under_lease])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_matches_both_terminal_and_incarnation_in_occupied_slot(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder']['slots'].append(other)
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            reserved = log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'other', 'intent': {
+                'mode': 'create', 'slot': state.slot_key(other), 'session_id': 'other-session',
+                'worktree': 'other-tree',
+            }}, expected_seq=reserved.seq)
+            accepted = lanelog._native_launch_acceptance(pending, {'terminal': {
+                'handle': 'owned', 'incarnationId': 'owned-inc', 'worktreeId': 'other-tree',
+            }})
+            log.append('dispatch_accepted', accepted, expected_seq=pending.seq)
+        panes = self.s['inventory']['panes']
+        for handle, incarnation in (('owned', 'different-inc'), ('different-handle', 'owned-inc')):
+            with self.subTest(handle=handle, incarnation=incarnation):
+                panes[:] = [{'path': other, 'terminal': handle, 'incarnation_id': incarnation}]
+                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                    self.launch()
+                self.assertEqual(self.created, 0)
+        panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
+
+    def test_log_launch_refuses_existing_coordinator_by_membership_without_screen_reads(self):
+        self._log_mode()
+        collect = health.collect
+        original_orca = self.orca
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo',
+                                       'branch': 'task-456-stale'}]}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': [{'handle': 'main', 'incarnationId': 'main-inc',
+                                       'worktreeId': 'tree', 'worktreePath': self.slot,
+                                       'connected': True, 'writable': True}]}
+            if args[:2] == ('terminal', 'read'):
+                self.fail('log mode must not read screens for the membership veto')
+            return original_orca(c, *args)
+
+        prepared = []
+        with patch.object(self, 'orca', side_effect=native):
+            self.collect_native = collect
+            with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                self.launch(preparation=lambda *args: prepared.append(args))
+        self.assertEqual(prepared, [])
+        self.assertEqual(self.created, 0)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_resolves_both_native_membership_fields_before_preparation(self):
+        self._log_mode()
+        self.collect_native = health.collect
+        original_orca = self.orca
+        pane = {'handle': 'existing', 'incarnationId': 'existing-inc'}
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'list'):
+                return {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo'}]}
+            if args[:2] == ('terminal', 'list'):
+                return {'terminals': [pane]}
+            return original_orca(c, *args)
+
+        for fields, reason in (
+                ({'worktreePath': self.slot}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'tree'}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'another', 'worktreePath': self.slot}, 'inconsistent configured worktree'),
+                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled pane'),
+                ({}, 'membership is unknown')):
+            with self.subTest(fields=fields):
+                pane = {'handle': 'existing', 'incarnationId': 'existing-inc', **fields}
+                prepared = []
+                with patch.object(self, 'orca', side_effect=native):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.launch(preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+        pane.update(worktreeId=None, worktreePath=None)
+
+        def start(c, *args):
+            if args[:2] in (('worktree', 'list'), ('terminal', 'list')):
+                return native(c, *args)
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=start):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
+
+    def test_log_launch_refuses_host_partial_native_inventory_before_preparation(self):
+        self._log_mode()
+        collect = health.collect
+        original_orca = self.orca
+        self.collect_native = collect
+        for omitted in ('terminal', 'worktree'):
+            with self.subTest(omitted=omitted):
+                def native(c, *args):
+                    if args[:2] == ('worktree', 'list'):
+                        reply = {'worktrees': [{'id': 'tree', 'path': self.slot, 'repoId': 'repo'}]}
+                    elif args[:2] == ('terminal', 'list'):
+                        reply = {'terminals': []}
+                    else:
+                        return original_orca(c, *args)
+                    if args[0] == omitted:
+                        reply['hostScope'] = {'omittedHostIds': ['remote']}
+                    return reply
+
+                prepared = []
+                with patch.object(self, 'orca', side_effect=native):
+                    with self.assertRaisesRegex(ValueError, 'inventory omits hosts'):
+                        self.launch(preparation=lambda *args: prepared.append(args))
+                self.assertEqual(prepared, [])
+                self.assertEqual(self.created, 0)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_assigns_the_task_without_promising_unavailable_lifecycle_commands(self):
+        self._log_mode()
+        self.c['review'] = {'accepted_verdicts': ['PASS', 'BASELINE-ONLY']}
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                prompt, = Path(c['_state']).glob('prompt-*.txt')
+                text = prompt.read_text()
+                self.assertTrue(text.startswith('Pad-Ref: TASK-123\n'))
+                self.assertIn('thread open TASK-123 --slot', text)
+                self.assertIn('thread report TASK-123', text)
+                self.assertIn('thread ready NEXT [--pr N]', text)
+                self.assertIn('thread needs-next TASK-123 [--pr N]', text)
+                self.assertIn('INDEPENDENT REVIEW GATE', text)
+                self.assertIn('Supervisor wake is unavailable', text)
+                self.assertNotIn('thread reopen TASK-123', text)
+                self.assertNotIn('thread stop TASK-123', text)
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'descriptor-pinned OMP is Linux-only')
+    def test_log_launch_bootstrap_refuses_same_version_executable_replacement(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.executed')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; exit 0; fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+        replacement.chmod(0o755)
+        original = self.orca
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                replacement.replace(self.omp)
+                command = args[args.index('--command') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 2)
+                self.assertIn(b'executable changed', native.stderr)
+                raise CommandError('replacement could not execute')
+            return original(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            with self.assertRaisesRegex(ValueError, 'acceptance unknown'):
+                self.launch()
+        self.assertFalse(marker.exists())
+
+    def test_log_launch_executes_pinned_file_after_update_during_bootstrap_probe(self):
+        self._log_mode()
+        marker = self.omp.with_suffix('.approved')
+        replacement = self.omp.with_suffix('.new')
+        replacement.write_text('#!/bin/sh\nexit 99\n')
+        replacement.chmod(0o755)
+        self.omp.write_text(
+            '#!/bin/sh\n'
+            'if [ "$3" = config ]; then\n'
+            f'  mv {shlex.quote(str(replacement))} {shlex.quote(str(self.omp))}\n'
+            f'  printf "%s\\n" \'{json.dumps(self.reset_settings)}\'\n'
+            '  exit 0\n'
+            'fi\n'
+            f'touch {shlex.quote(str(marker))}\n')
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                command = args[args.index('--command') + 1]
+                native = subprocess.run(['/bin/sh', '-c', command], capture_output=True)
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertTrue(marker.exists())
+            return self._native_logged_start(c, *args)
+
+        with patch.object(self, 'orca', side_effect=dispatch):
+            self.launch()
+
+    def test_log_admission_counts_reserved_slots_even_without_native_terminals(self):
+        self._log_mode()
+        other = str(Path(self.slot).with_name('other-slot'))
+        self.c['builder'].update(max=1, slots=[self.slot, other])
+        self._log_mode(other)
+        with lanelog.locked(self.c, other) as log:
+            log.append('reserve', {
+                'launch_id': 'other', 'ref': 'TASK-456', 'session_id': 'other-session',
+                'request': {'argv': ['omp', '--session-id', 'other-session'],
+                            'journal_dir': '/tmp/session', 'authority': {'executable': '/bin/omp'}},
+            }, expected_seq=1)
+        self.s['inventory']['builders'] = []
+        with self.assertRaisesRegex(ValueError, 'builder cap reached in the lane log'):
+            self.launch()
+        self.assertEqual(self.created, 0)
+
+    def test_active_pane_during_stock_preflight_withholds_create(self):
+        self.s['inventory']['builders'] = []
+        original = self.reset_probe
+
+        def probe(*args, **kwargs):
+            if args[0][1:] == ['--version']:
+                self.s['inventory']['builders'].append({
+                    'path': self.slot, 'terminal': 'native-omp', 'worktree': 'tree',
+                    'connected': True, 'shell_ready': False})
+            return original(*args, **kwargs)
+
+        with patch.object(self, 'reset_probe', side_effect=probe):
+            with self.assertRaisesRegex(ValueError, 'slot has a live or unconfirmed omp session'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_older_omp_version_withholds_dispatch(self):
+        older = subprocess.CompletedProcess(['omp', '--version'], 0, b'omp/19.4.1\n')
+        with patch.object(self, 'reset_probe', return_value=older):
+            with self.assertRaisesRegex(ValueError, 'requires omp 19.4.2 or newer'):
+                self.launch()
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_guarded_replacement_exec_uses_checked_path_not_lane_path(self):
+        root = Path(self.directory.name).resolve()
+        checked = root / 'main tools' / 'omp'
+        checked.parent.mkdir()
+        checked.write_text(
+            '#!/bin/sh\n'
+            f'if [ "$3" = config ]; then printf "%s\\n" \'{json.dumps(self.reset_settings)}\'; '
+            'else printf "%s\\n" "$0"; fi\n')
+        checked.chmod(0o755)
+        stale = root / 'stale' / 'omp'
+        stale.parent.mkdir()
+        stale.write_text('#!/bin/sh\nexit 99\n')
+        stale.chmod(0o755)
+        receipt = self.launch(_locked=True, _replacement_omp=str(checked))
+        send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
+        command = send[send.index('--text') + 1]
+        result = subprocess.run(['/bin/sh', '-c', command],
+                                env={'PATH': f'{stale.parent}:/usr/bin:/bin'},
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(receipt['argv'][0], str(checked))
+        self.assertEqual(result.stdout.strip(), str(checked))
 
     def test_injected_command_uses_filtered_lane_path(self):
         with tempfile.TemporaryDirectory(prefix='.mount_fleet-test-', dir='/tmp') as mount:
@@ -107,6 +840,7 @@ class RestartTests(unittest.TestCase):
             omp = stable / 'omp'
             omp.write_text(
                 '#!/bin/sh\n'
+                'if [ "$1" = --version ]; then printf "omp/19.4.2\\n"; exit 0; fi\n'
                 'if [ "$3" = config ]; then\n'
                 '  printf "%s\\n" "$PWD" "$LD_LIBRARY_PATH" > "$0.probe"\n'
                 '  if [ -f "$0.next" ]; then mv "$0.next" "$0"; fi\n'
@@ -134,25 +868,29 @@ class RestartTests(unittest.TestCase):
                                          'DYLD_LIBRARY_PATH': f'.:{dyld_path}::relative',
                                          'PATH': f'{stable}:/usr/bin:/bin'}):
                 self.launch_with_probe(None, False, None)
-            self.assertEqual((stable / 'omp.probe').read_text().splitlines(),
+            self.assertEqual(omp.with_suffix('.probe').read_text().splitlines(),
                              [self.slot, expected_library_path])
             send = next(args for args in self.calls if args[:2] == ('terminal', 'send'))
             command = send[send.index('--text') + 1]
             self.assertIn(f'DYLD_LIBRARY_PATH={dyld_path}', shlex.split(command))
-            paths = f'{mount}:{root / "missing"}:.:{stable}:/usr/bin:/bin'
+            stale = root / 'old lane tools'
+            stale.mkdir()
+            (stale / 'omp').write_text('#!/bin/sh\nexit 99\n')
+            (stale / 'omp').chmod(0o755)
+            paths = f'{mount}:{root / "missing"}:.:{stale}:/usr/bin:/bin'
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(),
-                             [f'{stable}:/usr/bin:/bin', '--model', expected_library_path])
-            (stable / 'unsafe').touch()
+                             [f'{stale}:/usr/bin:/bin', '--model', expected_library_path])
+            (omp.parent / 'unsafe').touch()
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn('codexResets.autoRedeemWeekly', result.stderr)
             self.assertEqual(result.stdout, '')
-            (stable / 'unsafe').unlink()
-            replacement = stable / 'omp.next'
+            (omp.parent / 'unsafe').unlink()
+            replacement = omp.with_suffix('.next')
             replacement.write_text('#!/bin/sh\nprintf "unchecked executable started\\n"\n')
             replacement.chmod(0o755)
             result = subprocess.run(['/bin/sh', '-c', command], env={'PATH': paths},
@@ -271,17 +1009,6 @@ class RestartTests(unittest.TestCase):
         self.assertIn(json.dumps(user.name), prompt)
         self.assertEqual(user.read_bytes(), b'user\x00content')
 
-    def test_user_file_notice_survives_checkout_ignore_changes(self):
-        user = Path(self.slot) / 'user-file'
-        user.write_text('user content')
-        def prepare(*args):
-            (Path(self.slot) / '.git/info/exclude').write_text('user-file\n')
-            return 'task-123-test'
-        receipt = self.launch(preparation=prepare)
-        self.assertIn(user.name, receipt['untracked_files'])
-        self.assertIn(json.dumps(user.name), Path(receipt['prompt']).read_text())
-        self.assertEqual(user.read_text(), 'user content')
-
     def test_launch_recovers_after_retirement_then_withheld_launch(self):
         old = {'id': 'old', 'ref': 'TASK-122', 'terminal': 'old-shell',
                'terminal_incarnation_id': 'inc', 'worktree': {'path': self.slot}}
@@ -350,7 +1077,8 @@ class RestartTests(unittest.TestCase):
 
     def test_eight_connected_terminals_with_one_exited_session_reuse_its_shell(self):
         self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
-        receipt = self.launch()
+        with patch.object(launcher, 'gh', side_effect=AssertionError('unexpected GitHub lookup')):
+            receipt = self.launch()
         self.assertEqual(receipt['receipt']['send']['handle'], 'old-shell')
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(self.created, 0)
@@ -516,7 +1244,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -606,7 +1334,7 @@ class BranchPreparationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.remote = self.root / 'origin.git'
         self.slot = self.root / 'lane'
         subprocess.run(['git', 'init', '--bare', str(self.remote)], check=True, capture_output=True)
@@ -620,16 +1348,24 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', '-u', 'origin', 'main')
         self.base = self.git('rev-parse', 'HEAD').strip()
         self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state')}
-        self.github = patch.object(launcher, 'gh', return_value=[])
+        self.github = patch.object(launcher, 'gh', side_effect=self.github_response)
         self.github.start()
         self.addCleanup(self.github.stop)
+
+    def github_response(self, c, *args):
+        if args[:2] == ('api', 'graphql'):
+            oid = self.git('--git-dir=' + str(self.remote), 'rev-parse', 'refs/heads/main').strip()
+            return {'data': {'repository': {
+                'databaseId': 123, 'ref': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': oid}}}}}
+        return []
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.slot, check=True,
                               capture_output=True, text=True).stdout
 
-    def prepare(self):
-        return launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+    def prepare(self, **kwargs):
+        branch, _, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
+        return branch
 
     def commit(self):
         (self.slot / 'file').write_text('changed')
@@ -640,12 +1376,26 @@ class BranchPreparationTests(unittest.TestCase):
         user = self.slot / 'user notes'
         user.write_bytes(b'private\x00bytes')
         before = self.git('rev-parse', 'HEAD')
-        branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                          str(self.slot), dry_run=True)
+        branch = self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.prepare(), branch)
         self.assertEqual(user.read_bytes(), b'private\x00bytes')
+
+    def test_ordinary_branch_preparation_inventories_files_newly_ignored_by_target(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        (self.slot / '.gitignore').write_text('user-file\n')
+        self.git('add', '.gitignore')
+        self.git('commit', '-m', 'ignore local file')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        user = self.slot / 'user-file'
+        user.write_text('user content')
+        branch, (names, count), _ = launcher._prepare_branch(
+            self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+        self.assertEqual(branch, 'task-123-fix-branch')
+        self.assertEqual((names, count), ([user.name], 1))
+        self.assertEqual(user.read_text(), 'user content')
 
     def test_conflicting_untracked_file_refuses_without_switching(self):
         self.git('switch', '-c', 'task-123-fix-branch')
@@ -669,8 +1419,7 @@ class BranchPreparationTests(unittest.TestCase):
         for path in paths:
             path.write_text('user instructions')
             self.c['builder'] = {'rules_file': str(path) if path.parent == self.root else path.name}
-            branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                              str(self.slot), dry_run=True)
+            branch = self.prepare(dry_run=True)
             self.assertEqual(branch, 'task-123-fix-branch')
             self.assertEqual(path.read_text(), 'user instructions')
             self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
@@ -684,8 +1433,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'new-rules'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertFalse((self.slot / 'new-rules').exists())
         self.c['builder']['rules_file'] = 'file'
         with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -704,8 +1452,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'rules-link'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         for name in ('bad-link', 'loop-link'):
             self.c['builder']['rules_file'] = name
             with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -746,8 +1493,7 @@ class BranchPreparationTests(unittest.TestCase):
             launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
                                      str(self.slot), dry_run=True)
         self.c['builder']['rules_file'] = 'good-rules'
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_same_ref_dirty_unpushed_recovery_preserves_everything(self):
@@ -815,6 +1561,340 @@ class BranchPreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unpushed'):
                 self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
+
+    def plan_piece(self, *, retired=False):
+        # These branch/pin tests use a local transport; restart tests exercise URL validation.
+        self.enterContext(patch.object(launcher, '_check_next_piece_origin'))
+        self.git('switch', '-c', 'task-123-previous')
+        state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
+        piece = 'task-123-piece-100'
+        state.write(self.c, 'retirements', {str(self.slot): {
+            'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
+            'completion': {'main_merge': self.base, 'main_repo_id': 123},
+            'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
+        return piece
+
+    def test_recovered_piece_plan_refuses_complete_and_incomplete_parks(self):
+        from fleet import cli, dispatcher, parking
+
+        piece = self.plan_piece()
+        slot, ref, launch_id = str(self.slot), 'TASK-123', '100'
+        branch = 'task-123-previous'
+        launch = {'id': launch_id, 'ref': ref, 'at': 1, 'terminal': 'builder',
+                  'terminal_incarnation_id': 'incarnation', 'worktree': {'path': slot}}
+        self.c['builder'] = {'slots': [slot]}
+        self.c['coordinator'] = {'terminal': 'main'}
+        state.write(self.c, 'launches', {slot: launch})
+        state.write(self.c, 'reconciliations', {launch_id: {'launch_id': launch_id, 'slot': slot}})
+        receipt = {'launch_id': launch_id, 'ref': ref, 'slot': slot, 'at': 2, 'terminal': 'builder',
+                   'terminal_incarnation_id': 'incarnation', 'attempt': launch_id, 'branch': branch,
+                   'head': self.base, 'resume_note': 'resume', 'message_id': 'park-message',
+                   'recorded': True, 'body': 'Parked published WIP'}
+        state.write(self.c, f'threads-{ref}', {ref: {'attempts': {launch_id: {
+            'attempt_id': launch_id, 'branch': branch, 'terminal': 'builder', 'slot': slot,
+            'settled': True, 'settled_at': 2, 'result': receipt['body']}}}})
+
+        for record in (receipt, {'status': 'sending'}, {}):
+            with self.subTest(record=record):
+                state.write(self.c, 'parks', {launch_id: record})
+                if record is receipt:
+                    self.assertEqual(parking.completion(self.c, ref, launch)['park'], receipt)
+                with self.assertRaisesRegex(ValueError, 'stale fresh-piece plan plus PARK record'):
+                    self.prepare()
+                self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+                self.assertEqual(self.git('branch', '--list', piece), '')
+        retirements = state.read(self.c, 'retirements')
+        args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
+                '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
+        with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \
+                patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
+                patch.object(dispatcher.health, 'collect', return_value={'builders': []}):
+            state.write(self.c, 'parks', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires a PARK record', errors.getvalue())
+
+            state.write(self.c, 'parks', {launch_id: receipt})
+            state.write(self.c, 'retirements', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the exact current fresh-piece plan', errors.getvalue())
+            self.assertEqual(self.prepare(), branch)
+
+            state.write(self.c, 'retirements', retirements)
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the configured Main terminal', errors.getvalue())
+            fsync = os.fsync
+
+            def fail_sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    self.assertEqual(state.read(self.c, 'reconciliations')[launch_id]
+                                     ['abandoned_fresh_plan']['branch'], piece)
+                    raise OSError('injected reconciliation directory sync failure')
+                fsync(fd)
+
+            with patch.object(os, 'fsync', side_effect=fail_sync), \
+                    redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('injected reconciliation directory sync failure', errors.getvalue())
+            self.assertEqual(result.getvalue(), '')
+            with redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(json.loads(result.getvalue())['abandoned_fresh_plan']['branch'], piece)
+            dispatcher.reconcile(self.c, slot, launch_id, 'verified shell again')
+            self.assertEqual(self.prepare(), branch)
+        self.assertEqual(state.read(self.c, 'retirements'), retirements)
+        self.assertEqual(state.read(self.c, 'parks'), {launch_id: receipt})
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_reconciled_same_ref_retirement_recovers_post_checkout_failure(self):
+        piece = self.plan_piece()
+        state.write(self.c, 'reconciliations', {'100': {'launch_id': '100', 'slot': str(self.slot)}})
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o755)
+        with self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
+        hook.unlink()
+        self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
+        self.assertEqual(self.prepare(), piece)
+
+    def test_next_piece_refuses_git_worktree_override_in_recovery(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        with patch.dict(os.environ, GIT_WORK_TREE=str(other)):
+            with self.assertRaisesRegex(ValueError, 'Git environment overrides.*GIT_WORK_TREE'):
+                self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_configured_worktree_outside_lane(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        self.git('config', 'core.worktree', str(other))
+        self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
+
+    def test_next_piece_rechecks_collisions_if_main_advances_after_preflight(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        (self.slot / 'cache').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'replace cache directory')
+        latest = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'task-123-previous')
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        fifo = cache / 'local-pipe'
+        os.mkfifo(fifo)
+        pinned = ({'main_merge': self.base, 'main_repo_id': 123},)
+        self.assertEqual(self.prepare(
+            dry_run=True, next_piece_branch=piece, next_piece_candidates=pinned), piece)
+
+        self.git('push', 'origin', 'main')
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'cache/local-pipe'"):
+            self.prepare()
+        self.assertTrue(fifo.is_fifo())
+        self.assertEqual(self.git('branch', '--list', piece), '')
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+
+        fifo.rename(self.root / 'preserved-pipe')
+        empty = cache / 'local/nested'
+        empty.mkdir(parents=True)
+        self.assert_piece_refuses(piece, "would overwrite.*'cache/local/nested'")
+        self.assertTrue(empty.is_dir())
+
+        cache.rename(self.root / 'preserved-cache')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), latest)
+        self.assertTrue((self.root / 'preserved-pipe').is_fifo())
+        self.assertTrue((self.root / 'preserved-cache/local/nested').is_dir())
+
+    def test_next_piece_checks_alias_on_case_insensitive_worktree(self):
+        alias = self.slot / 'Build.env'
+        alias.write_text('local bytes')
+        if not (self.slot / 'build.env').exists():
+            self.skipTest('scratch worktree filesystem is case-sensitive')
+        alias.rename(self.root / 'saved-env')
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        (self.slot / 'build.env').write_text('published')
+        self.git('add', 'build.env')
+        self.git('commit', '-m', 'track build environment')
+        self.git('push', 'origin', 'main')
+        self.git('switch', 'task-123-previous')
+        (self.slot / '.git/info/exclude').write_text('*.env\n')
+        (self.root / 'saved-env').rename(alias)
+        self.assert_piece_refuses(piece, "would overwrite.*'Build.env'")
+        self.assertEqual(alias.read_text(), 'local bytes')
+
+    def test_next_piece_refuses_changes_made_by_successful_checkout_hook(self):
+        piece = self.plan_piece(retired=True)
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nprintf staged > file\ngit add file\nprintf unstaged > file\n')
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'checkout left uncommitted tracked work'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('show', ':file'), 'staged')
+        self.assertEqual((self.slot / 'file').read_text(), 'unstaged')
+
+    def test_next_piece_does_not_create_branch_if_pin_directory_sync_fails(self):
+        piece = self.plan_piece(retired=True)
+        fsync = os.fsync
+
+        def sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('pin directory sync failed')
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', side_effect=sync), \
+                self.assertRaisesRegex(OSError, 'pin directory sync failed'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+        self.assertEqual(self.prepare(), piece)
+
+    def test_retry_refuses_piece_with_additional_commits_without_moving_it(self):
+        piece = self.plan_piece(retired=True)
+        self.assertEqual(self.prepare(), piece)
+        self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
+        head = self.git('rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'outside its pinned base'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+
+    def test_checked_out_piece_name_without_a_pin_refuses(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', '-c', piece)
+        with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
+            self.prepare()
+
+    def test_next_piece_fetch_does_not_apply_configured_local_branch_mapping(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'local work on main')
+        local_main = self.git('rev-parse', 'main')
+        self.git('switch', 'task-123-previous')
+        self.git('config', 'remote.origin.fetch', '+refs/heads/main:refs/heads/main')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'main'), local_main)
+
+    def test_next_piece_fetch_does_not_prune_local_tags(self):
+        piece = self.plan_piece(retired=True)
+        self.git('tag', 'local-keep')
+        tagged = self.git('rev-parse', 'refs/tags/local-keep')
+        self.git('config', 'fetch.prune', 'true')
+        self.git('config', 'fetch.pruneTags', 'true')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'refs/tags/local-keep'), tagged)
+
+    def add_piece_submodule(self):
+        source = self.root / 'submodule-source'
+        self.git('init', '-b', 'main', str(source))
+        self.git('-C', str(source), 'config', 'user.email', 'test@example.invalid')
+        self.git('-C', str(source), 'config', 'user.name', 'Test')
+        (source / '.gitignore').write_text('notes\n')
+        self.git('-C', str(source), 'add', '.gitignore')
+        self.git('-C', str(source), 'commit', '-m', 'ignore local notes')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'add', str(source), 'sub')
+        self.git('commit', '-m', 'add submodule')
+        self.git('push', 'origin', 'main')
+
+    def assert_piece_refuses(self, piece, reason):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, reason):
+                    if dry_run:
+                        self.prepare(dry_run=True, next_piece_branch=piece,
+                                     next_piece_candidates=({'main_merge': self.base, 'main_repo_id': 123},))
+                    else:
+                        self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_submodule_in_head_before_replacing_directory(self):
+        self.add_piece_submodule()
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.git('rm', '-f', 'sub')
+        (self.slot / 'sub').write_text('published')
+        self.git('add', 'sub')
+        self.git('commit', '-m', 'replace submodule')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '--no-recurse-submodules', 'task-123-previous')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
+        notes = self.slot / 'sub' / 'notes'
+        notes.write_text('private')
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+        self.assertEqual(notes.read_text(), 'private')
+
+    def test_next_piece_refuses_submodule_in_main_even_when_not_populated(self):
+        self.add_piece_submodule()
+        self.git('switch', '--recurse-submodules', '--detach', self.base)
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+
+    def test_next_piece_refuses_populated_submodule_left_behind_by_checkout(self):
+        self.add_piece_submodule()
+        self.git('update-index', '--force-remove', 'sub')
+        self.git('rm', '.gitmodules')
+        self.git('commit', '-m', 'remove gitlink, leave local checkout')
+        self.git('push', 'origin', 'main')
+        self.assertTrue((self.slot / 'sub' / '.git').is_file())
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+
+    def test_next_piece_refuses_published_commit_with_replacement_tree(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        published = self.git('rev-parse', 'HEAD').strip()
+        replacement = self.git('commit-tree', f'{self.base}^{{tree}}', '-p', self.base, '-m', 'alternate tree').strip()
+        self.git('switch', 'task-123-previous')
+        self.git('replace', published, replacement)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(self.git('rev-parse', f'refs/replace/{published}').strip(), replacement)
+
+    def test_next_piece_refuses_grafts_without_rewriting_them(self):
+        piece = self.plan_piece(retired=True)
+        grafts = self.slot / '.git' / 'info' / 'grafts'
+        contents = self.base + '\n'
+        grafts.write_text(contents)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(grafts.read_text(), contents)
+
+    def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
+        piece = self.plan_piece(retired=True)
+        self.git('push', 'origin', 'HEAD')
+        self.git('config', 'remote.origin.fetch',
+                 '+refs/heads/task-123-previous:refs/remotes/origin/task-123-previous')
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'new remote main')
+        self.git('push', 'origin', 'main')
+        expected = self.git('rev-parse', 'HEAD')
+        stale = self.git('rev-parse', 'origin/main')
+        self.assertNotEqual(stale, expected)
+        self.git('switch', 'task-123-previous')
+        run = launcher.run
+
+        def concurrent_fetch(argv, *args, **kwargs):
+            result = run(argv, *args, **kwargs)
+            if argv[:3] == ['git', 'fetch', '--no-tags']:
+                self.git('fetch', 'origin', 'refs/heads/task-123-previous')
+            return result
+
+        with patch.object(launcher, 'run', side_effect=concurrent_fetch):
+            self.assertEqual(self.prepare(), piece)
+        self.assertNotEqual(self.git('rev-parse', 'FETCH_HEAD'), expected)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')

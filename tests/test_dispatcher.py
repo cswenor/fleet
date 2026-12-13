@@ -211,6 +211,51 @@ class DispatcherTests(unittest.TestCase):
         state.write(self.c, 'retirements', {self.path: retirement})
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_pending_dispatch_occupies_capacity_without_hiding_other_free_slot(self):
+        with tempfile.TemporaryDirectory() as second:
+            self.c['builder']['slots'].append(second)
+            self.inventory['worktrees'].append({'path': second, 'id': 'other'})
+            self.inventory['builders'].append(dict(self.builder, path=second, terminal='other'))
+            state.write(self.c, 'launch-preparations', {self.path: {
+                'stage': 'launch-attempted', 'ref': 'TASK-2', 'session_id': 'pending-session'}})
+            result = self.propose()
+            self.assertEqual(result['proposal'], {'ref': 'TASK-3', 'slot': second})
+            self.assertIn('unresolved dispatch; reconcile', result['slots'][0]['reasons'][0])
+            self.c['builder']['max'] = 1
+            result = self.propose()
+            self.assertFalse(result['admission']['may_start'])
+            self.assertIn('builder cap reached', result['admission']['reasons'])
+            self.assertIsNone(result['proposal'])
+            # Even if the active pane is the unresolved attempt, slot equality
+            # is not acceptance and capacity remains conservatively withheld.
+            self.builder['shell_ready'] = False
+            self.c['builder']['max'] = 2
+            result = self.propose()
+            self.assertFalse(result['admission']['may_start'])
+            self.assertIn('builder cap reached', result['admission']['reasons'])
+            self.assertIsNone(result['proposal'])
+            state.write(self.c, 'launches', {self.path: {'id': 'accepted',
+                'worktree': {'path': self.path}, 'ref': 'TASK-2', 'terminal': 'term',
+                'session_id': 'pending-session', 'terminal_incarnation_id': 'inc'}})
+            self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-3', 'slot': second})
+
+    def test_main_can_reconcile_exact_pre_uuid_dispatch(self):
+        self.c['coordinator'] = {'terminal': 'main'}
+        preparation = {'slot': self.path, 'stage': 'launch-attempted',
+                       'ref': 'TASK-2', 'started_at': 10}
+        state.write(self.c, 'launch-preparations', {self.path: preparation})
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}), patch.object(
+                dispatcher.health, 'collect', return_value=self.inventory):
+            reason, = self.propose()['slots'][0]['reasons']
+            token = reason.split('--launch ', 1)[1].split()[0]
+            dispatcher.reconcile(self.c, self.path, token, 'verified dispatch cannot take effect')
+            self.assertEqual(self.propose()['proposal']['ref'], 'TASK-2')
+            # An old reconciliation cannot release a newer intent for the same task and slot.
+            state.write(self.c, 'launch-preparations', {self.path: dict(preparation, started_at=20)})
+            self.assertIsNone(self.propose()['proposal'])
+            with self.assertRaisesRegex(ValueError, 'exact recorded'):
+                dispatcher.reconcile(self.c, self.path, token, 'verified first dispatch only')
+
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
         self.c['coordinator'] = {'terminal': 'main'}
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path},

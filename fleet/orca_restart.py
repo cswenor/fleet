@@ -246,8 +246,10 @@ def _notify(c, projects, journal, outcome):
             journal.event(step, 'intent', {'destination_run': project['run'],
                                          'sender_terminal': c['coordinator']['terminal'],
                                          'sender_run': c['coordinator']['run']})
+            # The explicit recipient selects the Run; --run would scope the send
+            # to the caller's Run and hide a cross-Run recipient on Orca 1.4.305.
             result = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                          '--run', c['coordinator']['run'], '--to', 'run:' + project['run'],
+                          '--to', 'run:' + project['run'],
                           '--type', 'question', '--subject', 'Orca restart preservation check', '--body', body)
             message_id = result.get('message', {}).get('id')
             if not isinstance(message_id, str) or not message_id:
@@ -383,19 +385,29 @@ def conduct(c, path, dry_run=False):
     _private(directory, True)
     with state.lock({'_state': plan['state_dir']}, 'conductor'):
         journal = Journal(plan)
-        projects = []
         changes = {}
         try:
             _caller(c)
             if journal.done('preflight'):
                 proof = journal.evidence('preflight')
+                if len({p['run'] for p in proof['projects']}) != len(proof['projects']):
+                    raise PreservationError('duplicate_run_ids in retained preflight; reconcile original journal')
             else:
                 proof = inspect(plan, c)
-                projects = proof['projects']
                 if proof['blockers']:
-                    journal.event('preflight', 'blocked', {'blockers': proof['blockers']})
-                    pending = _notify(c, [p for p in projects if p.get('run')], journal, 'blocked')
-                    consumption = _consumption(c, plan, projects, journal, 'blocked')
+                    prior = journal.step('preflight')
+                    if (prior.get('status') == 'blocked' and
+                            prior['receipt'].get('notice_scope') != 'initiating-run'):
+                        return {'event': 'blocked', 'journal': str(journal.path),
+                                'blockers': [*proof['blockers'],
+                                             'Legacy blocked journal; reconcile from the original checkout.'],
+                                'notifications_pending': [], 'consumption': [],
+                                'attention_required': []}
+                    journal.event('preflight', 'blocked', {
+                        'blockers': proof['blockers'], 'notice_scope': 'initiating-run'})
+                    own_run = [{'name': 'initiating-main', **c['coordinator']}]
+                    pending = _notify(c, own_run, journal, 'blocked')
+                    consumption = _consumption(c, plan, own_run, journal, 'blocked')
                     journal.data['status'] = 'blocked'
                     journal.save()
                     return {'event': 'blocked', 'blockers': proof['blockers'],
@@ -453,11 +465,6 @@ def conduct(c, path, dry_run=False):
                 'stage': journal.data.get('stage', 'preflight'), 'reason': reason,
                 'error_type': type(exc).__name__,
                 'guidance': 'Inspect retained receipts; never repeat an unresolved mutation intent.'})
-            pending = _notify(c, [p for p in projects if p.get('run')], journal, 'failed')
-            consumption = _consumption(c, plan, projects, journal, 'failed')
-            journal.data['status'] = 'failed_manual_reconciliation'
-            journal.save()
             return {'event': 'failed_manual_reconciliation', 'journal': str(journal.path),
-                    'reason': reason, 'pending_mail': changes, 'notifications_pending': pending,
-                    'consumption': consumption['projects'],
-                    'attention_required': consumption['attention_required']}
+                    'reason': reason, 'pending_mail': changes, 'notifications_pending': [],
+                    'consumption': [], 'attention_required': []}

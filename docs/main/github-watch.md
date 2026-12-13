@@ -25,15 +25,28 @@ over the `--terminal` fallback; anonymous calls retain repeated initial delivery
 Terminal `event: merged`/`closed` always returns immediately, even with a prior
 receipt: stop looping. `github_budget_deferred` exits 5 with Unix `until`; wait
 until reset in bounded async segments with steering checkpoints before re-arming.
-Watches reuse matching supervisor snapshots for one measured completion-to-completion
-cycle plus 15 seconds, including collection duration (legacy: publication mtime).
-`--debug` gives age, period, expected next completion, source and request counters.
-No resolved App read identity means no direct stock/user-token polling:
-wait for publication, then `snapshot_unavailable` (exit 6) after three missed
-cycles plus slack or the bounded watch timeout. Diagnose the supervisor before
-re-arming. Only a resolved App identity permits direct fallback; invalid App
-credentials never permit stock reads. `status` reuses fresh shared GitHub data
-while still refreshing local health/quota; admission remains independent.
+`watch-pr` snapshot reuse supports GitHub.com only, not GitHub Enterprise Server.
+Watches look up the GitHub.com repository ID once per invocation. Reuse requires
+the same ID and a fresh supervisor snapshot (one observed cycle plus 15 seconds,
+including collection duration). Legacy snapshots without an ID are not evidence.
+`--debug` gives age, period, expected next completion, source and poll counters.
+Stock credentials are used for the ID lookup only when no App is configured.
+If configured App credentials cannot verify the ID, the watch fails closed.
+Until a project's supervisor restarts onto this version and publishes a new
+snapshot, watches ignore its old snapshots. App-backed watches collect PR data
+directly during that gap, increasing GitHub reads. Main coordinates supervisor
+restarts with the owner. Stock-only watches wait for publication, then return
+`snapshot_unavailable` (exit 6) after three missed cycles plus slack or the
+bounded watch timeout. If the result has `reason: repo_id_missing`, coordinate
+a restart of the project supervisor before re-arming. With owner approval, use
+`systemctl --user restart fleet-cswenor-fleet.service` for Fleet on Linux.
+`repo_id_mismatch` instead means the published ID is wrong for the watched
+repository; check the project binding. Only a resolved App permits direct PR
+reads, and the PR's base repository must have the verified ID. Do not rename or
+transfer the repository or reassign its slug while Fleet is watching it.
+Quiesce Fleet before changing the slug or its owner, then re-arm
+for the intended repository. `status` reuses fresh shared GitHub data while
+still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
 `fleet status` / JSON `github_usage` shows top hourly process consumers (60-second
 buckets, bounded history), including command kind, PR/ref, PID and REST/GraphQL.
@@ -60,18 +73,29 @@ head attempts supersede old check runs only with matching App/check-suite proof;
 workflow-history supersession retains its existing same-workflow/head proof.
 Independent or unknown producers keep their failures, including legacy snapshots.
 
-`watch-pr` is newest-wins per repository, PR and resolved terminal identity
-(`ORCA_TERMINAL_HANDLE`, otherwise `--terminal`, otherwise anonymous). Starting a
-replacement changes a private generation receipt; older watches return
+`watch-pr` claims ownership by slug, PR and resolved terminal
+(`ORCA_TERMINAL_HANDLE`, otherwise `--terminal`, otherwise anonymous) before its
+ID lookup. Receipts and baselines are isolated by verified repository ID.
+Registering a replacement changes the private generation; older watches return
 `{"pr": N, "event": "superseded"}` at their next interval or after an in-flight
 collection. No process is signalled or killed. Do not re-arm a superseded job:
 its newer watch owns the wait.
 
+Ownership and event commits for one repo/PR do not block another. After updating,
+let any running old watch finish, then re-arm. Old state is not migrated; the
+first new watch can re-report initial events.
+
+On case-insensitive state storage, a case-only config change can still resolve
+to the existing state root, but `watch-pr` keys use the configured `repo`
+spelling, not the filesystem's directory spelling. Preserve the exact `repo`
+spelling used by your existing watches to retain their ownership, receipts
+and baselines, even if the directory name uses different casing.
+
 TASK-148 retains head-specific check baselines across watch invocations for named
 callers. Completion between timeout and re-arm emits one aggregate checks event;
 first-ever green stays quiet. Individual job progress is silent while the overall
-rollup is unchanged. Private baselines expire after 24 hours, cap at 128 entries
-per project, and are cleared on observed merge/closure or replaced on head change.
+rollup is unchanged. Private baselines expire after 24 hours, cap at 128 callers
+per repo/PR, and are cleared on observed merge/closure or replaced on head change.
 `--include-seen` remains an initial-attention override, not a success replay flag.
 
 TASK-133 limits initial-state attention to merged/closed, DIRTY, failing checks,
@@ -88,6 +112,18 @@ queue evidence still permits a real disarm; unavailable queue evidence reports
 `auto_merge cleared; queue state unknown`.
 
 ## GitHub read identity and budgets
+
+Direct `watch-pr` PR data requests, including REST pages and GraphQL, use the
+remaining `--timeout`. If time expires before the watch accepts the direct
+result, it returns `timeout` (exit 0) without updating the baseline or receipt.
+Once accepted, local writes and the response can finish after the deadline.
+App installation lookup, token mint and repository-scope verification use the
+same remaining budget, including during renewal between REST pages. Auth
+that runs out of time returns `timeout` without starting another GitHub read.
+Late-token revocation is best effort and bounded per transport operation,
+not by a wall-clock deadline. Total runtime can exceed `--timeout` (for
+example, during DNS resolution). Fleet cannot revoke a token if no response
+supplied it.
 
 TASK-65 adds conditional REST reads and private supervisor caches. Use
 `watch-pr N --debug` / `serve --once --no-deliver --debug` for request/304 evidence.
@@ -132,8 +168,40 @@ The local `hooks.event` command runs after delivery; a suppressed relay does not
 invoke it. Leave `github.relay_status_events` enabled if your hook requires those
 events.
 
+On GitHub.com, churn advisory suppression and auto-merge transition relays
+use the collected repository ID and PR number. A replacement repository does
+not inherit either state. After an upgrade, a legacy churn receipt without an
+ID may cause one new advisory for an already-notified open PR; an ID-less
+auto-merge baseline cannot prove a transition. Restart the project's supervisor
+with owner approval to pick up the change. Pending relay retries are unchanged.
+An identical disarm can relay again after the PR leaves tracking or is observed
+armed again, even if that armed observation did not generate a relay.
+
+Queued PR inactivity notices carry the GitHub.com repository ID. A notice is
+discarded when a later collection observes a different repository ID.
+Legacy notices without an ID, and retries when no current ID is available,
+follow the existing delivery rules.
+
+A builder's copy of a `pr_stuck` notice can be lost if delivery to Main succeeds,
+the builder enqueue fails, and Fleet then reports the builder disconnected.
+Main still receives the notice and forwards it to the builder if needed.
+
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
-terminal. The local list takes effect on the next supervisor cycle without
-touching GitHub or restarting CI. Listed open PRs replace the ordinary stuck
-alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
+terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
+Server pagination is tested separately and does not provide designation support.
+The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
+Each command verifies the live GitHub.com ID using the supervisor's auth policy,
+including stock `gh` fallback, and requires a fresh supervisor snapshot with the
+same ID. If the snapshot is stale, unavailable, or mismatched, restart or repair
+the project supervisor; the command does not change designations. There are no
+added periodic reads. Another repository's list and legacy lists without an ID
+are ignored; re-add still-relevant legacy PRs. Local changes take effect on the
+next cycle without changing GitHub labels or CI. Listed open PRs replace
+the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
 (default 60), with the same `pr_stuck` urgency and draft/parked exclusions.
+
+When upgrading to repository-bound designations, back up `critical-path.json`.
+Restart the project's supervisor with owner approval before using the upgraded
+`critical-path add` or `remove`; using those commands with an older running
+supervisor is unsupported. On downgrade, restore the designation backup before
+starting the older supervisor.

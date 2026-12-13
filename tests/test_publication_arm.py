@@ -1,12 +1,14 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 import os
+import sys
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from fleet import publication
+from fleet import cli, github, publication
 
 
 HEAD = 'a' * 40
@@ -41,7 +43,9 @@ class ArmingTests(unittest.TestCase):
         self.protection = self.stack.enter_context(patch.object(
             publication, 'verify_live_ruleset', return_value={'verified': True}))
         self.stack.enter_context(patch.object(publication.subprocess, 'run', side_effect=self.execute))
-        self.queue = self.stack.enter_context(patch.object(publication, '_queued', return_value=None))
+        self.queue_entry = None
+        self.queue_head = HEAD
+        self.queue = self.stack.enter_context(patch.object(github, 'gh', side_effect=self.read_queue))
         self.exit_code = 0
         self.process_error = None
         self.after_process = None
@@ -52,6 +56,13 @@ class ArmingTests(unittest.TestCase):
             return deepcopy(self.reviews)
         self.assertEqual(path, '/repos/owner/project/pulls/7')
         return deepcopy(self.pull)
+
+    def read_queue(self, c, *args):
+        self.assertEqual(args[:2], ('api', 'graphql'))
+        return {'data': {'repository': {'pullRequest': {
+            **({'headRefOid': self.queue_head} if 'headRefOid' in args[3] else {}),
+            'mergeQueueEntry': self.queue_entry,
+        }}}}
 
     def execute(self, argv, **kwargs):
         self.executions.append((argv, kwargs))
@@ -174,13 +185,41 @@ class ArmingTests(unittest.TestCase):
     def test_native_queue_entry_without_auto_merge_is_successful_queued_observation(self):
         self.c['review_bot']['ruleset'] = {'merge_queue': True}
         self.after_process = lambda: None
-        self.queue.return_value = {'id': 'native-entry'}
+        self.queue_entry = {'id': 'native-entry', 'headCommit': {'oid': 'c' * 40}}
         result = self.arm()
         self.assertEqual(result['state'], 'queued')
         self.assertTrue(result['merge_queue'])
-        self.assertEqual(result['merge_queue_entry'], {'id': 'native-entry'})
+        self.assertEqual(result['merge_queue_entry'], self.queue_entry)
         self.assertIsNone(result['arming_actor'])
         self.assertNotIn('blockers', result)
+
+    def test_cli_refuses_to_pair_old_rest_head_with_new_queue_observation(self):
+        self.queue_head = 'b' * 40
+        for entry in ({'id': 'new-entry', 'headCommit': {'oid': 'c' * 40}}, None):
+            with self.subTest(entry=entry):
+                self.queue_entry = entry
+                with (patch.object(cli, 'load', return_value=self.c),
+                      patch.object(sys, 'argv', ['fleet', 'review-bot', 'arm', '7', '--head', HEAD]),
+                      redirect_stdout(StringIO()) as output):
+                    code = cli.main()
+                receipt = json.loads(output.getvalue())
+                self.assertEqual(receipt['observed_head'], HEAD)
+                self.assertEqual(receipt['state'], 'unknown')
+                self.assertIsNone(receipt['merge_queue'])
+                self.assertIsNone(receipt['merge_queue_entry'])
+                self.assertIsNone(receipt['arming_actor'])
+                self.assertIn('head changed during observation', ' '.join(receipt['blockers']))
+                self.assertEqual(code, 2)
+
+    def test_queue_entry_without_pr_head_is_unconfirmed(self):
+        self.after_process = lambda: None
+        self.queue_head = None
+        self.queue_entry = {'id': 'native-entry', 'headCommit': {'oid': HEAD}}
+        result = self.arm()
+        self.assertEqual(result['state'], 'unknown')
+        self.assertIsNone(result['merge_queue'])
+        self.assertIsNone(result['merge_queue_entry'])
+        self.assertTrue(result['blockers'])
 
     def test_unavailable_queue_visibility_is_unknown_not_not_armed(self):
         self.after_process = lambda: None
@@ -209,6 +248,7 @@ class ArmingTests(unittest.TestCase):
         self.after_process = lambda: self.pull.update(
             head={'sha': 'b' * 40, 'repo': {'full_name': self.c['repo']}},
             auto_merge={'enabled_by': {'login': 'project-builder[bot]'}})
+        self.queue_head = 'b' * 40
         result = self.arm()
         self.assertEqual(result['observed_head'], 'b' * 40)
         self.assertTrue(result['blockers'])

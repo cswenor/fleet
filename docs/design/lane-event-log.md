@@ -1,0 +1,612 @@
+# Lane event log (TASK-256)
+
+Fleet will use one log per configured slot. Piece 1 adds the format, reducer and
+writer; it does not change any running command, install, or existing state file.
+
+## Authority and invariants
+
+- **L1:** On cutover, the log alone determines durable lane ownership and capacity.
+  Orca inventory/screens, OMP process and journal evidence are observations. They
+  can prevent a command from acting, but can change the fold only through an event.
+- **L2:** A writer takes the existing exact-slot lease, reads and folds the log,
+  validates the next event against the current sequence and attempt, and appends it
+  before releasing the lease. Independent slots do not share a publication lock.
+- **L3:** Record intent before dispatch, exit or pane close and the outcome afterward.
+  After an interrupted operation, the fold identifies the exact pending step. An
+  unresolved intent is not permission to resend, even at an apparently ready shell.
+- **L4:** Each configured slot not `FREE` charges one unit of capacity. Do not
+  join or deduplicate launch IDs or inventory rows. If a slot cannot be classified,
+  admission withholds. Keep project-wide admission serialized through reservation
+  so concurrent reservations in different slots cannot both take the last place.
+- **L5:** The fold is necessary, not sufficient, for a native action. Validate the
+  exact attempt and required live proof under slot authority. For example, a reused
+  handle/incarnation does not make an old builder eligible for delivery.
+- **L6: Observations are ordered after the event they justify.** A state-changing
+  observation carries the committed sequence against which it was obtained.
+  That sequence must match the fold at append and replay. A stale observation
+  cannot be restamped after reading a newer fold.
+
+The dispatcher holds the slot lease from intent through native input and its
+outcome. This excludes reconcile while the command owns the lease; acquiring it
+after a crash does not prove that a subprocess or an enqueued native request
+cannot still take effect. Do not hold a project admission or shared ledger lock
+over native I/O. Readers take the same slot lease for a consistent prefix. A busy read is
+unavailable, not `FREE`. If spanning several observations to make an actionable
+claim, revalidate the relevant sequence and attempt before acting. Reconciliation
+must acquire the lease, establish exact evidence, and append the resolution; it
+must not infer a result from absence, timeout, or handle identity alone.
+
+## Format and recovery
+
+The file is `slot-<sha256(os.fsencode(slot))>.jsonl` in the private project state
+directory, next to the corresponding `.lock`. Each record is one UTF-8 JSON object
+with `slot` (the hashed lock-file stem), `seq` (integer, starts at 1, contiguous),
+`timestamp` (UTC ISO 8601), `type` (event name below) and `payload` (object).
+The slot key must be constant, and a locked read checks it against the lease
+using that file. Sequence, not wall time, orders events. The writer emits ASCII
+JSON escapes, preserving legacy filenames represented by surrogate escapes.
+The line feed commits the record. An unterminated final line is ignored, even if its
+JSON is complete. A subsequent valid append under the lease truncates only that
+uncommitted suffix before appending. A malformed complete record, unknown event,
+sequence gap or illegal transition fails closed; none is silently skipped.
+
+`fold` consumes a binary file or iterable framed strictly on LF and returns a
+snapshot. An unterminated item before the end or an item containing multiple
+records is an error. `locked` scopes the reader/writer to the process and thread
+that acquired the slot lease; a forked child cannot use the inherited writer.
+Callers must not fork without exec while a slot lease is held. A non-exec child
+can inherit the existing `flock` and delay recovery after the owner dies; a busy
+lease withholds action until it is released.
+Duplicate JSON object members are rejected, including in payloads. Append
+requires the sequence the caller observed. A stale sequence or wrong `launch_id` cannot
+change the log. A missing or empty log folds
+to `FREE` at sequence zero: before cutover that is **not** evidence of successful
+import. Import explicitly marks every configured slot, including known-free slots.
+
+A process crash before the complete intent line authorizes no input. A complete
+intent without a complete outcome is unresolved, including a crash before native
+input, after input with a lost reply, or during outcome append. A complete outcome
+is authoritative even if the caller died before returning it. For example, an
+accepted dispatch with no startup verdict folds to `DISPATCHED`, not ready or free.
+No authoritative transition depends on a convenience pointer, card update,
+shared publication lock or holder sidecar creation/cleanup. I/O failure writing the
+log itself is not advisory. If an append fails, re-read before taking any action;
+report the primary native error and keep other errors distinct. Hooks that require
+startup success must not run before `started` is durable. Card repair is separate
+from lifecycle state. Durability covers honest single-host **process** crashes only;
+no fsync, power-loss guarantee, hostile writers, or distributed leases.
+
+## Transition table
+
+Only the transitions below are allowed. Except for import and legacy resolution,
+all payloads include `launch_id`, matching the current attempt except on `reserve`.
+`ref`, `session_id`, `terminal`, `incarnation`, `reason`, and `resume_note` are
+non-empty strings. `request`, `intent`, `proof`, and `evidence` are non-empty JSON
+objects; the caller owns the semantic proof (e.g. exact UUID and foreground for
+startup). `request` must include non-empty `argv` (array of strings), `journal_dir`
+(string) and `authority` (object identifying the approved executable). The exact
+invocation includes one `--session-id SESSION` option after the executable and
+before any `--`, with `SESSION` matching the reserved or adopted `session_id`.
+Live callers validate
+the executable and proof. Dispatch `intent.mode` is `create` or `reuse`.
+Both dispatch and retirement intents carry the exact `slot` key and `session_id`.
+`reuse` requires exact `terminal` and `incarnation` in both intent and acceptance.
+Retirement `intent.mode` is `exit` and includes the folded `terminal` and
+`incarnation`. Use sanitized receipts; never store prompts, secrets, or raw
+environments.
+
+| From | Event | To | Additional payload / precondition |
+|---|---|---|---|
+| `FREE` at seq 0 | `import_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` or `LEGACY-RELEASED` and non-empty `proof`; optional `park` |
+| `FREE` at seq 0 | `import_unresolved` | `LEGACY_UNRESOLVED` | `evidence`: conflicting or incomplete legacy claims with no potentially pending input |
+| `FREE` at seq 0 | `import_pending_input` | `LEGACY_INPUT_PENDING` | `evidence`: legacy claims including any pending or unclassified native input, with original identities |
+| `LEGACY_INPUT_PENDING` | `resolve_legacy_input` | `LEGACY_UNRESOLVED` | `evidence`: disposition and proof that all imported pending input is settled |
+| `FREE` | `reserve` | `RESERVED` | new `launch_id`, `ref`, `session_id`, `request` (exact argv, journal location and approved launch authority) |
+| `RESERVED` | `cancel_reservation` | `FREE` | `reason`; no input intent yet |
+| `RESERVED` | `dispatch_intent` | `DISPATCHING` | `intent`: create vs. reuse, exact target identity if known |
+| `DISPATCHING` | `dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` from native acceptance |
+| `DISPATCHING` | `reconcile_dispatch_accepted` | `DISPATCHED` | `terminal`, `incarnation`, `evidence` from independently reconciled acceptance |
+| `DISPATCHING` | `reconcile_no_dispatch` | `FREE` | `evidence`: `DISPATCH-NOT-APPLIED` and non-empty `proof` that input did not take effect and cannot still occur |
+| `DISPATCHED` | `started` | `STARTED` | `proof` of exact startup, not continuing liveness |
+| `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
+| `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
+| `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
+| `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
+| `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
+| `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
+| `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
+| `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
+| `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
+
+**Observation ordering:** Import, acceptance, startup (including unconfirmed),
+PARK, settled outcome, abort and reconciliation observations require `observed_slot`
+(the hashed slot key) and integer `observed_seq` in the payload. An observation
+of a reserved or accepted session also requires `observed_session_id`. Shell
+observations carry the slot and sequence inside `shell` with their `session_id`.
+Record this scope when obtaining proof, not when submitting it to the writer.
+Zero means observing an empty log. Equal sequences across different slots are
+not interchangeable; `expected_seq` only fences a write. Neither tail bytes
+nor wall-clock timestamps qualify as observation boundaries.
+
+Positive and negative dispatch evidence independently name the pending intent
+with `slot`, `launch_id`, `session_id`, `intent_seq`, and non-empty `proof`.
+Acceptance requires `DISPATCH-ACCEPTED` and names the accepted `terminal` and
+`incarnation`; refusal requires `DISPATCH-NOT-APPLIED`. The receipt's identity
+is distinct from the lookup scope.
+
+**Exact evidence contract:** `settled_outcome` and `reconcile_retirement_aborted`
+require `evidence` with the folded `session_id`, `terminal` and `incarnation`,
+a non-empty `proof` object, and the specified `disposition`:
+
+| Disposition | Positive proof required |
+|---|---|
+| `EXITED` | The exact session exited; no exit input remains pending |
+| `EXIT-NOT-APPLIED` | The exact exit action did not apply and cannot still apply; `evidence.intent_seq` names its `retire_intent` event |
+| `NEVER-STARTED` | The exact accepted invocation did not execute OMP and no dispatch input remains pending |
+
+Shell events carry a **separate** `shell` receipt with the folded `session_id`,
+`terminal` and `incarnation`, a non-empty `proof` object, the observation scope, and
+one of these `state` values:
+- `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
+- `CLEAN`: the exact shell is positively clean.
+- `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
+  absent from inventory.
+
+`SETTLED` remains occupied whether the invocation exited or never started.
+Commit it before obtaining shell proof, even if a recent shell observation
+exists. After a later `RESIDUE`, a release requires another observation. The
+reducer checks shape, identity and ordering; callers validate the native proof.
+
+Legacy input resolution requires `evidence.disposition` of `not_applied` or
+`applied_and_settled`, plus a non-empty `proof` object covering all pending input.
+Legacy input resolution, adoption and no-occupancy reconciliation receipts
+independently carry the exact `slot`, `import_seq`, and complete `claims` (the
+original import's evidence object). Proof for a subset cannot resolve the hold,
+even when those claims share a slot and sequence.
+It keeps the imported claims in the fold for subsequent classification. Live
+ownership or a visible shell alone is not proof: queued input can still arrive.
+No adoption or release is allowed before this separate event.
+
+Legacy adoption evidence must independently name the proposed `launch_id`,
+`ref`, `session_id`, `terminal` and `incarnation`, with non-empty ownership
+`proof`. Parked adoption also requires the same identities in its startup
+`proof` and the matching `resume_note` in its ownership evidence. Proof for
+one legacy claim cannot settle another claim on the same slot and sequence.
+`NO-LEGACY-OCCUPANCY` only resolves an imported claim that did not represent an
+occupied attempt (for example, a stale alias). For an occupied or exited
+attempt, adopt the exact identity, commit `settled_outcome`, then obtain a
+fresh shell observation for `release`. Without positive proof either way, the
+slot stays occupied.
+`LEGACY-RELEASED` applies only at import and requires an already completed
+legacy release, not just legacy exit proof plus a current clean shell.
+
+Every import event accepts an optional verified, still-outstanding historical
+`park` receipt with `launch_id` and `resume_note`. Pending-input resolution and
+ordinary legacy adoption preserve it: adoption is not a new successor dispatch.
+The reservation caller mints a fresh launch ID; the state machine checks
+identity on continuation, not historical ID uniqueness.
+
+`DISPATCHING` retains the reservation and dispatch intent. `DISPATCHED` names the
+accepted attempt awaiting startup proof; `UNCONFIRMED` names one with a failed
+startup check. Neither is permission to target a builder or send a guarded exit.
+`RETIRING` keeps the exit intent and the prior phase for an exact abort. A new
+exit intent drops prior outcome evidence from the snapshot; the log retains it.
+An abort receipt must name the pending intent's sequence, not merely the same
+builder or the sequence of the caller's latest read.
+`RESIDUE` records a proved exit with an occupied pane. Main ruling
+`msg_10131e4e9c16` intentionally removes automatic post-exit Ctrl-U: no edge
+authorizes Fleet to type into the pane after exit. Once migrated, restart and
+retire must refuse in `RESIDUE`, telling the operator to clear the pane and run
+reconcile. A later positive `CLEAN` or `WITNESSED-CLOSED` observation can complete
+retirement by committing `release`.
+An exact ready shell can suppress stale notices without releasing capacity.
+A successor reservation starts a fresh attempt projection: preceding outcome
+and shell receipts stay in the log, not in the successor snapshot. An outstanding
+PARK receipt remains in the fold until a later launch is durably accepted, even
+if its startup or hook fails. The supervisor need not see that successor first.
+
+## Legacy import and cutover
+
+The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
+of quiesced legacy state. Under the slot lease it appends exactly one import
+event: `import_free` only for a slot with no legacy claims, `import_pending_input`
+for recorded pending native input, or `import_unresolved` for all other claims.
+Both legacy claim states occupy the slot. There is no automatic adoption,
+release, or PARK verification. Explicit reconcile must classify the whole claim
+set before cutover; import does not consult Orca or infer a result by joining
+legacy files.
+
+| Legacy source | Import / replacement |
+|---|---|
+| `launches.json`, `last-launch.json` | Preserve both claims independently, even if they agree. Neither establishes current ownership. |
+| `launch-preparations.json` | Preserve original worktree and session identities. `launch-attempted` gets a pending-input label, not a launch ID or retry permission. |
+| `retirements.json`, `reconciliations.json` | Preserve recorded identities and stage. Pending exit, replacement, or Ctrl-U gets a pending-input label; a claimed release stays occupied until reconcile. |
+| `parks.json`, `park-reconciliations.json` | Preserve claims and resume notes without verifying settlement. A receipt with no slot stays a claim on all slots it cannot be excluded from. |
+| `stops.json` | Preserve each non-empty launch-wide guard as unclassified input for every slot. No slot attribution or settlement is inferred from task journals or other files. |
+| `ready-*.json`, `needs-next.json`, task-thread and carry ledgers | Keep delivery/approval receipts keyed to the exact attempt. They do not free capacity or grant lane ownership. Revalidate terminal delivery against the fold; defer an individual lane's I/O failure without dropping unrelated notices. |
+| `*-holder.json` | Diagnostics only. The lock file still coordinates writers; a sidecar does not authorize or block a durable transition. |
+| `supervisor.json` governor `active` | Retain a durable PARK request for its exact slot as unresolved. Cached inventory is not imported. |
+| Orca inventory, PTY, process, OMP journal | Live observations for reconcile and command guards; not imported as a second state store. |
+
+The scratch importer requires an explicit absolute path to an existing copy,
+outside both configured and default live state trees and not an alias of either root.
+Fixed-copy contract: piece 2 reads a fixed, quiescent copy: a fresh scratch per input, no concurrent writers during import or preview, no mount aliases; coherent live reads are deferred to cutover.
+Input precondition: the scratch dir is a COMPLETE copy of the named legacy receipt files. FREE describes the supplied files only, never the live source; the preview never authorizes a launch.
+The import is one-shot: if a lane log exists, use a fresh scratch copy, even
+after a partial failure. Linked scratch output locks or logs are out of scope.
+The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
+noncanonical slot paths, and conflicting or unconfigured slot assignments.
+It writes sanitized identities and digests, not commands or screen contents.
+Only a fold with an import as its first event counts as a completed import.
+The previews do not require Orca installed or accept nonregular lock or log files.
+A missing, busy, malformed or unreadable import is unavailable, not proof of capacity.
+`fleet status --lane-log` and `fleet may-start --lane-log` read only the folds:
+per-slot phase, last committed event and sequence, and the known non-free count
+(add `--json` for structured output). Unresolved imports, pending native intents
+(`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
+partial capacity result. The preview does not contact Orca,
+check quota or protection, update caches, or repair logs. Plain status uses
+legacy state in legacy mode and the [inventory-checked
+projection](#disposable-supervisor-projection) in disposable log mode.
+
+### Launch journal evidence
+
+Piece 3 exercises the existing lease-held log using synthetic replies. It adds
+pure evidence classification, not a launch command, opt-in, or native writer.
+The default launcher, restart and supervised dispatch are unchanged. The live
+cutover must bind journal and native worktree to the identical slot lease.
+
+| Boundary | Event | Fold before the event commits |
+|---|---|---|
+| Prepare exact launch, session and argv | `reserve` | `FREE` |
+| Record the intended target before input | `dispatch_intent` | `RESERVED` |
+| Correlate a native acknowledgement to that intent | `dispatch_accepted` | `DISPATCHING` |
+| Verify the OMP journal | `started` or `startup_unconfirmed` | `DISPATCHED` |
+
+A lost, malformed or mismatched reply leaves `DISPATCHING`; it is not refusal
+and does not permit a second reservation. The journal sample must have the
+expected UUID in its filename and a complete UTF-8 session header containing
+that UUID and cwd. OMP title metadata may precede the header. Missing,
+incomplete or mismatched samples yield `UNCONFIRMED`. This is not a claim of
+process custody, prompt consumption or continuing liveness. Journal discovery,
+executable checks, and native dispatch are cutover responsibilities.
+
+**Stock Orca receipt probe (1.4.305).** Independent disposable-terminal probes
+observed create returning `result.terminal.{handle,incarnationId,worktreeId}`;
+`worktreeId` matched the selected worktree. A shell send of `:` returned
+`result.send.{accepted,handle,prompt.processIncarnation}`; the handle matched
+the target, and `processIncarnation` matched `terminal show`'s `incarnationId`.
+The shell receipt had no top-level `send.incarnationId`. The tests retain only
+the consumed fields with synthetic identities. Read-only `terminal create
+--help` and `terminal send --help` identify the stock operations; neither
+command is invoked by the journal tests. The probes did not test incarnation
+replacement during send.
+
+### Cutover switch
+
+`lane_log: legacy` is the default and leaves existing behavior unchanged.
+`lane_log: log` selects the journal as the only lane authority, with no writes to
+legacy lifecycle files. Use `log` **only** on a disposable project with a verified
+import and registered Orca worktrees at the configured, canonical slot paths.
+Launch requires Linux descriptor-based execution and manual publication policy.
+It assigns the actual Pad task using the shared builder prompt with log-mode
+instructions for waits, handoff and PARK. `retire` checks real-task completion
+in disposable lanes only. The disposable
+[task-thread commands](#task-thread-delivery) do not fall back to legacy.
+Explicit `status --lane-log` and
+`may-start --lane-log` remain read-only previews.
+An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
+
+Admission counts non-free folds and refuses a competing ref or unresolved native
+input. A `FREE` slot must have no Orca panes, even ready shells. In a non-free
+slot, each observed pane must match the journaled terminal and incarnation.
+Fleet uses native membership, not screens, branch or title. In the disposable
+project, keep Main outside the configured builder slots.
+Fleet checks membership after taking the slot lease, before preparing the
+checkout or running hooks, and rechecks before reservation. Incomplete native
+inventory, including omitted hosts or inconsistent pane worktree ID and path,
+withholds admission.
+The project admission lock ends at reservation. Under the same exact slot lease,
+Fleet commits a create intent with the selected worktree, then creates a new pane.
+Log-mode launch never sends input to existing panes. Reuse requires a native
+conditional-delivery primitive that verifies the recipient at delivery.
+Quiescent operator precondition: during lease-held log-mode lifecycle commands,
+do not manually mutate the configured Orca slots or their panes, or replace,
+relocate or relink slot directories. No editor or Git activity in the lane
+worktree during a ready command. Keep both the Pad server and the Fleet host
+NTP-synchronized throughout the attempt; relative skew must stay well below
+the fixed 60-second margin. On the Fleet host,
+`timedatectl show -p NTPSynchronized --value` must report `yes` before launch;
+the completion selector also checks it. The Pad server and endpoint
+configuration (`.pad.toml`, CLI server binding) for a
+project does not change between a lane's launch and its completion; cloned Pad
+instances preserving IDs are a non-goal. Violations of this contract are
+FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+replacement only (the updater renames a new file into place), never in-place
+writes. The bootstrap reopens the same approved inode; it does not share the
+launcher's descriptor. Each process pins its own descriptor for its probes or
+exec. No copying of OMP or updater changes.
+Only a reply tied to the create intent permits `dispatch_accepted`. The matching
+OMP journal must establish startup before updating the card or invoking `after_launch`.
+Stock Orca submits the create command to the initial shell; log-mode launch
+uses `exec` without a subshell, replacing that shell with the pinned bootstrap
+and then OMP. The launch request records this process model. Retirement also
+verifies via Linux `/proc` that OMP leads the foreground controlling PTY
+session, not a foreground job under a returning shell.
+
+### Disposable log-mode retire and launch
+
+Run from the configured Main terminal after the builder settles and stops:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --pr N
+fleet --config CONFIG launch NEXT --slot SLOT
+```
+
+Omit `--pr` only for a historical startup probe. A merged PR must be attributable
+to this launch and the exact task thread must be settled. A `No-PR:` result,
+an unsettled result, or a pending or completed PARK does not qualify. Under
+the slot lease `retire` also checks
+the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
+live session lease and exact foreground process. The intent carries completion
+through reconcile, release, and any canceled reservation. It no longer
+constrains the slot after an accepted successor dispatch.
+
+The second command is a separate Main decision with full launch admission.
+Do not launch until retirement or reconcile reports `FREE`. Choose a different
+eligible task: a released completion blocks a same-ref continuation across
+configured slots while its receipt is outstanding. Launching into a lane
+with a released completion requires the configured Main caller. This slice
+does not prepare a same-task branch or resume parked WIP. If launch refuses
+before input, correct the refusal and use `launch` again; after a dispatch
+intent use reconcile, not replay. No `restart` wrapper or live flip.
+Main launches a given ref into only one slot at a time; even a refused launch
+can leave that slot's checkout changed. If the lane is still `FREE`, inspect
+the checkout before reuse; `fleet reconcile` applies only to a recorded attempt.
+
+| Boundary | Committed state | After interruption |
+|---|---|---|
+| Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
+| Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
+| Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
+| Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
+
+The stock send reply names the pane handle and process incarnation, not an
+OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
+instead of returning to a shell. `retire` requires the send receipt plus a
+stock `terminal wait --for exit` witness for the same handle with a normal
+zero exit status, and verifies the recorded OMP process no longer exists on
+the same boot. A crash, lost receipt, or missing witness cannot settle the
+retire. After committing `EXITED`, Fleet verifies the same pane incarnation
+is disconnected and confirms the worktree is empty. Absence alone does not
+release a lane. Fleet never closes the terminal or sends Ctrl-U here.
+The reducer retains shell residue and release transitions for manual recovery
+of legacy-style panes; `retire` does not send input to those panes. For a held
+disposable lane, retain the log and use [disposable reconcile](#disposable-reconcile),
+not another retire.
+
+### Disposable reconcile
+
+Main can reconcile one event at a time with `fleet reconcile --slot SLOT
+--launch ID --seq N`. Use the committed launch ID and sequence; a stale value
+refuses before inspecting Orca. Reconcile never sends input or reruns launch
+hooks. It uses only imported, create-only exec-OMP launches:
+
+| Fold | Positive evidence and next event |
+|---|---|
+| `RESERVED` | No committed dispatch intent: cancel. |
+| `DISPATCHING` | Sole exact worktree pane, approved foreground OMP and exact session journal: reconcile acceptance. |
+| `DISPATCHED`, `UNCONFIRMED` | Same evidence for the recorded pane/incarnation: reconcile startup. |
+| `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
+| `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. |
+
+For lost creates, the exact OMP session header's UTC time must fall between
+committed dispatch intent and recovery append. It is the conservative historical
+acceptance boundary for PARK and completion; recovery records its own event
+time separately. Normal receipt timing and the 60-second margin are unchanged.
+
+A timeout, missing journal, empty inventory or a live screen alone never
+proves that native input did not apply. Without the required witnesses the
+command appends nothing. There is no operator override. A pending PARK receipt
+cannot be bypassed; known native IDs are recovered with
+the same `thread parked` invocation, not this command. `PARKED` and legacy
+import claims are not resolved here.
+
+### Readiness proof selection
+
+The read-only `fleet.lane_completion.select` API consumes the current accepted
+`STARTED` fold and the exact settled investigation receipt. It
+does not open a task thread, read or write legacy lifecycle state, or send
+messages. The delivery command owns validating the live caller, creating the
+settlement receipt and holding the slot lease across proof and submission.
+
+The selector checks host NTP synchronization and requires the current Pad
+workspace slug to match the one recorded at reservation before reading evidence.
+The live item must match both the Pad workspace ID and item ID recorded then,
+and a NEXT comment must carry that workspace ID. A historical startup probe
+(recorded without a Run) may still be retired by Main without `--pr` under
+the same native guards, but it does not supply task completion proof. The exact settled investigation
+receipt must name the folded launch, sequence, slot, session, terminal and
+incarnation, contain a standalone `No-PR:` line, and show settlement at least
+60 seconds after accepted dispatch. A separate handoff boundary cannot predate
+settlement and Pad must report the task done. Unavailable Pad reads cannot
+supply proof.
+
+For a known PR number, `fleet.lane_completion.select_merge` reads the PR in the
+configured GitHub repository. Its base and source repository IDs must match the
+accepted `STARTED` launch's repository ID; the source name and branch must also
+match. Repository names are case-insensitive; branch names are not. Older
+reservations without the repository ID cannot supply merge proof. The PR's merge
+time and the committer time from the GitHub Git commit object for its exact final
+head must each be at least 60 seconds after accepted dispatch. The squash/merge
+commit and author date are not evidence.
+An unchanged inherited head does not qualify just because it merges during the
+launch. A new or rebased head can qualify. This attributes work by time under
+the documented honest-clock contract: the committing host must also stay
+synchronized, and operators must not override committer timestamps or let
+another operator write the task branch during the attempt. The host NTP check
+does not verify those prerequisites. Launch takes the repository ID from existing
+admission metadata and refuses if it changes during branch preparation. It adds
+no GitHub request or starting-head capture for this proof. Use a project hosted
+on public GitHub.com for both launch and completion. Both selector reads target
+`https://api.github.com` explicitly; GitHub Enterprise Server and restored or
+cloned same-name instances are non-goals. The selector does not discover PRs,
+select a handoff, or authorize delivery.
+
+With NEXT specified, the selector returns the ID of a Pad comment on NEXT
+that begins with the structured prefix, for example
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
+the prefix and a timestamp at least 60 seconds after the investigation handoff
+boundary. The selector checks the finished item's live `done` status after
+observing the qualifying comment. The operator must not edit or delete the
+handoff during proof selection. The comment shows a timely declaration
+exists, not that it names concrete work. Main checks it before restart and
+withholds restart for a missing action, placeholder or otherwise unapproved
+scope. Without NEXT, no handoff is needed.
+
+### Task-thread delivery
+
+`thread open REF [--slot SLOT]` records a canonical Pad thread. `thread result
+REF --body TEXT` sends one status and settles after the native ID and Pad
+record are durable. Then use `thread ready NEXT [--pr N] [--body TEXT]` or
+`thread needs-next REF [--pr N]` to send one shared next-ref question. Supply
+`--pr` for merged work; that selects the known-PR proof only, even when the
+result mentions `No-PR:`. Otherwise an exact settled Pad-done investigation
+is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
+after merge or the investigation handoff boundary. Needs-next needs no handoff.
+For new investigation sends, check the exact Pad item again after capability
+preflight, immediately before committing intent. This is not a Pad transaction.
+These commands prove enqueue, not wake, launch approval or retirement.
+`thread question` and typed `thread report` send one native question on a unique
+subthread. An unresolved decision blocks another question, `result` and PARK.
+Run `thread wait` from the builder terminal. Its timeout budgets native reads,
+slot lease acquisition, live checks and Pad recording. It reads native history
+without consuming it or holding the lease, then rechecks the exact attempt and
+question before recording a matching native Main reply (including the Run
+and `Re:` subject of the original question). An in-thread status is not a
+decision. Another wait can finish recording after a timeout or Pad failure
+without sending again. Native replies may wake the builder, but enqueue does
+not prove wake. Keep a bounded asynchronous decision wait armed.
+Main can use `thread send` for normal steering. `thread check` lists exact-attempt
+steering receipts in send order as JSON lines; acknowledge only after processing.
+Neither command types into the pane. `thread reopen`, `stop` and `pending`
+remain unavailable. Legacy does not accept `--pr`.
+
+The exact slot lease spans proof and delivery. A current accepted `STARTED`
+launch must identify the caller's unbound pane, incarnation, worktree and live
+foreground OMP session. The reservation freezes the destination Run and Pad
+workspace. Older probes without that Run cannot open threads. Each launch has
+a separate atomic thread receipt with the exact folded sequence and identity.
+The thread receipt does not change lane ownership or release capacity.
+
+| Durable delivery state | Retry after interruption |
+|---|---|
+| No send receipt | Re-prove current completion and handoff. Cold capability/preflight failure writes no send receipt. |
+| `SENDING` | Do not resend. Only a proven local process-creation refusal removes this exact receipt; a crash before removal, post-start error, missing reply or timeout leaves it fenced. |
+| `SENT` with native ID | Record the same ID on Pad if needed, never resend or re-prove the historical send. A Pad write with a lost reply may leave a duplicate copy of the same ID. |
+| Pad recorded | Return the existing receipt. For result, finish durable settlement before sampling the separate investigation handoff boundary. |
+
+### Disposable PARK
+
+`thread parked REF --resume-note COMMENT_ID` uses the canonical opened attempt
+and the same native status receipt. The exact Pad workspace and item IDs must
+match the launch. The comment's first line must declare
+`REF resume: Next-Action: <concrete next step>`, at least 60 seconds after dispatch
+acceptance under the same clock contract. Do not edit or delete the note during
+proof. The builder is the only branch writer through PARK and keeps the checkout
+quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
+repository's stable ID and exact task branch head, without following renames.
+The ID must match the launch, and the returned head must match local HEAD.
+PARK never consults local Git remotes. It then verifies the local branch,
+head, index and tracked status. Git inspection diagnostics on stderr withhold
+PARK even when Git exits successfully.
+Sparse checkouts and gitlinks are refused without entering any submodule.
+So are assume-unchanged or skip-worktree entries and
+Git environment overrides that can redirect the checkout or index. Fleet also
+compares tracked files with HEAD using a private fresh index, so cached file
+metadata cannot hide content changes. Both checks compare executable bits and
+symlink types even if the checkout opts out. This proof assumes a POSIX
+filesystem and Git's normal content semantics; filter or attribute drivers
+that misreport content and non-POSIX filesystems are out of scope. Fleet does
+not clean or stage files; the report gives the non-ignored untracked total and
+lists up to 50 paths, stopping at an 8 KiB budget for JSON-quoted path lines.
+
+A refused proof leaves `STARTED` without a send receipt. An ambiguous send
+leaves `STARTED` with the exact attempt fenced against further task-thread
+actions except resolving the same receipt. After a known native ID and Pad
+record are durable, append `parked` under the same slot lease. Interruption
+before the append allows completing the same receipt without another send.
+Disposable `retire` refuses while a PARK receipt is pending on the exact
+launch, even if the fold still says `STARTED`. After the append the same
+PARK command returns the recorded receipt. `PARKED`
+remains occupied; disposable mode cannot retire or reassign a parked lane.
+It does not qualify for log-mode ready or needs-next.
+The native message alone is not proof of completion; Main checks the fold.
+Legacy restart and reconcile instructions do not apply.
+
+### Disposable supervisor projection
+
+Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
+or omit `--once` for repeated observations. The command reports `lane_log`
+and publishes it in the local snapshot. Before briefing disposable PR work, Main
+verifies the builder's `watch-pr` prerequisites:
+- If `github.read_auth` is configured, its App must resolve and successfully
+  look up the repository ID. Even a fresh snapshot cannot substitute for this.
+- If no App is configured, stock credentials must successfully look up the
+  repository ID and the supervisor must continuously refresh matching snapshots.
+  A one-shot observation is not enough.
+If neither case holds, brief investigation only; do not open a PR.
+Each configured slot is folded under its existing lease; logs are not created,
+repaired or appended by the reader.
+The snapshot counts known non-free folds even if a pane vanished. Busy, missing
+or invalid folds and conflicts with Orca inventory withhold the partial capacity
+result; `UNAVAILABLE` is never vacant. A conflict attributable to specific
+slots does not hide unrelated healthy lanes. Unscoped inventory failures,
+including omitted hosts, withhold every lane. Compare the reported sequences
+for diagnosis only: the slots and Orca inventory are not one atomic observation.
+`lane_capacity_available` does not authorize launch or replace its checks.
+
+Plain `status` and the supervisor use the same inventory-checked projection.
+Plain `may-start` is unavailable in disposable log mode. The explicit
+`may-start --lane-log` preview is unchanged: it checks history, not launch
+eligibility. The configured Main uses the ordinary native Run `wait` after
+Orca confirms its binding. After rebinding Main, update the configured
+terminal before resuming the wait; stale log-mode config cannot check or
+acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
+
+Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
+PTY input in log mode: stock Orca cannot condition input on the exact pane
+still having an idle empty composer. Native Run mail and replies are unchanged.
+No legacy automation, event hooks or central push run. Service installation
+and live project cutover remain out of scope. Main owns any future project
+flip: quiesce writers, import and verify under the existing leases, then
+activate with owner approval. Rollback also requires quiescence. Never run
+old writers alongside log authority. Task-thread and delivery receipts are
+separate protocols, not lane authority.
+
+## Regression acceptance by piece
+
+- **Core (this piece):** exercise every table edge and refusal, exact identity and
+  stale-sequence checks, per-slot contention, malformed complete UTF-8 records and
+  every byte cut in each record of a lifecycle. Include lost dispatch reply with
+  neither an outcome nor a new identity, verified exit without release, and PARK
+  crossing reconciled failed and accepted successors (TASK-250 r1–r2, r5, r18, r20).
+- **Import / status / admission:** preserve absent legacy canonical, ambiguous
+  Ctrl-U even at an exact ready shell, unknown UUID-only receipt, conflicting
+  pointers, failed/malformed pointer reads, and hold continuously across reservation
+  promotion. Verify both JSON and text, including incomplete inventory and ambiguity
+  diagnostics (#79, r2–r4, r9–r10, r13–r16, r19, TASK-253).
+- **Launch / restart:** pin substituted same-version executable and concurrent
+  updater readers, lost/undecodable replies, journal enumeration/open/UTF-8 failures,
+  startup append/card/hook independence, and accepted identity independent of sidecar
+  create/unlink or diagnostic re-reads. Verify no native I/O under shared locks and
+  no exit before authoritative replacement preconditions (#79, r1–r5, r6–r10,
+  r14, r16, r19–r21). The executable and journal checks belong to callers, not the
+  reducer.
+- **Thread / supervisor / reconcile:** refuse stale send, carry, reopen, thread
+  open and wake across reuse. Revalidate lane-free notices, contain per-lane late
+  I/O, suppress extinct turn-ceiling targets without freeing capacity, and retain
+  exact retirement history across multiple successors without requiring intervening
+  supervisor samples (r2–r3, r6, r11–r12, r16–r18, r20–r21, TASK-249/255).

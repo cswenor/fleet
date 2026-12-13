@@ -7,6 +7,8 @@ import shutil
 import sys
 import yaml
 
+from .state import project_path
+
 STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
@@ -62,11 +64,13 @@ def validate_statuses(statuses, *, allow_no_progress=False):
     return statuses
 
 
-def load(path):
+def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     c = yaml.safe_load(path.read_text())
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
+    if c.get('lane_log', 'legacy') not in ('legacy', 'log'):
+        raise ValueError('lane_log must be legacy or log')
     for key in ('repo', 'root', 'orca_repo_id', 'pad_workspace', 'builder', 'coordinator'):
         if not c.get(key):
             raise ValueError(f'missing config: {key}')
@@ -93,7 +97,7 @@ def load(path):
     if extension is not None and (not isinstance(extension, str) or not Path(extension).is_absolute()):
         raise ValueError('builder.orca_status_extension must be an absolute path or null')
     b.setdefault('footer',
-        'Run anything that can exceed a few minutes (test suites, evals, profilers, CI waits) as an async background job with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. Never block your turn in a single foreground wait longer than ~10 minutes. On a background timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit timeout is the hang detector. '
+        'Run anything that can exceed a few minutes (test suites, evals, profilers, CI waits) as a background job (for background jobs in the Bash tool on omp 19.4.10 or later, use `cmd &` instead of the removed `async` flag; on older omp, use `async`) with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. Never block your turn in a single foreground wait longer than ~10 minutes. On a background timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit timeout is the hang detector. '
         'This session is already fresh for the assigned task. Do not signal FRESH-READY for an inherited handoff or boundary. Pick the next piece by plan priority, usually the same feature; the same ref is allowed. Never switch to an unrelated task just to get a different ref. Only after publishing your NEXT piece of work (merged after your launch) and writing its concrete next-piece handoff after that merge, settle the primary thread with fleet --config CONFIG thread result REF, then make fleet --config CONFIG thread ready NEXT [--body TEXT] your last lane action and stop. Same-ref readiness requires the newer merge and later concrete handoff on that ref; Pad done alone is insufficient. Never raw-send FRESH-READY. Ready sends a native question for Main to rule on launch in-thread; stop after sending without waiting for the reply. Never resend an existing ready receipt. Never resume context or silently switch provider/model. While you own an open PR, MUST keep fleet watch-pr PR armed as an async background command; process each event and re-arm after every completion (including timeout/error) until merged or closed. Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns. Decision requests use EXACTLY ONE channel: fleet thread question. It sends the native type question to run:<coordinator.run> itself; never also send a direct orca send/ask/question for the same decision. Follow-ups use reply/status in the same pending native subthread, not a new direct question. Ordinary progress/PARK reports may still use raw native send with --type status. If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen REF --authorized-by MSG_ID before any new question; never fall back to direct Run questions. Use the same config as thread open. '
         'Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. Fresh supervisor snapshots avoid extra GitHub calls; --debug shows source/fallback reason and counters. '
         'After reporting PARKED or successfully sending thread ready, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path (fleet restart for eligible finished work, or manual idle-proof /exit + fleet reconcile).')
@@ -117,7 +121,11 @@ def load(path):
         raise ValueError('builder.max must be positive')
     if not isinstance(b['slots'], list) or not all(isinstance(s, str) for s in b['slots']):
         raise ValueError('builder.slots must be paths')
-    b['slots'] = [str(Path(s).expanduser().resolve()) for s in b['slots']]
+    slots = [Path(s).expanduser() for s in b['slots']]
+    b['slots'] = [str(s.resolve()) for s in slots]
+    if c.get('lane_log') == 'log':
+        if [str(s) for s in slots] != b['slots'] or len(set(b['slots'])) != len(slots):
+            raise ValueError('log mode requires distinct canonical builder slot paths')
     q = c.setdefault('quota', {})
     q['provider'] = b['resolved_model'].split('/')[0]
     q.setdefault('reserve_percent', 10)
@@ -178,6 +186,14 @@ def load(path):
                 or not Path(auth['app_env_file']).is_absolute()
                 or type(auth['installation_id']) is not int or auth['installation_id'] < 1):
             raise ValueError('github.read_auth requires an absolute app_env_file and positive installation_id')
+    review = c.setdefault('review', {})
+    if not isinstance(review, dict) or set(review) - {'accepted_verdicts'}:
+        raise ValueError('review must map accepted_verdicts')
+    verdicts = review.get('accepted_verdicts', ['PASS'])
+    if (not isinstance(verdicts, list) or not verdicts
+            or any(v not in ('PASS', 'BASELINE-ONLY') for v in verdicts)
+            or len(set(verdicts)) != len(verdicts)):
+        raise ValueError('review.accepted_verdicts must be a nonempty list of distinct PASS or BASELINE-ONLY verdicts')
     publication = c.setdefault('publication', {})
     if (not isinstance(publication, dict) or
             set(publication) - {'mode', 'release', 'review_app', 'hold_label', 'merge_method'}):
@@ -257,11 +273,11 @@ def load(path):
     if 'review_bot' in c:
         from .review_bot_config import validate
         validate(c)
-    c['orca'] = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
-                 shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
-    if not c['orca']:
-        raise ValueError('set orca to the absolute Orca CLI path')
+    if require_orca:
+        c['orca'] = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
+                     shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
+        if not c['orca']:
+            raise ValueError('set orca to the absolute Orca CLI path')
     c['_path'] = str(path)
-    base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    c['_state'] = str(base / 'fleet' / c['repo'].replace('/', '--'))
+    c['_state'] = str(project_path(c['repo']))
     return c

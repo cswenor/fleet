@@ -18,6 +18,8 @@ class IdleCollectionTests(unittest.TestCase):
         self.prs = []
         self.entries = []
         self.tip = 'base'
+        self.repo_id = 1234
+        self.api = 'https://api.github.com'
         self.queue_unknown = False
         self.runs = []
         self.paths = []
@@ -36,7 +38,8 @@ class IdleCollectionTests(unittest.TestCase):
             return {'data': {'repository': {'mergeQueue': {'entries': {
                 'nodes': copy.deepcopy(self.entries), 'pageInfo': {'hasNextPage': False}}}}}}
         if path == 'repos/owner/repo':
-            return {'full_name': 'owner/repo', 'default_branch': 'main'}
+            return {'full_name': 'owner/repo', 'default_branch': 'main', 'id': self.repo_id,
+                    'url': self.api + '/repos/owner/repo'}
         if '/git/ref/heads/' in path:
             return {'object': {'sha': self.tip}}
         if '/pulls?state=all' in path:
@@ -57,12 +60,35 @@ class IdleCollectionTests(unittest.TestCase):
     def pr(self, state='open', merged=None):
         return {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
                 'head': {'sha': 'feature', 'ref': 'feature'}, 'state': state,
+                'base': {'repo': {'id': self.repo_id}},
                 'mergeable_state': 'clean', 'created_at': self.now, 'updated_at': self.now,
                 'closed_at': self.now if state == 'closed' else None, 'merged_at': merged}
 
     def collect(self, previous):
         self.paths.clear()
         return github.collect(self.c, idle_previous=previous)
+
+    def test_reused_slug_does_not_republish_previous_repositories_idle_history(self):
+        first = self.collect({})
+        first['merge_group_runs'].append({'id': 11, 'prs': [], 'status': 'completed',
+                                          'conclusion': 'success', 'created_at': self.now})
+        self.repo_id = 4321
+        second = self.collect(first)
+        self.assertEqual(second['repo_id'], 4321)
+        self.assertEqual(second['merge_group_runs'], [])
+
+    def test_collection_refuses_pr_from_a_different_repository(self):
+        self.prs = [self.pr('closed', merged=self.now)]
+        self.repo_id = 4321  # Metadata and listed PR now disagree.
+        with self.assertRaisesRegex(CommandError, 'repository ID changed'):
+            self.collect({})
+
+    def test_enterprise_idle_still_reuses_same_repository_history(self):
+        self.api = 'https://github.example.com/api/v3'
+        first = self.collect({})
+        second = self.collect(first)
+        self.assertIsNone(second['repo_id'])
+        self.assertFalse(any('/commits?' in path for path in self.paths))
 
     def test_unchanged_idle_skips_commit_scan_and_group_enrichment(self):
         first = self.collect({})
