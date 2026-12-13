@@ -617,7 +617,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             raise ValueError('guarded replacement is not available in log mode')
         from .steering import _main_terminal
         _main_terminal(c, operation='log-mode launch')
-    lock = nullcontext() if _locked or logged else state.lock(c, 'launcher', operation='launch')
+        lock = state.lock(c, f'launch-ref-{ref}', track_holder=False)
+    else:
+        lock = nullcontext() if _locked else state.lock(c, 'launcher', operation='launch')
     prepare = nullcontext({}) if logged else _preparation_receipt(c, ref)
     with lock, ExitStack() as lease, prepare as preparation:
         preparation_started_at = time.time()

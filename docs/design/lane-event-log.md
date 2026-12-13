@@ -313,8 +313,11 @@ Fleet checks membership after taking the slot lease, before preparing the
 checkout or running hooks, and rechecks before reservation. Incomplete native
 inventory, including omitted hosts or inconsistent pane worktree ID and path,
 withholds admission.
-The project admission lock ends at reservation. Under the same exact slot lease,
-Fleet commits a create intent with the selected worktree, then creates a new pane.
+A launch holds a per-ref lock from before admission through startup. An
+overlapping launch of that ref exits 4 before hooks or checkout, even in a
+different slot. Different refs do not share this lock; normal admission still
+applies. The project admission lock ends at reservation. Under the same exact
+slot lease, Fleet commits a create intent and creates a new pane.
 Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
@@ -372,9 +375,9 @@ there is no special PARK resume or guarantee of the recorded WIP head.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
-Main launches a given ref into only one slot at a time; even a refused launch
-can leave that slot's checkout changed. If the lane is still `FREE`, inspect
-the checkout before reuse; `fleet reconcile` applies only to a recorded attempt.
+A refusal after preparation can still leave the checkout changed. If the lane
+is `FREE`, inspect the checkout before reuse; `fleet reconcile` applies only
+to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|

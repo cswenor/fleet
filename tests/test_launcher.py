@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
@@ -8,6 +9,7 @@ import shlex
 import stat
 import sys
 import tempfile
+from threading import Event
 import unittest
 import subprocess
 from unittest.mock import patch
@@ -309,33 +311,35 @@ class RestartTests(unittest.TestCase):
             }, expected_seq=0)
         return Path(self.c['_state']) / f'{key}.jsonl'
 
-    def _native_logged_start(self, c, *args):
+    def _native_logged_start(self, c, *args, slot=None, tree='tree', ref='TASK-123'):
+        slot = slot or self.slot
         stock = type(self).orca(self, c, *args)
         self.assertNotEqual(args[:2], ('terminal', 'send'))
         if args[:2] != ('terminal', 'create'):
             return stock
-        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot):
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, slot):
             self.fail('native dispatch did not hold the exact slot lease')
         with state.lock(c, 'lane-admission', track_holder=False):
             pass  # The project lock must not be held across the native call.
-        path = Path(c['_state']) / (state.slot_key(self.slot) + '.jsonl')
+        path = Path(c['_state']) / (state.slot_key(slot) + '.jsonl')
         with path.open('rb') as records:
             pending = lanelog.fold(records)
         self.assertEqual(pending.phase, 'DISPATCHING')
-        self.assertEqual(pending.intent['worktree'], 'tree')
+        self.assertEqual(pending.intent['worktree'], tree)
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
         self.assertEqual(pending.request['run'], c['coordinator']['run'])
         self.assertEqual(pending.request['repo'], c['repo'])
         self.assertEqual(pending.request['repo_id'], 1234)
         self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')
-        self.assertEqual(pending.request['pad_item_id'], 'TASK-123-id')
+        self.assertEqual(pending.request['pad_item_id'], ref + '-id')
         command = shlex.split(args[args.index('--command') + 1])
         session = command[command.index('--session-id') + 1]
         self.assertEqual(session, pending.session_id)
         journal = Path(pending.request['journal_dir']) / f'log_{session}.jsonl'
-        journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': self.slot}) + '\n')
-        return {'terminal': {'handle': 'new-terminal', 'incarnationId': 'created', 'worktreeId': 'tree'}}
+        journal.write_text(json.dumps({'type': 'session', 'id': session, 'cwd': slot}) + '\n')
+        return {'terminal': {'handle': 'new-terminal' if tree == 'tree' else 'other-terminal',
+                             'incarnationId': 'created', 'worktreeId': tree}}
 
     def test_log_launch_creates_in_empty_slot_without_touching_legacy_receipts(self):
         path = self._log_mode()
@@ -355,6 +359,67 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(legacy.read_bytes(), b'not valid JSON')
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_fences_same_ref_before_preparation_through_startup(self):
+        self._log_mode()
+        other = Path(self.directory.name).resolve() / 'other'
+        other.mkdir()
+        (other / 'RULES.md').write_text('rules')
+        subprocess.run(['git', 'init', str(other)], check=True, capture_output=True)
+        self.c['builder']['slots'].append(str(other))
+        self.s['inventory']['worktrees'].append({'path': str(other), 'id': 'other-tree'})
+        self._log_mode(str(other))
+        self.c['hooks']['before_launch'] = ['before-launch']
+        preflight, resume = Event(), Event()
+        hooks = []
+        resolve_model = launcher.resolve_model
+        observe_startup = launcher._observe_startup
+
+        def resolve(c, ref, **kwargs):
+            if ref == 'TASK-123' and not preflight.is_set():
+                preflight.set()
+                self.assertTrue(resume.wait(10), 'concurrent launch did not finish')
+            return resolve_model(c, ref, **kwargs)
+
+        def command(argv, cwd, **kwargs):
+            if argv == ['before-launch']:
+                hooks.append(cwd)
+            return type(self).command(self, argv, cwd, **kwargs)
+
+        def native(c, *args):
+            if args[:4] == ('terminal', 'create', '--worktree', 'id:other-tree'):
+                return self._native_logged_start(c, *args, slot=str(other), tree='other-tree', ref='TASK-456')
+            return self._native_logged_start(c, *args)
+
+        def assert_duplicate_refused():
+            with self.assertRaisesRegex(state.LauncherBusy, 'log-mode launch for TASK-123 is already in progress'):
+                launcher.launch(self.c, 'TASK-123', str(other))
+
+        def observe(fold, slot, session_dir):
+            if slot == self.slot:
+                assert_duplicate_refused()
+            return observe_startup(fold, slot, session_dir)
+
+        with (patch.object(launcher, 'resolve_model', side_effect=resolve),
+              patch.object(launcher, '_observe_startup', side_effect=observe),
+              patch.object(self, 'command', side_effect=command),
+              patch.object(self, 'orca', side_effect=native),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            first = pool.submit(self.launch, lambda _c: self.s, preparation=lambda c, ref, item, slot: ref.lower())
+            try:
+                self.assertTrue(preflight.wait(10), 'first launch did not reach preflight')
+                assert_duplicate_refused()
+                self.assertEqual(hooks, [])
+                second = launcher.launch(self.c, 'TASK-456', str(other))
+                self.assertEqual(second['phase'], 'STARTED')
+                self.assertEqual(hooks, [str(other)])
+            finally:
+                resume.set()
+            self.assertEqual(first.result(timeout=10)['phase'], 'STARTED')
+        self.assertEqual(hooks, [str(other), self.slot])
+        self.assertEqual(self.created, 2)
+        with self.assertRaisesRegex(ValueError, 'TASK-123 already assigned'):
+            launcher.launch(self.c, 'TASK-123')
 
     def test_log_launch_refuses_wrong_or_missing_caller_before_mutation(self):
         path = self._log_mode()
