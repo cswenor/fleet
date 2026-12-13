@@ -67,11 +67,17 @@ replacement changes a private generation receipt; older watches return
 collection. No process is signalled or killed. Do not re-arm a superseded job:
 its newer watch owns the wait.
 
+Ownership and event commits for one repo/PR do not block another. After updating
+from the project-wide lock, let any running old watch finish, then re-arm on the
+updated CLI. The new per-PR state starts fresh; old owner records, receipts, and
+check baselines are ignored. Initial events may be reported again on the first
+new watch.
+
 TASK-148 retains head-specific check baselines across watch invocations for named
 callers. Completion between timeout and re-arm emits one aggregate checks event;
 first-ever green stays quiet. Individual job progress is silent while the overall
-rollup is unchanged. Private baselines expire after 24 hours, cap at 128 entries
-per project, and are cleared on observed merge/closure or replaced on head change.
+rollup is unchanged. Private baselines expire after 24 hours, cap at 128 callers
+per repo/PR, and are cleared on observed merge/closure or replaced on head change.
 `--include-seen` remains an initial-attention override, not a success replay flag.
 
 TASK-133 limits initial-state attention to merged/closed, DIRTY, failing checks,

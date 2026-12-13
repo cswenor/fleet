@@ -41,13 +41,16 @@ class WatchOwnershipTests(unittest.TestCase):
     def replace(self, *, config=None, number=7, terminal=None):
         return watcher.watch(config or self.c, number, timeout=0, terminal=terminal)
 
+    def shard(self, number=7):
+        return watcher._watch_state(self.c, number)
+
     def test_same_key_replacement_exits_before_next_collect(self):
         self.sleep_hook = lambda: self.assertEqual(
             self.replace(terminal='lane-a')['event'], 'timeout')
         result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
         self.assertEqual(self.collect.call_count, 2)
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
 
     def test_none_caller_is_a_replaceable_key(self):
         self.sleep_hook = lambda: self.replace()
@@ -67,7 +70,7 @@ class WatchOwnershipTests(unittest.TestCase):
                 self.sleep_hook = lambda: self.replace(**variant)
                 result = watcher.watch(self.c, 7, timeout=2, interval=1, terminal='lane-a')
                 self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
-                self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+                self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
 
     def test_environment_caller_wins_over_terminal_argument(self):
         with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'environment'}):
@@ -86,7 +89,7 @@ class WatchOwnershipTests(unittest.TestCase):
         self.collect.side_effect = collect
         result = watcher.watch(self.c, 7, timeout=0, terminal='lane-a')
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
-        self.assertEqual(state.read(self.c, 'watch-pr', {}), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr', {}), {})
 
     def test_changed_in_flight_collect_cannot_return_stale_event_or_receipt(self):
         stale = history(pull(merge_state='DIRTY'))
@@ -103,7 +106,7 @@ class WatchOwnershipTests(unittest.TestCase):
         self.collect.side_effect = collect
         result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
-        self.assertEqual(state.read(self.c, 'watch-pr', {}), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr', {}), {})
 
     def test_replacement_at_deadline_returns_superseded_not_timeout(self):
         self.sleep_hook = lambda: self.replace()
@@ -123,33 +126,71 @@ class WatchOwnershipTests(unittest.TestCase):
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
 
     def test_old_cleanup_does_not_remove_active_replacement(self):
-        old_key, old_generation = watcher._claim(self.c, None, 7)
-        new_key, new_generation = watcher._claim(self.c, None, 7)
-        self.assertFalse(watcher._release(self.c, old_key, old_generation))
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'),
+        shard = self.shard()
+        old_key, old_generation = watcher._claim(shard, None, 7)
+        new_key, new_generation = watcher._claim(shard, None, 7)
+        self.assertFalse(watcher._release(shard, old_key, old_generation))
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'),
                          {json.dumps(['owner/repo', 7, None]): new_generation})
-        self.assertTrue(watcher._release(self.c, new_key, new_generation))
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+        self.assertTrue(watcher._release(shard, new_key, new_generation))
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
 
-    def test_committed_event_survives_competing_pr_cleanup_contention(self):
+    def test_committed_event_survives_same_pr_cleanup_contention(self):
         self.current = history(pull(merge_state='DIRTY'))
-        competing_key = json.dumps(['owner/repo', 8, 'lane-a'])
-        state.write(self.c, 'watch-pr-owners', {competing_key: 'competing-pr'})
+        shard = self.shard()
+        competing_key, generation = watcher._claim(shard, 'lane-b', 7)
         run_watch = watcher._watch
 
         with ExitStack() as competing:
             def watch_then_contend(*args):
                 result = run_watch(*args)
-                # The other PR starts its lock-held local writes immediately
-                # after this watch has committed the event receipt.
-                competing.enter_context(state.lock(self.c, 'watch-pr-owners'))
+                # Another caller starts lock-held writes after the event commit.
+                competing.enter_context(state.lock(shard, 'watch-pr-owners'))
                 return result
 
             with patch.object(watcher, '_watch', side_effect=watch_then_contend):
                 result = watcher.watch(self.c, 7, timeout=2, terminal='lane-a')
             self.assertIn('DIRTY', result['events'][0]['body'])
-            self.assertEqual(state.read(self.c, 'watch-pr-owners')[competing_key], 'competing-pr')
+            self.assertEqual(state.read(shard, 'watch-pr-owners')[competing_key], generation)
 
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+    def test_busy_other_pr_cannot_block_live_comment_or_review_event(self):
+        competing_shard = self.shard(8)
+        competing_key, generation = watcher._claim(competing_shard, 'lane-b', 8)
+        changed = history(pull(comments=[{'id': 42}], reviews=[{'id': 43, 'state': 'APPROVED'}]))
+        with ExitStack() as competing:
+            def publish_while_other_pr_holds_lock():
+                self.current = changed
+                competing.enter_context(state.lock(competing_shard, 'watch-pr-owners'))
+
+            self.sleep_hook = publish_while_other_pr_holds_lock
+            result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
+            self.assertEqual([e['subject'] for e in result['events']],
+                             ['PR #7 comments changed: open', 'PR #7 reviews changed: open'])
+            self.assertEqual(self.now, 101)
+            self.assertEqual(state.read(competing_shard, 'watch-pr-owners'), {competing_key: generation})
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+    def test_first_sharded_watch_ignores_legacy_claims_and_receipts(self):
+        pr = pull(merge_state='DIRTY')
+        state.write(self.c, 'watch-pr', {
+            json.dumps(['lane-a', 'owner/repo', 7]): [github.initial_event(pr)['key']],
+        })
+        self.current = history(pr)
+        with state.lock(self.c, 'watch-pr-owners'):
+            result = self.replace(terminal='lane-a')
+            self.assertIn('DIRTY', result['events'][0]['subject'])
+            self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+    def test_cold_watch_ignores_history_and_delivers_live_deltas_once(self):
+        self.current = history(pull(comments=[{'id': 42}], reviews=[{'id': 43, 'state': 'COMMENTED'}]))
+        self.assertEqual(self.replace(terminal='cold')['event'], 'timeout')
+        changed = history(pull(comments=[{'id': 42}, {'id': 44}], reviews=[{'id': 43, 'state': 'DISMISSED'}]))
+        self.sleep_hook = lambda: setattr(self, 'current', changed)
+        result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
+        self.assertEqual([e['subject'] for e in result['events']],
+                         ['PR #7 comments changed: open', 'PR #7 reviews changed: open'])
         self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
 
     def test_ordinary_timeout_preserves_unknown_diagnostics(self):
@@ -157,7 +198,7 @@ class WatchOwnershipTests(unittest.TestCase):
         result = watcher.watch(self.c, 7, timeout=2, interval=1)
         self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2,
                                   'github_unknown': ['checks unavailable']})
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
 
     def test_initial_and_changed_events_keep_their_existing_shape(self):
         self.current = history(pull(merge_state='DIRTY'))
@@ -169,7 +210,7 @@ class WatchOwnershipTests(unittest.TestCase):
         result = watcher.watch(self.c, 7, timeout=30, interval=1)
         self.assertEqual(set(result), {'pr', 'events'})
         self.assertIn('DIRTY', result['events'][0]['body'])
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
 
     def test_owner_preserves_github_error_and_releases_ownership(self):
         error = GhError('repos/owner/repo/pulls/7', 502)
@@ -177,4 +218,4 @@ class WatchOwnershipTests(unittest.TestCase):
         with self.assertRaises(GhError) as raised:
             watcher.watch(self.c, 7, timeout=2)
         self.assertIs(raised.exception, error)
-        self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+        self.assertEqual(state.read(self.shard(), 'watch-pr-owners'), {})
