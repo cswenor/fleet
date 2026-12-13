@@ -1720,6 +1720,28 @@ class BranchPreparationTests(unittest.TestCase):
                 self.git('switch', 'main')
                 self.git('branch', '-D', branch)
 
+    def test_ordinary_branch_preparation_fetches_main_submodule_on_demand(self):
+        self.add_submodule()
+        source = self.root / 'submodule-source'
+        self.git('branch', 'lane')
+        self.git('push', 'origin', 'lane')
+        self.git('config', 'remote.origin.fetch', '+refs/heads/lane:refs/remotes/origin/lane')
+        self.git('-C', str(source), 'commit', '--allow-empty', '-m', 'new submodule commit')
+        updated = self.git('-C', str(source), 'rev-parse', 'HEAD').strip()
+        publisher = str(self.root / 'publisher')
+        self.git('clone', '--branch', 'main', str(self.remote), publisher)
+        self.git('-C', publisher, 'update-index', '--cacheinfo', f'160000,{updated},sub')
+        self.git('-C', publisher, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Test',
+                 'commit', '-m', 'advance the submodule on main')
+        self.git('-C', publisher, 'push', 'origin', 'main')
+        self.git('switch', 'lane')
+        self.git('config', 'submodule.recurse', 'true')
+        self.git('config', 'fetch.recurseSubmodules', 'on-demand')
+
+        with patch.dict(os.environ, {'GIT_ALLOW_PROTOCOL': 'file'}):
+            self.prepare()
+        self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'HEAD').strip(), updated)
+
     def test_squash_merged_previous_branch_with_deleted_remote_is_safe(self):
         self.git('switch', '-c', 'task-122-old')
         self.commit()
@@ -1976,7 +1998,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.prepare(), piece)
         self.assertEqual(self.git('rev-parse', 'refs/tags/local-keep'), tagged)
 
-    def add_piece_submodule(self):
+    def add_submodule(self):
         source = self.root / 'submodule-source'
         self.git('init', '-b', 'main', str(source))
         self.git('-C', str(source), 'config', 'user.email', 'test@example.invalid')
@@ -2001,7 +2023,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--list', piece), '')
 
     def test_next_piece_refuses_submodule_in_head_before_replacing_directory(self):
-        self.add_piece_submodule()
+        self.add_submodule()
         piece = self.plan_piece(retired=True)
         self.git('switch', 'main')
         self.git('rm', '-f', 'sub')
@@ -2017,13 +2039,13 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(notes.read_text(), 'private')
 
     def test_next_piece_refuses_submodule_in_main_even_when_not_populated(self):
-        self.add_piece_submodule()
+        self.add_submodule()
         self.git('switch', '--recurse-submodules', '--detach', self.base)
         piece = self.plan_piece(retired=True)
         self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
 
     def test_next_piece_refuses_populated_submodule_left_behind_by_checkout(self):
-        self.add_piece_submodule()
+        self.add_submodule()
         self.git('update-index', '--force-remove', 'sub')
         self.git('rm', '.gitmodules')
         self.git('commit', '-m', 'remove gitlink, leave local checkout')
