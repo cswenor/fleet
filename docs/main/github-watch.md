@@ -85,6 +85,11 @@ Ownership and event commits for one repo/PR do not block another. After updating
 let any running old watch finish, then re-arm. Old state is not migrated; the
 first new watch can re-report initial events.
 
+On case-insensitive state storage, a case-only config change can still resolve
+to the existing state root, but `watch-pr` keys use the configured `repo`
+spelling, not the filesystem's directory spelling. Keep the existing root's
+spelling in the config to reuse watch ownership, receipts and baselines.
+
 TASK-148 retains head-specific check baselines across watch invocations for named
 callers. Completion between timeout and re-arm emits one aggregate checks event;
 first-ever green stays quiet. Individual job progress is silent while the overall

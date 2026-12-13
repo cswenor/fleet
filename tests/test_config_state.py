@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -42,8 +44,52 @@ class ConfigStateTests(unittest.TestCase):
                                     'repository reusing the name, use an isolated XDG_STATE_HOME'):
             state.directory(loaded)
 
-        self.assertEqual(list(self.state.iterdir()), [original])
+        self.assertEqual([path for path in self.state.iterdir() if path.is_dir()], [original])
         self.assertEqual(receipt.read_text(), 'existing watch receipt')
+
+    def test_overlapping_first_creations_refuse_case_sibling(self):
+        probe = self.root / 'Case-Probe'
+        probe.mkdir()
+        if (self.root / 'case-probe').exists():
+            self.skipTest('requires case-sensitive state storage')
+
+        first = self.load('Mixed-Owner/Mixed-Repo')
+        second = self.load('mixed-owner/mixed-repo')
+        winner = Path(first['_state'])
+        before_mkdir, competitor_arrived = Event(), Event()
+        mkdir, flock = Path.mkdir, state.fcntl.flock
+
+        def pause_first_creation(path, *args, **kwargs):
+            if path == winner:
+                before_mkdir.set()
+                if not competitor_arrived.wait(5):
+                    raise TimeoutError('second creator did not arrive')
+            return mkdir(path, *args, **kwargs)
+
+        def observe_lock(file, operation):
+            if before_mkdir.is_set():
+                competitor_arrived.set()
+            return flock(file, operation)
+
+        def create_second():
+            try:
+                return state.directory(second)
+            finally:
+                # Without a lock, let the first creator continue after this one
+                # has created its root rather than waiting for the lock probe.
+                competitor_arrived.set()
+
+        with (patch.object(Path, 'mkdir', pause_first_creation),
+              patch.object(state.fcntl, 'flock', observe_lock),
+              ThreadPoolExecutor(max_workers=2) as executor):
+            first_result = executor.submit(state.directory, first)
+            self.assertTrue(before_mkdir.wait(5), 'first creator did not reach mkdir')
+            second_result = executor.submit(create_second)
+            self.assertEqual(first_result.result(timeout=5), winner)
+            with self.assertRaisesRegex(ValueError, 'restore the original spelling Mixed-Owner/Mixed-Repo'):
+                second_result.result(timeout=5)
+
+        self.assertEqual([path for path in self.state.iterdir() if path.is_dir()], [winner])
 
     def test_matching_mixed_case_preserves_the_state_root(self):
         original = self.state / 'Mixed-Owner--Mixed-Repo'
@@ -52,6 +98,7 @@ class ConfigStateTests(unittest.TestCase):
         self.assertEqual(loaded['_state'], str(original))
         self.assertEqual(loaded['repo'], 'Mixed-Owner/Mixed-Repo')
         self.assertEqual(state.directory(loaded), original)
+        self.assertEqual(list(self.state.iterdir()), [original])
 
     def test_case_insensitive_alias_retains_configured_spelling(self):
         original = self.state / 'Mixed-Owner--Mixed-Repo'
@@ -112,4 +159,4 @@ class ConfigStateTests(unittest.TestCase):
         unrelated = self.state / 'New-Owner--Other-Repo'
         unrelated.mkdir(parents=True)
         self.assertEqual(state.directory(self.load('New-Owner/New-Repo')), expected)
-        self.assertCountEqual(self.state.iterdir(), [unrelated, expected])
+        self.assertCountEqual([path for path in self.state.iterdir() if path.is_dir()], [unrelated, expected])
