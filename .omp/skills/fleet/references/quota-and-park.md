@@ -12,7 +12,8 @@ back to the original launch branch and make sure it contains the WIP and is
 pushed before PARK. If you cannot do this without losing or overwriting work,
 ask Main through the task thread before parking. Include the branch and full
 pushed SHA in the Pad resume note. A note naming another branch does not change
-Fleet's checkout; Main confirms the intended checkout in the next handoff.
+Fleet's checkout; Main confirms the intended checkout and completion path
+in the [next handoff](../../../../docs/main/launch-builders.md#brief-and-launch-builders).
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,

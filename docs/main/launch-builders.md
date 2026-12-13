@@ -81,9 +81,14 @@ The next builder verifies current state before acting on the note.
 
 If a task moved branches before PARK, use the [launch-branch workaround](../../.omp/skills/fleet/references/quota-and-park.md).
 Name the intended resume branch and its verified pushed commit in the Pad
-handoff. This is a checkout instruction for the next builder, not a branch
-override for `fleet launch`; the normal admission and retirement rules still
-apply. The next builder verifies the named branch and commit before resuming.
+handoff. This does not override `fleet launch`. The next builder opens the task
+thread on the prepared branch before any manual checkout, then verifies the
+branch and commit named in the handoff. Carry the WIP onto the prepared branch
+for ordinary PR completion. If a disposable log-mode PR must merge from a
+different branch, plan [Main-attested retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+before switching; ordinary `ready --pr` and `needs-next --pr` cannot report
+that merge. If attestation is unavailable, stop and resolve the checkout with
+Main before switching. Admission rules are unchanged.
 
 ### Check live builder health before starting another lane
 
