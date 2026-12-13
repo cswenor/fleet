@@ -98,13 +98,14 @@ def _completion(c, lane, pr):
         if pr is not None:
             raise ValueError('startup probe does not accept a PR')
         return None
-    if pr is None:
-        raise ValueError('real-task retirement requires --pr or a completed PARK')
     result = attempt.get('result', {})
     if 'settled_at' not in result:
         raise ValueError('retirement requires the exact canonical attempt to be settled')
+    if pr is None:
+        proof = lane_threads._investigation_completion(c, lane, attempt)
+        return {**proof, 'launch_id': lane.launch_id}
     if _NO_PR.search(result['body']):
-        raise ValueError('canonical No-PR result does not qualify for retirement')
+        raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
     proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
@@ -130,6 +131,7 @@ def retire(c, slot, launch_id, *, pr=None):
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
+        # Resolve all completion evidence before proving the composer is idle.
         completion = _completion(c, lane, pr)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
