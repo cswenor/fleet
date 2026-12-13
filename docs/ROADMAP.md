@@ -76,8 +76,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Fleet Review Bot guard against honest mistakes and normal concurrency,
   not deliberate bypass. The [target review policy](main/independent-review.md#threat-model)
   records adversarial-only concerns separately without blocking the verdict.
-  Portable verdicts and arming are unchanged; TASK-209 owns the portable
-  change, including target repository binding and complete policy reads.
+  The portable stock recipe also applies the pinned project's threat model
+  and allows non-blocking FOLLOW-UPs (TASK-209); arming policy is unchanged.
 - **TASK-205 (owner, 2026-12-09; PLAN-9):** Fleet's manual gate permits
   `BASELINE-ONLY` (zero INTRODUCED findings, all PRE-EXISTING findings tracked)
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
@@ -90,6 +90,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   recheck; coverage, exact-head CI and Main GO remain required. TASK-295
   keeps writing that receipt if the shell's Python executable disappears
   during the review.
+- **TASK-209 / TASK-233:** Both review recipes bind GitHub.com PR lookup to the
+  intended repository and refuse a different `origin`. Fleet manual receipts
+  require full raw reads of pinned policy and recheck live PR identity, base
+  branch and head after review, including for same-head retargets. Main still
+  rechecks before GO. Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
