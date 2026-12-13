@@ -64,6 +64,29 @@ class LaneVacancyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, diagnosis):
                     lane_vacancy.require_no_process(self.lane)
 
+    def test_empty_argv_requires_proof_pid_cannot_run_a_launch(self):
+        self.cmdline.write_bytes(b'')
+        stat = self.caller / 'stat'
+        for state, flags, threads, blocked in (
+            ('R', 0, 1, True),  # Live userspace task, possibly in exec.
+            ('Z', 0, 2, True),  # Dead leader with a surviving thread.
+            ('Z', 0, 1, False),
+            ('I', 0x00200000, 1, False),
+        ):
+            with self.subTest(state=state, flags=flags, threads=threads):
+                stat.write_text(f'{self.caller.name} (comm) with close paren) {state} '
+                                f'0 0 0 0 0 {flags} 0 0 0 0 0 0 0 0 0 0 {threads} 0')
+                if blocked:
+                    with self.assertRaisesRegex(ValueError, 'no readable command line'):
+                        lane_vacancy.require_no_process(self.lane)
+                else:
+                    self.assertEqual(lane_vacancy.require_no_process(self.lane), 'current-boot')
+        stat.write_text('invalid')
+        with self.assertRaisesRegex(ValueError, 'malformed procfs process state'):
+            lane_vacancy.require_no_process(self.lane)
+        stat.unlink()  # Disappeared after the empty argv read.
+        self.assertEqual(lane_vacancy.require_no_process(self.lane), 'current-boot')
+
     def test_scan_vetoes_exact_session_in_exec_or_pending_shell(self):
         (self.proc / '999999').mkdir()  # A PID that disappeared during enumeration.
         for cmdline in (b'/bin/omp\0--session-id\0exact-session\0',
