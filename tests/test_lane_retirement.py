@@ -62,7 +62,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
         self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
         self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
-        self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
+        self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _, **kw: self.inventory))
         self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
 
     def fold(self):
@@ -195,9 +195,39 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
 
-    def reconcile(self, seq, launch='launch'):
+    def reconcile(self, seq, launch='launch', *, operator_vacate=None):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            return lane_reconcile.reconcile(self.c, self.slot, launch, seq)
+            return lane_reconcile.reconcile(self.c, self.slot, launch, seq, operator_vacate=operator_vacate)
+
+    def test_operator_settlement_requires_exact_lane_and_no_live_witnesses(self):
+        self.cut_journal(3)
+        text = 'confirmed native request cannot still apply'
+        with patch('fleet.lane_vacancy.require_no_process', return_value='boot') as scan:
+            with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'other'}):
+                with self.assertRaisesRegex(ValueError, 'configured Main'):
+                    lane_reconcile.reconcile(self.c, self.slot, 'launch', 3, operator_vacate=text)
+            for seq, launch, diagnostic in [(2, 'launch', 'stale lane sequence'),
+                                            (3, 'old', 'exact current imported launch'),
+                                            (3, 'launch', 'still has an Orca pane')]:
+                with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(ValueError, diagnostic):
+                    self.reconcile(seq, launch=launch, operator_vacate=text)
+            scan.assert_not_called()
+            self.inventory['panes'] = []
+            with self.assertRaisesRegex(ValueError, 'non-empty attestation'):
+                self.reconcile(3, operator_vacate=' ')
+            scan.side_effect = ValueError('live process names the exact session')
+            with self.assertRaisesRegex(ValueError, 'live process'):
+                self.reconcile(3, operator_vacate=text)
+            self.assertEqual(self.fold().seq, 3)
+            scan.side_effect = None
+            self.assertEqual(self.reconcile(3, operator_vacate=text), {
+                'launch_id': 'launch', 'phase': 'FREE', 'seq': 4, 'event': 'operator_settled',
+            })
+        self.assertEqual(self.fold().evidence, {
+            'operator': 'main', 'statement': text, 'boot_id': 'boot',
+            'panes': 'ABSENT', 'process': 'ABSENT',
+        })
+        self.assertEqual(self.actions, [])
 
     def cut_journal(self, seq):
         # Model interruption before the next record reaches its commit LF.
@@ -351,7 +381,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.inventory['panes'] = []
         for receipt in ({'state': 'SENDING'}, {'state': 'SENT', 'message_id': 'msg_1'}):
             state.write(self.c, name, {**attempt, 'park': receipt})
-            with self.assertRaisesRegex(ValueError, 'PARK in progress'):
-                self.reconcile(lane.seq)
+            for operator_vacate in (None, 'native request drained'):
+                with self.assertRaisesRegex(ValueError, 'PARK in progress'):
+                    self.reconcile(lane.seq, operator_vacate=operator_vacate)
         self.assertEqual(self.fold().phase, 'STARTED')
         self.assertEqual(self.actions, [])

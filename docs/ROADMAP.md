@@ -176,9 +176,10 @@ The disposable supervisor publishes a read-only projection of the locked
 folds and withholds capacity when a fold or its Orca inventory is unavailable
 or conflicts. Run `serve --no-deliver`; no legacy lane automation or central
 push runs in this mode.
-Next: last-resort operator vacancy with verified host process visibility
-(Main ruling `msg_4c06d9deb87b`). No live flip yet.
-Then remove legacy lifecycle records.
+The Main-only operator override can release a stuck disposable lane after
+verifying local Orca vacancy and unrestricted host procfs; it records an
+attestation, not a native exit or dispatch outcome. No live flip yet.
+Legacy lifecycle records remain until cutover.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

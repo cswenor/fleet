@@ -118,6 +118,7 @@ _LAUNCH = 'launch_id ref session_id request'
 _ACCEPTANCE = 'terminal incarnation'
 _LEGACY_ACCEPTANCE = f'{_LAUNCH} {_ACCEPTANCE} evidence'
 _POST_DISPATCH = ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED', 'RETIRING')
+_OPERATOR_VACANCY_PHASES = ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED', 'STARTED', 'RETIRING', 'SETTLED')
 _TRANSITIONS = {
     'import_free': (('FREE',), 'FREE', 'evidence'),
     'import_unresolved': (('FREE',), 'LEGACY_UNRESOLVED', 'evidence'),
@@ -139,6 +140,7 @@ _TRANSITIONS = {
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
     'record_residue': (('SETTLED',), 'RESIDUE', 'launch_id shell'),
     'release': (('SETTLED', 'RESIDUE'), 'FREE', 'launch_id shell'),
+    'operator_settled': (_OPERATOR_VACANCY_PHASES, 'FREE', 'launch_id evidence'),
     'reconcile_legacy_accepted': (('LEGACY_UNRESOLVED',), 'DISPATCHED', _LEGACY_ACCEPTANCE),
     'reconcile_legacy_parked': (
         ('LEGACY_UNRESOLVED',), 'PARKED', f'{_LEGACY_ACCEPTANCE} proof resume_note'),
@@ -326,6 +328,12 @@ def _apply(current, event):
             intent_seq = evidence.get('intent_seq')
             if type(intent_seq) is not int or intent_seq != current.seq:
                 raise LaneLogError('abort receipt must name the pending exit intent sequence')
+    if kind == 'operator_settled':
+        evidence = payload['evidence']
+        if (not _text(evidence.get('operator')) or not _text(evidence.get('statement'))
+                or not evidence['statement'].strip() or not _text(evidence.get('boot_id'))
+                or evidence.get('panes') != 'ABSENT' or evidence.get('process') != 'ABSENT'):
+            raise LaneLogError('operator settlement requires an attestation and vacancy observations')
     if kind in _SHELL_STATES:
         shell = payload['shell']
         _validate_exact(current, shell)

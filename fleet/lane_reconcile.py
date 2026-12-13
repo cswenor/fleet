@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import health, lane_retirement, lane_threads, lanelog
+from . import health, lane_retirement, lane_threads, lane_vacancy, lanelog
 from .launcher import _exact_tree, _observe_startup
 from .restart import _foreground
 
@@ -36,7 +36,7 @@ def _startup(c, log, lane, tree, panes):
     return log.append('reconcile_started', {**observed, 'proof': proof}, expected_seq=lane.seq)
 
 
-def reconcile(c, slot, launch_id, seq):
+def reconcile(c, slot, launch_id, seq, *, operator_vacate=None):
     actor = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not actor or actor != c['coordinator']['terminal']:
         raise ValueError('reconcile requires the configured Main terminal identity')
@@ -59,7 +59,24 @@ def reconcile(c, slot, launch_id, seq):
             raise ValueError('reconciliation requires a disposable create-only exec-OMP launch')
         if lane.phase == 'STARTED':
             lane_threads.require_no_pending_park(c, lane)
-        if lane.phase == 'RESERVED':
+        if operator_vacate is not None:
+            statement = operator_vacate.strip()
+            if not statement:
+                raise ValueError('operator vacancy requires a non-empty attestation')
+            if lane.phase not in lanelog._OPERATOR_VACANCY_PHASES:
+                raise ValueError(f'operator vacancy is unavailable in {lane.phase}')
+            inventory = health.collect(c, vacancy_slot=slot, veto_terminal=lane.terminal)
+            if _exact_tree(inventory, slot)['id'] != request['worktree']:
+                raise ValueError('reconcile requires the recorded worktree')
+            if any(pane['path'] == slot for pane in inventory['panes']):
+                raise ValueError('operator vacancy withheld: slot still has an Orca pane')
+            boot_id = lane_vacancy.require_no_process(lane)
+            updated = log.append('operator_settled', {
+                **lanelog._launch_observation(lane),
+                'evidence': {'operator': actor, 'statement': statement, 'boot_id': boot_id,
+                             'panes': 'ABSENT', 'process': 'ABSENT'},
+            }, expected_seq=seq)
+        elif lane.phase == 'RESERVED':
             updated = log.append('cancel_reservation', {'launch_id': launch_id,
                                  'reason': 'no committed dispatch intent'}, expected_seq=seq)
         else:

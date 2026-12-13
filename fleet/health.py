@@ -455,16 +455,28 @@ def _log_pane(terminal, by_id, slots, lane_errors):
     raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
 
 
-def collect(c, now=None, *, isolate_lane_conflicts=False):
+def collect(c, now=None, *, isolate_lane_conflicts=False, vacancy_slot=None, veto_terminal=None):
     now = time.time() if now is None else now
-    trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
-    terminals = orca(c, 'terminal', 'list')
-    if trees.get('truncated') or terminals.get('truncated'):
+    route = ('--environment', 'local') if vacancy_slot is not None else ()
+    tree_reply = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'], *route)
+    terminals = orca(c, 'terminal', 'list', *route)
+    if tree_reply.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     logged = c.get('lane_log') == 'log'
-    if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
+    if logged and any((reply.get('hostScope') or {}).get('omittedHostIds') for reply in (tree_reply, terminals)):
         raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
-    trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
+    trees = [w for w in tree_reply['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
+    if vacancy_slot is not None:
+        for response in (tree_reply, terminals):
+            scope = response.get('hostScope') or {}
+            if 'local' not in (scope.get('hostIds') or ()) or scope.get('omittedHostIds') != []:
+                raise ValueError('operator vacancy requires complete local Orca inventory')
+        main = [t for t in terminals['terminals'] if t['handle'] == c['coordinator']['terminal']]
+        if (len(main) != 1 or main[0].get('executionHostId') != 'local'
+                or not any(w['path'] == vacancy_slot and w.get('hostId') == 'local' for w in trees)):
+            raise ValueError('operator vacancy requires a local Main terminal and local slot worktree')
+        if veto_terminal and any(t['handle'] == veto_terminal for t in terminals['terminals']):
+            raise ValueError('operator vacancy withheld: recorded Orca pane is still listed')
     by_id = {w['id']: w for w in trees}
     builders = []
     panes = []

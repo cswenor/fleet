@@ -25,6 +25,26 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(inventory['stray_worktrees'], paths[2:])
         self.assertEqual(inventory['expected_worktrees'], paths[2:4])
 
+    def test_vacancy_refuses_remote_authority_or_recorded_pane_outside_slot(self):
+        c = {'root': '/root', 'lane_log': 'log', 'orca_repo_id': 'repo',
+             'coordinator': {'terminal': 'main'}, 'builder': {'slots': ['/slot']}}
+        tree = {'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'hostId': 'local'}
+        main = {'handle': 'main', 'executionHostId': 'local',
+                'worktreeId': None, 'worktreePath': None}
+        moved = main | {'handle': 'builder', 'worktreePath': '/other'}
+        scope = {'hostIds': ['local'], 'omittedHostIds': []}
+        for worktree, terminals, host_scope, diagnosis in (
+            (tree | {'hostId': 'ssh'}, [main], scope, 'local slot'),
+            (tree, [main | {'executionHostId': 'ssh'}], scope, 'local Main'),
+            (tree, [main], {}, 'complete local Orca inventory'),
+            (tree, [main, moved], scope, 'recorded Orca pane'),
+        ):
+            with self.subTest(diagnosis=diagnosis), patch.object(health, 'orca', side_effect=[
+                {'worktrees': [worktree], 'hostScope': host_scope},
+                {'terminals': terminals, 'hostScope': scope},
+            ]), self.assertRaisesRegex(ValueError, diagnosis):
+                health.collect(c, vacancy_slot='/slot', veto_terminal='builder')
+
     def test_model_requires_session_evidence_not_projection_or_footer(self):
         t = {'connected': True, 'lastOutputAt': 100_000,
              'projection': {'provider': {'model': 'openai-codex/gpt-6.1-sol'}}}

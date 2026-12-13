@@ -123,13 +123,27 @@ result for any next step; exit settlement and vacancy are separate
 observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
-There is no override for an inconclusive native outcome. If the lane is stuck,
-retain its log and escalate to Main. The fallback is an **owner-approved
-per-project rollback to `lane_log: legacy`**, only after quiescing writers and
-reconciling native state before enabling legacy admission. Flipping the switch
-alone does not settle a pending action or make the legacy files current.
-Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
-`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
+If normal recovery is inconclusive, Main can use the last-resort override:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N \
+  --operator-vacate 'Non-secret evidence that the old native action cannot still take effect'
+```
+
+Before using it, quiesce the native action and verify it cannot still take
+effect; the command observes vacancy, not whether a request is still queued.
+It requires a local Main and slot, no listed slot or recorded pane, and no
+matching process on the current boot. It refuses without the host PID
+namespace, an unrestricted `/proc` root (no `hidepid` or `subset`), and a
+readable scan. It records `operator_settled`, not proof of dispatch refusal or
+exit. No terminal input, close or retry. It cannot bypass a pending PARK or
+release a `PARKED` fold; finish a known-ID PARK via the same `thread parked`
+invocation.
+
+If vacancy cannot be established, keep the lane occupied. The fallback is
+**owner-approved per-project rollback to `lane_log: legacy`**, after
+quiescing writers and reconciling native state before legacy admission.
+Flipping the switch alone neither settles an action nor updates legacy files.
 
 Legacy reconcile still requires `--evidence`.
 

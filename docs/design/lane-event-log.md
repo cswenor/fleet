@@ -34,7 +34,7 @@ over native I/O. Readers take the same slot lease for a consistent prefix. A bus
 unavailable, not `FREE`. If spanning several observations to make an actionable
 claim, revalidate the relevant sequence and attempt before acting. Reconciliation
 must acquire the lease, establish exact evidence, and append the resolution; it
-must not infer a result from absence, timeout, or handle identity alone.
+must not infer a native result from absence, timeout, or handle identity alone.
 
 ## Format and recovery
 
@@ -116,6 +116,7 @@ environments.
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
 | `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
+| `DISPATCHING`, `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `RETIRING`, `SETTLED` | `operator_settled` | `FREE` | Exact Main attestation, current boot, absent pane and process; retains any historical PARK receipt |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
@@ -383,10 +384,13 @@ time separately. Normal receipt timing and the 60-second margin are unchanged.
 
 A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
-command appends nothing. There is no operator override. A pending PARK receipt
-cannot be bypassed; known native IDs are recovered with
-the same `thread parked` invocation, not this command. PARKED and legacy import
-claims are not resolved here.
+default command appends nothing. The separate Main-only
+[`--operator-vacate TEXT`](../main/retire-builders.md#disposable-log-mode-reconcile)
+override records current vacancy and an operator attestation, not a native
+dispatch or exit result. It holds the same lease and requires complete local
+Orca inventory and unrestricted host procfs. A pending PARK receipt cannot be
+bypassed; recover known native IDs with the same `thread parked` invocation.
+`PARKED` and legacy import claims are not resolved here.
 
 ### Readiness proof selection
 

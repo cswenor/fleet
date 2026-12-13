@@ -57,6 +57,7 @@ def main():
     p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
     p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
+    p.add_argument('--operator-vacate', metavar='TEXT', help='log mode only: Main attests a last-resort vacancy')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -306,10 +307,10 @@ def main():
                 if args.seq is None or args.evidence is not None:
                     raise ValueError('log-mode reconcile requires --seq and does not accept --evidence')
                 from .lane_reconcile import reconcile
-                result = reconcile(c, args.slot, args.launch_id, args.seq)
+                result = reconcile(c, args.slot, args.launch_id, args.seq, operator_vacate=args.operator_vacate)
             else:
-                if args.evidence is None or args.seq is not None:
-                    parser.error('legacy reconcile requires --evidence and does not accept --seq')
+                if args.evidence is None or args.seq is not None or args.operator_vacate is not None:
+                    parser.error('legacy reconcile requires --evidence and does not accept --seq or --operator-vacate')
                 from .dispatcher import reconcile
                 result = reconcile(c, args.slot, args.launch_id, args.evidence)
             print(json.dumps(result, indent=2))

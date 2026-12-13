@@ -131,6 +131,11 @@ CASES = {
     'reconcile_retirement_aborted': (ABORTED, {'RETIRING': 'STARTED', 'parked-retiring': 'PARKED'}),
     'record_residue': (RESIDUE, {'SETTLED': 'RESIDUE'}),
     'release': (CLEAN, {'SETTLED': 'FREE', 'RESIDUE': 'FREE'}),
+    'operator_settled': ({'launch_id': 'A', 'evidence': {
+        'operator': 'main', 'statement': 'native request drained', 'boot_id': 'boot',
+        'panes': 'ABSENT', 'process': 'ABSENT',
+    }}, dict.fromkeys(('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED', 'STARTED',
+                       'RETIRING', 'parked-retiring', 'SETTLED'), 'FREE')),
     'reconcile_legacy_accepted': (ADOPTION, {'LEGACY_UNRESOLVED': 'DISPATCHED'}),
     'reconcile_legacy_parked': (ADOPTION_PARKED, {'LEGACY_UNRESOLVED': 'PARKED'}),
     'reconcile_legacy_free': (resolves_import(LEGACY_FREE), {'LEGACY_UNRESOLVED': 'FREE'}),
