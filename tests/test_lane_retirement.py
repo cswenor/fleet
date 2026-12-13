@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, state
+from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
 from fleet.commands import CommandError
 
 
@@ -177,6 +177,23 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertIsNone(self.fold().released_completion)
 
+    def assert_successor_rejects_other_slots(self):
+        other = str(Path(self.slot) / 'other')
+        Path(other).mkdir()
+        with lanelog.locked(self.c, other) as log:
+            log.append('import_free', {'observed_slot': state.slot_key(other), 'observed_seq': 0,
+                       'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
+                                    'proof': {'source': 'fixture'}}}, expected_seq=0)
+        self.c['builder'].update(slots=[other, self.slot], max=2)
+        for selected in (other, None):
+            with self.subTest(slot=selected), patch.object(launcher, 'resolve_model') as model:
+                model.side_effect = AssertionError('unsafe successor reached model selection')
+                with self.assertRaisesRegex(ValueError, 'successor requires --slot'):
+                    launcher.launch(self.c, 'TASK-1', selected)
+        launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        self.assertEqual(lanelog.read_snapshot(self.c, other).phase, 'FREE')
+        self.assertEqual(self.fold().phase, 'FREE')
+
     def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
         proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42, 'main_merge': 'c' * 40,
                  'merged_at': self.settled_at}
@@ -198,6 +215,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.reconcile(9, launch='new')['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion, release)
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assert_successor_rejects_other_slots()
 
     def test_parked_requires_matching_receipt_and_keeps_wip_proof_through_retirement(self):
         lane = self.fold()
@@ -217,6 +235,7 @@ class LaneRetirementTests(unittest.TestCase):
         proof = self.fold().released_completion
         self.assertEqual((proof['kind'], proof['branch'], proof['head']), ('park', 'task', 'd' * 40))
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assert_successor_rejects_other_slots()
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):

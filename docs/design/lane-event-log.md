@@ -356,7 +356,9 @@ through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
 The second command is a separate Main decision with full launch admission.
-Do not launch until retirement or reconcile reports `FREE`. After a main merge,
+Do not launch until retirement or reconcile reports `FREE`. An outstanding
+merge or PARK receipt requires explicit `--slot` naming its released lane;
+another configured slot cannot bypass the receipt. After a main merge,
 same-ref launch checks for a same-workspace handoff at least 60 seconds after
 merge; Main checks the action. Launch prepares `task-N-piece-ID` from verified
 GitHub `main` containing the merge, preserving the old branch. A conflicting

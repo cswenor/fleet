@@ -510,6 +510,13 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
     if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    successors = [path for path, lane in folds.items()
+                  if (proof := lane.released_completion) is not None
+                  and proof['finished_ref'] == ref and proof['kind'] in ('merge', 'park')]
+    if len(successors) > 1:
+        raise ValueError(f'launch withheld: multiple outstanding completions for {ref}')
+    if successors and requested != successors[0]:
+        raise ValueError(f'launch withheld: {ref} successor requires --slot {successors[0]}')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
     return folds
