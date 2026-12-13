@@ -136,14 +136,16 @@ fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N \
 
 Before using it, quiesce the native action and verify it cannot still take
 effect; the command observes vacancy, not whether a request is still queued.
+Until the command returns, no one may manually change the configured Orca
+slot or its panes, including opening a shell for inspection.
 It requires a local Main and slot, no listed slot or recorded pane, and no
 matching process on the current boot. It refuses without the host PID
 namespace and a readable scan bracketed by checks of the same unrestricted
 `/proc` root. A live userspace process with an empty command line (for example
 during `exec`) withholds the override. It records `operator_settled`, not proof
-of dispatch refusal or exit. No terminal input, close or retry. It cannot bypass a pending PARK or
-release a `PARKED` fold; finish a known-ID PARK via the same `thread parked`
-invocation.
+of dispatch refusal or exit. No terminal input, close or retry. It cannot
+bypass a pending PARK or release a `PARKED` fold; finish a known-ID PARK via
+the same `thread parked` invocation.
 
 If vacancy cannot be established, keep the lane occupied. The fallback is
 **owner-approved per-project rollback to `lane_log: legacy`**, after
