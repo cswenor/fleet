@@ -547,8 +547,8 @@ def _log_main_refusal(main):
     return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
 
 
-def _log_snapshot_admission(c, s):
-    reasons = snapshot.may_start(c, s)['reasons']
+def _log_snapshot_admission(c, s, *, with_quota=True):
+    reasons = snapshot.may_start(c, s, with_quota=with_quota)['reasons']
     if not s.get('inventory'):
         reasons.append('Orca inventory unavailable')
     if reason := _log_main_refusal(s.get('coordinator', {})):
@@ -575,9 +575,9 @@ def _require_log_main(c):
         raise ValueError('launch withheld: configured Main incarnation changed or unproven')
 
 
-def _log_project_admission(c, s):
-    """The same live project gates apply to the probe and exact launch."""
-    admission = _log_snapshot_admission(c, s)
+def _log_project_admission(c, s, *, with_quota=True):
+    """Apply shared project gates; next checks the candidate quota separately."""
+    admission = _log_snapshot_admission(c, s, with_quota=with_quota)
     if not admission['may_start']:
         raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
     repo_id = s.get('github', {}).get('repo_id')
@@ -598,6 +598,36 @@ def _log_slot_admission(c, inventory, folds, requested):
         from .steering import _main_terminal
         _main_terminal(c, operation='launch into a retired slot')
     return chosen
+
+
+def log_proposal_preflight(c):
+    """Verify Main liveness and the non-quota gates before sampling providers."""
+    _require_log_launch_mode(c)
+    s = snapshot.collect(c, with_quota=False)
+    _log_project_admission(c, s, with_quota=False)
+
+
+def log_proposal_lanes(c):
+    inventory = health.collect(c)
+    if inventory.get('errors'):
+        raise ValueError('terminal health incomplete')
+    with state.lock(c, 'lane-admission', track_holder=False):
+        folds = _lane_admission(c, None, None)
+        _veto_unowned_panes(inventory, folds)
+    slots = []
+    for path, lane in folds.items():
+        reasons = []
+        if lane.phase != 'FREE':
+            reasons.append('slot is ' + lane.phase)
+        elif not Path(path).is_dir():
+            reasons.append('slot directory is missing')
+        else:
+            try:
+                _exact_tree(inventory, path)
+            except ValueError as error:
+                reasons.append(str(error))
+        slots.append({'path': path, 'reasons': reasons})
+    return folds, slots
 
 
 def log_may_start(c):

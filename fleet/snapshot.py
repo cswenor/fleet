@@ -85,7 +85,8 @@ def shared(c, *, repo_id=None):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
+            with_quota=True):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -115,9 +116,11 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
             return health.collect(c, now, isolate_lane_conflicts=True)
         return health.collect(c, now)
 
-    for key, fn in (('inventory', collect_inventory),
-                    ('github', collect_github),
-                    ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
+    collectors = [('inventory', collect_inventory), ('github', collect_github)]
+    if with_quota:
+        collectors.append(('quota', lambda: quota.collect(c)))
+    collectors.append(('coordinator', lambda: health.coordinator(c)))
+    for key, fn in collectors:
         try:
             result[key] = fn()
             if key == 'github' and result[key].get('repo_move_error'):
@@ -135,13 +138,13 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result.setdefault('error_details', {})[label] = error
     if result.get('inventory') is not None and result.get('github') is not None:
         health.add_pr_stalls(c, result['inventory'], result['github'], now)
-    if c.get('_drill_usage_file'):
+    if with_quota and c.get('_drill_usage_file'):
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
         result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
     providers = set()
-    if c.get('lane_log') != 'log':
+    if with_quota and c.get('lane_log') != 'log':
         launches = state.read(c, 'launches', {})
         providers = {quota.bound_provider(c, b, launches)
                      for b in (result.get('inventory') or {}).get('builders', [])
@@ -208,7 +211,7 @@ def dispatch_reason(slot, row):
     return f"{slot} has unresolved dispatch; reconcile with --launch {dispatch_id(slot, row)} ({row['ref']})"
 
 
-def may_start(c, s):
+def may_start(c, s, *, with_quota=True):
     reasons = []
     protection = s.get('publication') or {}
     if (c.get('publication', {}).get('mode') == 'auto_merge'
@@ -219,10 +222,11 @@ def may_start(c, s):
         reasons.extend(s['errors'])
     if s.get('github_budget', {}).get('blocked'):
         reasons.append('github budget low; visibility deferred until reset')
-    if not s.get('quota', {}).get('may_start'):
-        reasons.append(s.get('quota', {}).get('reason', 'quota unavailable'))
-    if c.get('_drill_usage_file') and not s.get('real_quota', {}).get('may_start'):
-        reasons.append('real quota: ' + s.get('real_quota', {}).get('reason', 'quota unavailable'))
+    if with_quota:
+        if not s.get('quota', {}).get('may_start'):
+            reasons.append(s.get('quota', {}).get('reason', 'quota unavailable'))
+        if c.get('_drill_usage_file') and not s.get('real_quota', {}).get('may_start'):
+            reasons.append('real quota: ' + s.get('real_quota', {}).get('reason', 'quota unavailable'))
     if s.get('disk', {}).get('low', True):
         reasons.append('disk reserve reached or unavailable')
     inventory = s.get('inventory', {})

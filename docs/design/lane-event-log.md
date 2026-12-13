@@ -603,6 +603,14 @@ Main does not exit or rebind during `may-start` or `launch`. An authority can
 change after it is sampled. The probe may refresh observation caches but does
 not write lane events or dispatch. The explicit `may-start --lane-log` preview
 is unchanged: it checks history, not launch eligibility.
+
+The configured Main can run `next` to propose a not-started Pad task and a
+vacant lane. After Pad collection it checks the shared project preflight,
+samples each eligible task's effective provider at most once, then folds the
+lanes. A provider whose oldest usage report has expired cannot support a
+proposal. Occupied refs and refs barred by a retirement receipt are excluded.
+`next` does not reserve anything; explicit `launch` rechecks admission.
+
 The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured
 terminal before resuming the wait; stale log-mode config cannot check or
