@@ -280,9 +280,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                 if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
-                elif previous['id'] in state.read(c, 'parks', {}):
-                    raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
     if next_piece_branch:
+        if previous['id'] in state.read(c, 'parks', {}):
+            raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         return _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                    next_piece_merge, dry_run=dry_run)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):

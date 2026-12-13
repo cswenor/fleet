@@ -604,6 +604,15 @@ class RetirementTests(unittest.TestCase):
             self.refused('merge commit is not reachable from fetched main.*old session untouched')
         self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
 
+    def test_same_ref_next_piece_refuses_incomplete_park_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        state.write(self.c, 'parks', {self.record['id']: {'status': 'sending'}})
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', return_value=[]):
+            self.refused('stale fresh-piece plan plus PARK record.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+
     def test_same_ref_next_piece_refuses_dirty_or_existing_destination_before_exit(self):
         git, old_head = self.same_ref_repo()
         rules = Path(self.slot) / 'RULES.md'
