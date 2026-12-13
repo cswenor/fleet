@@ -153,7 +153,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
     delay = interval
     evidence_deadline = None
     waiting_snapshot = False
-    with github_api.Session(c) as session:
+    with github_api.Session(c, deadline=deadline if timeout else None) as session:
         session.require_app = True
         while first or time.monotonic() < deadline:
             first = False
@@ -164,16 +164,24 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
             deferred = None
             unavailable = False
             waiting_snapshot = after is None
-            if after is None:
+            direct = after is None
+            if direct:
                 # App configuration can resolve to stock; require actual identity.
                 if session.auth.get('kind') == 'app_installation':
                     try:
+                        session.check_deadline()
                         after = github.collect(c, number)
                         waiting_snapshot = False
+                    except github_api.CollectionDeadlineExpired:
+                        waiting_snapshot = False
+                        break
                     except github_api.BudgetLow as error:
                         deferred = error.reset
                         waiting_snapshot = False
                     except CommandError as error:
+                        if timeout and time.monotonic() >= deadline:
+                            waiting_snapshot = False
+                            break
                         if error.code != 'app_read_unavailable':
                             raise
                 if waiting_snapshot:
@@ -199,6 +207,10 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                     return superseded
                 if unavailable:
                     return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+                # Admit a direct result before touching baseline or receipt state.
+                # Once admitted, finish publication even if local writes cross the deadline.
+                if direct and (after is not None or deferred is not None) and timeout and time.monotonic() >= deadline:
+                    break
                 if deferred is not None:
                     return {'pr': number, 'event': 'github_budget_deferred', 'until': deferred}
                 if after is not None:

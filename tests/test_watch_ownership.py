@@ -4,10 +4,9 @@ import json
 import os
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from fleet import github, github_api, state, watcher
+from fleet import github, state, watcher
 from test_initial_events import history, pull
 
 
@@ -25,14 +24,12 @@ class WatchOwnershipTests(unittest.TestCase):
             patch.object(watcher.time, 'time', side_effect=lambda: self.now),
             patch.object(watcher.time, 'sleep', side_effect=self.sleep),
             patch.object(github, 'collect', side_effect=lambda *args: self.current),
-            patch.object(github_api, 'Session'),
+            patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})),
         ]
         mocks = [p.start() for p in patches]
         for p in patches:
             self.addCleanup(p.stop)
         self.collect = mocks[-2]
-        mocks[-1].return_value.__enter__.return_value = SimpleNamespace(
-            stats={}, blocked_until=0, auth={'kind': 'app_installation'})
 
     def sleep(self, seconds):
         self.now += seconds

@@ -225,6 +225,13 @@ TASK-208 extends this to multi-fieldset forms that show answer progress in the
 title, including compact and scrolled views. The current Ask footer is still
 required for progress-titled widgets; they never count as idle.
 
+### TASK-232 — Bound direct GitHub collection in `watch-pr`
+
+Direct PR data requests share the remaining watch deadline. Results not accepted
+by the deadline return `timeout`; local writes for accepted results can finish
+after it. [App bootstrap or renewal](main/github-watch.md#github-read-identity-and-budgets)
+can exceed a short `--timeout`, including between pages (TASK-297).
+
 ### TASK-185 — Advisory PR churn and divergence
 
 Fleet reuses GitHub reads to expose churn in `watch-pr` and alert Main when
