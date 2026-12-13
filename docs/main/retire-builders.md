@@ -29,12 +29,12 @@ checkout (or a neutral directory with its `PYTHONPATH`), never another Fleet
 checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
 checks still use the authoritative launch slot, not the invocation directory.
 
-For publication-based completion, different-ref `restart` requires a merged PR
-carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged into `main` strictly after the retiring
-launch, its merge commit reachable from fetched `main`, and a concrete handoff
-on that ref strictly after the merge. Lane `origin` must be the configured
-GitHub.com repository. Before exit and whenever it fetches a new piece base,
+Different-ref `restart` requires a merged PR carrying OLD plus Pad OLD done
+or a post-publication handoff on NEXT. Same-ref restart selects the newest PR
+carrying OLD merged into `main` strictly after launch, with its merge commit
+reachable from fetched `main` and a concrete same-ref handoff strictly after
+the merge. Lane `origin` must be the configured GitHub.com repository.
+Before exit and whenever it fetches a new piece base,
 Fleet checks the fetched tip equals the configured repository's `main` and the
 repository ID matches the merged PR. If `main` moved between reads, retry after
 checking the retirement receipt. Fresh-piece preparation refuses if either tree
