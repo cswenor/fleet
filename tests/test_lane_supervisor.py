@@ -1,12 +1,13 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lanelog, snapshot, state
+from fleet import cli, health, lane_import, lanelog, mailbox, snapshot, state
 
 
 class LaneSupervisorTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.terminals = []
         self.inventory_omitted = []
 
-    def run_serve(self, *args):
+    def run_cli(self, *args):
         def native(_, group, verb, *rest):
             if (group, verb) == ('worktree', 'list'):
                 return {'worktrees': self.trees}
@@ -44,11 +45,11 @@ class LaneSupervisorTests(unittest.TestCase):
             raise AssertionError(f'unexpected Orca command: {group} {verb}')
 
         out, err = StringIO(), StringIO()
-        with (patch('sys.argv', ['fleet', 'serve', '--once', *args]),
+        with (patch('sys.argv', ['fleet', *args]),
               patch.object(cli, 'load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
               patch.object(health, 'coordinator', return_value={}),
-              patch.object(snapshot, '_github', return_value={}),
+              patch.object(snapshot, '_github', return_value={'repo_id': 123}),
               patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
@@ -57,7 +58,7 @@ class LaneSupervisorTests(unittest.TestCase):
 
     def observe(self):
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        code, out, err = self.run_serve('--no-deliver')
+        code, out, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
         view = json.loads(out)['lane_log']
         saved = state.read(self.c, 'snapshot')
@@ -152,8 +153,67 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertIn('registration', view['lanes'][0]['reason'])
         self.assertFalse(view['lane_capacity_available'])
 
+    def test_status_uses_the_supervised_fold(self):
+        for in_flight in (False, True):
+            with self.subTest(in_flight=in_flight):
+                if in_flight:
+                    self.dispatch()
+                view = self.observe()
+                status, output, err = self.run_cli('status', '--json')
+                self.assertEqual(status, int(in_flight), err)
+                self.assertEqual(json.loads(output)['lane_log'], view)
+
+    def test_only_explicit_file_preview_exposes_lane_capacity_as_may_start(self):
+        code, out, err = self.run_cli('may-start', '--json')
+        self.assertEqual(code, 2)
+        self.assertEqual(out, '')
+        self.assertIn('command unavailable in disposable log mode', err)
+        code, out, err = self.run_cli('may-start', '--lane-log', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)['lane_capacity_available'])
+
+    def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
+        self.dispatch()
+        letters = [{'id': 'msg_question', 'type': 'question', 'from_handle': 'pane'},
+                   {'id': 'msg_status', 'type': 'status', 'from_handle': 'pane'}]
+
+        def request(_, verb, *args, **kwargs):
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'main'}}
+            if verb == 'check':
+                self.assertIn('run-scratch', args)
+                return {'runId': 'run-scratch', 'deliveryId': 'delivery_native',
+                        'messages': letters, 'count': len(letters), 'timedOut': False}
+            self.assertEqual(verb, 'inbox')
+            return {'messages': [], 'count': 0}
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main', 'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            code, out, err = self.run_cli('wait', '--timeout', '1')
+        self.assertEqual(code, 0, err)
+        batch, = json.loads(out)['batches']
+        self.assertEqual(batch['deliveryId'], 'delivery_native')
+        self.assertEqual([m['id'] for m in batch['messages']], [m['id'] for m in letters])
+
+    def test_rebound_main_with_stale_config_cannot_check_or_ack_run_mail(self):
+        def request(_, verb, *args, **kwargs):
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'replacement'}}
+            if verb == 'inbox':
+                return {'messages': [], 'count': 0}
+            self.fail(f'unexpected native {verb} with stale Main config')
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'replacement',
+                                     'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            code, out, err = self.run_cli('wait', '--timeout', '1', '--ack-run', 'delivery_old')
+        self.assertEqual(code, 2, err)
+        result = json.loads(out)
+        self.assertEqual(result['error'], 'caller_not_configured_main')
+        self.assertEqual(result['batches'], [])
+
     def test_delivery_is_refused_before_any_snapshot(self):
-        code, _, err = self.run_serve()
+        code, _, err = self.run_cli('serve', '--once')
         self.assertEqual(code, 2)
         self.assertIn('requires --no-deliver', err)
         self.assertFalse((self.directory / 'snapshot.json').exists())

@@ -208,7 +208,8 @@ def main():
                 return 3 if result.get('event') == 'timeout' else 0
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
-            if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr'):
+            if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
+                                    'status', 'wait'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -365,7 +366,10 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        if c.get('lane_log') == 'log':
+            s = snapshot.collect(c, shared_github=True, lane_projection=True)
+        else:
+            s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):

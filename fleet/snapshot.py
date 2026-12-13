@@ -166,6 +166,11 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         label = 'disk collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
+    if lane_projection:
+        from . import lane_preview
+        lanes = lane_preview.supervise(c, result.get('inventory'))
+        result['lane_log'] = lanes
+        result['errors'].extend(lanes['errors'])
     return result
 
 
@@ -265,8 +270,14 @@ def render(s):
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
-    for b in s.get('inventory', {}).get('builders', []):
-        lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    if lanes := s.get('lane_log'):
+        lines.append(f"Lane log: {lanes['occupied']}/{lanes['capacity']} occupied (known)")
+        for lane in lanes['lanes']:
+            assignment = f" {lane['ref']} (launch {lane['launch_id']})" if lane.get('launch_id') else ''
+            lines.append(f"  {lane['slot']}: {lane['phase']}{assignment}")
+    else:
+        for b in s.get('inventory', {}).get('builders', []):
+            lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

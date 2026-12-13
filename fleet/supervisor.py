@@ -938,10 +938,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
         # Keep legacy retries, quota PARK, wake, completion, hooks and push out
         # of this observation-only slice, even if old supervisor state exists.
-        from . import lane_preview
-        lanes = lane_preview.supervise(c, s.get('inventory'))
-        s['lane_log'] = lanes
-        s['errors'].extend(lanes['errors'])
+        lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
