@@ -628,11 +628,15 @@ builder wakes, other destinations, automatic PARK, event hooks or central
 push are enabled by this flag. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
 
-Run-mail mode keeps its own relay state under the supervisor lock. It records
-pending notices before sending and saves successful native receipts for
-deduplication after restart; failures retry under the normal relay rules.
-The first enabled cycle starts with no legacy relay history or pending mail.
-Omitting `--run-mail` pauses relay processing and leaves its ledger untouched.
+Run-mail mode keeps its own relay state under the supervisor lock. It journals
+each submission before starting Orca. A known refusal retries; a successful
+receipt suppresses repeats. If the reply is lost, Fleet looks up the native
+receipt when Orca provides a request ID. A crash or inconclusive lookup leaves
+the notice fenced, not eligible for resend. A nonzero `run_mail_unconfirmed`
+calls for checking Main's native inbox or the saved request ID in
+`supervisor-run-mail.json`; do not replay the send. The first enabled cycle
+starts without legacy mail history. Omitting `--run-mail` leaves this ledger
+untouched.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal

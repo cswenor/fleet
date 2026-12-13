@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, mailbox, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 
@@ -616,11 +616,45 @@ def _enqueue(c, event, recipient):
     return receipt
 
 
-def _send_mail(c, event, recipient, target_run, prefix):
+def _mail_args(c, event, recipient, target_run, prefix):
     # Explicit sender permits a systemd process. Never inject terminal input.
-    return orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                '--to', recipient, '--run', target_run, '--type', event.get('type', 'status'),
-                '--subject', prefix + event['subject'], '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
+    return ('--from', c['coordinator']['terminal'], '--to', recipient, '--run', target_run,
+            '--type', event.get('type', 'status'), '--subject', prefix + event['subject'],
+            '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
+
+
+def _send_mail(c, event, recipient, target_run, prefix):
+    return orca(c, 'orchestration', 'send', *_mail_args(c, event, recipient, target_run, prefix))
+
+
+def _send_run_mail(c, event, sent, key, repo_id, save):
+    prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
+    run_id = c['coordinator']['run']
+    record = {'at': time.time(), 'unconfirmed': True, 'run': run_id, 'subject': prefix + event['subject']}
+    if event['key'].startswith('pr_churn:'):
+        record.update(churn_pr=event['pr'], repo_id=repo_id)
+
+    def intent():
+        sent[key] = record
+        save()
+
+    try:
+        receipt = mailbox.send_with_receipt(
+            mailbox.request, c, record, save,
+            *_mail_args(c, event, 'run:' + run_id, run_id, prefix),
+            '--payload', json.dumps({'fleet_supervisor': c['repo']}), before_submit=intent)
+    except mailbox.MailboxError as error:
+        if key in sent and (isinstance(error, mailbox.NativeProcessNotStarted) or error.send_not_submitted):
+            del sent[key]
+            save()
+        raise
+    message = receipt.get('message')
+    message_id = message.get('id') if isinstance(message, dict) else None
+    if not isinstance(message_id, str) or not re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id):
+        raise mailbox.MailboxError('run_mail_outcome_unknown')
+    record['receipt'] = receipt
+    del record['unconfirmed']
+    save()
 
 
 def push(c, s, receipt):
@@ -1261,20 +1295,21 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
                 continue
             try:
                 if logged:
-                    prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
-                    receipt = _send_mail(c, event, main_recipient, main_run, prefix)
+                    _send_run_mail(c, event, ledger['sent'], key, repo_id,
+                                   lambda: state.write(c, ledger_name, ledger))
                 else:
                     outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
                     receipt = enqueue(c, outgoing, recipient)
                     if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                         ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
-                ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
-                if event['key'].startswith('pr_churn:'):
-                    ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
-                state.write(c, ledger_name, ledger)
+                    ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                    if event['key'].startswith('pr_churn:'):
+                        ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
+                    state.write(c, ledger_name, ledger)
             except (CommandError, ValueError) as error:
-                failures.append({'recipient': recipient,
-                                 'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
+                code = (str(error) if logged and isinstance(error, mailbox.MailboxError)
+                        else error.code if isinstance(error, CommandError) else 'delivery_failed')
+                failures.append({'recipient': recipient, 'code': code})
         # Only the legacy inactivity copy needs branch ownership discovery.
         resolved = logged or not event['key'].startswith('pr_stuck:') or inventory is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
@@ -1298,7 +1333,9 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
     state.write(c, ledger_name, ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
     if logged:
-        report.update(lane_log=s['lane_log'], run_mail_enabled=True)
+        report.update(lane_log=s['lane_log'], run_mail_enabled=True,
+                      run_mail_unconfirmed=sum(row.get('unconfirmed', False)
+                                               for row in ledger['sent'].values()))
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report

@@ -279,6 +279,20 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(classified[-1]['triageNote'], 'no reply expected')
         self.assertNotIn('replyExpected', classified[0])
 
+    def test_log_run_relay_keeps_classification_after_main_rebinds(self):
+        relay = {'type': 'question', 'subject': '[urgent] stuck', 'body': '[fleet owner/project] stuck',
+                 'from_handle': 'old-main', 'payload': '{"fleet_supervisor": "owner/project"}'}
+        routine = {**relay, 'type': 'status', 'subject': 'checks changed',
+                   'payload': {'fleet_supervisor': 'owner/project'}}
+        decision = {**relay, 'payload': {'fleet_report': {'kind': 'release_ready'}}}
+        rows, _ = mailbox.classify([relay, routine, decision], 'new-main', run_mail_repo='owner/project')
+        self.assertEqual([r['classification'] for r in rows],
+                         ['builder_decision_request', 'supervisor_urgent', 'supervisor_relay'])
+        self.assertFalse(rows[1]['replyExpected'])
+        self.assertFalse(mailbox._selected(rows[1:], []))
+        legacy, _ = mailbox.classify([relay, routine], 'new-main')
+        self.assertEqual([r['classification'] for r in legacy], ['builder_decision_request', 'builder_report'])
+
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         self.now = 0

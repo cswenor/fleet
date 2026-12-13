@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 import json
@@ -73,7 +73,7 @@ class LaneSupervisorTests(unittest.TestCase):
                            (self.strict_main if require_current_agent else None) or self.main),
               patch.object(snapshot, '_github', side_effect=self.collect_github),
               patch.object(snapshot.quota, 'collect', side_effect=self.collect_quota),
-              patch.object(supervisor, 'orca', side_effect=send or native),
+              patch.object(mailbox, 'request', side_effect=send) if send is not None else nullcontext(),
               patch.object(supervisor, 'enqueue', side_effect=AssertionError('unexpected legacy delivery')),
               patch.object(supervisor, 'wake_main', side_effect=AssertionError('unexpected Main wake')),
               patch.object(supervisor, 'wake_builders', side_effect=AssertionError('unexpected builder wake')),
@@ -555,17 +555,19 @@ class LaneSupervisorTests(unittest.TestCase):
         received = []
         reject_stuck = True
 
-        def send(_, group, verb, *args):
-            self.assertEqual((group, verb), ('orchestration', 'send'))
+        def send(_, verb, *args, before_submit):
+            self.assertEqual(verb, 'send')
+            before_submit()
             options = dict(zip(args[::2], args[1::2]))
+            self.assertEqual(json.loads(options['--payload']), {'fleet_supervisor': 'owner/scratch'})
             self.assertEqual(options['--from'], 'main')
             self.assertEqual(options['--to'], 'run:run-scratch')
             self.assertEqual(options['--run'], 'run-scratch')
             subject = options['--subject']
             if subject.endswith(' stuck') and reject_stuck:
-                raise CommandError('explicit test refusal', code='test_refused')
+                raise mailbox.MailboxError('test_refused', send_not_submitted=True)
             received.append((subject, options['--type']))
-            return {'message': {'id': f'msg-{len(received)}'}}
+            return {'message': {'id': f'msg_{len(received)}'}}
 
         def serve(now, *, mail=True):
             flags = ('--run-mail',) if mail else ()
@@ -595,7 +597,47 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(len(received), 4)
         ledger = state.read(self.c, 'supervisor-run-mail')
         self.assertEqual({row['receipt']['message']['id'] for row in ledger['sent'].values()},
-                         {'msg-1', 'msg-2', 'msg-3', 'msg-4'})
+                         {'msg_1', 'msg_2', 'msg_3', 'msg_4'})
         self.assertEqual({p.name: p.read_bytes() for p in self.directory.iterdir()
                           if p.name not in {'snapshot.json', 'supervisor.lock', 'supervisor-run-mail.json'}},
                          before)
+
+    def test_run_mail_fences_interruption_and_recovers_known_native_receipt(self):
+        self.main = {'terminal': 'main', 'state': 'up'}
+        self.quota = {'known': True, 'may_start': True}
+        pr = {'number': 42, 'url': 'https://example.test/pr/42', 'branch': 'feature', 'head': 'sha',
+              'state': 'open', 'churn': {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 40}}
+        self.github = {'repo_id': 123, 'prs': [pr], 'merge_group_runs': []}
+        calls = []
+
+        def send(_, verb, *args, before_submit=None):
+            calls.append(verb)
+            if verb == 'request-show':
+                self.assertEqual(args, ('--request', 'native-id'))
+                return {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
+                        'receipt': {'message': {'id': 'msg_recovered'}}}
+            before_submit()
+            if len(calls) == 1:
+                # The remote accepted the mail, but the supervisor died before recording it.
+                raise KeyboardInterrupt
+            raise mailbox.MailboxError('lost_reply', ambiguous_request_id='native-id')
+
+        flags = ('serve', '--once', '--no-deliver', '--run-mail')
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cli(*flags, send=send)
+        code, out, err = self.run_cli(*flags, send=send)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['run_mail_unconfirmed'], 1)
+        self.assertEqual(calls, ['send'])
+
+        # A different PR's notice can still send and recover independently.
+        self.github['prs'].append({**pr, 'number': 43})
+        code, out, err = self.run_cli(*flags, send=send)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['run_mail_unconfirmed'], 1)
+        code, out, err = self.run_cli(*flags, send=send)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, ['send', 'send', 'request-show'])
+        sent = state.read(self.c, 'supervisor-run-mail')['sent']
+        recovered, = (r for r in sent.values() if r['churn_pr'] == 43)
+        self.assertEqual(recovered['receipt']['message']['id'], 'msg_recovered')

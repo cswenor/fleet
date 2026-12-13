@@ -105,7 +105,9 @@ filters returned status or questions: terminal builders have no supervised worke
 Rows carry `classification` and per-source/aggregate `counts`: actual decision
 requests sort first, then `supervisor_urgent`, then other reports, stably.
 Configured-coordinator sender + `[fleet ` body + `[urgent]` subject identifies
-`supervisor_urgent`, never `builder_decision_request`. Its native question type
+`supervisor_urgent`, never `builder_decision_request`. Log-mode Run relays also
+carry a project-matched supervisor payload marker, so their classification
+survives rebinding Main's terminal. The native question type
 is purely a wake mechanism, with `replyExpected: false` and
 `triageNote: "no reply expected"`. Other coordinator `[fleet ` messages remain
 `supervisor_relay`; remaining rows are `builder_report`. Counts retain every

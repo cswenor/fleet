@@ -16,10 +16,11 @@ from .commands import CommandError, orchestration_args
 
 
 class MailboxError(CommandError):
-    def __init__(self, message, *, metadata=None, ambiguous_request_id=None):
+    def __init__(self, message, *, metadata=None, ambiguous_request_id=None, send_not_submitted=False):
         super().__init__(message)
         self.metadata = metadata or {}
         self.ambiguous_request_id = ambiguous_request_id
+        self.send_not_submitted = send_not_submitted
 
 
 class NativeProcessNotStarted(MailboxError):
@@ -171,10 +172,14 @@ def request(c, *args, timeout=60, before_submit=None):
         error = data.get('error')
         error = error if isinstance(error, dict) else {}
         code = error.get('code')
+        details = error.get('data')
+        recovery = details.get('recovery') if isinstance(details, dict) else None
         raise MailboxError(code if isinstance(code, str) and re.fullmatch('[a-z_]+', code)
                            else 'orca_rejected',
                            metadata={**_metadata(data), **_metadata(error)},
-                           ambiguous_request_id=_ambiguous_send_id(error) if args[0] == 'send' else None)
+                           ambiguous_request_id=_ambiguous_send_id(error) if args[0] == 'send' else None,
+                           send_not_submitted=(args[0] == 'send' and isinstance(recovery, dict)
+                                               and recovery.get('disposition') == 'not_sent'))
     if p.returncode or data.get('ok') is not True or not isinstance(data.get('result'), dict):
         raise MailboxError('invalid_orca_response')
     return data['result']
@@ -240,15 +245,30 @@ def delivery(result, run):
 CLASSES = ('builder_decision_request', 'supervisor_urgent', 'supervisor_relay', 'builder_report')
 
 
-def classify(messages, coordinator):
+def _payload(message):
+    payload = message.get('payload')
+    if isinstance(payload, str):
+        try:
+            return json.loads(payload)
+        except ValueError:
+            return None
+    return payload
+
+
+def classify(messages, coordinator, *, run_mail_repo=None):
     """Keep every native field and delivery, prioritizing decisions stably."""
     classified = []
     counts = dict.fromkeys(CLASSES, 0)
+    marker = {'fleet_supervisor': run_mail_repo} if run_mail_repo else None
+    prefix = f'[fleet {run_mail_repo}] ' if marker else None
     for message in messages:
         body = message.get('body')
         subject = message.get('subject')
-        relay = (coordinator and message.get('from_handle') == coordinator
-                 and isinstance(body, str) and body.startswith('[fleet '))
+        tagged = (prefix and message.get('type') in ('status', 'question')
+                  and isinstance(body, str) and body.removeprefix('DRILL ').startswith(prefix)
+                  and _payload(message) == marker)
+        relay = tagged or (coordinator and message.get('from_handle') == coordinator
+                           and isinstance(body, str) and body.startswith('[fleet '))
         urgent = (relay and message.get('type') == 'question'
                   and isinstance(subject, str) and subject.startswith('[urgent] '))
         if urgent:
@@ -268,6 +288,11 @@ def classify(messages, coordinator):
     classified.sort(key=lambda m: 0 if m['classification'] == 'builder_decision_request'
                     else 1 if m['classification'] == 'supervisor_urgent' else 2)
     return classified, counts
+
+
+def _classify(c, messages):
+    return classify(messages, c['coordinator'].get('terminal'),
+                    run_mail_repo=c['repo'] if c.get('lane_log') == 'log' else None)
 
 
 def wake_types(kinds):
@@ -301,7 +326,7 @@ def _builder_pending(c, recovery, run, caller, timeout, selected, interval):
                 or not all(isinstance(row, dict) and isinstance(row.get('id'), str)
                            for row in messages)):
             raise MailboxError('invalid_builder_peek')
-        rows, _ = classify(messages, c['coordinator'].get('terminal'))
+        rows, _ = _classify(c, messages)
         if _selected(rows, selected):
             recovery.deadline = None
             return True
@@ -383,11 +408,10 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
                 result['acknowledged'] = received.get('acknowledged')
                 ack_run = None
                 args = args[:-2]
-                rows = classify(batch['messages'], c['coordinator'].get('terminal'))[0] if batch else []
+                rows = _classify(c, batch['messages'])[0] if batch else []
                 if not _selected(rows, selected):
                     if batch:
-                        batch['messages'], batch['counts'] = classify(
-                            batch['messages'], c['coordinator'].get('terminal'))
+                        batch['messages'], batch['counts'] = _classify(c, batch['messages'])
                         result['batches'].append(batch)
                         for kind in CLASSES:
                             result['counts'][kind] += batch['counts'][kind]
@@ -415,8 +439,7 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
             result.update(event='rearm', error=str(error), runtimeRecovered=True)
             return result
         if batch:
-            batch['messages'], batch['counts'] = classify(
-                batch['messages'], c['coordinator'].get('terminal'))
+            batch['messages'], batch['counts'] = _classify(c, batch['messages'])
             for kind in CLASSES:
                 result['counts'][kind] += batch['counts'][kind]
             result['batches'].append(batch)
@@ -447,7 +470,7 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
                     or history.get('count') != len(history['messages'])):
                 raise MailboxError('invalid_terminal_inbox')
             result['legacyTerminalInbox'].update(history, requestedLimit=1000)
-            messages, counts = classify(history['messages'], c['coordinator'].get('terminal'))
+            messages, counts = _classify(c, history['messages'])
             result['legacyTerminalInbox'].update(messages=messages, counts=counts)
             for kind in CLASSES:
                 result['counts'][kind] += counts[kind]
@@ -614,12 +637,7 @@ def summary(result, bodies=False, legacy_history=False):
                 sender = row.get('from_handle', row.get('from', ''))
                 lines.append(f"{field(row['id'])} {field(sender)} "
                              f"{row['classification']} {field(row.get('subject', ''))}")
-                payload = row.get('payload')
-                if isinstance(payload, str):
-                    try:
-                        payload = json.loads(payload)
-                    except ValueError:
-                        payload = None
+                payload = _payload(row)
                 report = payload.get('fleet_report') if isinstance(payload, dict) else None
                 if isinstance(report, dict):
                     lines[-1] += (f" kind={field(report.get('kind'))}"
