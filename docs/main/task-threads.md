@@ -22,6 +22,8 @@ coordinator before sending. If the binding disagrees, correct the configuration
 and retry; no question was sent. For sent questions, replies must match the
 recorded coordinator and Run even if the configuration changes. Questions
 already pending at upgrade still use the previous matching rules.
+Main does not rebind its Run while a builder question is being sent. During a
+coordinator Run handoff, drain pending decisions and pause new questions.
 Native question subthreads are unique per attempt/question, so a late reply
 cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
