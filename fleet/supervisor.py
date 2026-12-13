@@ -543,19 +543,43 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     return result
 
 
-def _stuck_builder_settled(c, event, launch, slot):
-    # A primary result does not settle a carried PR on the same launch.
-    from .threads import authorized
-    branch = health.branch(event.get('branch'))
-    ref_match = health.REF.search(branch)
-    ref = launch['ref'] if branch == launch.get('branch') else (
-        ref_match[1].upper() if ref_match else None)
-    if not ref or not authorized(c, launch, slot, ref):
+def _pin_stuck_builder(c, ledger, event, builder):
+    """Complete discovery only when the slot lease confirms the branch observation."""
+    slot = builder['path']
+    try:
+        with state.slot_lock(c, slot):
+            launch = state.read(c, 'launches', {}).get(slot, {})
+            if launch.get('id') != builder['launch_id']:
+                return False
+            # Orca's worktree list predates the pane/launch observation and can
+            # still show the previous occupant's branch after guarded restart.
+            branch = run(['git', 'branch', '--show-current'], slot, timeout=5).strip()
+            if branch == health.branch(event['branch']):
+                event['stuck_builder'] = {
+                    'slot': slot, 'launch': builder['launch_id'],
+                    'terminal': builder['terminal'], 'incarnation': builder['incarnation_id']}
+                state.write(c, 'supervisor', ledger)
+            return True
+    except (CommandError, state.LauncherBusy):
         return False
-    task = state.read(c, 'threads-' + ref, {}).get(ref, {})
-    attempt = task.get('attempts', {}).get(launch['id'], {})
-    return (bool(task.get('id')) and attempt.get('settled') is True
-            and attempt.get('terminal') == launch['terminal'] and attempt.get('slot') == slot)
+
+
+def _stuck_builder_settled(c, event, launch, slot):
+    # Thread records, not task tokens in a branch name, bind carry settlement.
+    from .threads import authorized
+    launch_id = launch['id']
+    branch = health.branch(event.get('branch'))
+    carries = state.read(c, 'carries', {}).get(launch_id, {})
+    matching = []
+    for ref in (launch['ref'], *carries):
+        if not authorized(c, launch, slot, ref):
+            continue
+        task = state.read(c, 'threads-' + ref, {}).get(ref, {})
+        attempt = task.get('attempts', {}).get(launch_id, {})
+        if (task.get('id') and attempt.get('branch') == branch
+                and attempt.get('terminal') == launch['terminal'] and attempt.get('slot') == slot):
+            matching.append(attempt)
+    return len(matching) == 1 and matching[0].get('settled') is True
 
 
 def _deliver_stuck_builder(c, event, inventory):
@@ -569,11 +593,14 @@ def _deliver_stuck_builder(c, event, inventory):
             return {'suppressed': 'builder launch replaced'}
         retirement = state.read(c, 'retirements', {}).get(slot, {})
         reconciliation = state.read(c, 'reconciliations', {}).get(launch_id, {})
-        if ((retirement.get('launch_id') == launch_id and retirement.get('terminal') == terminal
-             and retirement.get('terminal_incarnation_id') == incarnation
-             and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
-                or (reconciliation.get('launch_id') == launch_id and reconciliation.get('slot') == slot)):
+        if reconciliation.get('launch_id') == launch_id and reconciliation.get('slot') == slot:
             return {'suppressed': 'builder launch retired'}
+        if (retirement.get('launch_id') == launch_id and retirement.get('terminal') == terminal
+                and retirement.get('terminal_incarnation_id') == incarnation):
+            if (retirement.get('retired') is True
+                    or retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')):
+                return {'suppressed': 'builder launch retired'}
+            return None
         if (launch.get('id') != launch_id or launch.get('terminal') != terminal
                 or launch.get('terminal_incarnation_id') != incarnation):
             return None
@@ -1243,8 +1270,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         recipients = {r: digest([event['key'], r]) for r in
                       event.get('recipients', ['run:' + c['coordinator']['run']])}
         stuck = event['key'].startswith('pr_stuck:')
-        progress_unknown = stuck and current_g is not None and _stuck_progress_unknown(current_g, event.get('pr'))
+        progress_unknown = (stuck and current_g is not None
+                            and _stuck_progress_unknown(current_g, event.get('pr')))
         target = event.get('stuck_builder')
+        discovery_complete = inventory is not None
         # Discover once from the PR branch. A pinned retry follows the launch,
         # not whatever branch or terminal is later reported as the PR owner.
         if stuck and not target and inventory and event.get('branch'):
@@ -1252,12 +1281,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if terminal:
                 key = digest([event['key'], terminal])
                 builder = next(b for b in inventory['builders'] if b['terminal'] == terminal)
-                if (deliver and not progress_unknown and event.get('repo_id') is not None and key not in ledger['sent']
-                        and builder.get('launch_id') and builder.get('incarnation_id')):
-                    target = event['stuck_builder'] = {
-                        'slot': builder['path'], 'launch': builder['launch_id'],
-                        'terminal': terminal, 'incarnation': builder['incarnation_id']}
-                    state.write(c, 'supervisor', ledger)
+                if (deliver and not progress_unknown and event.get('repo_id') is not None
+                        and key not in ledger['sent'] and builder.get('launch_id')
+                        and builder.get('incarnation_id')):
+                    discovery_complete = _pin_stuck_builder(c, ledger, event, builder)
+                    target = event.get('stuck_builder')
                 else:
                     recipients[terminal] = key
         if target:
@@ -1299,7 +1327,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 failures.append({'recipient': recipient,
                                  'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
         # Only supervisor-only inactivity alerts need branch ownership discovery.
-        resolved = not stuck or target is not None or inventory is not None
+        resolved = not stuck or target is not None or discovery_complete
         done = resolved and all(key in ledger['sent'] for key in recipients.values())
         if not done:
             remaining.append(event)

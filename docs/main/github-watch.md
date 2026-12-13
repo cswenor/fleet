@@ -183,12 +183,13 @@ Legacy notices without an ID, and retries when no current ID is available,
 follow the existing delivery rules.
 
 When Fleet knows the repository ID and discovers a connected branch owner with
-an exact launch, it records the builder copy before enqueue. Disconnection or
-unknown occupancy keeps that copy pending, even after Main receives its copy.
-The same launch can receive it on reconnect even after switching branches.
-A known replacement, verified retirement, or settlement of the notice's task
-on that launch discards the builder copy with a reason; a successor never
-inherits it. Notices without that initial identity still use branch discovery.
+an exact launch, it confirms the checkout branch before recording the builder
+copy. Disconnection or unknown occupancy keeps a recorded copy pending, even
+after Main receives its copy. The same launch can receive it on reconnect even
+after switching branches. A known replacement, verified retirement, or
+settlement of the one task thread matching the PR branch on that launch
+discards the copy with a reason; a successor never inherits it. Notices without
+an exact launch still use branch discovery.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise

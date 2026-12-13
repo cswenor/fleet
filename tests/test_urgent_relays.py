@@ -747,7 +747,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.c['builder'] = {'slots': ['/slot']}
         builder = self.s['inventory']['builders'][0]
         builder.update(launch_id='original', incarnation_id='i', binding={'state': 'none'})
-        branch = 'task-38-carried' if carry else 'feature'
+        branch = 'task-37-port-for-task-38' if carry else 'feature'
         self.s['github']['prs'][0]['branch'] = self.s['inventory']['worktrees'][0]['branch'] = branch
         launch = {'id': 'original', 'ref': 'TASK-37', 'terminal': 'builder',
                   'terminal_incarnation_id': 'i', 'at': 1,
@@ -760,7 +760,8 @@ class UrgentRelayTests(unittest.TestCase):
                 raise CommandError('offline')
             return self.enqueue(c, event, recipient)
 
-        with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
+        with (patch.object(supervisor, 'enqueue', side_effect=fail_builder),
+              patch.object(supervisor, 'run', return_value=branch + '\n')):
             _, report = self.cycle(2700)
         self.assertEqual(report['pending'], 1)
         return builder, launch
@@ -820,19 +821,48 @@ class UrgentRelayTests(unittest.TestCase):
                 self.s = snapshot()
                 state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
                                                    'active_alerts': {}})
-                attempt = {'slot': '/slot', 'terminal': 'builder', 'settled': True, 'result': 'done'}
-                state.write(self.c, 'threads-TASK-37', {'TASK-37': {
-                    'id': 'primary', 'attempts': {'original': attempt}}})
+                attempt = {'slot': '/slot', 'terminal': 'builder', 'settled': False}
+                primary = {'id': 'primary', 'attempts': {'original': {**attempt, 'branch': 'feature'}}}
+                state.write(self.c, 'threads-TASK-37', {'TASK-37': primary})
                 state.write(self.c, 'carries', {'original': {'TASK-38': {
                     'slot': '/slot', 'launch_id': 'original', 'ref': 'TASK-38'}}})
+                carried = {'id': 'carry', 'attempts': {
+                    'original': {**attempt, 'branch': 'task-37-port-for-task-38'}}}
+                state.write(self.c, 'threads-TASK-38', {'TASK-38': carried})
                 self._fail_original_stuck_delivery(carry=True)
+                primary['attempts']['original']['settled'] = True
+                state.write(self.c, 'threads-TASK-37', {'TASK-37': primary})
                 if settled:
-                    state.write(self.c, 'threads-TASK-38', {'TASK-38': {
-                        'id': 'carry', 'attempts': {'original': attempt}}})
+                    carried['attempts']['original']['settled'] = True
+                    state.write(self.c, 'threads-TASK-38', {'TASK-38': carried})
                 self.assertEqual(self._deliver_stuck_retry(2701), 0)
                 self.assertEqual(self._stuck_recipients(), ['run:r'] if settled else ['run:r', 'builder'])
                 receipts = state.read(self.c, 'supervisor')['sent'].values()
                 self.assertEqual('builder task settled' in [r.get('suppressed') for r in receipts], settled)
+
+    def test_stuck_discovery_does_not_pin_a_successor_from_stale_branch_inventory(self):
+        self.c['builder'] = {'slots': ['/slot']}
+        builder = self.s['inventory']['builders'][0]
+        builder.update(launch_id='successor', incarnation_id='i', binding={'state': 'none'})
+        state.write(self.c, 'launches', {'/slot': {
+            'id': 'successor', 'ref': 'TASK-38', 'terminal': 'builder', 'branch': 'successor-branch',
+            'terminal_incarnation_id': 'i', 'at': 1, 'worktree': {'path': '/slot'}}})
+        self.cycle(0)
+        with patch.object(supervisor, 'run', return_value='successor-branch\n'):
+            self.assertEqual(self._deliver_stuck_retry(2700), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r'])
+
+    def test_stuck_retry_waits_on_unverified_exit_and_drops_on_verified_residue(self):
+        _, launch = self._fail_original_stuck_delivery()
+        retirement = {'launch_id': launch['id'], 'terminal': 'builder',
+                      'terminal_incarnation_id': 'i', 'stage': 'shell-verified-with-residue'}
+        state.write(self.c, 'retirements', {'/slot': retirement})
+        self.assertEqual(self._deliver_stuck_retry(2701), 1)
+        state.write(self.c, 'retirements', {'/slot': {**retirement, 'retired': True}})
+        self.assertEqual(self._deliver_stuck_retry(2702), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r'])
+        receipts = state.read(self.c, 'supervisor')['sent'].values()
+        self.assertIn('builder launch retired', [r.get('suppressed') for r in receipts])
 
     def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
         for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
