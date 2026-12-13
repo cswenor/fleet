@@ -56,9 +56,11 @@ claim summary against the private source receipts. First post the output,
 reviewed digest and explicit disposition for **every** claim as a comment
 on the selected task in the Pad workspace shown by `claims`. Retain the
 reviewed digest; do not substitute a fresh one. Fleet records the workspace
-and task reference; Main verifies the comment and
-its contents. In the non-secret evidence text include every ID listed
-by `claims` as a whitespace-delimited word. For every governor PARK, use
+and task reference; Main verifies the comment and its contents. Main attests
+the exact item where they posted the claims, uses the same config for import
+and attestation, and keeps that Pad workspace in the log config. In the
+non-secret evidence include every ID from `claims` as a whitespace-delimited
+word. For every governor PARK, use
 its request key and the identity the governor actually selected, with its
 slot and pane incarnation. The slot's last launch receipt may be unrelated.
 

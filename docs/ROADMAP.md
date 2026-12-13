@@ -317,10 +317,15 @@ TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervi
 without consulting legacy lane state. TASK-365 enables the read-only
 [ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
 ranks tasks by Pad priority and requires fresh quota for the effective provider
-and an imported vacant lane. TASK-367 adds a legacy Main attestation for the
-complete claim set after guarded retirement and verified vacant slots, and
-the [live cutover and rollback runbook](main/lane-cutover.md). No live flip
-yet; Main owns cutover and retirement. The supervisor remains observation-only.
+and an imported vacant lane. Main owns cutover and legacy retirement. The
+log-mode supervisor remains observation-only.
+TASK-370 rechecks quota report age after the last external observation and before
+the log-mode reservation and dispatch intent. If a report is stale at that check,
+Fleet leaves the lane journal unchanged. A passing check does not guarantee
+freshness at journal commit. Legacy launch is unchanged.
+TASK-367 adds a legacy Main attestation for the complete claim set after
+guarded retirement and verified vacant slots, and the
+[live cutover and rollback runbook](main/lane-cutover.md). No live flip yet.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

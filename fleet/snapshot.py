@@ -86,7 +86,7 @@ def shared(c, *, repo_id=None):
 
 
 def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
-            with_quota=True):
+            with_quota=True, quota_timestamps=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -118,7 +118,8 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
 
     collectors = [('inventory', collect_inventory), ('github', collect_github)]
     if with_quota:
-        collectors.append(('quota', lambda: quota.collect(c)))
+        collectors.append(('quota', lambda: quota.collect(c, with_timestamp=True)
+                           if quota_timestamps else quota.collect(c)))
     collectors.append(('coordinator', lambda: health.coordinator(c)))
     for key, fn in collectors:
         try:
@@ -141,7 +142,8 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     if with_quota and c.get('_drill_usage_file'):
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
-        result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
+        result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()),
+                                         c['quota'], time.time(), with_timestamp=quota_timestamps)
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
     providers = set()
     if with_quota and c.get('lane_log') != 'log':
