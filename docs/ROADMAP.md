@@ -307,6 +307,9 @@ Pad-done investigation and optional handoff evidence without delivery.
 The merge attribution slice checks the journal's repository ID and exact task
 branch against a known GitHub PR, and requires both the merge and final head
 committer timestamps to be at least 60 seconds after accepted dispatch.
+TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+for an exact settled attempt whose replacement PR merged after launch in the
+same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

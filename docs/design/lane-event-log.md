@@ -357,11 +357,11 @@ fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
 With `--pr`, the known merge must be attributable to this launch and its task
-thread must be settled without a `No-PR:` marker. Omit `--pr` for an investigation
-with an exact settled `No-PR:` result and matching live Pad item marked done,
-a `PARKED` lane with its exact recorded `thread parked` receipt, or a historical
-startup probe. Pending PARK does not qualify. Under the slot lease, `retire`
-reads completion evidence before checking the recorded worktree, pane,
+thread must be settled without a `No-PR:` marker. Use neither PR flag for an
+investigation with an exact settled `No-PR:` result and matching live Pad item
+marked done, a `PARKED` lane with its exact recorded `thread parked` receipt,
+or a historical startup probe. Pending PARK does not qualify. Under the slot
+lease, `retire` reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
 and the single `/exit` submission. Keep the pane quiescent during retirement.
@@ -369,7 +369,24 @@ Main coordinates with task editors: do not change the Pad status while `retire` 
 The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
-The second command is a separate Main decision with full launch admission.
+For a merged PR from a replacement branch that ordinary `--pr` cannot
+attribute, the configured Main terminal must be bound to the configured Run.
+Main verifies that the exact settled launch did the work in the specified PR,
+records the supporting facts on Pad, and supplies non-secret evidence:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --attest-pr N --evidence 'Verified exact settled result and replacement PR'
+```
+
+Fleet checks the exact canonical settlement and that GitHub reports the PR
+merged after launch acceptance with both repository IDs matching the launch.
+The command records Main's evidence, terminal, Run and canonical result ID in
+the retirement intent before input. It does not infer attribution from the
+PR title, branch name or result prose. Idle, exit and vacancy proofs are
+unchanged. This option is retirement-only; ready and needs-next still use
+ordinary merge attribution.
+
+`launch` is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different
 eligible task: a released completion blocks a same-ref continuation across
 configured slots until a different ref is accepted into the released slot.

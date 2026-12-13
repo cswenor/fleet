@@ -83,6 +83,20 @@ class LaneMergeProofTests(unittest.TestCase):
                     self.select()
                 self.github.assert_called_once()
 
+    def test_attestation_requires_post_launch_merge_in_same_repository(self):
+        self.pull['head']['ref'] = 'replacement'
+        for offset in (-1, 0):
+            with self.subTest(offset=offset):
+                self.pull['merged_at'] = self.date(offset)
+                with self.assertRaisesRegex(ValueError, 'merged after launch'):
+                    lane_completion.select_attested_merge(self.config, self.lane, pr=42)
+        self.pull['merged_at'] = self.date(1)
+        self.assertEqual(lane_completion.select_attested_merge(self.config, self.lane, pr=42)['source_branch'],
+                         'replacement')
+        self.pull['base']['repo']['id'] = 999
+        with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
+            lane_completion.select_attested_merge(self.config, self.lane, pr=42)
+
     def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
         exact, head = self.pull, self.pull['head']
         for base_id, source_id in ((200, 200), (200, 100), (100, 200)):

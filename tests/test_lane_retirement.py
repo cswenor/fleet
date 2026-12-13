@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import tempfile
 import unittest
@@ -137,6 +137,55 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+
+    def attest(self, evidence='Verified #42 against the exact launch and result.'):
+        return lane_retirement.retire(self.c, self.slot, 'launch', attest_pr=42, evidence=evidence)
+
+    def test_run_bound_main_attestation_survives_exit_intent_and_release(self):
+        lane = self.fold()
+        head, branch = 'a' * 40, 'replacement'
+        finished_at = datetime.fromtimestamp(lane.accepted_at + 120, timezone.utc).isoformat()
+        pull = {'number': 42, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+                'head': {'ref': branch, 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
+        fork = {**pull, 'head': {**pull['head'], 'repo': {'id': 42, 'full_name': 'fork/project'}}}
+        expected = {'terminal': 'main', 'run': 'run_test', 'result_message_id': 'result',
+                    'evidence': 'Verified #42 against the exact launch and result.'}
+
+        def observe_intent(c, *args):
+            if args[1] == 'send':
+                self.assertEqual(self.fold().intent['completion']['attestation'], expected)
+            return self.native(c, *args)
+
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'gh', side_effect=[fork, pull]),
+              patch.object(lane_retirement, 'orca', side_effect=observe_intent),
+              patch.object(lane_retirement.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'},
+              })):
+            with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
+                self.attest()
+            self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+            self.assertEqual(self.attest()['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['source_branch'], branch)
+        self.assertEqual(self.fold().released_completion['attestation'], expected)
+
+    def test_attestation_rejects_bad_evidence_unbound_main_and_unsettled_result(self):
+        with patch.object(lane_retirement.steering, 'request', return_value={'run': None}) as binding:
+            for evidence in (None, '', 'not\nprintable', 'x' * 2001):
+                with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'printable line'):
+                    self.attest(evidence)
+            with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+                with self.assertRaisesRegex(ValueError, 'configured Main terminal'):
+                    self.attest()
+            binding.assert_not_called()
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.attest()
+            binding.return_value = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+            name, _ = lane_threads._read_attempt(self.c, self.fold())
+            state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.attest()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
     def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
