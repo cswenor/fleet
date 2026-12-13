@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 from threading import Event
+import time
 import unittest
 import subprocess
 from unittest.mock import patch
@@ -305,6 +306,8 @@ class RestartTests(unittest.TestCase):
         self.c['lane_log'] = 'log'
         self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}))
         self.s['github'] = {'repo_id': 1234}
+        self.c['quota']['max_age_seconds'] = 900
+        self.s['quota'] = {'may_start': True, 'provider': 'provider', 'fetched_at': time.time()}
         self.s['coordinator'] = self.main_liveness
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
@@ -365,6 +368,38 @@ class RestartTests(unittest.TestCase):
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
 
+    def test_log_launch_rechecks_final_report_age_after_native_reads(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        clock = 1000
+        expires = clock + self.c['quota']['max_age_seconds']
+        initial = self.s | {'quota': self.s['quota'] | {'fetched_at': clock - 10}}
+        final = self.s | {'quota': self.s['quota'] | {'fetched_at': clock}}
+
+        def launch_at(dispatch_at):
+            def collect_snapshot(_c, *, quota_timestamps=False):
+                self.assertEqual(clock, 1000)
+                return final if quota_timestamps else initial
+
+            def check_inventory(_c):
+                nonlocal clock
+                if gathers.call_count == 2:
+                    clock = dispatch_at
+                return self.s['inventory']
+
+            with (patch.object(launcher.time, 'time', side_effect=lambda: clock),
+                  patch.object(self, 'collect_native', side_effect=check_inventory) as gathers,
+                  patch.object(self, 'orca', side_effect=self._native_logged_start)):
+                return self.launch(snapshots=collect_snapshot)
+
+        with self.assertRaisesRegex(ValueError, 'launch withheld: provider usage unavailable or stale'):
+            launch_at(expires + 1)
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        clock = 1000
+        self.assertEqual(launch_at(expires)['phase'], 'STARTED')
+        self.assertEqual(self.created, 1)
+
     def test_log_launch_fences_same_ref_before_preparation_through_startup(self):
         self._log_mode()
         other = Path(self.directory.name).resolve() / 'other'
@@ -410,7 +445,8 @@ class RestartTests(unittest.TestCase):
               patch.object(self, 'command', side_effect=command),
               patch.object(self, 'orca', side_effect=native),
               ThreadPoolExecutor(max_workers=1) as pool):
-            first = pool.submit(self.launch, lambda _c: self.s, preparation=lambda c, ref, item, slot: ref.lower())
+            first = pool.submit(self.launch, lambda _c, **_: self.s,
+                                preparation=lambda c, ref, item, slot: ref.lower())
             try:
                 self.assertTrue(preflight.wait(10), 'first launch did not reach preflight')
                 assert_duplicate_refused()

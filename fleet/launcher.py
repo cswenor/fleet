@@ -679,7 +679,7 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id):
+                     command, item, repo_id, *, quota_snapshot):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -694,6 +694,14 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
         _veto_unowned_panes(inventory, folds)
+        # Recheck the already-admitted reports before the first journal write.
+        # Nothing external runs between this check and the dispatch intent.
+        now = time.time()
+        for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
+            report = quota_snapshot[key]
+            if not 0 <= now - report['fetched_at'] <= c['quota']['max_age_seconds']:
+                prefix = 'real quota: ' if key == 'real_quota' else ''
+                raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
@@ -858,7 +866,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        fresh = snapshot.collect(c)
+        fresh = snapshot.collect(c, quota_timestamps=True) if logged else snapshot.collect(c)
         admission = _log_snapshot_admission(c, fresh) if logged else snapshot.may_start(c, fresh)
         preparation['admission'] = admission
         if not admission['may_start']:
@@ -1063,7 +1071,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
-                                       session_dir, executable_id, command, item, repo_id)
+                                       session_dir, executable_id, command, item, repo_id,
+                                       quota_snapshot=fresh)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

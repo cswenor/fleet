@@ -253,8 +253,8 @@ def _sample(data, provider, now):
     return {'checked_at': now, 'fetched_at': oldest, 'windows': windows}
 
 
-def evaluate(data, config, now):
+def evaluate(data, config, now, *, with_timestamp=False):
     sample = _sample(data, config['provider'], now)
     if sample and now - sample['fetched_at'] > config['max_age_seconds']:
         sample = None
-    return _result(config, sample)
+    return _result(config, sample, with_timestamp=with_timestamp)
