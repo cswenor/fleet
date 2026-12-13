@@ -1729,7 +1729,7 @@ class BranchPreparationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     if dry_run:
                         self.prepare(dry_run=True, next_piece_branch=piece,
-                                     next_piece_proof={'main_merge': self.base, 'main_repo_id': 123})
+                                     next_piece_candidates=({'main_merge': self.base, 'main_repo_id': 123},))
                     else:
                         self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')

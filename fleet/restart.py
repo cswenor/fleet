@@ -308,7 +308,7 @@ def _has_handoff_action(action):
     return any(open_spans)
 
 
-def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
+def _handoff_proofs(c, ref, finished, boundaries, *, concrete, structured=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
     prefix = f'{finished} handoff: Next-Action:'
@@ -329,10 +329,16 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
                 continue
             if concrete and not handoff.sub('', body[task_ref.end():]).strip(' \t\r\n:;,.!-'):
                 continue
+        created = _timestamp(comment.get('created_at'))
+        remaining = []
         for boundary, proof in boundaries:
-            if _timestamp(comment.get('created_at')) > boundary:
-                return {**proof, 'handoff': comment['id']}
-    return None
+            if created > boundary:
+                yield boundary, {**proof, 'handoff': comment['id']}
+            else:
+                remaining.append((boundary, proof))
+        if not remaining:
+            return
+        boundaries = remaining
 
 
 def _completion(c, ref, finished, record, *, require_handoff=False):
@@ -352,9 +358,8 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         settled = _launch_time({'at': investigation['at']})
         if settled <= launched:
             raise ValueError('no-PR readiness requires settlement after this launch')
-        handoff = _handoff_after(c, ref, finished, [(settled, investigation)], concrete=True)
-        if handoff:
-            return handoff
+        for _, proof in _handoff_proofs(c, ref, finished, [(settled, investigation)], concrete=True):
+            return proof
         raise ValueError(f'no-PR readiness requires a concrete handoff on {ref} after settlement')
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', finished, '--format', 'json'], c['root'])
     boundary = (launched - timedelta(days=1)).date().isoformat()
@@ -398,10 +403,17 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         boundaries.append((_timestamp(pr['mergedAt']), proof))
     if fresh_piece and not boundaries:
         raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
-    handoff = _handoff_after(c, ref, finished, boundaries,
-                             concrete=same_ref or require_handoff, structured=fresh_piece)
-    if handoff:
-        return handoff
+    handoffs = _handoff_proofs(c, ref, finished, boundaries,
+                               concrete=same_ref or require_handoff, structured=fresh_piece)
+    if fresh_piece:
+        numbers = {pr['url']: pr['number'] for pr in prs}
+        ordered = sorted(handoffs, key=lambda entry: (entry[0], numbers[entry[1]['pr']]), reverse=True)
+        candidates = [proof for _, proof in ordered]
+        if candidates:
+            return {'fresh_piece_candidates': candidates}
+    else:
+        for _, proof in handoffs:
+            return proof
     if require_handoff:
         raise ValueError(f'ready report requires a concrete handoff on {ref} after the new merge')
     if same_ref:
@@ -672,8 +684,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if no_pr_evidence is None:
                 steering._main(c)
             completion['actor'] = c['coordinator']['terminal']
-        next_piece_branch = (f'{ref.lower()}-piece-{record["id"]}'
-                             if ref == finished_ref and completion.get('pr') else None)
+        next_piece_candidates = completion.pop('fresh_piece_candidates', ())
+        next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
         # Validate next task and gates before retiring, then again inside normal launch.
         try:
             s = snapshot.collect(c)
@@ -689,10 +701,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
-                                                 keep_uncommitted=keep_uncommitted,
-                                                 next_piece_branch=next_piece_branch,
-                                                 next_piece_proof=completion)
+            branch, selected = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                                        keep_uncommitted=keep_uncommitted,
+                                                        next_piece_branch=next_piece_branch,
+                                                        next_piece_candidates=next_piece_candidates)
+            if next_piece_branch:
+                completion = selected
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)

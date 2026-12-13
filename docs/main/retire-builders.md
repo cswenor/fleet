@@ -29,21 +29,21 @@ checkout (or a neutral directory with its `PYTHONPATH`), never another Fleet
 checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
 checks still use the authoritative launch slot, not the invocation directory.
 
-For publication-based completion, different-ref `restart` requires a merged PR
-carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged into `main` strictly after the retiring
-launch, its merge commit reachable from fetched `main`, and a concrete handoff
-on that ref strictly after the merge. Lane `origin` must be the configured
-GitHub.com repository. Before exit and whenever it fetches a new piece base,
-Fleet checks the fetched tip equals the configured repository's `main` and the
-repository ID matches the merged PR. If `main` moved between reads, retry after
-checking the retirement receipt. Fresh-piece preparation refuses if either tree
-has a submodule or the lane contains a populated submodule checkout.
-Run Fleet commands without Git environment overrides. Fresh-piece preparation
-refuses repository-local overrides and checks that Git's worktree is the lane.
-Use ordinary Git object semantics: no replace refs, grafts, alternates-based
-object substitution, or other object rewriting. Fleet refuses replace refs
-and grafts; reconcile manually before retrying. The Pad handoff's first line
+For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
+done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
+merged into `main` after launch, reachable from fetched `main`, with a concrete
+same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
+highest PR number, not inferred chronology. Multiple candidates require a
+non-partial clone; fallback also requires non-shallow history.
+Lane `origin` must match the configured GitHub.com repo. Before exit and on each
+fresh-piece fetch, Fleet checks the `main` tip and PR repository ID against GitHub.
+If `main` moved, check the retirement receipt before retrying.
+Submodules in either tree and populated submodule checkouts block preparation.
+No Git environment overrides or concurrent Git mutations in the lane
+repository, including linked worktrees, during restart. Fleet checks Git's
+worktree is the lane and refuses repository-local overrides, replace refs and
+grafts. Do not rewrite objects, including via alternates. Reconcile manually
+before retrying. The Pad handoff's first line
 must name the finished ref and a real action, for example
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
 For this path Fleet rejects `TBD`, angle-enclosed placeholders, and values

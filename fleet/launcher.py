@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, orca, run
+from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
                           require_session_id_support)
@@ -215,7 +215,7 @@ def _require_github_main(c, repo_id, destination):
                          'check lane origin and retry')
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
+def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
     overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
                  if key in os.environ]
     if overrides:
@@ -223,13 +223,17 @@ def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
     worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
     if Path(worktree).resolve() != Path(slot).resolve():
         raise ValueError('next-piece Git worktree is not the configured lane')
-    merge, repo_id = proof.get('main_merge'), proof.get('main_repo_id')
-    if not merge or type(repo_id) is not int or repo_id < 1:
-        raise ValueError('launch withheld: next-piece plan is missing its main merge commit or repository ID')
+    repo_id = candidates[0].get('main_repo_id')
+    if (type(repo_id) is not int or repo_id < 1
+            or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
+        raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
     replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
     grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
     if replacements or os.path.lexists(os.path.join(slot, grafts)):
         raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
+    multiple = len(candidates) > 1
+    if multiple and git_has_promisor_remote(slot):
+        raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
     pins = state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
     destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
@@ -251,17 +255,30 @@ def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
         _require_github_main(c, repo_id, destination)
-    try:
-        run(['git', 'merge-base', '--is-ancestor', merge, destination], slot)
-    except CommandError as exc:
-        raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main') from exc
+    unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
+    if multiple:
+        allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
+        for proof in candidates:
+            if git_is_ancestor(proof['main_merge'], destination, slot):
+                break
+            if not allow_fallback:
+                raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
+        else:
+            raise ValueError(unreachable)
+    else:
+        proof = candidates[0]
+        try:
+            run(['git', 'merge-base', '--is-ancestor', proof['main_merge'], destination],
+                slot, require_silent_stderr=True)
+        except CommandError as exc:
+            raise ValueError(unreachable) from exc
     _check_next_piece_submodules(slot, destination)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
         _rules_after_checkout(c, slot, destination)
     if dry_run:
-        return branch
+        return proof
     if not existing:
         pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
         state.write(c, 'piece-branches', pins)
@@ -278,12 +295,11 @@ def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
     if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref
             or run(['git', 'rev-parse', 'HEAD'], slot).strip() != destination):
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
-    return branch
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_proof=None):
-    """Return the branch and user-file inventory; a dry run neither switches nor inventories."""
+                    next_piece_branch=None, next_piece_candidates=()):
+    """Return the branch and user-file inventory, or the selected proof for a fresh-piece dry run."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
@@ -300,7 +316,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         retirement = state.read(c, 'retirements', {}).get(slot, {})
         if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
             next_piece_branch = retirement.get('next_piece_branch')
-            next_piece_proof = retirement.get('completion', {})
+            next_piece_candidates = (retirement.get('completion', {}),)
             if next_piece_branch:
                 resolution = state.read(c, 'reconciliations', {}).get(previous['id'], {})
                 if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
@@ -309,10 +325,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if next_piece_branch:
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
-        branch = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
-                                     next_piece_proof, dry_run=dry_run)
+        selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
+                                       next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
-        return branch, None if dry_run else _untracked(slot)
+        return next_piece_branch, selected if dry_run else _untracked(slot)
     # Ordinary launches retain the inventory from before preparation can hide files.
     inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):

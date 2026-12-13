@@ -10,7 +10,7 @@ import stat
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, service_env, state
+from fleet import commands, restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -98,7 +98,8 @@ class RetirementTests(unittest.TestCase):
                             'publication': {'verified': True}, 'disk': {'low': False}}),
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
-                        patch.object(restart.launcher, '_prepare_branch', return_value=('task-2', None)),
+                        patch.object(restart.launcher, '_prepare_branch', side_effect=lambda *a, **k: (
+                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None))),
                         patch.object(restart.launcher, 'orca', side_effect=self.orca),
                         patch.object(restart.launcher, 'launch', return_value={'id': 'new'})]
         for p in self.patches:
@@ -638,13 +639,139 @@ class RetirementTests(unittest.TestCase):
         self.prs[0]['baseRefName'] = 'integration'
         self.refused('new PR merged into main')
 
-    def test_same_ref_restart_refuses_merge_not_in_main_before_exit(self):
+    def add_same_ref_pr(self, number, merged, oid):
+        self.prs.append(dict(self.prs[0], number=number, mergedAt=merged,
+                             url=f'https://example/pr/{number}', mergeCommit={'oid': oid}))
+
+    def test_same_ref_restart_uses_newest_reachable_merge_with_later_handoff(self):
+        git, old_head = self.same_ref_repo()
+        earliest_reachable = self.github_main
+        self.prs[0]['mergeCommit']['oid'] = old_head.decode()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newest reachable publication with a handoff')
+        selected_merge = git('rev-parse', 'HEAD').decode().strip()
+        git('commit', '--allow-empty', '-m', 'published after all handoffs')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        self.add_same_ref_pr(7, '2026-01-01T00:00:00.100Z', earliest_reachable)
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', earliest_reachable)
+        self.add_same_ref_pr(3, '2026-01-01T00:00:00.200Z', selected_merge)
+        self.add_same_ref_pr(4, '2026-01-01T00:00:00.300Z', old_head.decode())
+        self.add_same_ref_pr(5, '2026-01-01T00:00:00.400Z', 'b' * 40)
+        self.add_same_ref_pr(6, '2026-01-01T00:00:00.600Z', self.github_main)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion'], {
+            'finished_ref': 'TASK-1', 'pr': 'https://example/pr/3', 'main_merge': selected_merge,
+            'main_repo_id': 123, 'handoff': 'next-piece'})
+        github_main.assert_called_once()
+        self.assertTrue(self.exited)
+
+    def test_same_ref_restart_refuses_when_no_merge_is_in_main_before_exit(self):
         git, old_head = self.same_ref_repo()
         self.prs[0]['mergeCommit']['oid'] = old_head.decode()
-        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
                 patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
             self.refused('merge commit is not reachable from fetched main.*old session untouched')
         self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+        self.assertEqual(self.sent, [])
+
+    def test_same_ref_restart_refuses_inconclusive_ancestry_before_exit(self):
+        git, _ = self.same_ref_repo()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newest reachable merge')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', self.github_main)
+        execute = commands._execute
+
+        for mode, error in (('timeout', 'timed out'), (128, 'could not determine merge ancestry'),
+                            (1, 'could not determine merge ancestry'), (0, 'could not determine merge ancestry')):
+            with self.subTest(mode=mode):
+                def ancestry_error(argv, *args, **kwargs):
+                    if argv[1:4] == ['merge-base', '--is-ancestor', self.github_main]:
+                        if mode == 'timeout':
+                            raise CommandError('git unavailable or timed out')
+                        return subprocess.CompletedProcess(argv, mode, '', 'error: bad object')
+                    return execute(argv, *args, **kwargs)
+
+                with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                        patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                        patch.object(commands, '_execute', side_effect=ancestry_error):
+                    self.refused(f'{error}.*old session untouched')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_same_ref_restart_requires_full_history_only_to_fall_back(self):
+        git, _ = self.same_ref_repo()
+        older = self.github_main
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newer qualifying merge')
+        newer = git('rev-parse', 'HEAD').decode().strip()
+        git('commit', '--allow-empty', '-m', 'shallow boundary')
+        git('branch', 'boundary')
+        git('switch', '-c', 'side', older)
+        git('commit', '--allow-empty', '-m', 'side still reaches older merge')
+        git('switch', 'main')
+        git('merge', '--no-ff', 'side', '-m', 'main reaches both merges')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('merge-base', '--is-ancestor', newer, self.github_main)
+        git('push', 'origin', 'main', 'boundary')
+        git('switch', 'task-1-wip')
+        git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', newer)
+
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            execute = commands._execute
+
+            def unshallow_after_negative(argv, *args, **kwargs):
+                result = execute(argv, *args, **kwargs)
+                if argv[1:4] == ['merge-base', '--is-ancestor', newer]:
+                    self.assertEqual(result.returncode, 1)
+                    git('fetch', '--unshallow', 'origin')
+                return result
+
+            with patch.object(commands, '_execute', side_effect=unshallow_after_negative):
+                self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(git('rev-parse', '--is-shallow-repository').strip(), b'false')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
+            self.prs.pop()
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], older)
+        self.assertTrue(self.exited)
+
+    def test_same_ref_restart_refuses_promisor_before_probing_multiple_merges(self):
+        git, _ = self.same_ref_repo()
+        known = self.github_main
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
+            for key, value in (('remote.origin.promisor', 'true'),
+                               ('extensions.partialClone', 'origin'),
+                               ('remote.origin.partialclonefilter', 'blob:none')):
+                with self.subTest(key=key):
+                    git('config', key, value)
+                    self.refused('requires a non-partial Git clone.*old session untouched')
+                    github_main.assert_not_called()
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    git('config', '--unset', key)
+
+            git('config', 'remote.origin.promisor', 'false')
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], known)
 
     def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
         git, old_head = self.same_ref_repo()
