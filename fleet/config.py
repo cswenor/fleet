@@ -184,6 +184,14 @@ def load(path, *, require_orca=True):
                 or not Path(auth['app_env_file']).is_absolute()
                 or type(auth['installation_id']) is not int or auth['installation_id'] < 1):
             raise ValueError('github.read_auth requires an absolute app_env_file and positive installation_id')
+    review = c.setdefault('review', {})
+    if not isinstance(review, dict) or set(review) - {'accepted_verdicts'}:
+        raise ValueError('review must map accepted_verdicts')
+    verdicts = review.get('accepted_verdicts', ['PASS'])
+    if (not isinstance(verdicts, list) or not verdicts
+            or any(v not in ('PASS', 'BASELINE-ONLY') for v in verdicts)
+            or len(set(verdicts)) != len(verdicts)):
+        raise ValueError('review.accepted_verdicts must be a nonempty list of distinct PASS or BASELINE-ONLY verdicts')
     publication = c.setdefault('publication', {})
     if (not isinstance(publication, dict) or
             set(publication) - {'mode', 'release', 'review_app', 'hold_label', 'merge_method'}):

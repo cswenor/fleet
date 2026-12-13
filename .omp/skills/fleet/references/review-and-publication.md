@@ -105,7 +105,11 @@ The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
    docs, policy, or contracts change; otherwise `code-review` only). An
    unlisted skill uses the prompt; a failed read of a listed one is not fallback.
    The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
-   Require explicit `PASS`; `WITHHOLD` or missing evidence does not pass.
+   The stock recipe requires explicit `PASS`. If the project opts into
+   `BASELINE-ONLY` via `review.accepted_verdicts`, use a pinned target recipe
+   that supports it. Require no INTRODUCED findings and every remaining finding
+   confirmed PRE-EXISTING on the pinned base, filed on Pad and listed with its
+   Pad ref in the PR body. `WITHHOLD` or missing evidence never passes.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
    as an async background command. Process each event and re-arm after every
@@ -142,15 +146,15 @@ or contracts to Main; this is not a review waiver.
 
 Resolve blocking findings and re-review the new head.
 
-Before accepting a PASS, verify the live PR still targets `REVIEW_TARGET` at the
+Before accepting a verdict, verify the live PR still targets `REVIEW_TARGET` at the
 same head. Freshly fetch the target;
 verify the merge base and applicable policy paths are unchanged. Use `review_git`
 throughout the recheck. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept a
-PASS if the recheck fails. A changed PR head also requires fresh CI.
+or removal counts as a change. Rerun review if any value changed; do not accept
+the verdict if the recheck fails. A changed PR head also requires fresh CI.
 
 Record reviewer session ID, target branch and commit,
 review base and head, findings/resolutions and CI run URL on Pad/PR; never upload
@@ -163,10 +167,10 @@ second model reviewer is implied.
 With `publication.mode: auto_merge`, builders NEVER merge directly or with
 `--admin`, and NEVER touch `publication.hold_label` (default `hold`). Both gates
 above remain necessary for merge, not necessarily for arming.
-Both release modes require a clean independent PASS (no findings).
+Both release modes require an independent exact-head verdict accepted by the
+pinned target and `review.accepted_verdicts` (default `[PASS]`).
 `publication.release` accepts `main` (default) or `none` and is ignored in manual
-mode; manual prompts and policy remain unchanged. Fleet's own manual policy,
-including its current PR, still requires exact-head Main GO.
+mode. Fleet's own manual policy still requires exact-head Main GO.
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
   "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
@@ -174,7 +178,7 @@ including its current PR, still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: immediately after independent final-head **PASS is posted on the PR**,
+- `none`: immediately after an accepted final-head verdict is posted on the PR,
   the builder arms native auto-merge before CI/App completion, without a Main
   ruling. GitHub still enforces configured Review App exact-head APPROVE,
   required checks and the App-owned `app-approval` gate; no bypass is authorized.
@@ -187,7 +191,7 @@ substitute raw GitHub arming. Record the observed actor and PR/head on Pad,
 plus the RELEASE ruling for `main`; an unknown actor is not identity evidence.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-independent exact-head PASS and post it before rearming. For `main`,
+accepted independent exact-head verdict and post it before rearming. For `main`,
 also obtain fresh CI/App gates and a new RELEASE; the push invalidates the old
 ruling. Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.

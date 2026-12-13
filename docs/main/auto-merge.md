@@ -12,13 +12,17 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
-Both `auto_merge` release modes require an independent final-head PASS with no
-findings. The [Fleet manual review policy](independent-review.md#threat-model)
-does not change portable verdicts or arming.
+Both `auto_merge` release modes require an independent final-head verdict
+accepted by the pinned target's policy and the launch's `review.accepted_verdicts`
+([default `PASS`](../../README.md#publication-policy)). Main notifies in-flight
+builders if the list narrows. A config edit does not revoke arming; use hold
+and verified disarm/dequeue to suspend publication. Fleet's manual review policy
+is not permission to arm elsewhere.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
-1. Independent unadvised reviewer/session evidence and final-head PASS.
+1. Independent unadvised reviewer/session evidence and a final-head verdict
+   accepted by the project's current `review.accepted_verdicts` and pinned policy.
 2. All required CI on the **current** PR head, not aggregate success alone.
 3. The configured Review App's successful check **and APPROVE review with that
    head's commit ID**. A same-named check from another App, stale-head approval,
@@ -36,8 +40,8 @@ the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, immediately after the independent final-head **PASS is
-posted on the PR**, the builder arms that same native auto-merge command, before
+With `release: none`, immediately after the accepted independent final-head verdict
+is posted on the PR, the builder arms that same native auto-merge command, before
 CI/App completion, without requesting or waiting for Main RELEASE. Record the
 actual arming actor and PR/head on Pad. GitHub itself must enforce configured
 Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
@@ -45,8 +49,9 @@ changes arming timing, never merge eligibility or bypass authority.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
-Only then push, obtain a fresh independent exact-head PASS and post it on the PR,
-then rearm; `main` additionally requires fresh CI/App gates and a new RELEASE.
+Only then push, obtain a fresh accepted independent verdict, and post it with
+the new head SHA on the PR before rearming. `main` additionally requires fresh
+CI/App gates and a new RELEASE.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.
