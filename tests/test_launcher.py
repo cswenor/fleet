@@ -1674,10 +1674,17 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('branch', '--list', piece), '')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
 
+        fifo.rename(self.root / 'preserved-pipe')
+        empty = cache / 'local/nested'
+        empty.mkdir(parents=True)
+        self.assert_piece_refuses(piece, "would overwrite.*'cache/local/nested'")
+        self.assertTrue(empty.is_dir())
+
         cache.rename(self.root / 'preserved-cache')
         self.assertEqual(self.prepare(), piece)
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), latest)
-        self.assertTrue((self.root / 'preserved-cache/local-pipe').is_fifo())
+        self.assertTrue((self.root / 'preserved-pipe').is_fifo())
+        self.assertTrue((self.root / 'preserved-cache/local/nested').is_dir())
 
     def test_next_piece_checks_alias_on_case_insensitive_worktree(self):
         alias = self.slot / 'Build.env'

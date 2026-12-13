@@ -244,14 +244,19 @@ def _check_next_piece_worktree(slot, destination, *, check_collisions):
 
         root_id = _file_id(os.lstat(root))
         blocked = os.path.dirname(root) in blocked_dirs or root_id in collapsed
+        relative = root[len(slot) + 1:]
         if blocked:
+            if not directories and not files:
+                # A switch can erase an empty directory and its metadata too.
+                collisions.append(repr(os.fsdecode(relative)))
+                continue
             blocked_dirs.add(root)
         elif not leaves:
             continue
         # Include ignored and special files (which ls-files can omit), and
         # symlinks to directories (which os.walk puts in the directory list).
         files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
-        prefix = root[len(slot) + 1:] + b'/' if root != slot else b''
+        prefix = relative + b'/' if relative else b''
         for name in files:
             path = prefix + name
             if path in tracked:
