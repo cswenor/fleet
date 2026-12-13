@@ -11,6 +11,25 @@ from . import lanelog, state
 _SLOT_FILES = ('launches', 'launch-preparations', 'retirements', 'supervisor')
 _RECEIPT_FILES = ('reconciliations', 'parks', 'park-reconciliations', 'stops')
 _RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)
+ATTESTATION = 'lane-cutover'
+
+
+def _claim_digest(c, sources):
+    scope = [c['repo'], c.get('orca_repo_id'), sorted(set(c['builder']['slots'])), sources]
+    return sha256(json.dumps(scope, sort_keys=True).encode('ascii')).hexdigest()
+
+
+def _read_attestation(scratch):
+    path = scratch / (ATTESTATION + '.json')
+    try:
+        # Keep the no-symlinks rule used for the other import receipts.
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return {}
+        with path.open(encoding='utf-8') as file:
+            value = json.load(file, object_pairs_hook=_unique_members, parse_constant=_invalid_constant)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _text(value):
@@ -202,6 +221,10 @@ def import_legacy(c, scratch_dir):
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     if unknown := _unknown_slots(sources, slots):
         raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(unknown))}')
+    attestation = _read_attestation(scratch)
+    released = (type(attestation.get('version')) is int and attestation['version'] == 1
+                and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
+                and attestation.get('claim_digest') == _claim_digest(c, sources))
     c = {**c, '_state': scratch}
     result = {}
     for slot in slots:
@@ -209,7 +232,13 @@ def import_legacy(c, scratch_dir):
             key = state.slot_key(slot)
             _check_output(scratch / (key + '.lock'))
             with lanelog.locked(c, slot) as log:
-                kind, evidence = _event(_collect(sources, slot))
+                if released:
+                    kind, evidence = 'import_free', {
+                        'disposition': 'LEGACY-RELEASED',
+                        'proof': {'claim_digest': attestation['claim_digest']},
+                    }
+                else:
+                    kind, evidence = _event(_collect(sources, slot))
                 current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
                                             'observed_seq': 0}, expected_seq=0)
                 result[slot] = {'phase': current.phase, 'seq': current.seq}

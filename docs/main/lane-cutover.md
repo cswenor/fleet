@@ -1,0 +1,107 @@
+# Cut over a Fleet project to lane logs
+
+Main executes this in a project-specific, owner-approved window, from the
+configured Run-bound terminal. Use one pinned Fleet revision for CLI and
+supervisor. This is not a shared Orca restart. Log mode does not provide full
+legacy parity: `next` and `restart` are unavailable; `serve --no-deliver` is
+observation-only. Use bounded task-thread decision waits; do not rely on
+supervisor wake, automatic PARK, or relay delivery.
+
+## Quiesce and retire under legacy authority
+
+1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
+   preserve pushed branches and Pad handoffs, and drain [legacy decisions and
+   deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
+   Stop the project's supervisor; keep the coordinator Run and Orca running.
+   Verify the service is inactive and in-flight writers and native actions
+   are settled. Save the original config, service definition/drop-ins and
+   state privately. Keep `lane_log: legacy` or its default throughout cleanup.
+2. Do not use `restart` for this: it launches a replacement. For each finished
+   or durably parked builder, prove its exact launch/terminal/incarnation,
+   positive idle empty composer and foreground OMP/session lease. Follow the
+   [manual exit and reconciliation proofs](retire-builders.md#manual-recovery-after-agent_prompt_blocked):
+   one `/exit` submission, exact OMP process exit, then a confirmed clean shell
+   of the same incarnation. Record `fleet --config "$CONFIG" reconcile --slot
+   "$SLOT" --launch "$ID" --evidence "$EXIT_PROOF"` **before** closing that
+   exact verified shell. Do not close unknown panes or treat absence as proof
+   of exit. Fresh stock Orca worktree/terminal inventory must show one exact
+   registration and no panes in every configured slot, even ready shells.
+
+## Dispose of legacy claims
+
+- Exact current launches and any separate `last-launch` need recorded exit or
+  reconciliation. Reconcile unmatched dispatch intents by their exact IDs
+  after proving they cannot still execute. A `launched` preparation is history;
+  it is not a reason to run launch again.
+- Completed retirement and reconciliation receipts stay on disk. A retirement
+  with pending exit, replacement, or Ctrl-U stays blocked; do not retry input
+  or bypass the refusal. Escalate unresolved retirement history to Main.
+- Resolve any active governor PARK under legacy authority before the final
+  freeze. For historical PARK receipts, verify remaining work is independently
+  recoverable via Pad and its pushed branch, or record completion. A cutover
+  does not carry parked ownership or reconstruct a resume decision. Work that
+  still depends on legacy PARK admission must be resolved before cutover.
+- For every STOP guard, resolve the exact target and outcome from its legacy
+  thread and positive exit/replacement evidence; age or a different current
+  ref is not proof. For Fleet's historical TASK-123 guard, Pad and the roadmap
+  record exact replacement of launch `1794439792117685847` by
+  `1794439948980524528`. Verify that chain in the source being migrated.
+
+Record the evidence on Pad, including STOP dispositions and PARK disposition.
+From bound Main, with all writers frozen and all configured slots empty:
+
+```sh
+fleet --config "$CONFIG" lane-cutover attest --evidence "$DISPOSITION"
+```
+
+Use non-secret text with each STOP launch ID as a separate whitespace-delimited
+word and the Pad evidence reference. `lane-cutover.json` binds the disposition
+to the complete legacy claim set. Existing receipts are unchanged. If any
+claim changes, repeat disposition and attestation before taking another copy;
+never edit the attestation or the legacy receipts to manufacture vacancy.
+
+## Import, verify, then switch
+
+1. Use the [fresh copy and import procedure](installation.md#rehearse-lane-log-migration-and-rollback)
+   steps 2–3 with the legacy config and quiescent canonical source. Include the
+   matching attestation. Require every slot `FREE` at sequence 1 (`import_free`) and
+   successful previews. Keep the originals and the private copy.
+2. In a separate private config with the same project and slots, set
+   `lane_log: log`. Against only the copied state (`XDG_STATE_HOME="$DRILL/xdg"`),
+   run plain `fleet --config "$LOG_CONFIG" status --json` from the exact
+   candidate build. Require every `.lane_log.lanes[]` to be `FREE` at sequence
+   1, no lane errors, and `lane_capacity_available: true`. Require fresh stock
+   Orca inventory, not a replay, against the actual cutover slots. Resolve any
+   conflicts before proceeding; a file-only FREE is not enough.
+3. While still frozen, verify the live import inputs are unchanged from the
+   copied receipts. Check that **none** of the imported `slot-*.jsonl` or their
+   matching `slot-*.lock` filenames exists in the live state directory (including
+   symlinks); copy just those logs and locks, with mode 0600, into live state.
+   Verify every copied log matches the rehearsal. On partial copy, keep both
+   authorities stopped and reconcile before continuing. Do not replace old logs.
+   Switch the private config to `lane_log: log`. On systemd, use a project-unit
+   drop-in that clears `ExecStart=` and repeats the installed command with
+   `serve --no-deliver`. Do not run `install-service` in log mode; the CLI does
+   not allow it. Preserve the existing environment-file drop-in. Reload
+   and start only this project's unit. Verify the effective arguments, fresh
+   snapshot, and inventory-checked FREE at the live path before unfreezing.
+4. From bound Main, select an eligible fresh task manually. Run plain
+   `may-start` for full preflight, then `fleet --config "$CONFIG" launch "$REF"
+   --slot "$SLOT"` once. Record the exact launch, native pane and OMP startup
+   evidence; verify the other slot stays free. An uncertain launch is a log-mode
+   reconcile case, not a retry or a reason to switch authorities.
+
+## Roll back
+
+Before any log-mode lifecycle write or native/Pad/delivery effect, keep writers
+stopped, verify the imported sequences and legacy receipts are unchanged and
+both slots are still natively empty. With owner approval, restore the saved
+legacy config and service arguments, leaving both histories intact. Verify
+plain legacy status and a fresh snapshot before allowing legacy launch. Do not
+remove existing logs to reattempt a cutover without a new reconciled plan.
+
+After a lifecycle write or uncertain effect, stop both authorities. Reconcile
+under log authority, positively retire any new panes, and account for every
+native, Pad and delivery effect before Main proposes a legacy disposition for
+owner approval. There is no reverse importer. Do not restore an old snapshot
+or resume legacy admission merely by switching the config.

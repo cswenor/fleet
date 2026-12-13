@@ -211,13 +211,15 @@ if its startup or hook fails. The supervisor need not see that successor first.
 
 The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
 of quiesced legacy state. Under the slot lease it appends exactly one import
-event: `import_free` only for a slot with no legacy claims, `import_pending_input`
-for recorded pending native input, or `import_unresolved` for all other claims.
-Both legacy claim states occupy the slot. There is no automatic adoption,
-release, or PARK verification. Import does not consult Orca or infer a result
-by joining legacy files. Log-mode reconcile cannot resolve these claims; see
-the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback)
-for the stop conditions before switching authority.
+event: `import_free` for no legacy claims or a matching Main cutover
+attestation, `import_pending_input` for recorded pending native input, or
+`import_unresolved` for all other claims. Both claim states occupy the slot.
+Import does not consult Orca or infer a result by joining legacy files.
+Log-mode reconcile cannot resolve legacy claims. Main attests the exact
+project, slots and claim digest under legacy authority, after complete native
+vacancy checks. A missing, invalid or mismatched attestation cannot lift a
+hold. The fold records the matching digest without copying operator prose.
+See the [Main-only cutover runbook](../main/lane-cutover.md).
 
 | Legacy source | Import / replacement |
 |---|---|

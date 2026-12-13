@@ -54,13 +54,14 @@ resets. Coordinate Project Alpha-only requests through Project Alpha Main, not i
 
 ### Rehearse lane-log migration and rollback
 
-**Disposable rehearsal only.** `lane_log: log` is not a live replacement yet:
-`restart` is unavailable and `serve` requires `--no-deliver`. Plain `may-start`
+**Disposable rehearsal only.** Log mode lacks `restart` and `serve` requires
+`--no-deliver`. Plain `may-start`
 checks [launch preflight](../design/lane-event-log.md#disposable-supervisor-projection),
 not the history-only preview used in this rehearsal. Do not change a live
 config or install/restart a service from this procedure. Main owns any later
 cutover and obtains owner approval for
-rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#legacy-import-and-cutover).
+rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#legacy-import-and-cutover)
+and the [Main-only live cutover runbook](lane-cutover.md).
 
 1. **Quiesce before copying.** Main freezes launches, retirement, reconciliation,
    thread/steering mutations, hooks and supervisor writes for the source project.
@@ -94,7 +95,8 @@ rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#le
        sys.exit("SOURCE must be the configured existing canonical legacy state root")
    dest.mkdir(parents=True)
    for name in ("launches", "last-launch", "launch-preparations", "retirements",
-                "supervisor", "reconciliations", "parks", "park-reconciliations", "stops"):
+                "supervisor", "reconciliations", "parks", "park-reconciliations", "stops",
+                "lane-cutover"):
        receipt = source / (name + ".json")
        try:
            mode = receipt.lstat().st_mode
@@ -137,10 +139,10 @@ rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#le
    worktree and no panes in each `FREE` slot, including no ready shell.
    Unknown liveness, a conflict, or a retained claim stops the rehearsal
    before switching. Reconcile native outcomes under **legacy** authority if
-   possible, then capture a new quiescent copy; even a historical reconciled
-   receipt can still import as a claim. Log-mode `reconcile` cannot resolve
-   legacy claims. If they remain, keep legacy authority and escalate to Main;
-   do not delete, rewrite or bypass them.
+   possible, then capture a new quiescent copy. Historical receipts still
+   hold without an exact [legacy cutover attestation](lane-cutover.md#dispose-of-legacy-claims).
+   Log-mode `reconcile` cannot resolve them. If claims remain, keep legacy
+   authority and escalate to Main; do not delete, rewrite or bypass them.
 4. **Exercise observation, then switch back before any lifecycle write.**
    Only on the verified disposable copy, save the original config separately
    and set `lane_log: log` in a second private config. Against the same

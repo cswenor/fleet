@@ -310,8 +310,10 @@ is no reverse importer. Last-resort vacancy (TASK-296) is deferred.
 TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervisor-projection)
 `orca-restart`, `relays clear-stale --dry-run`, and `critical-path` in log mode
 without consulting legacy lane state. Log-mode `next` is deferred to TASK-365;
-Main picks refs manually. No live flip yet; Main owns cutover and legacy
-retirement. The log-mode supervisor remains observation-only.
+Main picks refs manually. TASK-367 adds a legacy Main attestation for the
+complete claim set after guarded retirement and verified vacant slots, and
+the [live cutover and rollback runbook](main/lane-cutover.md). No live flip
+yet; Main owns cutover. The log-mode supervisor remains observation-only.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
