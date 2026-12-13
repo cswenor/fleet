@@ -58,8 +58,9 @@ wake nor approval.
 
 [Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
 the primary builder thread, including decisions, typed reports and steering,
-but not continuation, emergency STOP or supervisor wake. Main uses native
-Run mail while log-mode `fleet wait` is unavailable. For merged work pass
+but not continuation or emergency STOP. A bound Main uses the same native
+Run `fleet wait`; disposable `serve` can wake an exact idle builder on a
+pending decision reply. For merged work pass
 `--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
 investigation. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least

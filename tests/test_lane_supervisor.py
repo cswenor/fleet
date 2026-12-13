@@ -1,12 +1,14 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lanelog, snapshot, state
+from fleet import cli, health, lane_import, lane_threads, lanelog, mailbox, snapshot, state, supervisor, threads
 
 
 class LaneSupervisorTests(unittest.TestCase):
@@ -20,9 +22,10 @@ class LaneSupervisorTests(unittest.TestCase):
         self.directory = root / 'state'
         self.directory.mkdir(mode=0o700)
         self.c = {'lane_log': 'log', '_state': self.directory, 'root': str(root),
-                  'repo': 'owner/scratch', 'orca_repo_id': 'scratch',
+                  'repo': 'owner/scratch', 'orca_repo_id': 'scratch', 'pad_workspace': 'scratch',
+                  '_path': str(root / 'config with spaces.yml'),
                   'builder': {'slots': [self.a, self.b], 'max': 2},
-                  'coordinator': {'terminal': 'main', 'run': 'run-scratch'},
+                  'coordinator': {'terminal': 'main', 'run': 'run-scratch', 'wake': False},
                   'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0}}
         lane_import.import_legacy({**self.c, '_state': root / 'unused'}, self.directory)
         # If any old lane authority is consulted at all, parsing fails.
@@ -34,7 +37,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.terminals = []
         self.inventory_omitted = []
 
-    def run_serve(self, *args):
+    def run_cli(self, *args):
         def native(_, group, verb, *rest):
             if (group, verb) == ('worktree', 'list'):
                 return {'worktrees': self.trees}
@@ -44,11 +47,11 @@ class LaneSupervisorTests(unittest.TestCase):
             raise AssertionError(f'unexpected Orca command: {group} {verb}')
 
         out, err = StringIO(), StringIO()
-        with (patch('sys.argv', ['fleet', 'serve', '--once', *args]),
+        with (patch('sys.argv', ['fleet', *args]),
               patch.object(cli, 'load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
               patch.object(health, 'coordinator', return_value={}),
-              patch.object(snapshot, '_github', return_value={}),
+              patch.object(snapshot, '_github', return_value={'repo_id': 123}),
               patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
@@ -57,7 +60,7 @@ class LaneSupervisorTests(unittest.TestCase):
 
     def observe(self):
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        code, out, err = self.run_serve('--no-deliver')
+        code, out, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
         view = json.loads(out)['lane_log']
         saved = state.read(self.c, 'snapshot')
@@ -71,18 +74,23 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(after, before)
         return view
 
-    def dispatch(self, *, accepted=False):
+    def dispatch(self, *, accepted=False, started=False):
         with lanelog.locked(self.c, self.a, existing=True) as log:
             reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
                                   'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
                                   'journal_dir': '/journal', 'authority': {'id': 'approved'},
-                                  'worktree': 'left'}}, expected_seq=1)
+                                  'worktree': 'left', 'pty_process': 'exec-omp',
+                                  'run': 'run-scratch', 'pad_workspace': 'scratch'}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'L', 'intent': {
                 'mode': 'create', 'slot': reserved.slot, 'session_id': 'S', 'worktree': 'left'}},
                 expected_seq=reserved.seq)
-            if accepted:
-                log.append('dispatch_accepted', lanelog._launch_acceptance(
+            if accepted or started:
+                dispatched = log.append('dispatch_accepted', lanelog._launch_acceptance(
                     pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
+            if started:
+                return log.append('started', {'launch_id': 'L', 'observed_slot': dispatched.slot,
+                                             'observed_seq': dispatched.seq, 'observed_session_id': 'S',
+                                             'proof': {'source': 'journal'}}, expected_seq=dispatched.seq)
 
     def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
         view = self.observe()
@@ -152,8 +160,87 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertIn('registration', view['lanes'][0]['reason'])
         self.assertFalse(view['lane_capacity_available'])
 
-    def test_delivery_is_refused_before_any_snapshot(self):
-        code, _, err = self.run_serve()
-        self.assertEqual(code, 2)
-        self.assertIn('requires --no-deliver', err)
-        self.assertFalse((self.directory / 'snapshot.json').exists())
+    def test_status_and_admission_use_the_supervised_fold(self):
+        for in_flight in (False, True):
+            with self.subTest(in_flight=in_flight):
+                if in_flight:
+                    self.dispatch()
+                view = self.observe()
+                status, output, err = self.run_cli('status', '--json')
+                self.assertEqual(status, int(in_flight), err)
+                self.assertEqual(json.loads(output)['lane_log'], view)
+                admission, output, err = self.run_cli('may-start', '--json')
+                self.assertEqual(admission, int(in_flight), err)
+                result = json.loads(output)
+                self.assertEqual(result['lane_log'], view)
+                self.assertEqual(result['may_start'], not in_flight)
+                if in_flight:
+                    self.assertTrue(any('dispatch input is unresolved' in r for r in result['reasons']))
+
+    def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
+        self.dispatch()
+        letters = [{'id': 'msg_question', 'type': 'question', 'from_handle': 'pane'},
+                   {'id': 'msg_status', 'type': 'status', 'from_handle': 'pane'}]
+
+        def request(_, verb, *args, **kwargs):
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'main'}}
+            if verb == 'check':
+                self.assertIn('run-scratch', args)
+                return {'runId': 'run-scratch', 'deliveryId': 'delivery_native',
+                        'messages': letters, 'count': len(letters), 'timedOut': False}
+            self.assertEqual(verb, 'inbox')
+            return {'messages': [], 'count': 0}
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main', 'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            code, out, err = self.run_cli('wait', '--timeout', '1')
+        self.assertEqual(code, 0, err)
+        batch, = json.loads(out)['batches']
+        self.assertEqual(batch['deliveryId'], 'delivery_native')
+        self.assertEqual([m['id'] for m in batch['messages']], [m['id'] for m in letters])
+
+    def test_only_exact_idle_reply_wakes_and_lost_send_is_not_replayed(self):
+        lane = self.dispatch(started=True)
+        self.terminals = [{'handle': 'pane', 'incarnationId': 'exact',
+                           'worktreeId': 'left', 'worktreePath': self.a}]
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        question = {'thread_id': 'thread/question', 'message_id': 'msg_question', 'status': 'sent',
+                    'subject': 'TASK-1: decision'}
+        state.write(self.c, name, {**attempt, 'recorded': True, 'question': question})
+        reply = {'id': 'msg_reply', 'thread_id': question['thread_id'], 'from_handle': 'main',
+                 'to_handle': 'pane', 'run_id': 'run-scratch', 'type': 'status', 'subject': question['subject'],
+                 'body': 'Proceed', 'created_at': '2026-01-01T00:00:00Z'}
+        self.c['coordinator']['unwakeable_after_seconds'] = float('inf')
+
+        def lose_after_intent(_, *args):
+            self.assertEqual(args[:4], ('terminal', 'send', '--terminal', 'pane'))
+            self.assertIn(shlex.quote(self.c['_path']), args[5])
+            with self.assertRaises(state.LauncherBusy), lanelog.locked(self.c, self.a, existing=True):
+                self.fail('send must hold the lane lease')
+            memo = state.read(self.c, 'log-supervisor')['builder_wakes'][self.a]
+            wake, = memo['attempts'].values()
+            self.assertEqual((wake['status'], wake['reply_id']), ('attempted', 'msg_reply'))
+            raise ValueError('transport lost after send')
+
+        with (patch.object(threads, 'request', return_value={'messages': [reply], 'count': 1}),
+              patch.object(lane_threads, '_live'),
+              patch.object(health, 'builder_wake_proof', side_effect=ValueError('composer draft')) as idle,
+              patch.object(supervisor, 'orca', side_effect=lose_after_intent) as send):
+            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
+            idle.assert_not_called()  # In-thread status is not a native reply.
+            reply['subject'] = 'Re: ' + question['subject']
+            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
+            idle.assert_called_once()
+            send.assert_not_called()
+            idle.side_effect = None
+            idle.return_value = {'ui': 'idle', 'composer': 'empty'}
+            with lanelog.locked(self.c, self.a, existing=True):
+                self.assertEqual(self.run_cli('serve', '--once')[0], 0)
+            self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
+            send.assert_not_called()
+            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
+            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
+            send.assert_called_once()
+        memo = state.read(self.c, 'log-supervisor')['builder_wakes'][self.a]
+        self.assertEqual([r['status'] for r in memo['attempts'].values()], ['unknown'])

@@ -802,7 +802,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             'Publish through the auto-merge release policy below, not project self-merge rules.'
             if auto_merge else 'Self-publish according to project rules.')
         decision_wait = (
-            f'Supervisor wake is unavailable in disposable log mode. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions.'
+            f'If Main confirmed disposable supervisor delivery and builder wake are enabled, you may end the turn with a pending decision. A reminder requires an exact idle empty composer. Otherwise keep a bounded asynchronous thread wait armed. Between waits and on wake run thread check {ref}, then thread wait {ref} --timeout 600 with the same config; check alone does not read decisions.'
             if logged else
             f'After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.')
         continuation = (

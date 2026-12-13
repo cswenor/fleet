@@ -153,7 +153,10 @@ def _wake_proof(c, handle, run_id=None, *, launch=None, slot=None):
     if launch is not None:
         if 'run' not in binding or binding['run'] is not None:
             raise ValueError('Builder terminal is Run-bound')
-    elif (binding.get('run') or {}).get('id') != run_id:
+    elif ((binding.get('run') or {}).get('id') != run_id
+            or (c.get('lane_log') == 'log'
+                and (not terminal.get('worktreePath')
+                     or terminal['worktreePath'] in c['builder']['slots']))):
         raise ValueError('Main Run binding unproven')
     processes = orca(c, 'worktree', 'ps')
     if processes.get('truncated') or processes.get('hostScope', {}).get('omittedHostIds'):

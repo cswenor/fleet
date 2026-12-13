@@ -487,7 +487,7 @@ without consuming it or holding the lease, then rechecks the exact attempt and
 question before recording a matching native Main reply (including the Run
 and `Re:` subject of the original question). An in-thread status is not a
 decision. Another wait can finish recording after a timeout or Pad failure
-without sending again. No automatic wake.
+without sending again. An enabled supervisor may send a guarded wake reminder.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
 steering receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`
@@ -567,10 +567,24 @@ including omitted hosts, withhold every lane. Compare the reported sequences
 for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
-Delivery is refused. This mode does not run legacy lifecycle readers or
-automation (wake, PARK, completion, queued reports), run event hooks, or push
-to central. Explicit file-only previews are unchanged. Service installation
-and live project cutover remain out of scope. Main owns any future project
+Plain `status` and `may-start` use the same inventory-checked projection.
+`may-start` also withholds on failed health, quota, disk or GitHub gates; it
+does not check a specific ref, branch or replacement. Explicit file-only
+previews are unchanged. A bound Main uses the ordinary native Run `wait`;
+lane state never filters or acknowledges its mail.
+
+Disposable `serve` enables delivery unless `--no-deliver` is set. Only Main
+inbox and builder decision wakes and their delayed notices run. Builder wake
+requires an exact still-STARTED attempt, a native reply and a live, unbound
+foreground OMP pane with a positively idle empty composer. Busy or changed
+slots are skipped. The slot lease spans proof and input and excludes decision
+recording and retirement. Wake and notice intents are written in `log-supervisor`
+before sending; uncertain responses are not retried for the same decision/reply
+pair or Main unread set while retained. If wake is unavailable, keep a bounded
+builder wait armed or resume it manually. No legacy wake ledger, quota PARK,
+PR relays, completion automation, queued legacy reports, event hooks or central
+push run. Service installation and live project cutover remain out of scope.
+Main owns any future project
 flip: quiesce writers, import and verify under the existing leases, then
 activate with owner approval. Rollback also requires quiescence. Never run
 old writers alongside log authority. Task-thread and delivery receipts are

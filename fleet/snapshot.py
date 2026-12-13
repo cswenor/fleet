@@ -166,6 +166,11 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         label = 'disk collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
+    if lane_projection:
+        from . import lane_preview
+        lanes = lane_preview.supervise(c, result.get('inventory'))
+        result['lane_log'] = lanes
+        result['errors'].extend(lanes['errors'])
     return result
 
 
@@ -223,6 +228,13 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
+    if lanes := s.get('lane_log'):
+        # The projection's errors are already present in the snapshot.
+        reasons.extend(lanes['reasons'][len(lanes['errors']):])
+        repo_id = s.get('github', {}).get('repo_id')
+        if type(repo_id) is not int or repo_id < 1:
+            reasons.append('GitHub repository ID unavailable')
+        return {'may_start': not reasons, 'reasons': reasons, 'lane_log': lanes}
     if c.get('lane_log') != 'log':
         active = sum(health.active(b) for b in inventory.get('builders', []))
         pending = pending_dispatches(c)
@@ -265,8 +277,14 @@ def render(s):
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
-    for b in s.get('inventory', {}).get('builders', []):
-        lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
+    if lanes := s.get('lane_log'):
+        lines.append(f"Lane log: {lanes['occupied']}/{lanes['capacity']} occupied (known)")
+        for lane in lanes['lanes']:
+            assignment = f" {lane['ref']} (launch {lane['launch_id']})" if lane.get('launch_id') else ''
+            lines.append(f"  {lane['slot']}: {lane['phase']}{assignment}")
+    else:
+        for b in s.get('inventory', {}).get('builders', []):
+            lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)
