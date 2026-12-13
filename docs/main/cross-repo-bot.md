@@ -1,0 +1,141 @@
+# Review Bot tasks from a Fleet lane
+
+Only for Main-briefed manual log-mode tasks in `github.com/cswenor/fleet-review-bot`
+(TASK-382). Main verifies `gh` repo/check access and links this exception in the
+Pad brief. For that task, this procedure overrides generic launch-prompt
+instructions for branch publication, watching, PR reports, completion and PARK.
+
+Open the normal Fleet task thread from the prepared Fleet lane. Leave its
+branch, files and remotes intact; keep its private Fleet config for task-thread
+commands. Use a task-owned private directory **outside** the lane and any
+shared checkout. Use ordinary full clones without sparse checkout, submodules
+or index flags. Git config that redirects pushes or publishes extra refs
+(`pushInsteadOf`, `insteadOf`, `push.followTags`, remote groups) is out of contract
+in both checkouts. For new work:
+
+```sh
+clone_dir=$(mktemp -d /tmp/fleet-bot.XXXXXXXX) &&
+  git clone https://github.com/cswenor/fleet-review-bot.git "$clone_dir" &&
+  git -C "$clone_dir" switch -c task-N-short-title origin/main
+```
+
+For resumed work, fetch the recorded bot branch into a private clone and verify
+its recorded head. Do not create a linked Git worktree or an Orca slot.
+Publish from the bot clone, targeting the bot repo's `main`. Use the
+[bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane).
+
+Use the [independent review evidence rules](independent-review.md#independent-review).
+Pin bot `main` policy (including `.omp/AGENTS.md`), merge base and exact head.
+Set `REVIEW_REPO=cswenor/fleet-review-bot`. If bot `main` lacks review tooling,
+adapt the recipe, overlay and receipt writer from one fetched Fleet `main` SHA.
+Record that tooling SHA separately; build the policy bundle only from the bot
+target's committed policy. Main verifies both pins, review coverage, observed
+Sol medium and final-head CI.
+
+Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
+typed PR report. Require exact-head Main GO replying to **this launch's**
+question, identifying the bot PR, target SHA and review session. Immediately
+before merging, check URL, `baseRef.name == main`, `baseRef.target.oid` and
+`headRefOid` together against GO. Merge with explicit bot `--repo` and
+`--squash --match-head-commit`. The base preflight is not atomic (TASK-353).
+
+Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
+head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
+question and GO. Read the merge commit from the bot repository: it must have
+exactly one parent, equal to the GO base SHA. On mismatch, reconcile with Main,
+never settle.
+Record the evidence, review and CI on Pad and settle
+`thread result` with this standalone line:
+
+```text
+No-PR: published in cswenor/fleet-review-bot#N merge MERGE_SHA GO MSG_ID
+```
+
+`No-PR` means no Fleet PR. Use the no-PR handoff boundary for `thread ready`
+or `thread needs-next`, without `--pr`, and stop. Main repeats the same checks
+using `gh pr view` and the current attempt's recorded question and GO before
+accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
+without `--pr`. All usual retirement proofs still apply.
+
+For any pause, including a durable PARK request, do not run `thread parked`:
+it verifies only the Fleet checkout. Record bot branch and head on Pad. Ask
+Main in the pending subthread, or use `thread question` if none is pending.
+Main coordinates preservation and retirement case by case.
+
+
+### Per-launch builder model selection (TASK-121)
+
+`builder.model`, `resolved_model` and `thinking` remain project defaults.
+Optional `builder.plan_models` maps a PLAN ref to `{model: provider/model,
+thinking: level}`. Only the nearest PLAN ancestor applies; an unmapped nearer
+PLAN uses defaults, never an outer mapping. Missing, unreadable or cyclic
+ancestry refuses before terminal mutation.
+
+`builder.allowed_models` maps fully resolved model IDs to lists of allowed
+thinking levels. The default resolved-model/thinking pair is implicitly allowed.
+Every plan/override pair must be allowed; aliases are supported only by the
+existing default `builder.model`/`resolved_model` contract.
+
+`launch`, `restart` and `relaunch` accept paired `--model provider/model --thinking level`.
+Both are required for a one-shot override; precedence is override > nearest
+PLAN mapping > default. Choices never rewrite config or carry into later
+launches. Main approves the pair; this is not permission to change budgets.
+Admission checks the selected provider, including restart preflight before exit.
+Old-session identity remains pinned to its original receipt.
+Ongoing supervision also collects each active receipt-bound provider's quota.
+Mixed-provider snapshots add `quota_by_provider`; the existing `quota` field
+still describes the default (or launch-selected) pool. Unknown alternate quota
+does not block starts on a healthy selected pool. PARK ranks only builders bound
+to known-exhausted pools; one unresolved PARK remains the global limit.
+
+Receipts, launch prompt headers and launch output retain `model_description`,
+`model_source` (`default`, `plan:PLAN-N`, `override`) and `plan_ref`.
+FRESH-READY includes the next task's model/thinking and source as a proposal;
+Main's later launch resolves again, without inheriting the finished launch's
+override. Reviewer selection and publication gates are unchanged.
+
+
+On withheld/error: inspect reasons, state and `~/.local/state/fleet/cswenor--fleet/last-launch.json`.
+A saved receipt after partial failure forbids blind relaunch. Verify actual new
+session model/thinking and first turn (screen/session events), not just argv or
+input acceptance. Pick the next piece by plan priority, usually the same feature;
+the same ref is allowed. Never switch to an unrelated task just to get a different
+ref. FRESH-READY requires this session's NEXT piece merged after its launch and a
+concrete next-piece handoff written after that merge; never an inherited boundary.
+Investigation-only completion may instead use Pad done plus an exact-launch
+settled result with a standalone `No-PR: reason` line (see [guarded retirement](retire-builders.md#guarded-retirement)).
+After the primary `thread result` settles, the builder's last lane action is
+`fleet --config CONFIG thread ready NEXT [--body TEXT]`, then end its turn with a
+final message: no further tool calls or background jobs, never wait on its own
+terminal/idle state or send input to its own terminal. Main (or the owner) retires
+the idle session via the [documented retirement path](retire-builders.md#guarded-retirement). Never raw
+`orca send` for FRESH-READY or decisions; use `thread question` for decisions.
+Ordinary progress/PARK reports may still raw-send native `status`. Same-ref
+readiness requires a concrete handoff strictly after the new merge or validated
+no-PR settlement; Pad done alone is insufficient. Ready reports do not schedule
+launches; Main confirms them.
+FRESH-READY uses native `question`, waking the decision-filtered Main wait and
+classifying as `builder_decision_request`. Reply in its native thread with the
+launch ruling; the builder stops after sending and does not wait for the reply.
+
+TASK-83 completion without a next ref uses `fleet --config CONFIG thread
+needs-next REF` after primary settlement, then ends the turn. It sends one
+`NEEDS-NEXT-REF` decision request per launch after proving a newer merged PR,
+explicit pushed-WIP park completion, or [validated no-PR completion](retire-builders.md#guarded-retirement).
+The supervisor's once-per-launch `Lane free: … needs next task` question covers
+settled, positively idle OMP/shell lanes with the same merge, park or validated
+no-PR proof and no report. Neither path requires a next-ref handoff; the
+supervisor question replaces generic idle/missing-ready relays for proven lanes.
+Blocked/stalled/unknown observations retain their existing health treatment.
+Neither path dispatches or authorizes a fresh launch.
+
+For a disposable `lane_log: log` probe, see the
+[log-mode thread commands](task-threads.md#builder-task-threads). Pass `--pr N`
+to `ready` or `needs-next` for merged work; these commands do not launch a
+successor.
+
+Fresh independent read-only unadvised Sol medium reviewer is gate one for every
+PR; record reviewer/session/final-head findings. Fleet has no review bot: final
+head GitHub CI is gate two. Builder fixes task-caused failures and self-merges
+only green+reviewed small PRs. Keep reusable lanes after merge; retire session,
+not slot. Update Pad result and roadmap evidence when acceptance is actually met.
