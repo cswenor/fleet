@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+import time
 from unittest.mock import patch
 
 from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
@@ -16,7 +17,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.slot = str(Path(temp.name).resolve())
         self.c = {'_state': self.slot, 'lane_log': 'log', 'builder': {'slots': [self.slot]},
                   'coordinator': {'terminal': 'main', 'run': 'run_test'}, 'repo': 'test/project',
-                  'pad_workspace': 'test', 'root': self.slot}
+                  'pad_workspace': 'test', 'root': self.slot, 'quota': {'max_age_seconds': 900}}
         key = state.slot_key(self.slot)
         self.journal = Path(self.slot) / (key + '.jsonl')
         self.session_dir = Path(self.slot) / 'sessions'
@@ -302,6 +303,7 @@ class LaneRetirementTests(unittest.TestCase):
                 ['/bin/omp', '--session-id', 'new-uuid'], self.session_dir,
                 [1, 2, 3, 4], 'exec omp',
                 {'workspace_id': 'workspace', 'id': 'new-item'}, 9,
+                quota_snapshot={'quota': {'provider': 'test', 'fetched_at': time.time()}},
             )
         self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
         launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
