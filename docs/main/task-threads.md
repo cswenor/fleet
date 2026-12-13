@@ -110,12 +110,11 @@ drain can strand the old coordinator's reply.
    Keep the pause until the same Run is bound to the new Main and the configured
    terminal is updated.
 
-This procedure does not recover an unseen old-sender reply after an unplanned
-loss of the old Main. Reconcile the original question and any old ruling in
-native history with the new Main. If the original question is still replyable
-and the exact builder attempt can still run `thread wait`, have the newly
-configured Main reply in place. Otherwise keep the decision pending. Never
-send a replacement question or act on a ruling that Fleet has not recorded.
+This is a planned handoff procedure, not unplanned-loss recovery. If old Main
+is lost before the drain, hold affected work and escalate the original
+question and any known reply IDs to new Main for reconciliation. Do not send
+a replacement question or ruling as a workaround: a wait may replay an
+earlier cached reply.
 
 ### Pending legacy decisions across a Fleet upgrade
 
