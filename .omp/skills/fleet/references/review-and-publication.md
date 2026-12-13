@@ -119,11 +119,11 @@ The recipe already includes `AGENTS.md`, `.omp/AGENTS.md`, and this reference.
    Stop looping on `event: merged` or `closed` (exit 0), including already-terminal
    PRs. `github_budget_deferred` (exit 5) carries Unix `until`: wait until reset
    in bounded async segments, processing steering between segments, before
-   re-arming. Fresh supervisor snapshots serve watches without GitHub requests;
-   freshness includes collection duration and observed cycle period, plus 15s.
-   `--debug` shows publication age/expected next completion, source and counters.
-   Without a resolved App read identity, watches wait rather than spend stock/user
-   requests. `snapshot_unavailable` (exit 6) means three missed cycles plus slack
+   re-arming. Watches look up the GitHub.com repository ID once; matching, fresh
+   supervisor snapshots need no PR requests. Freshness includes collection time
+   and observed cycle period, plus 15s. `--debug` shows source, timing and polls.
+   Without an App, stock credentials are used for the ID lookup, not PR polling.
+   `snapshot_unavailable` (exit 6) means unverified App identity or three missed cycles plus slack
    or watch timeout while evidence is unavailable: diagnose the supervisor before
    re-arming. Invalid App credentials never authorize stock fallback. `status`
    reuses fresh GitHub snapshots while refreshing local health/quota.

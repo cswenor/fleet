@@ -49,12 +49,18 @@ def _collection_reason(error):
     return (type(error).__name__ + ': ' + health._screen_evidence(message))[:200]
 
 
-def shared(c):
-    """Read GitHub evidence age independently of local republication timing."""
+def shared(c, *, repo_id=None):
+    """Read GitHub evidence age, optionally requiring the live GitHub repository ID."""
     try:
         saved = state.read(c, 'snapshot')
         if not isinstance(saved, dict) or saved.get('repo') != c['repo']:
             return None, {'source': 'missing' if saved is None else 'repo_mismatch'}
+        if repo_id is not None:
+            github_data = saved.get('github')
+            if isinstance(github_data, dict):
+                saved_id = github_data.get('repo_id')
+                if type(saved_id) is not int or saved_id != repo_id:
+                    return None, {'source': 'repo_id_mismatch'}
         timing = saved.get('github_collection', saved.get('collection', {}))
         if timing.get('successful') is False:
             return None, {'source': 'unavailable'}

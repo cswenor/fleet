@@ -18,6 +18,7 @@ class IdleCollectionTests(unittest.TestCase):
         self.prs = []
         self.entries = []
         self.tip = 'base'
+        self.repo_id = 1234
         self.queue_unknown = False
         self.runs = []
         self.paths = []
@@ -36,7 +37,8 @@ class IdleCollectionTests(unittest.TestCase):
             return {'data': {'repository': {'mergeQueue': {'entries': {
                 'nodes': copy.deepcopy(self.entries), 'pageInfo': {'hasNextPage': False}}}}}}
         if path == 'repos/owner/repo':
-            return {'full_name': 'owner/repo', 'default_branch': 'main', 'id': 1234}
+            return {'full_name': 'owner/repo', 'default_branch': 'main', 'id': self.repo_id,
+                    'url': 'https://api.github.com/repos/owner/repo'}
         if '/git/ref/heads/' in path:
             return {'object': {'sha': self.tip}}
         if '/pulls?state=all' in path:
@@ -64,13 +66,14 @@ class IdleCollectionTests(unittest.TestCase):
         self.paths.clear()
         return github.collect(self.c, idle_previous=previous)
 
-    def test_log_admission_collects_repository_id_without_another_request(self):
-        self.assertNotIn('repo_id', github.collect(self.c))
-        legacy_paths = self.paths[:]
-        self.paths.clear()
-        self.c['lane_log'] = 'log'
-        self.assertEqual(github.collect(self.c)['repo_id'], 1234)
-        self.assertEqual(self.paths, legacy_paths)
+    def test_reused_slug_does_not_republish_previous_repositories_idle_history(self):
+        first = self.collect({})
+        first['merge_group_runs'].append({'id': 11, 'prs': [], 'status': 'completed',
+                                          'conclusion': 'success', 'created_at': self.now})
+        self.repo_id = 4321
+        second = self.collect(first)
+        self.assertEqual(second['repo_id'], 4321)
+        self.assertEqual(second['merge_group_runs'], [])
 
     def test_unchanged_idle_skips_commit_scan_and_group_enrichment(self):
         first = self.collect({})

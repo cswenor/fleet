@@ -403,6 +403,16 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
+def _github_com_repo_id(metadata):
+    # Stock gh can also collect from an Enterprise host; its numeric IDs
+    # are not comparable with github.com's.
+    repo_id = metadata.get('id')
+    if (type(repo_id) is int and repo_id > 0
+            and (metadata.get('url') or '').startswith('https://api.github.com/')):
+        return repo_id
+    return None
+
+
 def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     repo = c['repo']
     unavailable = []
@@ -411,10 +421,13 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     # Stable URLs within each hour let the REST session revalidate with ETags.
     # The broader fetched window is trimmed to the exact cutoff below.
     query_since = cutoff.replace(minute=0, second=0, microsecond=0).isoformat().replace('+00:00', 'Z')
+    metadata = None
     if pr_number is not None:
         p = gh(c, 'api', f'repos/{repo}/pulls/{pr_number}')
         by_number = {pr_number: p}
     else:
+        # Bind the collection before gathering PR evidence from the slug.
+        metadata = gh(c, 'api', f'repos/{repo}')
         try:
             prs = []
             page = 1
@@ -433,7 +446,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             # Still attempt independent queue visibility, except during budget deferral.
             if idle_previous is not None and getattr(error, 'code', None) != 'github_budget_low':
                 try:
-                    _repository_queue(c, unavailable)
+                    _repository_queue(c, unavailable, metadata)
                 except (CommandError, ValueError, KeyError, TypeError):
                     pass
             raise
@@ -444,7 +457,6 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     if pr_number is None and idle_previous is not None:
         # REST discovery is ETag-gated by Session. Include recent terminal PRs:
         # open+queue alone would miss a PR opened and closed between observations.
-        metadata = gh(c, 'api', f'repos/{repo}')
         no_open = not any(p['state'] == 'open' for p in by_number.values())
         if no_open and not repo_move_error(c, metadata):
             branch = metadata['default_branch']
@@ -462,7 +474,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                 'runs': [[(r['id'], r['status'], r['conclusion'], r.get('run_attempt'),
                            r.get('updated_at'), r['head_sha'])
                           for r in page['workflow_runs']] for page in probe_runs or []]}
-        unchanged = (idle_signature is not None
+        repo_id = _github_com_repo_id(metadata)
+        unchanged = (repo_id is not None and repo_id == idle_previous.get('repo_id')
+                     and idle_signature is not None
                      and idle_signature == idle_previous.get('_idle_signature')
                      and not unavailable and not idle_previous.get('unavailable')
                      and not idle_previous.get('merge_group_unknown')
@@ -582,7 +596,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     if pr_number is not None:
         return {'prs': result, 'merge_group_runs': runs, 'unavailable': unavailable,
                 'merge_group_unknown': merge_group_unknown}
-    repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable)
+    repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable, metadata)
     default_branch = repo_metadata['default_branch']
     _queue_progress(c, entries, unavailable)
     runs = groups.resolve(c, runs, queued_heads={
@@ -594,7 +608,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             'merge_queue_unknown': queue_unknown,
             'merge_group_runs': runs, 'merge_group_unknown': merge_group_unknown,
             'default_branch': default_branch, 'unavailable': unavailable,
-            **({'repo_id': repo_metadata.get('id')} if c.get('lane_log') == 'log' else {}),
+            'repo_id': _github_com_repo_id(repo_metadata),
             'repo_move_error': repo_move_error(c, repo_metadata),
             'commits': [{'sha': x['sha'], 'url': x['html_url'], 'date': x['commit']['committer']['date']} for x in commits], 'since': since,
             **({'idle': quiet and not unavailable and _idle_groups(runs)

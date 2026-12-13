@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import github_api, snapshot, state, watcher
-from fleet.commands import CommandError
+from fleet.commands import CommandError, gh
 from test_initial_events import history, pull
 
 
@@ -18,7 +18,10 @@ class SharedSnapshotTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.c = {'repo': 'owner/repo', '_state': directory.name, 'interval_seconds': 60}
         self.now = 1000
-        self.current = history(pull(auto_merge={'enabled': True}))
+        self.current = dict(history(pull(auto_merge={'enabled': True})), repo_id=1234)
+        metadata = patch.object(watcher, 'gh', return_value={'id': 1234})
+        self.metadata = metadata.start()
+        self.addCleanup(metadata.stop)
         self.saved = dict(repo=self.c['repo'], generated_at=1000, github=self.current,
                           collection={'finished_at': 1000, 'period_seconds': 60})
         env = patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': ''})
@@ -28,7 +31,7 @@ class SharedSnapshotTests(unittest.TestCase):
     def watch(self, timeout=0):
         return watcher.watch(self.c, 7, timeout=timeout, interval=60)
 
-    def test_fresh_snapshot_avoids_network_and_reports_budget_metadata(self):
+    def test_fresh_snapshot_needs_only_repository_lookup_and_reports_budget_metadata(self):
         self.saved['github_budget'] = {'blocked': True, 'reset': 2000}
         state.write(self.c, 'snapshot', self.saved)
         self.c['_github_debug'] = True
@@ -40,6 +43,21 @@ class SharedSnapshotTests(unittest.TestCase):
         self.assertEqual(debug['github_poll']['requests'], 0)
         self.assertEqual(debug['snapshot'], 'fresh')
         self.assertTrue(debug['snapshot_budget']['blocked'])
+        self.metadata.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/owner/repo')
+
+    def test_reused_slug_and_legacy_snapshot_recollect_instead_of_reporting_merged(self):
+        old = history(pull(state='merged'))
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.time, 'time', return_value=1000):
+            for saved in (dict(old, repo_id=4321), old):
+                with self.subTest(saved_id=saved.get('repo_id')), \
+                        patch.object(watcher.github, 'collect',
+                                     return_value=history(pull(draft=True))) as collect:
+                    state.write(self.c, 'snapshot', dict(self.saved, github=saved))
+                    result = self.watch()
+                    collect.assert_called_once_with(self.c, 7)
+                    self.assertNotIn('event', result)
+                    self.assertIn('draft', result['events'][0]['subject'])
 
     def test_churn_is_advisory_and_does_not_replace_a_terminal_event(self):
         churn = {'commits': 150, 'review_rounds': 80, 'max_finding': 201, 'diff_lines': 10000,
@@ -70,7 +88,7 @@ class SharedSnapshotTests(unittest.TestCase):
                     'collection': {'finished_at': 924, 'period_seconds': 60}, 'generated_at': 924}),
                     ('repo_mismatch', {**self.saved, 'repo': 'other/repo'}),
                     ('unavailable', {**self.saved, 'github': None}),
-                    ('pr_absent', {**self.saved, 'github': history(pull(number=8))})]
+                    ('pr_absent', {**self.saved, 'github': dict(history(pull(number=8)), repo_id=1234)})]
         for reason, saved in variants:
             with self.subTest(reason=reason):
                 state.write(self.c, 'snapshot', saved)
@@ -89,7 +107,7 @@ class SharedSnapshotTests(unittest.TestCase):
               'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
               'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
         next_page = 'https://api.github.com/repos/owner/repo/commits/sha/check-runs?page=2'
-        cases = ((next_page, 0.125), (next_page, 1.859375), ('graphql', 0.125),
+        cases = ((next_page, 0.125), (next_page, 1.734375), ('graphql', 0.125),
                  ('renewal', 0.125), (None, 0.125))
         for slow, page_time in cases:
             with self.subTest(slow=slow, page_time=page_time):
@@ -102,16 +120,16 @@ class SharedSnapshotTests(unittest.TestCase):
                     if first_bootstrap:
                         first_bootstrap = False
                         return None, {'kind': 'stock'}
-                    if clock[0] >= 1000.25 and slow == 'renewal':
+                    if clock[0] >= 1000.375 and slow == 'renewal':
                         clock[0] = 1003
-                    token = 'renewed' if clock[0] >= 1000.25 else 'original'
+                    token = 'renewed' if clock[0] >= 1000.375 else 'original'
                     return {'GH_TOKEN': token}, {'kind': 'app_installation', 'installation_id': 42}
 
                 def run(argv, *, timeout, env, **kwargs):
                     endpoint = argv[5] if argv[2] == '-i' else argv[2]
                     calls.append((endpoint, timeout))
                     # The token used by the first check page expires before the second.
-                    if clock[0] >= 1000.25 and env['GH_TOKEN'] != 'renewed':
+                    if clock[0] >= 1000.375 and env['GH_TOKEN'] != 'renewed':
                         return subprocess.CompletedProcess(argv, 1, 'HTTP/2 401\n\n{}', 'gh: Bad credentials')
                     if endpoint == slow:
                         self.assertEqual(timeout, 1002 - clock[0])
@@ -119,7 +137,9 @@ class SharedSnapshotTests(unittest.TestCase):
                         raise subprocess.TimeoutExpired(argv, timeout)
                     clock[0] += page_time if 'check-runs?' in endpoint and endpoint != next_page else 0.125
                     headers = ''
-                    if endpoint.endswith('/pulls/7'):
+                    if endpoint == 'https://api.github.com/repos/owner/repo':
+                        data = {'id': 1234}
+                    elif endpoint.endswith('/pulls/7'):
                         data = pr
                     elif 'check-runs?' in endpoint:
                         data = {'check_runs': []}
@@ -137,15 +157,17 @@ class SharedSnapshotTests(unittest.TestCase):
                         argv, 0, f'HTTP/2 200{headers}\n\n{json.dumps(data)}', '')
 
                 with patch('fleet.github_auth.resolve', side_effect=resolve), \
+                        patch.object(watcher, 'gh', gh), \
                         patch('fleet.commands.subprocess.run', side_effect=run), \
                         patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
                     result = self.watch(timeout=2)
-                self.assertEqual(calls[0], ('repos/owner/repo/pulls/7', 2))
+                self.assertEqual(calls[:2], [('https://api.github.com/repos/owner/repo', 2),
+                                            ('repos/owner/repo/pulls/7', 1.875)])
                 if slow == 'renewal':
-                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(len(calls), 3)
                     self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
                     continue
-                self.assertEqual(calls[2], (next_page, 2 - 0.125 - page_time))
+                self.assertEqual(calls[3], (next_page, 2 - 0.25 - page_time))
                 if slow:
                     self.assertEqual(calls[-1][0], slow)
                     self.assertEqual(clock[0], 1002)
@@ -183,6 +205,7 @@ class SharedSnapshotTests(unittest.TestCase):
                     raise subprocess.TimeoutExpired(argv, timeout)
 
                 with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch.object(watcher, 'gh', gh), \
                         patch('fleet.commands.subprocess.run', side_effect=run), \
                         patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
                     if elapsed == 60:
@@ -233,7 +256,7 @@ class SharedSnapshotTests(unittest.TestCase):
         clock = [1000]
         samples = iter(samples)
         def publish():
-            self.saved.update(github=next(samples), generated_at=clock[0],
+            self.saved.update(github=dict(next(samples), repo_id=1234), generated_at=clock[0],
                               collection={'finished_at': clock[0], 'period_seconds': 60})
             state.write(self.c, 'snapshot', self.saved)
         def sleep(seconds):
@@ -296,7 +319,7 @@ class SharedSnapshotTests(unittest.TestCase):
 
     def test_terminal_result_bypasses_seen_receipts_every_time(self):
         for terminal in ('merged', 'closed'):
-            self.saved['github'] = history(pull(state=terminal))
+            self.saved['github'] = dict(history(pull(state=terminal)), repo_id=1234)
             state.write(self.c, 'snapshot', self.saved)
             with patch.object(watcher.time, 'time', return_value=1000), patch.object(
                     watcher.github, 'collect', side_effect=AssertionError('network')), patch.object(
@@ -329,6 +352,7 @@ class SharedSnapshotTests(unittest.TestCase):
             result = self.watch(timeout=1200)
         self.assertEqual(result['event'], 'timeout')
         self.assertEqual(sleeps, [60, 120, 240, 300, 300, 60, 120])
+        self.metadata.assert_called_once()
 
     def test_collection_duration_and_cadence_extend_freshness(self):
         self.saved.update(generated_at=800, collection={
@@ -342,7 +366,7 @@ class SharedSnapshotTests(unittest.TestCase):
         with patch.object(snapshot.time, 'time', return_value=1011):
             self.assertEqual(snapshot.shared(self.c)[1]['source'], 'stale')
 
-    def test_stale_stock_waits_for_publication_without_github_calls(self):
+    def test_stale_stock_waits_for_publication_without_direct_pr_reads(self):
         clock = [1000]
         self.saved.update(generated_at=800, collection={'finished_at': 800, 'period_seconds': 130})
         state.write(self.c, 'snapshot', self.saved)
@@ -350,27 +374,23 @@ class SharedSnapshotTests(unittest.TestCase):
             clock[0] += seconds
             state.write(self.c, 'snapshot', {**self.saved, 'generated_at': clock[0],
                         'collection': {'finished_at': clock[0], 'period_seconds': 130},
-                        'github': history(pull(state='merged'))})
+                        'github': dict(history(pull(state='merged')), repo_id=1234)})
         with patch.object(watcher.time, 'time', side_effect=lambda: clock[0]), patch.object(
                 watcher.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(
                 watcher.time, 'sleep', side_effect=publish), patch.object(
                 watcher.github, 'collect', side_effect=AssertionError('stock network')):
             self.assertEqual(self.watch(timeout=60)['event'], 'merged')
 
-    def test_stale_stock_and_invalid_app_return_distinct_unavailable(self):
-        self.saved.update(generated_at=800, collection={'finished_at': 800, 'period_seconds': 60})
+    def test_invalid_app_cannot_verify_even_a_fresh_snapshot_using_stock(self):
+        self.saved['github'] = dict(history(pull(state='merged')), repo_id=1234)
         state.write(self.c, 'snapshot', self.saved)
         self.c['github'] = {'read_auth': {'configured': True}}
-        clock = [900]
-        def sleep(seconds):
-            clock[0] += seconds
         with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'stock', 'fallback': 'invalid'})), \
-                patch.object(watcher.time, 'time', side_effect=lambda: clock[0]), \
-                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
-                patch.object(watcher.time, 'sleep', side_effect=sleep), \
-                patch.object(watcher.github, 'collect', side_effect=AssertionError('stock network')):
-            self.assertEqual(self.watch(timeout=180)['event'], 'snapshot_unavailable')
-            self.assertEqual(clock[0], 1005)
+                patch.object(watcher.time, 'time', return_value=1000), \
+                patch.object(watcher, 'gh', gh), \
+                patch('fleet.commands.subprocess.run', side_effect=AssertionError('stock network')):
+            self.assertEqual(self.watch(timeout=180), {
+                'pr': 7, 'event': 'snapshot_unavailable', 'reason': 'repo_identity_unavailable'})
 
     def test_status_reuses_github_but_keeps_local_health_current(self):
         self.c.update(builder={'resolved_model': 'default/model'},
@@ -443,7 +463,7 @@ class SharedSnapshotTests(unittest.TestCase):
             clock[0] += seconds
             state.write(self.c, 'snapshot', {**self.saved, 'generated_at': clock[0],
                         'collection': {'finished_at': clock[0], 'period_seconds': 60},
-                        'github': history(pull(state='merged'))})
+                        'github': dict(history(pull(state='merged')), repo_id=1234)})
         with patch('fleet.github_auth.resolve', side_effect=resolve), \
                 patch('fleet.commands._execute', side_effect=AssertionError('stock network')), \
                 patch.object(watcher.time, 'time', side_effect=lambda: clock[0]), \

@@ -149,6 +149,9 @@ path matches except for casing. A different repository reusing that name needs
 [isolated state](main/installation.md#repository-name-reuse). Config loading is
 unchanged and no state is migrated. TASK-305 tracks watch-key casing on case-insensitive
 volumes and overlapping first use before a state root exists.
+TASK-307 binds `watch-pr` snapshots, receipts and baselines to the GitHub.com
+repository ID. If a slug is reused, the watch ignores snapshots from the old
+repository and snapshots without an ID. See [watch evidence](main/github-watch.md).
 
 ## Remaining work and concrete acceptance
 

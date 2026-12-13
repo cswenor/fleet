@@ -24,6 +24,7 @@ class WatchOwnershipTests(unittest.TestCase):
             patch.object(watcher.time, 'monotonic', side_effect=lambda: self.now),
             patch.object(watcher.time, 'time', side_effect=lambda: self.now),
             patch.object(watcher.time, 'sleep', side_effect=self.sleep),
+            patch.object(watcher, 'gh', return_value={'id': 1234}),
             patch.object(github, 'collect', side_effect=lambda *args: self.current),
             patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})),
         ]
@@ -42,7 +43,7 @@ class WatchOwnershipTests(unittest.TestCase):
         return watcher.watch(config or self.c, number, timeout=0, terminal=terminal)
 
     def shard(self, number=7):
-        return watcher._watch_state(self.c, number)
+        return watcher._watch_state(self.c, number, 1234)
 
     def test_same_key_replacement_exits_before_next_collect(self):
         self.sleep_hook = lambda: self.assertEqual(

@@ -718,21 +718,24 @@ Independent `github_collection` timestamps describe actual normal probes;
 `full_interval_seconds`, `full_finished_at` and `full_expected_at` separately
 describe enrichment backoff. Full reuse does not reset its last-completed time.
 
-`watch-pr` first uses the project's persisted supervisor snapshot when its repo
-matches, the PR is present, and publication age is at most one observed cycle
-plus 15 seconds. Supervisors record collection start/finish, cycle period and
+`watch-pr` looks up the repository ID on GitHub.com once per invocation. It uses
+the supervisor snapshot only when the slug and ID match, the PR is present, and
+publication age is at most one observed cycle plus 15 seconds. A snapshot with
+no ID or a different ID is ignored. Supervisors record collection start/finish, cycle period and
 expected next completion. The period includes collection time and the sleep
 interval; legacy snapshots infer collection duration from their publication mtime.
 `--debug` reports source, publication age, period, expected next completion,
-request counts (zero for a fresh snapshot) and budget metadata. Reasons include
-`fresh`, `missing`, `stale`, `repo_mismatch`, `pr_absent` and `unavailable`.
+poll request counts (zero for a fresh snapshot after the ID lookup) and budget
+metadata. Reasons include `fresh`, `missing`, `stale`, `repo_mismatch`,
+`repo_id_mismatch`, `pr_absent` and `unavailable`.
 Missing merge-group membership does not invalidate a fresh snapshot: only an
 older failure with unresolved newer candidates is deferred. Queue position,
 state and synthetic-head check/job progress still wake the watch; merged/closed
 and proven group failure/ejection remain observable without extra GitHub reads.
 
-Without a resolved App read identity, unavailable evidence waits for supervisor
-publication, never polls using stock/user credentials. After three missed cycles
+With no App configured, the ID lookup uses stock `gh`; only the supervisor
+supplies PR evidence. If a configured App cannot establish the repository ID,
+the watch fails closed without switching to stock credentials. After three missed cycles
 plus 15 seconds, or the requested watch timeout while still waiting, it returns
 `snapshot_unavailable` (exit 6). Missing/malformed snapshots get a bounded wait
 of three configured intervals plus 15 seconds. Diagnose the supervisor before
