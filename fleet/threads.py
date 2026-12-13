@@ -12,43 +12,26 @@ from .mailbox import request, MailboxError
 
 
 INBOX_LIMIT = 64
-_REPLY_CANDIDATE_LIMIT = 8
 _INBOX_FIELDS = ('id', 'type', 'from_handle', 'to_handle', 'run_id', 'thread_id',
                  'created_at', 'read', 'read_at', 'acknowledged', 'acknowledged_at')
 
 
-def _is_reply_candidate(question, message):
-    return (message.get('thread_id') == question['thread_id']
-            and message.get('type') == 'status' and 'body' in message
-            and _has_native_reply_envelope(question, message))
-
-
-def _mail_order(message):
-    return (message.get('created_at') or '', message['id'])
-
-
-def compact_ledger(ledger):
+def compact_ledger(c, ledger):
     """Bound disposable mailbox indexes; canonical decisions/receipts remain intact."""
     for task in ledger.values():
         for group in ('attempts', 'history'):
             for attempt in task.get(group, {}).values():
-                inbox = attempt.get('inbox')
-                for q in attempt.get('questions', {}).values():
-                    if q.get('status') != 'pending' or q.get('reply_recorded'):
-                        q.pop('reply_candidates', None)
-                        continue
-                    # Preserve the selected reply (or legacy cache) separately from new candidates.
-                    if (reply := q.get('reply')) and not _is_reply_candidate(q, reply):
-                        q.pop('reply')
-                    if inbox is not None:
-                        candidates = {m['id']: m for m in q.get('reply_candidates', ())}
-                        candidates.update((m['id'], m) for m in inbox.values()
-                                          if _is_reply_candidate(q, m))
-                        if candidates:
-                            q['reply_candidates'] = sorted(candidates.values(), key=_mail_order)[
-                                -_REPLY_CANDIDATE_LIMIT:]
-                if inbox is None:
+                if 'inbox' not in attempt:
                     continue
+                # Rescue inbox-only legacy replies before stripping bodies or capping.
+                # Wait separately checks whether the saved candidate is a native reply.
+                for q in attempt.get('questions', {}).values():
+                    if q.get('status') != 'pending' or q.get('reply') or q.get('reply_recorded'):
+                        continue
+                    reply = next((m for m in attempt['inbox'].values()
+                                  if _matches_reply(c, attempt, q, m) and 'body' in m), None)
+                    if reply is not None:
+                        q['reply'] = reply
                 tokens = {task.get('id'), attempt.get('thread_id')}
                 tokens.update(q.get('thread_id') for q in attempt.get('questions', {}).values())
                 tokens.discard(None)
@@ -59,9 +42,9 @@ def compact_ledger(ledger):
                     ids.add(record.get('message_id'))
                     ids.add(record.get('reply', {}).get('id'))
                 ids.discard(None)
-                relevant = [m for m in inbox.values()
+                relevant = [m for m in attempt['inbox'].values()
                             if m.get('thread_id') in tokens or m.get('id') in ids]
-                relevant.sort(key=_mail_order)
+                relevant.sort(key=lambda m: (m.get('created_at') or '', m['id']))
                 attempt['inbox'] = {
                     m['id']: {field: m[field] for field in _INBOX_FIELDS if field in m}
                     for m in relevant[-INBOX_LIMIT:]}
@@ -329,34 +312,23 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                reply = q.get('reply')
-                # Pre-upgrade compaction and wait shared this field. Keep their existing
-                # native-envelope retry behavior; only wait writes this field now.
-                if not q.get('reply_recorded') and not (reply and _is_reply_candidate(q, reply)):
-                    def eligible(m):
-                        return _is_reply_candidate(q, m) and _matches_reply(c, attempt, q, m)
-
+                if not q.get('reply') or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, q['reply'])):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
                         raise MailboxError('invalid_terminal_inbox')
-                    # Return this observation intact, even if the decision comes from disk.
-                    inbox = attempt.setdefault('inbox', {})
-                    inbox.update((m['id'], m) for m in messages)
-                    reply = next((m for m in messages if eligible(m)), None)
-                    if reply is None:
-                        reply = next((m for m in q.get('reply_candidates', ()) if eligible(m)), None)
-                    if reply is None:
-                        # This may be the first write of a pre-upgrade ledger.
-                        reply = next((m for m in inbox.values() if eligible(m)), None)
+                    # Return this observation intact; retain only a bounded task index.
+                    attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
+                    reply = next((m for m in messages if _matches_reply(c, attempt, q, m)
+                                  and _has_native_reply_envelope(q, m)), None)
                     if reply is not None:
                         q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                if reply is not None:
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _has_native_reply_envelope(q, m)):
                     if not q.get('reply_recorded'):
-                        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {reply['id']}\nNative subthread: {q['thread_id']}\nDecision: {reply['body']}")
+                        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
                         state.write(c, name, ledger)
                     return {'event': 'reply', 'thread_id': attempt.get('thread_id', task['id']), 'attempt': key,

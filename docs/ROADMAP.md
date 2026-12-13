@@ -135,11 +135,13 @@ can be stranded by a coordinator Run handoff. The runbook documents how to
 pause, drain and transfer safely; reply matching is unchanged. TASK-346
 tracks a code fix.
 
-**TASK-340 / TASK-342:** Legacy [`thread wait`](main/task-threads.md#builder-task-threads)
+**TASK-340:** Legacy [`thread wait`](main/task-threads.md#builder-task-threads)
 keeps a decision pending on plain in-thread status and records only native
-replies to the original question. Inbox compaction preserves up to eight
-unselected reply candidates per pending question without consulting the
-coordinator config; `thread wait` checks the current matcher before recording.
+replies to the original question.
+
+**TASK-342:** [Legacy upgrade guidance](main/task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade)
+documents how to drain pending decisions and request a fresh reply on the
+original question after an upgrade. Compaction and reply matching are unchanged.
 
 **TASK-255:** Legacy [builder wake](main/supervisor-health.md#health-signals-and-wake-delivery)
 withholds a reminder while a replacement dispatch is unresolved, even if the

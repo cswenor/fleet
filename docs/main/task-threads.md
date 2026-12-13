@@ -22,14 +22,9 @@ cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
-metadata rows per attempt, never bodies. Legacy compaction separately saves the
-eight newest native reply candidates per pending question without consulting
-coordinator config or settling the question. `thread wait` checks candidates
-against the current coordinator matcher on first selection and still returns
-the live observation. A Pad retry reuses the already-selected reply. A native
-reply already in the pre-upgrade retry cache keeps its original retry behavior;
-an ordinary status never qualifies. Any ledger write lazily compacts old
-indexes, including archived attempts. Unrelated mail is not retained; inspect other inbox
+metadata rows per attempt, never bodies; canonical question replies retain the
+decision body for Pad retries. Any ledger write lazily compacts old indexes,
+including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder
 PID/operation/UTC start; supervisor wake uses nonblocking task snapshots, never
@@ -90,6 +85,20 @@ builders to confirm the replies are recorded on Pad before transferring.
 An empty pending list alone does not prove a send has finished. Legacy reply
 matching uses the current coordinator configuration; changing it before the
 drain can strand the old coordinator's reply.
+
+### Pending legacy decisions across a Fleet upgrade
+
+Before upgrading Fleet, drain pending legacy decisions and confirm the replies
+are recorded on Pad. Legacy compaction keeps at most one cached reply per
+question. A cached status, competing reply, or stale coordinator config can
+leave the actual reply unrecoverable after Orca history expires. Upgrading
+does not recover discarded reply bodies.
+
+After upgrading, re-ask for any decision still pending from before the upgrade:
+use the original subthread to ask the configured coordinator for a fresh native
+reply to the original question ID, then run `thread wait REF` to record it.
+Do not start a second Fleet question. If the original question is unavailable,
+reconcile the pending attempt with Main instead of assuming approval or settling it.
 
 ### Typed builder action requests
 
