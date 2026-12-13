@@ -130,6 +130,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-383:** Fleet owns the [shared independent review policy](../.omp/skills/fleet/references/review-policy.md)
+for reviewer evidence, verdicts, baseline follow-ups and the two-round cap.
+Onboarding projects reference the copy pinned in their target branch and keep
+their own threat model and publication checks. Fleet's manual receipt format,
+final-head CI and exact-head Main GO are unchanged. Existing project adoption
+is Main-owned.
+
 **TASK-382:** Main-approved [Review Bot work from Fleet log-mode lanes](main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
 uses a private clone, a repository-explicit stock checks watch and no-Fleet-PR
 retirement. Fleet's own PR watch and publication gates remain unchanged.

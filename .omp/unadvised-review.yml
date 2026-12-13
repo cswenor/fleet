@@ -1,5 +1,6 @@
 # Stock omp overlay; use the fresh read-only invocation at:
-# https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#independent-review
+# https://github.com/cswenor/fleet/blob/main/.omp/skills/fleet/references/review-and-publication.md
+# Reviewer contract: the pinned target's .omp/skills/fleet/references/review-policy.md.
 # No host paths: copy unchanged with the project workflow skill.
 modelRoles:
   default: openai-codex/gpt-6.2-sol:medium
