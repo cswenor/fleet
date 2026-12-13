@@ -334,6 +334,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
 
     def test_new_launch_hides_old_messages_and_rejects_stale_ack(self):
         old = self.send('Old launch constraint.')
+        threads.result(self.c, 'TASK-1', 'Finished first launch.')
         self.launch = {**self.launch, 'id': 'two'}
         state.write(self.c, 'launches', {self.slot: self.launch})
         threads.open_thread(self.c, 'TASK-1', self.slot)

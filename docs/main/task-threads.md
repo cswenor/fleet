@@ -4,7 +4,10 @@
 
 Launch prompts require `fleet --config CONFIG thread open REF --slot PATH`.
 This records one canonical Pad task thread, branch, reusable slot and launch
-attempt. Use exactly one decision channel: `fleet thread question REF --body
+attempt. In legacy mode, an unresolved dispatch blocks opening, even if the
+terminal handle is unchanged. Settle or reconcile any unsettled predecessor
+before opening a new attempt; a settled predecessor does not block it.
+Use exactly one decision channel: `fleet thread question REF --body
 'proposal/risk/decision'`. It sends the native question itself; no separate direct
 send/ask/question is needed. Success JSON confirms `sent: true` with native
 `message_id`, `thread_id` subthread and a notice. A pending question refuses with

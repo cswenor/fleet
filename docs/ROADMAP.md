@@ -125,6 +125,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-249:** Legacy [`thread open`](main/task-threads.md#builder-task-threads)
+refuses unresolved dispatches rather than reusing an old attempt on the same
+terminal. A new accepted launch cannot open while an unreconciled predecessor
+attempt is unsettled. Shared rollout is Main-owned.
+
 **TASK-252:** Guarded legacy [restart](main/retire-builders.md#guarded-retirement)
 refuses callers outside the configured Main terminal before lane input.
 Relaunch and investigation restarts retain their Run binding checks.
