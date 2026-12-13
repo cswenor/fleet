@@ -97,8 +97,14 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=lambda c, *args: {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'}, 'parent_ref': 'PLAN-1'} if args[1] == 'show' else []), patch.object(dispatcher, 'run', return_value='task-123'):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value='task-123'):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
+
+    def pad_item(self, c, *args):
+        if args[1] != 'show':
+            return []
+        return {'ref': args[2], 'title': 'Test', 'fields': {'status': 'active' if args[2] == 'PLAN-1' else 'open'},
+                'parent_ref': 'PLAN-1', 'workspace_id': 'workspace-id', 'id': args[2] + '-id'}
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         first = self.launch()
@@ -165,6 +171,8 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.intent['worktree'], 'tree')
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
+        self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')
+        self.assertEqual(pending.request['pad_item_id'], 'TASK-123-id')
         command = shlex.split(args[args.index('--command') + 1])
         session = command[command.index('--session-id') + 1]
         self.assertEqual(session, pending.session_id)

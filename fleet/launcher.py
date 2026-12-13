@@ -332,12 +332,13 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command):
+                     command, item):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
                'branch': w['branch'], 'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
+               'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
@@ -510,7 +511,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
             if before != after:
                 raise ValueError('slot terminal identity changed during preparation; launch withheld')
-        dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
+        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():
@@ -654,7 +655,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
-                                       session_dir, executable_id, command)
+                                       session_dir, executable_id, command, item)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

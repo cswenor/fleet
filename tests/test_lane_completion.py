@@ -12,14 +12,15 @@ class LaneCompletionTests(unittest.TestCase):
         self.config = {'pad_workspace': 'test', 'root': '.'}
         self.lane = lanelog.Snapshot(seq=5, slot='slot', phase='STARTED', launch_id='launch',
                                     session_id='session', terminal='terminal', incarnation='incarnation',
-                                    ref='TASK-12', request={'pad_workspace': 'test'},
+                                    ref='TASK-12', request={'pad_workspace': 'test',
+                                                            'pad_workspace_id': 'workspace-a', 'pad_item_id': 'item-a'},
                                     origin='import_free', accepted_at=1_800_000_000)
         self.settlement = lane_completion.Settlement(
             self.lane.launch_id, self.lane.slot, self.lane.seq, self.lane.session_id,
             self.lane.terminal, self.lane.incarnation, 'Finished\r\nNo-PR: inspected the lane\r\n',
             self.lane.accepted_at + 60, self.lane.accepted_at + 65)
         self.clock = self.enterContext(patch.object(lane_completion, 'run', return_value='yes\n'))
-        self.pad_status = 'done'
+        self.pad_item = {'workspace_id': 'workspace-a', 'id': 'item-a', 'fields': {'status': 'done'}}
         self.comments = []
         self.pad_reads = self.enterContext(patch.object(lane_completion, 'json_run', side_effect=self.pad_read))
 
@@ -27,7 +28,7 @@ class LaneCompletionTests(unittest.TestCase):
         ref = 'TASK-12' if argv[4] == 'show' else 'TASK-13'
         self.assertEqual(argv[5], ref)
         self.assertEqual(argv[2], self.config['pad_workspace'])
-        return {'fields': {'status': self.pad_status}} if argv[4] == 'show' else self.comments
+        return self.pad_item if argv[4] == 'show' else self.comments
 
     def select(self, *, settlement=None, next_ref=None):
         return lane_completion.select(self.config, self.lane, settlement=settlement or self.settlement,
@@ -35,7 +36,8 @@ class LaneCompletionTests(unittest.TestCase):
 
     def handoff(self, body, offset=60):
         at = self.settlement.handoff_boundary + offset
-        return {'id': 'comment', 'body': body, 'created_at': datetime.fromtimestamp(at, timezone.utc).isoformat()}
+        return {'id': 'comment', 'body': body, 'workspace_id': 'workspace-a',
+                'created_at': datetime.fromtimestamp(at, timezone.utc).isoformat()}
 
     def test_receipt_identity_must_match_exact_fold_before_reading_pad(self):
         for field in ('launch_id', 'slot', 'session_id', 'terminal', 'incarnation', 'seq'):
@@ -54,10 +56,10 @@ class LaneCompletionTests(unittest.TestCase):
         self.pad_reads.assert_not_called()
 
     def test_read_only_investigation_without_next_requires_pad_done_not_comments(self):
-        self.pad_status = 'in-progress'
+        self.pad_item['fields']['status'] = 'in-progress'
         with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
             self.select()
-        self.pad_status = 'done'
+        self.pad_item['fields']['status'] = 'done'
         self.assertEqual(self.select()['evidence'], 'inspected the lane')
 
     def test_ready_requires_a_timely_first_line_declaration_not_a_status_note(self):
@@ -94,6 +96,24 @@ class LaneCompletionTests(unittest.TestCase):
                 self.lane = replace(self.lane, request=request)
                 self.select(next_ref='TASK-13')
         self.clock.assert_not_called()
+        self.pad_reads.assert_not_called()
+
+    def test_rejects_live_pad_id_mismatch_despite_same_workspace_slug_and_task_ref(self):
+        for key in ('workspace_id', 'id'):
+            original = self.pad_item[key]
+            self.pad_item[key] = 'unrelated'
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'recorded launch identity'):
+                self.select(next_ref='TASK-13')
+            self.pad_item[key] = original
+        self.comments = [dict(self.handoff('TASK-12 handoff: Next-Action: confirm identifiers'),
+                              workspace_id='workspace-b')]
+        with self.assertRaisesRegex(ValueError, 'no structured handoff'):
+            self.select(next_ref='TASK-13')
+
+    def test_old_reservation_without_ids_cannot_supply_proof(self):
+        self.lane = replace(self.lane, request={'pad_workspace': 'test'})
+        with self.assertRaisesRegex(ValueError, 'workspace and item IDs recorded at launch'):
+            self.select()
         self.pad_reads.assert_not_called()
 
     def test_unavailable_item_or_comment_source_cannot_establish_proof(self):

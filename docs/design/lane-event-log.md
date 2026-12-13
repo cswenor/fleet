@@ -314,8 +314,11 @@ do not manually mutate the configured Orca slots or their panes, or replace,
 relocate or relink slot directories. No editor or Git activity in the lane
 worktree during a ready command. Keep the Fleet host NTP-synchronized
 throughout disposable probes; check `timedatectl show -p NTPSynchronized --value`
-reports `yes` before launch. The completion selector also checks it. Violations of
-this contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+reports `yes` before launch. The completion selector also checks it. The Pad
+server and endpoint configuration (`.pad.toml`, CLI server binding) for a
+project does not change between a lane's launch and its completion; cloned Pad
+instances preserving IDs are a non-goal. Violations of this contract are
+FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
 replacement only (the updater renames a new file into place), never in-place
 writes. The bootstrap reopens the same approved inode; it does not share the
 launcher's descriptor. Each process pins its own descriptor for its probes or
@@ -366,9 +369,11 @@ submission. Log-mode `thread open`, `result`, `ready` and `needs-next` remain
 disabled.
 
 The selector checks host NTP synchronization and requires the current Pad
-workspace to match the one recorded at reservation before reading evidence.
-Older disposable launches without a recorded workspace can still be read and
-retired but cannot supply completion proof. The exact settled investigation
+workspace slug to match the one recorded at reservation before reading evidence.
+The live item must match both the Pad workspace ID and item ID recorded then,
+and a NEXT comment must carry that workspace ID. Older disposable launches
+without these identities can still be read and retired but cannot supply
+completion proof. The exact settled investigation
 receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate
