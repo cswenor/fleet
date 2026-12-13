@@ -233,10 +233,7 @@ def gh(c, *args):
     options = ({'env': env, 'github_identity': f'app_installation:{session.auth["installation_id"]}'}
                if env is not None else {})
     execute = session.execute if session is not None and c == session.c else _execute
-    return _gh_json(execute(['gh', *args], c['root'], **options), args)
-
-
-def _gh_json(process, args):
+    process = execute(['gh', *args], c['root'], **options)
     if process.returncode:
         raise GhError(_gh_target(args), stderr=process.stderr)
     try:

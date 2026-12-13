@@ -24,9 +24,8 @@ Legacy PARK reports without this receipt still require positive manual exit and
 reconciliation; unknown liveness never permits input. Resume is always fresh
 and Main-confirmed.
 
-For source drills, run `python3 -m fleet.cli` from the candidate checkout or a
-neutral cwd with candidate `PYTHONPATH`, never another Fleet checkout.
-Git and ownership checks still use the authoritative slot.
+For drills, run `python3 -m fleet.cli` in the candidate checkout or neutral cwd
+with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
 
 For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
 done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
@@ -37,10 +36,10 @@ non-partial clone; fallback also requires non-shallow history.
 The effective lane `origin` fetch URL and its single push URL must both name
 the configured repo as `https://github.com/OWNER/REPO` or
 `git@github.com:OWNER/REPO`, optionally with `.git`. Only owner and repo casing
-may differ. Fleet verifies the fetched `main` tip and PR repository ID before
-exit and on each fresh-piece fetch. Before replacement input, one ID-only
-query reuses the admission snapshot's credentials without renewal.
-Inspect the retirement receipt before retrying a refusal.
+may differ. Fleet checks fetched `main` and the PR repository ID before exit
+and on each fresh-piece fetch. After checkout, fresh admission must report the
+same repository ID. During restart, don't rename or transfer the repo, reuse
+its slug, or switch `gh` accounts. Inspect the receipt before retrying.
 Submodules in either tree and populated submodule checkouts block preparation.
 No Git environment overrides or concurrent Git mutations in the lane
 repository, including linked worktrees, during restart. Fleet checks Git's

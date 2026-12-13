@@ -207,21 +207,6 @@ class Session:
             return self.environment
         return None
 
-    def pin_github_com_query(self):
-        """Keep this read identity for a later GitHub.com GraphQL query without auth I/O."""
-        cwd = self.c['root']
-        env = self.environment if self.environment is not None else os.environ.copy()
-        identity = (f'app_installation:{self.auth["installation_id"]}'
-                    if self.environment is not None else 'stock')
-
-        def query(document, *, owner, name):
-            args = ('api', 'graphql', '--hostname', 'github.com', '-f', f'query={document}',
-                    '-f', f'owner={owner}', '-f', f'name={name}')
-            return commands._gh_json(
-                commands._execute(['gh', *args], cwd, env=env, github_identity=identity), args)
-
-        return query
-
     def observe(self, c, args):
         if c == self.c and args[:1] == ('api',):
             self.stats['requests'] += 1

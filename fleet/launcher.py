@@ -210,20 +210,16 @@ def _check_next_piece_origin(c, slot):
         raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
 
 
-def _require_piece_github_repo(c, repo_id, *, destination=None, pinned_query=None):
+def _require_github_main(c, repo_id, destination):
     owner, name = c['repo'].split('/', 1)
-    main = ' ref(qualifiedName: "refs/heads/main") { prefix name target { oid } }' if destination is not None else ''
     query = ('query($owner: String!, $name: String!) {'
              ' repository(owner: $owner, name: $name, followRenames: false) {'
-             f' databaseId{main} }} }}')
-    result = (pinned_query(query, owner=owner, name=name) if pinned_query is not None else
-              gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
-                 '-f', f'owner={owner}', '-f', f'name={name}'))
+             ' databaseId ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}')
     remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
     if not remote or remote.get('databaseId') != repo_id:
-        raise ValueError('next-piece requires the GitHub repository ID from the merged PR')
-    if destination is None:
-        return
+        raise ValueError('next-piece preparation requires the GitHub repository ID from the merged PR')
     ref = remote.get('ref')
     if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != 'main'
             or (ref.get('target') or {}).get('oid') != destination):
@@ -271,7 +267,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
-        _require_piece_github_repo(c, repo_id, destination=destination)
+        _require_github_main(c, repo_id, destination)
     unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
     if multiple:
         allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
@@ -663,11 +659,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        if piece_repo_id is None:
-            fresh = snapshot.collect(c)
-        else:
-            queries = []
-            fresh = snapshot.collect(c, capture_github_query=queries.append)
+        fresh = snapshot.collect(c)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
         if not admission['may_start']:
@@ -678,6 +670,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             if _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
         else:
+            if piece_repo_id is not None and fresh.get('github', {}).get('repo_id') != piece_repo_id:
+                raise ValueError('launch withheld: final admission did not verify the next-piece GitHub repository ID')
             if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
                 raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
             if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
@@ -855,9 +849,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                     'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
                     'session_id': outcome.session_id, 'session_dir': str(session_dir),
                     'phase': outcome.phase, 'seq': outcome.seq}
-        if piece_repo_id is not None:
-            pinned_query, = queries
-            _require_piece_github_repo(c, piece_repo_id, pinned_query=pinned_query)
         handle = None
         terminal = None
         reason = 'no_ready_shell'
