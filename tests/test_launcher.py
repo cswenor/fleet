@@ -1565,23 +1565,23 @@ class BranchPreparationTests(unittest.TestCase):
 
     def test_ordinary_prepare_fetches_canonical_https_and_ssh_in_both_modes(self):
         for mode, origin in (('legacy', 'https://github.com/OWNER/Repo'),
+                             ('log', 'https://github.com/owner/repo.git'),
                              ('log', 'git@github.com:Owner/REPO.git'),
                              ('log', 'ssh://git@github.com/OWNER/repo.git'),
+                             ('log', 'ssh://git@github.com:22/owner/repo.git'),
                              ('legacy', 'ssh://git@ssh.github.com:443/owner/repo')):
             with self.subTest(mode=mode, origin=origin):
                 self.c['lane_log'] = mode
                 self.git('remote', 'set-url', 'origin', origin)
-                self.git('switch', '-c', 'new-main')
-                self.git('commit', '--allow-empty', '-m', 'new remote main')
-                self.git('push', str(self.remote), 'HEAD:refs/heads/main')
-                tip = self.git('rev-parse', 'HEAD').strip()
-                self.git('switch', 'main')
-                self.assertNotEqual(self.git('rev-parse', 'origin/main').strip(), tip)
+                bare = f'--git-dir={self.remote}'
+                tip = self.git(bare, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                               'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'new remote main').strip()
+                self.git(bare, 'update-ref', 'refs/heads/main', tip)
                 task = self.prepare()
-                self.assertEqual(self.git('rev-parse', task).strip(), tip)
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), tip)
                 self.git('switch', 'main')
                 self.git('merge', '--ff-only', task)
-                self.git('branch', '-d', task, 'new-main')
+                self.git('branch', '-d', task)
 
     def test_ordinary_prepare_refuses_git_config_override_without_exposing_value(self):
         with patch.dict(os.environ, GIT_CONFIG_COUNT='1',
