@@ -78,8 +78,9 @@ watch completion (including timeout/error), act on failures or changed
 head/review/conflict state, and check Fleet steering and native inbox before
 re-arming. Stop on observed `MERGED` or `CLOSED`; `CLOSED` is not publication.
 Keep the watch armed until Main takes coverage if the work must pause.
-If checks already settled, use a bounded delay in the next async
-segment before watching again to avoid a tight loop. Never infer a merge or
+Before every re-arm, wait 60 seconds inside the next bounded async segment
+to avoid repeated wakes on unchanged failed, pending or settled checks.
+Never infer a merge or
 exact-head CI from a green watcher exit alone. No Fleet PR relay or shared
 snapshot coverage is implied.
 
