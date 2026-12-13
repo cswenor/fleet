@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import os
+import subprocess
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -24,6 +25,10 @@ class BudgetLow(CommandError):
     def __init__(self, reset):
         super().__init__('GitHub API budget unavailable until reset', code='github_budget_low')
         self.reset = reset
+
+
+class CollectionDeadlineExpired(Exception):
+    """Stop collection, including optional reads that degrade on CommandError."""
 
 
 def active_session():
@@ -127,9 +132,10 @@ class Session:
     BudgetLow.reset are Unix times. Persistent state contains only hashed auth
     identity, validators, cached bodies, next-page links, and budget metadata.
     """
-    def __init__(self, c, persistent=False):
+    def __init__(self, c, persistent=False, *, deadline=None):
         self.c = c
         self.persistent = persistent
+        self.deadline = deadline
         self.stats = {'requests': 0, 'not_modified': 0}
         self.blocked_until = 0
         self.budget = None
@@ -207,6 +213,24 @@ class Session:
             self.stats['requests'] += 1
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
+
+    def execute(self, argv, cwd, **options):
+        if self.deadline is None:
+            return commands._execute(argv, cwd, **options)
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise CollectionDeadlineExpired()
+        # Preserve gh's ordinary per-call cap on longer watches.
+        timeout = min(60, max(0.05, remaining))
+        try:
+            process = commands._execute(argv, cwd, timeout=timeout, **options)
+        except CommandError as error:
+            if remaining <= 60 and isinstance(error.__cause__, subprocess.TimeoutExpired):
+                raise CollectionDeadlineExpired() from None
+            raise
+        if time.monotonic() >= self.deadline:
+            raise CollectionDeadlineExpired()
+        return process
 
     def _key(self, c, endpoint, headers):
         # gh resolves relative endpoints against its stock configured host.
@@ -337,7 +361,7 @@ class Session:
         options = ({'env': self.environment,
                     'github_identity': f'app_installation:{self.auth["installation_id"]}'}
                    if self.environment is not None else {})
-        process = commands._execute(argv, c['root'], **options)
+        process = self.execute(argv, c['root'], **options)
         try:
             status, response_headers, body = _response(process.stdout)
         except CommandError:

@@ -2,6 +2,7 @@ import copy
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -79,6 +80,56 @@ class SharedSnapshotTests(unittest.TestCase):
                     self.watch()
                 collect.assert_called_once_with(self.c, 7)
                 self.assertEqual(json.loads(stderr.getvalue())['snapshot'], reason)
+
+    def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
+        self.c['root'] = self.c['_state']
+        pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
+              'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
+              'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
+              'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
+        next_page = 'https://api.github.com/repos/owner/repo/commits/sha/check-runs?page=2'
+        for slow in (next_page, 'graphql', None):
+            with self.subTest(slow=slow):
+                clock = [1000]
+                calls = []
+
+                def run(argv, *, timeout, **kwargs):
+                    endpoint = argv[5] if argv[2] == '-i' else argv[2]
+                    calls.append((endpoint, timeout))
+                    if endpoint == slow:
+                        clock[0] += timeout
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    clock[0] += 0.125
+                    headers = ''
+                    if endpoint.endswith('/pulls/7'):
+                        data = pr
+                    elif 'check-runs?' in endpoint:
+                        data = {'check_runs': []}
+                        if endpoint != next_page:
+                            headers = f'\nLink: <{next_page}>; rel="next"'
+                    elif endpoint == 'graphql':
+                        data = {'data': {'repository': {'pullRequest': {
+                            'headRefOid': 'sha', 'mergeQueueEntry': None}}}}
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(data), '')
+                    elif 'actions/runs?' in endpoint:
+                        data = {'workflow_runs': []}
+                    else:
+                        data = []
+                    return subprocess.CompletedProcess(
+                        argv, 0, f'HTTP/2 200{headers}\n\n{json.dumps(data)}', '')
+
+                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch('fleet.commands.subprocess.run', side_effect=run), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    result = self.watch(timeout=2)
+                self.assertEqual(calls[0], ('repos/owner/repo/pulls/7', 2))
+                self.assertEqual(calls[2], (next_page, 1.75))
+                if slow:
+                    self.assertEqual(calls[-1][0], slow)
+                    self.assertEqual(clock[0], 1002)
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+                else:
+                    self.assertIn('draft', result['events'][0]['subject'])
 
     def follow(self, samples):
         clock = [1000]

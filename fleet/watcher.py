@@ -153,7 +153,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
     delay = interval
     evidence_deadline = None
     waiting_snapshot = False
-    with github_api.Session(c) as session:
+    with github_api.Session(c, deadline=deadline) as session:
         session.require_app = True
         while first or time.monotonic() < deadline:
             first = False
@@ -170,6 +170,9 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                     try:
                         after = github.collect(c, number)
                         waiting_snapshot = False
+                    except github_api.CollectionDeadlineExpired:
+                        waiting_snapshot = False
+                        break
                     except github_api.BudgetLow as error:
                         deferred = error.reset
                         waiting_snapshot = False
