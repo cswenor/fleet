@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-369:** Disposable log-mode launch refuses before reserving a lane or
+creating a pane if final Pad eligibility finds a different nearest plan than
+model selection did. Retry to pick up the new plan's model and quota provider.
+Legacy launch and guarded relaunch are unchanged.
+
 **TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
 recover a lost reply from a completed Orca request receipt without reissuing
 the send. Missing or inconclusive receipts stay fenced. Launch, wake and

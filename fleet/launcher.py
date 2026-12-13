@@ -887,7 +887,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
             if before != after:
                 raise ValueError('slot terminal identity changed during preparation; launch withheld')
-        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
+        # The nearest PLAN is the only mutable input to the pinned model and
+        # quota provider. Compare it using the eligibility walk, not another read.
+        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
+                                       expected_plan=c['_model_selection']['plan_ref'] if logged else None)
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():
