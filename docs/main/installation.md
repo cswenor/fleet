@@ -74,29 +74,39 @@ rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#le
    quiescent source; preserve intentional absences. Never copy a live tree
    under an alias, copy existing slot logs, or omit a claim to get `FREE`.
    Run from the checkout of the exact Fleet revision being rehearsed, with
-   `CONFIG` the absolute disposable legacy config and `SOURCE` its absolute
-   quiescent state directory. Set `REPO` to the exact `owner/name` in `CONFIG`.
+   `CONFIG` the absolute disposable legacy config and `SOURCE` its existing,
+   canonical quiescent state directory. Use the source's original
+   `XDG_STATE_HOME` (leave it unset if that source used the default).
 
    ```bash
    umask 077
    DRILL=$(mktemp -d) &&
-   COPY="$DRILL/xdg/fleet/${REPO/\//--}" &&
-   (
-     mkdir -p "$COPY" || exit 1
-     for name in launches last-launch launch-preparations retirements \
-         supervisor reconciliations parks park-reconciliations stops; do
-       file="$SOURCE/$name.json"
-       if [ -e "$file" ] || [ -L "$file" ]; then
-         cp -Pp -- "$file" "$COPY/" || exit 1
-       fi
-     done
-   )
+   COPY="$DRILL/xdg/fleet/${SOURCE##*/}" &&
+   python3 -c 'from pathlib import Path
+   import shutil, stat, sys
+   from fleet.config import load
+   c = load(sys.argv[1], require_orca=False)
+   source, dest = map(Path, sys.argv[2:])
+   if (c.get("lane_log", "legacy") != "legacy" or
+       source != Path(c["_state"]) or source != source.resolve(strict=True) or not source.is_dir()):
+       sys.exit("SOURCE must be the configured existing canonical legacy state root")
+   dest.mkdir(parents=True)
+   for name in ("launches", "last-launch", "launch-preparations", "retirements",
+                "supervisor", "reconciliations", "parks", "park-reconciliations", "stops"):
+       receipt = source / (name + ".json")
+       try:
+           mode = receipt.lstat().st_mode
+       except FileNotFoundError:
+           continue
+       if not stat.S_ISREG(mode):
+           sys.exit(f"Nonregular legacy receipt: {receipt.name}")
+       shutil.copy2(receipt, dest)' "$CONFIG" "$SOURCE" "$COPY"
    ```
 
-   Stop on any copy error or incomplete source. With the **original**
-   `XDG_STATE_HOME` (the one that resolves to `SOURCE`), run the file-only
-   importer below. Its output is written to `COPY`, not `SOURCE`. Do not use
-   `COPY` as the configured state directory for the import itself.
+   Stop on any copy error or incomplete source. Still using the original
+   `XDG_STATE_HOME`, run the file-only importer below. Its output is written
+   to `COPY`, not `SOURCE`. Do not use `COPY` as the configured state directory
+   for the import itself.
 
    ```bash
    python3 -c 'import json, sys

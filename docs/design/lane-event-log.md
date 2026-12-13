@@ -581,8 +581,9 @@ Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane
 still having an idle empty composer. Native Run mail and replies are unchanged.
 No legacy automation, event hooks or central push run. Service installation
-and live project cutover remain out of scope. Main owns any future project
-flip and approval; use the [disposable migration and rollback rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
+and live project cutover remain out of scope. Main coordinates any future
+project flip; the owner approves it. Use the
+[disposable migration and rollback rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.
 
