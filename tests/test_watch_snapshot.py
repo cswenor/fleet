@@ -118,7 +118,7 @@ class SharedSnapshotTests(unittest.TestCase):
                 calls = []
                 first_bootstrap = True
 
-                def resolve(c):
+                def resolve(c, *, deadline=None):
                     nonlocal first_bootstrap
                     if first_bootstrap:
                         first_bootstrap = False
@@ -499,7 +499,7 @@ class SharedSnapshotTests(unittest.TestCase):
         state.write(self.c, 'snapshot', self.saved)
         clock = [1000]
         resolutions = [0]
-        def resolve(c):
+        def resolve(c, *, deadline=None):
             resolutions[0] += 1
             if resolutions[0] <= 2:
                 return {'GH_TOKEN': 'fixture-app-token'}, {'kind': 'app_installation'}

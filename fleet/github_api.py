@@ -167,7 +167,7 @@ class Session:
 
     def _identity(self):
         from .github_auth import resolve
-        self.environment, self.auth = resolve(self.c)
+        self.environment, self.auth = resolve(self.c, deadline=self.deadline)
         if self.environment is not None:
             token = self.environment['GH_TOKEN']
             return hashlib.sha256(('github.com\0' + token).encode()).hexdigest()

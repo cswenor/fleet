@@ -111,9 +111,13 @@ Direct `watch-pr` PR data requests, including REST pages and GraphQL, use the
 remaining `--timeout`. If time expires before the watch accepts the direct
 result, it returns `timeout` (exit 0) without updating the baseline or receipt.
 Once accepted, local writes and the response can finish after the deadline.
-App bootstrap or renewal can exceed a short `--timeout`. Auth can run before
-any direct request, including between REST pages; if it uses up the remaining
-time, no further `gh` request starts.
+App installation lookup, token mint and repository-scope verification use the
+same remaining budget, including during renewal between REST pages. Auth
+that runs out of time returns `timeout` without starting another GitHub read.
+Late-token revocation is best effort and bounded per transport operation,
+not by a wall-clock deadline. Total runtime can exceed `--timeout` (for
+example, during DNS resolution). Fleet cannot revoke a token if no response
+supplied it.
 
 TASK-65 adds conditional REST reads and private supervisor caches. Use
 `watch-pr N --debug` / `serve --once --no-deliver --debug` for request/304 evidence.

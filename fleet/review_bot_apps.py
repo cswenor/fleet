@@ -183,8 +183,9 @@ def verify_installation(c, role, client):
     return installation['id']
 
 
-def verify_repository_scope(client, repo):
-    repositories = client.request('GET', '/installation/repositories?per_page=100')
+def verify_repository_scope(client, repo, *, timeout=None):
+    options = {} if timeout is None else {'timeout': timeout}
+    repositories = client.request('GET', '/installation/repositories?per_page=100', **options)
     rows = repositories.get('repositories', []) if isinstance(repositories, dict) else []
     if (not isinstance(repositories, dict) or repositories.get('total_count') != 1
             or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
