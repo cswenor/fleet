@@ -170,17 +170,7 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-Before PARK, commit bot WIP and require empty tracked status in the bot clone:
-`git -c core.fileMode=true status --porcelain --untracked-files=no`.
-Verify each checkout's `origin` fetch and sole push URLs
-(`git remote get-url --push --all origin`) name its canonical GitHub.com repo.
-Push only its current branch, without force:
-`git push --no-follow-tags origin HEAD:refs/heads/"$(git branch --show-current)"`.
-Verify the bot branch with
-`git ls-remote https://github.com/cswenor/fleet-review-bot "refs/heads/$BOT_BRANCH"`;
-require one row for that exact ref at the pushed bot head. Record that ref/SHA, any PR and next
-action in the Pad resume note. `thread parked` checks only Fleet's unchanged
-branch. No Fleet PR or no-PR settlement for unfinished work.
+For PARK, [prove both checkouts recoverable](review-bot-park.md).
 
 
 ### Per-launch builder model selection (TASK-121)
