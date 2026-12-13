@@ -537,6 +537,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.dispatch(accepted=True)
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
                            'incarnationId': 'exact'}]
+        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder'}]
         self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
 
@@ -554,9 +555,18 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(req.get_header('Authorization'), 'Bearer test-token')
             payload = json.loads(req.data)
             self.assertEqual(payload['lane_log'], report['lane_log'])
-            self.assertEqual(central.project(payload, central.SCHEMA)['inventory']['builders'],
-                             [{'task': 'TASK-1', 'state': 'DISPATCHED', 'branch': 'task-1-builder'}])
+            projected = central.project(payload, central.SCHEMA)
+            row, = projected['inventory']['builders']
+            self.assertEqual((row['task'], row['state']), ('TASK-1', 'DISPATCHED'))
+            self.assertNotEqual(row.get('branch'), projected['github']['prs'][0]['branch'])
             self.assertEqual(payload['generated_at'], state.read(self.c, 'snapshot')['generated_at'])
+
+            with lanelog.locked(self.c, self.a, existing=True):
+                code, out, err = self.run_cli('serve', '--once', '--no-deliver')
+            self.assertEqual(code, 0, err)
+            row, = json.loads(transport.call_args.args[0].data)['inventory']['builders']
+            self.assertEqual((row['state'], row['flags']), ('UNAVAILABLE', ['slot lease busy']))
+            self.assertNotIn('task', row)
 
             self.terminals.clear()
             code, out, err = self.run_cli('serve', '--once', '--no-deliver')

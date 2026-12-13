@@ -71,9 +71,6 @@ def _collect(c, *, conflict=None):
             if conflict is not None:
                 if lane.launch_id is not None:
                     row.update(launch_id=lane.launch_id, ref=lane.ref)
-                    branch = (lane.request or {}).get('branch')
-                    if isinstance(branch, str) and branch:
-                        row['branch'] = branch
                 if discrepancy := conflict(path, lane):
                     row.update(phase='UNAVAILABLE', folded_phase=lane.phase)
                     reason = discrepancy

@@ -958,14 +958,18 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
 
 
 def _push_logged(c, s):
-    # Central renders the existing inventory.builders contract, not lane_log.
+    # Central renders inventory.builders, not lane_log. Include unreadable lanes
+    # so contention is not shown as zero builders. Omit branch: Central's
+    # branch-only join cannot identify the head repository of a same-name PR.
     builders = []
     for lane in s['lane_log']['lanes']:
-        if not lane.get('ref') or lane.get('folded_phase', lane['phase']) == 'FREE':
+        if lane['phase'] == 'FREE':
             continue
-        row = {'task': lane['ref'], 'state': lane['phase']}
-        if 'branch' in lane:
-            row['branch'] = lane['branch']
+        row = {'state': lane['phase']}
+        if ref := lane.get('ref'):
+            row['task'] = ref
+        else:
+            row['title'] = lane['slot']
         if 'reason' in lane:
             row['flags'] = [lane['reason']]
         builders.append(row)
