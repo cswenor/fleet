@@ -755,22 +755,28 @@ def wake_main(c, ledger, now, deliver):
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
     terminal = mailbox['run'].get('coordinator_handle')
-    proof = None
-    try:
-        if terminal != coordinator['terminal']:
-            raise ValueError('Main Run binding unproven')
-        proof = health.main_wake_proof(c)
-    except ValueError as exc:
-        # Only our fixed proof diagnostics can enter the relay, not native output.
-        reason = str(exc) if str(exc) in (
-            'Main terminal identity unproven', 'Main Run binding unproven',
-            'Main pane inventory incomplete', 'Main exact pane is not idle',
-            'Main screen unavailable', 'Main terminal identity changed',
-            *(f'Main composer state: {ui}' for ui in
-              ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
-        ) else 'Main observation unavailable'
-    except (RuntimeError, KeyError, TypeError, AttributeError):
-        reason = 'Main observation unavailable'
+
+    def pane():
+        try:
+            if terminal != coordinator['terminal']:
+                raise ValueError('Main Run binding unproven')
+            return health.main_wake_proof(c), None
+        except ValueError as exc:
+            # Only our fixed proof diagnostics can enter the relay, not native output.
+            reason = str(exc)
+            if reason in (
+                'Main terminal identity unproven', 'Main Run binding unproven',
+                'Main pane inventory incomplete', 'Main exact pane is not idle',
+                'Main screen unavailable', 'Main terminal identity changed',
+                *(f'Main composer state: {ui}' for ui in
+                  ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
+            ):
+                return None, reason
+        except (RuntimeError, KeyError, TypeError, AttributeError):
+            pass
+        return None, 'Main observation unavailable'
+
+    proof, reason = pane()
 
     # Ack can expose older mail beyond the first capped prefix. Use the new
     # prefix itself, not its intersection with the initial candidates.
@@ -785,13 +791,11 @@ def wake_main(c, ledger, now, deliver):
     signature = digest([coordinator['run'], sorted(message['id'] for _, message in dated)])
     journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
     if proof is not None:
+        # A draft can start during the peek. Use the latest proof for both paths.
+        proof, reason = pane()
+    if proof is not None:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
-            return []
-        # A draft can start during the peek. Do not send on pre-peek proof.
-        try:
-            proof = health.main_wake_proof(c)
-        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
         attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],

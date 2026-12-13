@@ -156,7 +156,10 @@ class MainWakeTests(unittest.TestCase):
             return self.native(c, *args)
 
         with patch.object(supervisor, 'orca', side_effect=peek):
-            self.assertEqual(self.wake(720), [])
+            relay, = self.wake(720)
+            self.assertEqual(self.wake(721), [])
+        self.assertEqual(relay['recipients'], ['run:run_help'])
+        self.assertIn('Main composer state: draft', relay['body'])
         self.assertEqual(self.sends, [])
         self.assertIsNone(state.read(self.c, 'supervisor', None))
 
