@@ -31,9 +31,12 @@ including collection duration). Legacy snapshots without an ID are not evidence.
 `--debug` gives age, period, expected next completion, source and poll counters.
 Stock credentials are used for the ID lookup only when no App is configured.
 If configured App credentials cannot verify the ID, the watch fails closed.
-Without an App, there is no direct PR polling:
-wait for publication, then `snapshot_unavailable` (exit 6) after three missed
-cycles plus slack or the bounded watch timeout. Diagnose the supervisor before
+Until a project's supervisor restarts onto this version and publishes a new
+snapshot, watches ignore its old snapshots. App-backed watches collect PR data
+directly during that gap, increasing GitHub reads. Main coordinates supervisor
+restarts with the owner. Stock-only watches wait for publication, then return
+`snapshot_unavailable` (exit 6) after three missed cycles plus slack or the
+bounded watch timeout. Diagnose the supervisor before
 re-arming. Only a resolved App identity permits direct fallback; invalid App
 credentials never permit stock reads. `status` reuses fresh shared GitHub data
 while still refreshing local health/quota; admission remains independent.
