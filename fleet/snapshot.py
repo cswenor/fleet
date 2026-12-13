@@ -149,13 +149,9 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
             provider = quota.bound_provider(c, b, launches)
             if provider:
                 providers.add(provider)
-            model_id = b.get('model')
-            if not isinstance(model_id, str):
-                continue
-            observed, _, model = model_id.partition('/')
-            if observed and model:
+            if b.get('model') and b.get('launch_id') == launches.get(b['path'], {}).get('id'):
                 expected = provider or c['builder']['resolved_model'].split('/')[0]
-                if observed != expected:
+                if observed := quota.mismatched_provider(expected, b['model']):
                     b['quota'] = {'provider': expected, 'windows': [], 'known': False,
                                   'may_start': False,
                                   'reason': (f"{b['path']}: wrong_model; quota unknown "

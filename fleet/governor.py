@@ -150,12 +150,14 @@ def advance(c, s, ledger, now=None):
     if not q.get('known'):
         return events
     if q.get('may_start'):
-        if g['episode'] is not None and not any(
-                b.get('quota', {}).get('known') is False for b in builders):
+        if g['episode'] is not None:
             tasks = sorted({p['ref'] for p in g['parked']})
             outstanding = g['active']['ref'] if g['active'] else 'none'
+            admission = ('New starts remain withheld: builder provider mismatch.'
+                         if any(b.get('quota', {}).get('known') is False for b in builders)
+                         else 'New starts pass the quota gate; relaunch requires Main confirmation and a fresh session.')
             report(g['episode'] + ':recovery', 'Fleet quota capacity recovered',
-                   f"Parked tasks: {', '.join(tasks) or 'none'}. Outstanding park: {outstanding}. New starts pass the quota gate; relaunch requires Main confirmation and a fresh session. {CONSENT}")
+                   f"Parked tasks: {', '.join(tasks) or 'none'}. Outstanding park: {outstanding}. {admission} {CONSENT}")
             g['episode'] = None
         return events
     if g['episode'] is None:
@@ -176,6 +178,8 @@ def advance(c, s, ledger, now=None):
         matching = (launch.get('terminal') == b['terminal'] and launch.get('ref') == b.get('task')
                     and bool(b.get('incarnation_id'))
                     and launch.get('terminal_incarnation_id') == b['incarnation_id'])
+        if matching and b.get('model') and b.get('launch_id') != launch['id']:
+            continue
         if pools and quota.bound_provider(c, b, launches) not in exhausted:
             continue
         launch_id = launch['id'] if matching else b['terminal'] + ':' + str(b.get('task'))

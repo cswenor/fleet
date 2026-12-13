@@ -197,8 +197,19 @@ def bound_provider(c, builder, launches):
         return None
     model = record.get('resolved_model')
     if not model and not record.get('model_source'):
-        model = c['builder']['resolved_model']
+        progress = builder.get('progress') or {}
+        if record.get('id') and progress.get('launch_id') == record['id']:
+            model = progress.get('expected_model')
+        model = model or c['builder']['resolved_model']
     return model.split('/')[0] if isinstance(model, str) and '/' in model else None
+
+
+def mismatched_provider(expected, model):
+    if expected and isinstance(model, str):
+        observed, _, name = model.partition('/')
+        if observed and name and observed != expected:
+            return observed
+    return None
 
 
 def _sample(data, provider, now):

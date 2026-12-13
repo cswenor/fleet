@@ -139,14 +139,23 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(event['recipients'][0], 'a')
         self.assertTrue(governor.deliverable(self.c, event, self.s, self.ledger))
 
-    def test_capacity_recovery_waits_for_provider_mismatch_to_clear(self):
-        self.advance()
+    def test_pool_recovery_resets_park_episode_without_claiming_admission(self):
+        event, = self.advance()
+        self.ledger['governor']['parked'].append(event['attempt'])
+        self.ledger['governor']['active'] = None
         self.s['quota']['may_start'] = True
-        self.builders[1]['quota'] = {'known': False, 'may_start': False}
-        self.assertEqual(self.advance(now=1), [])
-        del self.builders[1]['quota']
+        self.builders[0]['quota'] = {'known': False, 'may_start': False}
+        event, = self.advance(now=1)
+        self.assertIn('New starts remain withheld', event['body'])
+        self.s['quota']['may_start'] = False
         event, = self.advance(now=2)
-        self.assertEqual(event['subject'], 'Fleet quota capacity recovered')
+        self.assertEqual(event['recipients'][0], 'b')
+
+    def test_model_observed_before_same_pane_replacement_cannot_authorize_park(self):
+        self.history()
+        self.builders[1].update(model='default/model', launch_id='old')
+        event, = self.advance()
+        self.assertEqual(event['recipients'][0], 'a')
 
     def test_disconnected_or_changed_owner_cannot_receive_pending_park(self):
         event = self.advance()[0]

@@ -108,7 +108,8 @@ class DeliveryTests(unittest.TestCase):
     def test_park_native_proof_and_delivery_release_launcher_and_recheck_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'owner/project',
-                 'coordinator': {'terminal': 'main', 'run': 'run'}}
+                 'coordinator': {'terminal': 'main', 'run': 'run'},
+                 'builder': {'resolved_model': 'default/model'}}
             attempt = {'path': '/slot', 'launch_record_id': 'launch', 'ref': 'TASK-1',
                        'terminal': 'builder', 'incarnation_id': 'inc', 'worktree': 'tree'}
             event = {'key': 'park:launch', 'subject': 'PARK', 'body': 'Park',
@@ -117,8 +118,9 @@ class DeliveryTests(unittest.TestCase):
                     supervisor, 'orca', side_effect=AssertionError('busy PARK lease native I/O')):
                 with self.assertRaises(state.LauncherBusy):
                     supervisor.enqueue(c, event, 'builder')
-            for replaced in (False, True):
-                with self.subTest(replaced=replaced):
+            for replaced, model in ((False, None), (False, 'default/model'),
+                                    (False, 'unexpected/model'), (True, 'default/model')):
+                with self.subTest(replaced=replaced, model=model):
                     state.write(c, 'launches', {'/slot': {'id': 'launch'}})
                     deliveries = []
                     def native(c, *args):
@@ -137,13 +139,16 @@ class DeliveryTests(unittest.TestCase):
                         deliveries.append(args)
                         return {'message': {'id': 'msg_park'}}
                     with patch.object(supervisor, 'orca', side_effect=native), \
-                            patch.object(supervisor.health, 'shell_ready', return_value=False):
-                        if replaced:
-                            with self.assertRaisesRegex(CommandError, 'park owner identity'):
+                            patch.object(supervisor.health, 'shell_ready', return_value=False), \
+                            patch.object(supervisor.health, '_progress', return_value={'model': model}):
+                        reason = ('park owner identity' if replaced else
+                                  'wrong_model; PARK withheld' if model == 'unexpected/model' else None)
+                        if reason:
+                            with self.assertRaisesRegex(CommandError, reason):
                                 supervisor.enqueue(c, event, 'builder')
                         else:
                             supervisor.enqueue(c, event, 'builder')
-                    self.assertEqual(len(deliveries), 0 if replaced else 1)
+                    self.assertEqual(len(deliveries), 0 if reason else 1)
 
     def test_partial_failure_survives_restart_without_resending_coordinator(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -62,6 +62,17 @@ class ProviderQuotaTests(unittest.TestCase):
                     self.assertIn('wrong_model; quota unknown', admission['reasons'][0])
                 self.assertEqual(result['quota_by_provider'], self.pools)
 
+    def test_legacy_overlay_provider_is_not_replaced_by_prospective_launch_provider(self):
+        self.c['builder']['resolved_model'] = 'alternate/model'
+        self.pools['alternate'] = {'provider': 'alternate', 'known': True, 'may_start': True}
+        self.receipt.pop('resolved_model')
+        self.receipt['id'] = 'legacy'
+        state.write(self.c, 'launches', {'/lane': self.receipt})
+        self.builders[0].update(launch_id='legacy', model='default/model',
+                                progress={'launch_id': 'legacy', 'expected_model': 'default/model'})
+        result = self.collect()
+        self.assertTrue(snapshot.may_start(self.c, result)['may_start'])
+
     def test_cli_status_and_admission_use_the_bound_session_model_event(self):
         path = self.c['root']
         self.c.update(orca_repo_id='repo', coordinator={'terminal': 'main'})
