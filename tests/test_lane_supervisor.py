@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, critical_path, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
+from fleet import cli, critical_path, dispatcher, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -44,6 +44,8 @@ class LaneSupervisorTests(unittest.TestCase):
         self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
+        self.collect_github = lambda *_: self.github
+        self.collect_quota = lambda *_, **__: self.quota
 
 
     def run_cli(self, *args):
@@ -70,8 +72,8 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(launcher, 'require_descriptor_exec'),
               patch.object(health, 'coordinator', side_effect=lambda _, require_current_agent=False:
                            (self.strict_main if require_current_agent else None) or self.main),
-              patch.object(snapshot, '_github', return_value=self.github),
-              patch.object(snapshot.quota, 'collect', return_value=self.quota),
+              patch.object(snapshot, '_github', side_effect=self.collect_github),
+              patch.object(snapshot.quota, 'collect', side_effect=self.collect_quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
               redirect_stdout(out), redirect_stderr(err)):
@@ -157,9 +159,8 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertIn('No fresh matching GitHub.com snapshot', err)
             self.assertEqual(state.read(self.c, 'critical-path'), {'repo_id': 123, 'prs': []})
 
-    def test_log_mode_still_refuses_next_legacy_mutations_and_supervisor_delivery(self):
+    def test_log_mode_still_refuses_legacy_mutations_and_supervisor_delivery(self):
         for args in (
-            ('next',),
             ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
             ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
             ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
@@ -172,6 +173,123 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn('requires --no-deliver' if args[0] == 'serve' else
                               'command unavailable in disposable log mode', err)
+
+    def proposal_cli(self, tasks, *, list_error=None):
+        def pad(_, group, verb, *args):
+            if (group, verb) == ('item', 'list'):
+                if list_error:
+                    raise list_error
+                return tasks
+            if (group, verb) == ('item', 'show'):
+                return {'ref': args[0], 'fields': {'status': 'active'}}
+            if (group, verb) == ('item', 'deps'):
+                return []
+            raise AssertionError(f'unexpected Pad command: {group} {verb}')
+
+        self.c['pad'] = {'statuses': {'not_started': ['open'], 'in_progress': ['in-progress'],
+                                    'terminal': ['done']}}
+        self.c['builder'].update(resolved_model='default/model',
+                                 plan_models={'PLAN-2': {'model': 'alternate/model'}})
+        self.c['quota'] = {'max_age_seconds': 30}
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(dispatcher, 'pad', side_effect=pad)):
+            return self.run_cli('next', '--json')
+
+    @staticmethod
+    def queued(ref, plan='PLAN-1', priority='high'):
+        return {'ref': ref, 'parent_ref': plan, 'title': ref, 'created_at': '2026-01-01',
+                'fields': {'status': 'open', 'priority': priority}}
+
+    def test_log_next_proposes_free_lane_without_appending_events(self):
+        self.collect_quota = lambda *_, **__: {'may_start': True, 'fetched_at': time.time()}
+        before = {p: p.read_bytes() for p in self.directory.glob('*.jsonl')}
+        code, out, err = self.proposal_cli([self.queued('TASK-1')])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['proposal'], {'ref': 'TASK-1', 'slot': self.a})
+        self.assertEqual({p: p.read_bytes() for p in self.directory.glob('*.jsonl')}, before)
+
+    def test_log_next_keeps_pad_inventory_errors_distinct_from_no_proposal(self):
+        for tasks, error, expected in (
+                ([], CommandError('Pad unavailable'), 'Pad unavailable'),
+                ([None] * 1000, None, 'Pad inventory may be truncated')):
+            with self.subTest(expected=expected):
+                code, out, err = self.proposal_cli(tasks, list_error=error)
+                self.assertEqual(code, 2)
+                self.assertIn(expected, err)
+                self.assertEqual(out, '')
+
+    def test_log_next_samples_each_provider_after_github_and_rechecks_after_folds(self):
+        now = time.time()
+        observed = []
+
+        def github(*_):
+            nonlocal now
+            observed.append('github')
+            now += 5
+            return self.github
+
+        def collect(c, *, with_timestamp):
+            provider = c['builder']['resolved_model'].split('/')[0]
+            observed.append(provider)
+            return {'may_start': True, 'fetched_at': now - 29 if provider == 'default' else now}
+
+        read_lanes = launcher.log_proposal_lanes
+
+        def lanes(*args):
+            nonlocal now
+            observed.append('folds')
+            result = read_lanes(*args)
+            now += 2
+            return result
+
+        self.collect_github, self.collect_quota = github, collect
+        tasks = [self.queued('TASK-1'), self.queued('TASK-2'),
+                 self.queued('TASK-3', 'PLAN-2', 'medium')]
+        with (patch.object(dispatcher.time, 'time', side_effect=lambda: now),
+              patch.object(launcher, 'log_proposal_lanes', side_effect=lanes)):
+            code, out, err = self.proposal_cli(tasks)
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(observed, ['github', 'default', 'alternate', 'folds'])
+        self.assertEqual(result['proposal']['ref'], 'TASK-3')
+        for row in result['tasks'][:2]:
+            self.assertIn('default: usage expired before proposal', row['reasons'])
+
+    def test_log_next_excludes_quota_that_expires_during_candidate_exclusions(self):
+        now = time.time()
+        duplicate_reasons = dispatcher.duplicate_reasons
+
+        def check_claims(ref, claims):
+            nonlocal now
+            if ref == 'TASK-1':
+                now += 2
+            return duplicate_reasons(ref, claims)
+
+        def collect(c, *, with_timestamp):
+            model = c['builder']['resolved_model']
+            return {'may_start': True, 'fetched_at': now - 29 if model == 'default/model' else now}
+
+        self.collect_quota = collect
+        with (patch.object(dispatcher.time, 'time', side_effect=lambda: now),
+              patch.object(dispatcher, 'duplicate_reasons', side_effect=check_claims)):
+            code, out, err = self.proposal_cli([self.queued('TASK-1'),
+                                               self.queued('TASK-2', 'PLAN-2', 'medium')])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result['proposal']['ref'], 'TASK-2')
+        self.assertIn('default: usage expired before proposal', result['tasks'][0]['reasons'])
+
+    def test_log_next_observes_dispatch_that_overlaps_quota_collection(self):
+        def collect(*_, **__):
+            self.dispatch()
+            return {'may_start': True, 'fetched_at': time.time()}
+
+        self.collect_quota = collect
+        code, out, err = self.proposal_cli([self.queued('TASK-2')])
+        self.assertEqual(code, 1, err)
+        result = json.loads(out)
+        self.assertIsNone(result['proposal'])
+        self.assertIn('unresolved ownership or native input', result['admission']['reasons'][0])
 
     def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
         view = self.observe()

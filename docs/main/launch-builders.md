@@ -5,9 +5,10 @@
 Run `fleet --config ~/.config/fleet/fleet.yml next --json` for a read-only
 Main-confirmed proposal. Owner decided **no automatic starts** on TASK-12.
 The query uses workspace-schema not-started tasks under their nearest active PLAN,
-incoming blockers in schema terminal states, Pad priority then oldest creation,
-and verified free shells; it lists exclusions for task status, dependencies,
-lane/receipt claims, occupancy and admission.
+incoming blockers in schema terminal states, then Pad priority and oldest
+creation time. [Slot eligibility](../../README.md#main-confirmed-ready-queue)
+uses verified free shells in legacy mode and vacant imported lanes in log mode.
+The query lists task, dependency, lane and admission exclusions.
 Pad `project ready` currently returns in-progress work instead of the open queue.
 Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.

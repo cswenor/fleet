@@ -603,6 +603,15 @@ Main does not exit or rebind during `may-start` or `launch`. An authority can
 change after it is sampled. The probe may refresh observation caches but does
 not write lane events or dispatch. The explicit `may-start --lane-log` preview
 is unchanged: it checks history, not launch eligibility.
+
+The configured Main can run `next` to propose a not-started Pad task and a
+vacant lane. After Pad collection it checks the shared project preflight,
+samples each eligible task's effective provider at most once, then folds the
+lanes. A provider whose oldest usage report has expired cannot support a
+proposal. Occupied refs and refs barred by a retirement receipt are excluded.
+`next` is advisory: a concurrent launch can consume a slot after the locked
+fold read. Explicit `launch` rechecks admission; `next` reserves nothing.
+
 The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured
 terminal before resuming the wait; stale log-mode config cannot check or
@@ -617,8 +626,6 @@ supervisor sends no PR-stuck, urgent, or routine PR relays. Builders keep
 checks the snapshot and GitHub directly for unattended PRs, inactivity and
 urgent failures. `watch-pr` does not replace the PR-stuck timer.
 
-`next` is refused in log mode (TASK-365). Main selects the task ref manually
-and uses the guarded `launch` path.
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`

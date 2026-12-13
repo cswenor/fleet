@@ -1254,8 +1254,9 @@ be terminal under the workspace status mapping; unknown/unreadable dependency
 state excludes the task. Both `next` and explicit `launch` walk at most 20 parent
 links to the nearest PLAN, stopping there even when inactive. Missing/unreadable
 parents, cycles and depth overflow refuse with a reason.
-Actual lane Git branches, leading Orca card refs, active builders and unresolved
-launch receipts prevent duplicate-task proposals. A card claims only a ref at
+In legacy mode, actual lane Git branches, leading Orca card refs, active
+builders and unresolved launch receipts prevent duplicate-task proposals.
+A card claims only a ref at
 its start, optionally after non-word decoration (Unicode punctuation, symbols
 or whitespace, including emoji/keycap sequences), then a status word (`open`,
 `ready`, `working`, `in-progress`, `blocked`, `done`, `completed`, `parked`,
@@ -1263,10 +1264,14 @@ or whitespace, including emoji/keycap sequences), then a status word (`open`,
 refs are mentions, not assignments; a card with no
 leading ref claims nothing. Duplicate diagnostics identify `card (leading ref)`.
 Branch-derived refs and carried/unresolved launch ownership are unchanged.
-Only one connected, verified
-shell with no other live/unknown terminal makes a proposed slot free. Quota,
-disk, cap and incomplete health can withhold all proposals. Exit 0 means a
-proposal, 1 means none, 2 means collection/command failure; `--json` is structured.
+A legacy slot needs one connected, verified shell and no other live or unknown
+terminal. In log mode, Main proposes against committed lane logs and an existing
+vacant Orca worktree without a shell. Each eligible task uses its effective
+PLAN provider's quota, which must still be fresh when selected. See the
+[log-mode preflight](docs/design/lane-event-log.md#disposable-supervisor-projection).
+Quota, disk, cap and incomplete health can withhold all proposals. Exit 0 means
+a proposal, 1 means none, 2 means a command error such as a failed or possibly
+truncated Pad task list; `--json` is structured.
 Not-before fields are shown when present; Main applies scheduling/scope/budget
 constraints, including dates expressed only in prose.
 
