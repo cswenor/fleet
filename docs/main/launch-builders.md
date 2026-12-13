@@ -152,8 +152,9 @@ full review coverage, actual model/thinking and final-head CI.
 
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
 typed PR report. Require exact-head Main GO replying to **this launch's**
-question, identifying the bot PR, target SHA and review session. Recheck the
-live bot base tip (`baseRef.target.oid`) and head, then merge with explicit bot `--repo` and
+question, identifying the bot PR, target SHA and review session. Immediately
+before merging, check URL, `baseRef.name == main`, `baseRef.target.oid` and
+`headRefOid` together against GO. Merge with explicit bot `--repo` and
 `--match-head-commit`. No Fleet auto-merge or rollout.
 
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
