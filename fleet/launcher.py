@@ -198,6 +198,36 @@ def _check_next_piece_submodules(slot, destination):
             raise ValueError(reason)
 
 
+def _check_next_piece_collisions(slot, destination):
+    # read-tree's dry run does not enforce switch --no-overwrite-ignore.
+    # Omit exclusion rules so Git lists ignored paths as well as untracked ones.
+    others = run(['git', 'ls-files', '--others', '-z'], slot, text=False)
+    if not others:
+        return
+    entries = run(['git', 'ls-tree', '-r', '-t', '-z', destination], slot, text=False)
+    files, directories = set(), set()
+    for entry in entries.split(b'\0'):
+        if entry:
+            metadata, path = entry.split(b'\t', 1)
+            (directories if metadata.startswith(b'040000 ') else files).add(path)
+
+    collisions = []
+    for path in others.split(b'\0'):
+        # An untracked file can also block a target directory, or live
+        # inside a directory that the target replaces with a file.
+        ancestor = path
+        while ancestor and ancestor not in files:
+            ancestor = ancestor.rpartition(b'/')[0]
+        if ancestor or path in directories:
+            collisions.append(repr(os.fsdecode(path)))
+            if len(collisions) == 50:
+                break
+    if collisions:
+        raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
+                         '(up to 50 shown): ' + ', '.join(collisions) +
+                         '; move conflicting paths aside and retry')
+
+
 def _check_next_piece_origin(c, slot):
     slug = re.escape(c['repo'].encode('utf-8'))
     canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
@@ -287,6 +317,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
             raise ValueError(unreachable) from exc
     _check_next_piece_submodules(slot, destination)
     if current != branch:
+        if dry_run:
+            _check_next_piece_collisions(slot, destination)
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
         _rules_after_checkout(c, slot, destination)

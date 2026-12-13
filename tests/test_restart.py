@@ -840,6 +840,62 @@ class RetirementTests(unittest.TestCase):
             result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['main_merge'], known)
 
+    def test_cli_fresh_piece_refuses_ignored_and_untracked_collisions_before_exit(self):
+        from fleet import cli
+        git, old_head = self.same_ref_repo()
+        root = Path(self.slot)
+        git('switch', 'main')
+        (root / 'ignored-dir').mkdir()
+        (root / 'ignored-dir/target').write_text('tracked descendant')
+        (root / 'untracked-dir').write_text('tracked replacement')
+        names = [f'ignored-{i:02}' for i in range(50)]
+        for name in names:
+            (root / name).write_text('incoming')
+        git('add', '--', 'ignored-dir/target', 'untracked-dir', *names)
+        git('commit', '-m', 'track colliding paths on main')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        (root / '.git/info/exclude').write_text('ignored-*\n')
+        (root / 'untracked-dir').mkdir()
+        paths = ['ignored-dir', 'untracked-dir/keep', *names]
+        for path in paths:
+            (root / path).write_text('local bytes')
+
+        def invoke():
+            errors = io.StringIO()
+            with patch.object(cli, 'load', return_value=self.c), \
+                    patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                                  '--finished-ref', 'TASK-1']), \
+                    patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                    patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                    redirect_stderr(errors):
+                self.assertEqual(cli.main(), 2, errors.getvalue())
+            self.assertIn('move conflicting paths aside and retry', errors.getvalue())
+            self.assertIn('old session untouched', errors.getvalue())
+            return errors.getvalue()
+
+        git('check-ignore', '--', 'ignored-00', 'ignored-dir')
+        bounded = invoke()
+        listed = bounded.split('(up to 50 shown): ', 1)[1].split(';', 1)[0].split(', ')
+        self.assertEqual(len(listed), 50)
+        self.assertIn("'ignored-00'", listed)
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+        for path in paths:
+            self.assertEqual((root / path).read_text(), 'local bytes')
+        # Keep one exact collision plus both file/directory conflicts to
+        # check the diagnostic without depending solely on the path limit.
+        for name in names[1:]:
+            (root / name).rename(root / f'preserved-{name}')
+        details = invoke()
+        for path in ('ignored-00', 'ignored-dir', 'untracked-dir/keep'):
+            self.assertIn(repr(path), details)
+        self.assertEqual(self.sent, [])
+
     def test_same_ref_next_piece_refuses_wrong_github_main_before_exit(self):
         git, old_head = self.same_ref_repo()
         git('switch', 'main')
