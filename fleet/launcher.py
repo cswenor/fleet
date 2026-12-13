@@ -193,7 +193,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
         # A narrow fetch refspec can leave origin/main stale. FETCH_HEAD can
         # belong to a concurrent fetch in the same checkout.
         temporary = 'refs/fleet/next-piece/' + str(uuid4())
-        run(['git', 'fetch', '--no-tags', '--no-write-fetch-head',
+        run(['git', 'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=',
              'origin', 'refs/heads/main:' + temporary], slot)
         try:
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()

@@ -1584,6 +1584,17 @@ class BranchPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
             self.prepare()
 
+    def test_next_piece_fetch_does_not_apply_configured_local_branch_mapping(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'local work on main')
+        local_main = self.git('rev-parse', 'main')
+        self.git('switch', 'task-123-previous')
+        self.git('config', 'remote.origin.fetch', '+refs/heads/main:refs/heads/main')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'main'), local_main)
+
     def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
         piece = self.plan_piece(retired=True)
         self.git('push', 'origin', 'HEAD')
