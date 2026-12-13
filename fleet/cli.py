@@ -209,7 +209,7 @@ def main():
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
-                                    'status', 'may-start', 'wait'):
+                                    'status', 'wait'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -367,7 +367,7 @@ def main():
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
         if c.get('lane_log') == 'log':
-            s = snapshot.collect(c, shared_github=args.command == 'status', lane_projection=True)
+            s = snapshot.collect(c, shared_github=True, lane_projection=True)
         else:
             s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
@@ -376,12 +376,6 @@ def main():
             print(json.dumps({'github_requests': s.get('github_requests', {})}), file=sys.stderr)
         if args.command == 'may-start':
             result = snapshot.may_start(c, s)
-            if c.get('lane_log') == 'log':
-                main = s.get('coordinator', {})
-                if main.get('state') != 'up':
-                    reason = main.get('reason') or 'terminal observation unavailable'
-                    result['reasons'].append(f'Main: {reason}')
-                    result['may_start'] = False
             print(json.dumps(result))
             return 0 if result['may_start'] else 1
         print(json.dumps(s, indent=2) if args.json else snapshot.render(s))

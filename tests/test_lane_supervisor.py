@@ -34,7 +34,6 @@ class LaneSupervisorTests(unittest.TestCase):
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
         self.inventory_omitted = []
-        self.main_health = {'state': 'up', 'reason': 'omp present'}
 
     def run_cli(self, *args):
         def native(_, group, verb, *rest):
@@ -49,7 +48,7 @@ class LaneSupervisorTests(unittest.TestCase):
         with (patch('sys.argv', ['fleet', *args]),
               patch.object(cli, 'load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
-              patch.object(health, 'coordinator', return_value=self.main_health),
+              patch.object(health, 'coordinator', return_value={}),
               patch.object(snapshot, '_github', return_value={'repo_id': 123}),
               patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
@@ -154,7 +153,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertIn('registration', view['lanes'][0]['reason'])
         self.assertFalse(view['lane_capacity_available'])
 
-    def test_status_and_admission_use_the_supervised_fold(self):
+    def test_status_uses_the_supervised_fold(self):
         for in_flight in (False, True):
             with self.subTest(in_flight=in_flight):
                 if in_flight:
@@ -163,28 +162,15 @@ class LaneSupervisorTests(unittest.TestCase):
                 status, output, err = self.run_cli('status', '--json')
                 self.assertEqual(status, int(in_flight), err)
                 self.assertEqual(json.loads(output)['lane_log'], view)
-                admission, output, err = self.run_cli('may-start', '--json')
-                self.assertEqual(admission, int(in_flight), err)
-                result = json.loads(output)
-                self.assertEqual(result['lane_log'], view)
-                self.assertEqual(result['may_start'], not in_flight)
-                if in_flight:
-                    self.assertTrue(any('dispatch input is unresolved' in r for r in result['reasons']))
 
-    def test_admission_requires_positive_main_health_without_hiding_free_lanes(self):
-        for state, reason, allowed in (
-                ('up', 'omp present', True),
-                ('suspect', 'bare shell prompt', False),
-                ('unknown', 'terminal observation unavailable', False),
-                ('down', 'terminal missing', False)):
-            with self.subTest(state=state):
-                self.main_health = {'state': state, 'reason': reason}
-                code, output, err = self.run_cli('may-start', '--json')
-                result = json.loads(output)
-                self.assertEqual(code, 0 if allowed else 1, err)
-                self.assertEqual(result['may_start'], allowed)
-                self.assertEqual(result['reasons'], [] if allowed else [f'Main: {reason}'])
-                self.assertTrue(result['lane_log']['lane_capacity_available'])
+    def test_only_explicit_file_preview_exposes_lane_capacity_as_may_start(self):
+        code, out, err = self.run_cli('may-start', '--json')
+        self.assertEqual(code, 2)
+        self.assertEqual(out, '')
+        self.assertIn('command unavailable in disposable log mode', err)
+        code, out, err = self.run_cli('may-start', '--lane-log', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)['lane_capacity_available'])
 
     def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
         self.dispatch()

@@ -247,9 +247,9 @@ per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). Unresolved imports, pending native intents
 (`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
-check quota or protection, update caches, or repair logs. In legacy mode, plain
-status/admission still use legacy state; in disposable log mode, they use the
-[inventory-checked projection](#disposable-supervisor-projection).
+check quota or protection, update caches, or repair logs. Plain status uses
+legacy state in legacy mode and the [inventory-checked
+projection](#disposable-supervisor-projection) in disposable log mode.
 
 ### Launch journal evidence
 
@@ -568,12 +568,10 @@ including omitted hosts, withhold every lane. Compare the reported sequences
 for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
-Plain `status` and `may-start` use the same inventory-checked projection.
-Plain log-mode `may-start` also requires Main health `up`: a suspect, unknown
-or down Main withholds admission without changing the lane capacity view.
-`may-start` also withholds on failed health, quota, disk or GitHub gates; it
-does not check a specific ref, branch or replacement. Explicit file-only
-previews are unchanged. A bound Main uses the ordinary native Run `wait`;
+Plain `status` and the supervisor use the same inventory-checked projection.
+Plain `may-start` is unavailable in disposable log mode. The explicit
+`may-start --lane-log` preview is unchanged: it checks history, not launch
+eligibility. A bound Main uses the ordinary native Run `wait`;
 lane state never filters or acknowledges its mail.
 
 Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended

@@ -228,13 +228,6 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if lanes := s.get('lane_log'):
-        # The projection's errors are already present in the snapshot.
-        reasons.extend(lanes['reasons'][len(lanes['errors']):])
-        repo_id = s.get('github', {}).get('repo_id')
-        if type(repo_id) is not int or repo_id < 1:
-            reasons.append('GitHub repository ID unavailable')
-        return {'may_start': not reasons, 'reasons': reasons, 'lane_log': lanes}
     if c.get('lane_log') != 'log':
         active = sum(health.active(b) for b in inventory.get('builders', []))
         pending = pending_dispatches(c)

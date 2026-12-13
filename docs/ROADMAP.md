@@ -261,9 +261,10 @@ fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
 branch, requires a clean tracked tree without submodules or sparse checkout,
 and preserves untracked files. Disposable reconcile recovers lost launch
 and retirement outcomes from exact Orca and OMP witnesses without replay.
-The disposable supervisor, `status`, and `may-start` project the same locked
-folds, withholding capacity when a fold or its Orca inventory is unavailable
-or conflicts. Slice 3 enables bound Main `wait` with stock Orca delivery.
+The disposable supervisor and `status` project the same locked folds,
+withholding capacity when a fold or its Orca inventory is unavailable or
+conflicts. Plain `may-start` remains unavailable in log mode. Slice 3
+enables bound Main `wait` with stock Orca delivery.
 [Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
 remains observation-only. Fleet adds no unattended PTY input; builders keep a
 bounded decision wait because native enqueue does not prove wake.
