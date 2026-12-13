@@ -896,9 +896,40 @@ def wake_builders(c, ledger, now, deliver):
     return events
 
 
+def _collection_timing(c, s, previous_snapshot, collection_started):
+    finished = time.time()
+    started = s.get('generated_at', collection_started)
+    previous = previous_snapshot.get('collection', {})
+    prior = previous.get('finished_at')
+    period = finished - started + c.get('interval_seconds', 60)
+    if (isinstance(prior, (int, float)) and 0 <= started - prior <=
+            3 * previous.get('period_seconds', period) + 15):
+        period = max(period, finished - prior)
+    s['collection'] = {'started_at': started, 'finished_at': finished,
+                       'period_seconds': period, 'expected_next_at': finished + period}
+
+
 def cycle(c, deliver=True, *, github_scheduler=None):
+    logged = c.get('lane_log') == 'log'
+    if logged and deliver:
+        raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
+    if logged:
+        s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
+        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
+        # of this observation-only slice, even if old supervisor state exists.
+        from . import lane_preview
+        lanes = lane_preview.supervise(c, s.get('inventory'))
+        s['lane_log'] = lanes
+        s['errors'].extend(lanes['errors'])
+        _collection_timing(c, s, previous_snapshot, collection_started)
+        state.write(c, 'snapshot', s)
+        report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
+                  'lane_log': lanes}
+        if c.get('_github_debug'):
+            report['github_requests'] = s.get('github_requests', {})
+        return s, report
     s = (snapshot.collect(c, github_scheduler=github_scheduler)
          if github_scheduler is not None else snapshot.collect(c))
     ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
@@ -1052,16 +1083,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending.extend(_turn_limit_reports(c, s, ledger))
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
-    finished = time.time()
-    started = s.get('generated_at', collection_started)
-    previous = previous_snapshot.get('collection', {})
-    prior = previous.get('finished_at')
-    period = finished - started + c.get('interval_seconds', 60)
-    if (isinstance(prior, (int, float)) and 0 <= started - prior <=
-            3 * previous.get('period_seconds', period) + 15):
-        period = max(period, finished - prior)
-    s['collection'] = {'started_at': started, 'finished_at': finished,
-                       'period_seconds': period, 'expected_next_at': finished + period}
+    _collection_timing(c, s, previous_snapshot, collection_started)
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without
         # delivering them, including retries queued while opted in.

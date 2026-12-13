@@ -1,0 +1,159 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fleet import cli, health, lane_import, lanelog, snapshot, state
+
+
+class LaneSupervisorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.a, self.b = str(root / 'left'), str(root / 'right')
+        for path in (self.a, self.b):
+            Path(path).mkdir()
+        self.directory = root / 'state'
+        self.directory.mkdir(mode=0o700)
+        self.c = {'lane_log': 'log', '_state': self.directory, 'root': str(root),
+                  'repo': 'owner/scratch', 'orca_repo_id': 'scratch',
+                  'builder': {'slots': [self.a, self.b], 'max': 2},
+                  'coordinator': {'terminal': 'main', 'run': 'run-scratch'},
+                  'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0}}
+        lane_import.import_legacy({**self.c, '_state': root / 'unused'}, self.directory)
+        # If any old lane authority is consulted at all, parsing fails.
+        for key in ('supervisor', 'launches', 'last-launch', 'launch-preparations',
+                    'retirements', 'needs-next'):
+            (self.directory / (key + '.json')).write_text('not JSON')
+        self.trees = [{'id': tree, 'path': path, 'repoId': 'scratch'}
+                      for tree, path in (('left', self.a), ('right', self.b))]
+        self.terminals = []
+        self.inventory_omitted = []
+
+    def run_serve(self, *args):
+        def native(_, group, verb, *rest):
+            if (group, verb) == ('worktree', 'list'):
+                return {'worktrees': self.trees}
+            if (group, verb) == ('terminal', 'list'):
+                return {'terminals': self.terminals,
+                        'hostScope': {'omittedHostIds': self.inventory_omitted}}
+            raise AssertionError(f'unexpected Orca command: {group} {verb}')
+
+        out, err = StringIO(), StringIO()
+        with (patch('sys.argv', ['fleet', 'serve', '--once', *args]),
+              patch.object(cli, 'load', return_value=self.c),
+              patch.object(health, 'orca', side_effect=native),
+              patch.object(health, 'coordinator', return_value={}),
+              patch.object(snapshot, '_github', return_value={}),
+              patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
+              patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
+              patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
+              redirect_stdout(out), redirect_stderr(err)):
+            return cli.main(), out.getvalue(), err.getvalue()
+
+    def observe(self):
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        code, out, err = self.run_serve('--no-deliver')
+        self.assertEqual(code, 0, err)
+        view = json.loads(out)['lane_log']
+        saved = state.read(self.c, 'snapshot')
+        self.assertEqual(saved['lane_log'], view)
+        for error in view['errors']:
+            self.assertIn(error, saved['errors'])
+        after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        after.pop('snapshot.json')
+        before.pop('snapshot.json', None)
+        before.setdefault('supervisor.lock', b'')
+        self.assertEqual(after, before)
+        return view
+
+    def dispatch(self, *, accepted=False):
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
+                                  'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
+                                  'journal_dir': '/journal', 'authority': {'id': 'approved'},
+                                  'worktree': 'left'}}, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'L', 'intent': {
+                'mode': 'create', 'slot': reserved.slot, 'session_id': 'S', 'worktree': 'left'}},
+                expected_seq=reserved.seq)
+            if accepted:
+                log.append('dispatch_accepted', lanelog._launch_acceptance(
+                    pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
+
+    def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['FREE', 'FREE'])
+        self.assertTrue(view['lane_capacity_available'])
+        self.dispatch()
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['DISPATCHING', 'FREE'])
+        self.assertEqual(view['lanes'][0]['seq'], 3)
+        self.assertEqual(view['lanes'][0]['launch_id'], 'L')
+        self.assertEqual(view['occupied'], 1)
+        self.assertFalse(view['lane_capacity_available'])
+
+    def test_busy_absent_invalid_and_unimported_folds_are_not_vacant(self):
+        with lanelog.locked(self.c, self.a, existing=True):
+            view = self.observe()
+        self.assertEqual(view['lanes'][0]['reason'], 'slot lease busy')
+        self.assertFalse(view['lane_capacity_available'])
+        path = self.directory / (state.slot_key(self.a) + '.jsonl')
+        for raw in (None, b'{broken}\n', b'{uncommitted'):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(raw)
+                view = self.observe()
+                self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE', 'FREE'])
+                self.assertFalse(view['lane_capacity_available'])
+
+    def test_inventory_may_veto_but_cannot_replace_the_fold(self):
+        pane = {'handle': 'pane', 'incarnationId': 'exact',
+                'worktreeId': 'left', 'worktreePath': self.a}
+        self.terminals = [pane]
+        view = self.observe()
+        self.assertEqual(view['lanes'][0]['phase'], 'UNAVAILABLE')
+        self.assertEqual(view['lanes'][0]['folded_phase'], 'FREE')
+        self.assertFalse(view['lane_capacity_available'])
+
+        self.dispatch(accepted=True)
+        view = self.observe()
+        self.assertEqual(view['lanes'][0]['phase'], 'DISPATCHED')
+        self.assertTrue(view['lane_capacity_available'])
+        for observed in ([], [{**pane, 'incarnationId': 'replacement'}], [pane, pane]):
+            with self.subTest(observed=observed):
+                self.terminals = observed
+                view = self.observe()
+                self.assertEqual(view['lanes'][0]['phase'], 'UNAVAILABLE')
+                self.assertEqual(view['occupied'], 1)
+                self.assertFalse(view['lane_capacity_available'])
+        self.inventory_omitted = ['missing-host']
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE'] * 2)
+        self.assertFalse(view['lane_capacity_available'])
+
+    def test_attributed_native_conflict_does_not_hide_unrelated_free_slot(self):
+        self.terminals = [{'handle': 'pane', 'incarnationId': 'new',
+                           'worktreeId': 'new-left', 'worktreePath': self.a}]
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE', 'FREE'])
+        self.assertIn('membership', view['lanes'][0]['reason'])
+        self.assertFalse(view['lane_capacity_available'])
+
+        self.terminals = []
+        self.trees.append({**self.trees[0], 'id': 'new-left'})
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE', 'FREE'])
+        self.assertIn('registration', view['lanes'][0]['reason'])
+        self.assertFalse(view['lane_capacity_available'])
+
+    def test_delivery_is_refused_before_any_snapshot(self):
+        code, _, err = self.run_serve()
+        self.assertEqual(code, 2)
+        self.assertIn('requires --no-deliver', err)
+        self.assertFalse((self.directory / 'snapshot.json').exists())
