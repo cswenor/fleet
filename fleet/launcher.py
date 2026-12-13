@@ -406,6 +406,9 @@ def _require_main_fetch_mapping(slot):
             raise ValueError(message)
         if match.groups():
             destination = destination.replace('*', match[1], 1)
+        elif destination.startswith('remotes/'):
+            # Git expands this shorthand only for an exact destination.
+            destination = 'refs/' + destination
         maps_main |= destination == _ORIGIN_MAIN
     if not maps_main:
         raise ValueError(message)

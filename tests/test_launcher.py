@@ -1647,15 +1647,17 @@ class BranchPreparationTests(unittest.TestCase):
         latest = self.git('rev-parse', 'HEAD').strip()
         self.git('push', str(self.remote), 'HEAD:refs/heads/main')
         self.git('switch', 'main')
-        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main').strip(), self.base)
         self.c['builder'] = {'rules_file': 'new-rules'}
         for mode, spec in (
                 ('legacy', '+refs/heads/*:refs/remotes/origin/*'),
-                ('log', '+refs/heads/main:refs/remotes/origin/main')):
-            with self.subTest(mode=mode):
+                ('log', '+refs/heads/main:refs/remotes/origin/main'),
+                ('log', '+refs/heads/main:remotes/origin/main')):
+            with self.subTest(mode=mode, spec=spec):
                 self.c['lane_log'] = mode
                 self.git('config', 'remote.origin.fetch', spec)
+                self.git('update-ref', 'refs/remotes/origin/main', self.base)
                 self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
+                self.git('update-ref', 'refs/remotes/origin/main', self.base)
                 self.assertEqual(self.prepare(), 'task-123-fix-branch')
                 self.assertEqual(self.git('rev-parse', 'HEAD').strip(), latest)
                 self.assertEqual((self.slot / 'new-rules').read_text(), 'published rules')
