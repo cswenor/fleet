@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from fleet import snapshot, state, watcher
+from fleet.commands import CommandError
+from fleet.review_bot_api import GitHub
 from test_initial_events import history, pull
 
 
@@ -130,6 +132,67 @@ class SharedSnapshotTests(unittest.TestCase):
                     self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
                 else:
                     self.assertIn('draft', result['events'][0]['subject'])
+
+    def test_slow_app_identity_lookup_returns_timeout_without_stock_request(self):
+        self.c.update(root=self.c['_state'],
+                      github={'read_auth': {'app_env_file': 'unused', 'installation_id': 42}})
+        clock = [1000]
+
+        def app_client(app, role, *, values, request_timeout=None):
+            return GitHub('fixture', request_timeout=request_timeout)
+
+        def open_request(request, *, timeout):
+            self.assertEqual(timeout, 2)
+            clock[0] += timeout
+            raise TimeoutError()
+
+        with patch.dict(os.environ, {'GH_HOST': 'github.com'}), \
+                patch('fleet.github_auth.read_environment', return_value={'BUILDER_GITHUB_APP_ID': '7'}), \
+                patch('fleet.github_auth.app_client', side_effect=app_client), \
+                patch('fleet.review_bot_api.build_opener') as opener, \
+                patch('fleet.commands.subprocess.run', side_effect=AssertionError('stock network')), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+            opener.return_value.open.side_effect = open_request
+            self.assertEqual(self.watch(timeout=2), {'pr': 7, 'event': 'timeout', 'seconds': 2})
+            opener.return_value.open.assert_called_once()
+
+    def test_transport_timeout_is_clean_only_after_watch_deadline(self):
+        self.c['root'] = self.c['_state']
+        for elapsed in (60, 62):
+            with self.subTest(elapsed=elapsed):
+                clock = [1000]
+
+                def run(argv, *, timeout, **kwargs):
+                    self.assertEqual(timeout, 60)
+                    clock[0] += elapsed
+                    raise subprocess.TimeoutExpired(argv, timeout)
+
+                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch('fleet.commands.subprocess.run', side_effect=run), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    if elapsed == 60:
+                        with self.assertRaises(CommandError):
+                            self.watch(timeout=61)
+                    else:
+                        self.assertEqual(self.watch(timeout=61), {'pr': 7, 'event': 'timeout', 'seconds': 61})
+
+    def test_late_collection_does_not_consume_initial_event(self):
+        clock = [1000]
+        self.current['prs'][0]['draft'] = True
+
+        def finish_late(*args):
+            clock[0] += 3
+            return self.current
+
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.github, 'collect', side_effect=finish_late):
+            self.assertEqual(watcher.watch(self.c, 7, timeout=2, terminal='same-caller'),
+                             {'pr': 7, 'event': 'timeout', 'seconds': 2})
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.github, 'collect', return_value=self.current):
+            result = watcher.watch(self.c, 7, timeout=2, terminal='same-caller')
+        self.assertIn('draft', result['events'][0]['subject'])
 
     def follow(self, samples):
         clock = [1000]
@@ -336,9 +399,9 @@ class SharedSnapshotTests(unittest.TestCase):
         state.write(self.c, 'snapshot', self.saved)
         clock = [1000]
         resolutions = [0]
-        def resolve(c):
+        def resolve(c, *, request_timeout=None):
             resolutions[0] += 1
-            if resolutions[0] <= 2:
+            if resolutions[0] == 1:
                 return {'GH_TOKEN': 'fixture-app-token'}, {'kind': 'app_installation'}
             return None, {'kind': 'stock', 'fallback': 'invalid'}
         def publish(seconds):

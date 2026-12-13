@@ -19,7 +19,7 @@ class MissingPermissions(ValueError):
     pass
 
 
-def resolve(c):
+def resolve(c, *, request_timeout=None):
     auth = c.get('github', {}).get('read_auth')
     if not auth:
         return None, {'kind': 'stock'}
@@ -36,7 +36,7 @@ def resolve(c):
         else:
             app_id = int(values['BUILDER_GITHUB_APP_ID'])
             client = app_client({'id': app_id, 'env_file': auth['app_env_file']},
-                                'builder', values=values)
+                                'builder', values=values, request_timeout=request_timeout)
             installation = client.request('GET', f'/repos/{c["repo"]}/installation')
             if (not isinstance(installation, dict) or installation.get('id') != auth['installation_id']
                     or installation.get('app_id') != app_id
@@ -56,11 +56,14 @@ def resolve(c):
             # Inspect an unrestricted token so repository narrowing cannot hide a
             # broad installation. Revoke this verification token, as onboarding does.
             issued = client.request('POST', f'/app/installations/{auth["installation_id"]}/access_tokens', {})
-            probe = GitHub(_token(issued), identity=f'app_installation:{auth["installation_id"]}')
+            probe = GitHub(_token(issued), identity=f'app_installation:{auth["installation_id"]}',
+                           request_timeout=request_timeout)
             try:
                 from .review_bot_apps import verify_repository_scope
                 verify_repository_scope(probe, c['repo'])
             finally:
+                if request_timeout is not None:
+                    probe.request_timeout = lambda cap: request_timeout(cap, cleanup=True)
                 probe.request('DELETE', '/installation/token')
             requested = dict(READ_PERMISSIONS)
             issued = client.request('POST', f'/app/installations/{auth["installation_id"]}/access_tokens',

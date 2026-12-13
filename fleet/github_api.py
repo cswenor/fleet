@@ -146,12 +146,13 @@ class Session:
         self.environment = None
         self.auth = {'kind': 'stock'}
         self.require_app = False
-        self._scope = self._identity()
+        self._scope = self._identity() if deadline is None else None
         if persistent and self._scope:
             self._load()
 
     def __enter__(self):
-        self._refresh_identity()
+        if self.deadline is None:
+            self.refresh_identity()
         self._tokens.append(_ACTIVE.set(self))
         return self
 
@@ -167,7 +168,8 @@ class Session:
 
     def _identity(self):
         from .github_auth import resolve
-        self.environment, self.auth = resolve(self.c)
+        self.environment, self.auth = (resolve(self.c) if self.deadline is None else
+                                       resolve(self.c, request_timeout=self.request_timeout))
         if self.environment is not None:
             token = self.environment['GH_TOKEN']
             return hashlib.sha256(('github.com\0' + token).encode()).hexdigest()
@@ -185,8 +187,10 @@ class Session:
             return None
         return hashlib.sha256((host + '\0' + token).encode()).hexdigest()
 
-    def _refresh_identity(self):
+    def refresh_identity(self):
+        self.check_deadline()
         scope = self._identity()
+        self.check_deadline()
         if scope != self._scope:
             self._scope = scope
             self._cache.clear()
@@ -202,7 +206,7 @@ class Session:
         # Mutations and all other non-GET commands retain their original identity.
         if c == self.c and is_read(args):
             if self.c.get('github', {}).get('read_auth'):
-                self._refresh_identity()
+                self.refresh_identity()
             if self.require_app and self.auth.get('kind') != 'app_installation':
                 raise CommandError('App read identity unavailable', code='app_read_unavailable')
             return self.environment
@@ -214,22 +218,28 @@ class Session:
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
 
+    def check_deadline(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise CollectionDeadlineExpired()
+
+    def request_timeout(self, cap, *, cleanup=False):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0 and not cleanup:
+            raise CollectionDeadlineExpired()
+        # Keep the transport cap; permit one final short token revocation.
+        return min(cap, max(0.05, remaining))
+
     def execute(self, argv, cwd, **options):
         if self.deadline is None:
             return commands._execute(argv, cwd, **options)
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise CollectionDeadlineExpired()
-        # Preserve gh's ordinary per-call cap on longer watches.
-        timeout = min(60, max(0.05, remaining))
+        timeout = self.request_timeout(60)
         try:
             process = commands._execute(argv, cwd, timeout=timeout, **options)
         except CommandError as error:
-            if remaining <= 60 and isinstance(error.__cause__, subprocess.TimeoutExpired):
-                raise CollectionDeadlineExpired() from None
+            if isinstance(error.__cause__, subprocess.TimeoutExpired):
+                self.check_deadline()
             raise
-        if time.monotonic() >= self.deadline:
-            raise CollectionDeadlineExpired()
+        self.check_deadline()
         return process
 
     def _key(self, c, endpoint, headers):
@@ -339,7 +349,7 @@ class Session:
 
     def _page(self, c, endpoint, headers):
         if self.c.get('github', {}).get('read_auth'):
-            self._refresh_identity()
+            self.refresh_identity()
         if self.require_app and self.auth.get('kind') != 'app_installation':
             raise CommandError('App read identity unavailable', code='app_read_unavailable')
         parsed = urlsplit(endpoint)

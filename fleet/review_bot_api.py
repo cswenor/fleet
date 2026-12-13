@@ -28,8 +28,9 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token=None, *, identity=None):
+    def __init__(self, token=None, *, identity=None, request_timeout=None):
         self.token = token
+        self.request_timeout = request_timeout
         self.identity = identity or ('anonymous' if token is None else
                                      'app_installation' if token.startswith('ghs_') else 'stock')
         self.opener = build_opener(_NoRedirect())
@@ -58,8 +59,9 @@ class GitHub:
         from . import github_usage
         is_graphql = path.split('?', 1)[0] == '/graphql'
         not_modified = False
+        timeout = self.request_timeout(30) if self.request_timeout is not None else 30
         try:
-            with self.opener.open(request, timeout=30) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 not_modified = getattr(response, 'status', None) == 304
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw) > 2 * 1024 * 1024:
@@ -82,7 +84,7 @@ def _encoded(value):
     return base64.urlsafe_b64encode(value).rstrip(b'=')
 
 
-def app_client(app, role, *, values=None):
+def app_client(app, role, *, values=None, request_timeout=None):
     env = read_environment(app['env_file']) if values is None else values
     prefix = 'BUILDER_' if role == 'builder' else ''
     try:
@@ -106,11 +108,13 @@ def app_client(app, role, *, values=None):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(key)
+            timeout = request_timeout(15) if request_timeout is not None else 15
             signed = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(path)],
-                                    input=message, capture_output=True, timeout=15)
+                                    input=message, capture_output=True, timeout=timeout)
             if signed.returncode or not signed.stdout:
                 raise ValueError()
-        return GitHub((message + b'.' + _encoded(signed.stdout)).decode(), identity=f'app:{app["id"]}')
+        return GitHub((message + b'.' + _encoded(signed.stdout)).decode(),
+                      identity=f'app:{app["id"]}', request_timeout=request_timeout)
     except (KeyError, ValueError, OSError, subprocess.TimeoutExpired):
         raise ValueError(f'{role} App credentials are unavailable or do not match the receipt') from None
 
