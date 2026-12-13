@@ -167,10 +167,14 @@ No-PR: published in cswenor/fleet-review-bot#N
 handoff boundary for `thread ready` or `thread needs-next`, without `--pr`,
 and stop. Main uses `fleet --config CONFIG retire --slot SLOT --launch ID`
 **without `--pr`**, with the usual log-mode idle and exact-launch proofs.
-For PARK before merge, push and record the bot clone's branch, head, open PR
-and next action on Pad before the ordinary lane PARK receipt; the receipt
-only checks the Fleet lane, not the bot clone. Do not claim no-PR completion
-for open, closed-unmerged or parked bot work.
+For PARK before merge, push the bot branch and record its head, PR (if any)
+and next action on Pad. From the Fleet lane on its prepared branch, also run
+`git push origin HEAD:refs/heads/"$(git branch --show-current)"` without force.
+Push that unchanged Fleet HEAD even if all edits were in the bot clone:
+`thread parked` requires the Fleet branch to exist remotely at the lane's HEAD.
+Do not open a Fleet PR. Run the ordinary lane PARK receipt only after both
+pushes succeed; it checks the Fleet lane, not the bot clone. Do not claim
+no-PR completion for open, closed-unmerged or parked bot work.
 
 
 ### Per-launch builder model selection (TASK-121)
