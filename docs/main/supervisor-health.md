@@ -167,10 +167,11 @@ idle, wrong-model, stray-worktree, merge-group failure and PR-stuck conditions;
 `[]` disables upgrades. `urgent.pr_stuck_minutes` defaults to 45; the persisted
 timer starts at first observation and resets on state/head/merge-state/check/
 review progress, not comments or `updated_at`. On GitHub.com a different
-repository ID or a legacy timer without an ID starts a fresh interval. After an
-upgrade, a PR that is still stalled may notify again once after a full interval
-if its legacy timer lacked an ID. This does not change retry behavior for
-notices already queued. Routine relays remain `status`.
+repository ID or a legacy timer without an ID starts a fresh interval. On
+upgrade, an ID-less legacy timer can start one new inactivity episode for the
+same stalled PR. It cannot notify before the full interval; normal urgency
+upgrades apply afterward. Retry behavior for notices already queued is
+unchanged. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 
