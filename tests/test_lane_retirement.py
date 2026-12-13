@@ -139,6 +139,16 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'investigation')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
+    def test_completed_investigation_cannot_restart_same_ref_after_reopen(self):
+        self.assertEqual(self.retire()['phase'], 'FREE')
+        self.pad_item['fields']['status'] = 'open'
+        self.c['builder']['max'] = 1
+        with patch.object(launcher, 'resolve_model', side_effect=AssertionError('reopened task bypassed guard')):
+            for slot in (self.slot, None):
+                with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'different task after investigation'):
+                    launcher.launch(self.c, 'TASK-1', slot)
+        launcher._lane_admission(self.c, 'TASK-2', self.slot)
+
     def test_refuses_non_main_and_incomplete_investigation_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             with self.assertRaisesRegex(ValueError, 'configured Main'):

@@ -300,14 +300,18 @@ def _require_github_main(c, repo_id, destination):
                          'check lane origin and retry')
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
+def _require_lane_git_context(slot, purpose):
     overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
                  if key in os.environ]
     if overrides:
-        raise ValueError('next-piece preparation refuses Git environment overrides: ' + ', '.join(overrides))
+        raise ValueError(f'{purpose} preparation refuses Git environment overrides: ' + ', '.join(overrides))
     worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
     if Path(worktree).resolve() != Path(slot).resolve():
-        raise ValueError('next-piece Git worktree is not the configured lane')
+        raise ValueError(f'{purpose} Git worktree is not the configured lane')
+
+
+def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
+    _require_lane_git_context(slot, 'next-piece')
     repo_id = candidates[0].get('main_repo_id')
     if (type(repo_id) is not int or repo_id < 1
             or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
@@ -510,13 +514,16 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
     if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
-    successors = [path for path, lane in folds.items()
-                  if (proof := lane.released_completion) is not None
-                  and proof['finished_ref'] == ref and proof['kind'] in ('merge', 'park')]
+    successors = [(path, proof['kind']) for path, lane in folds.items()
+                  if (proof := lane.released_completion) is not None and proof['finished_ref'] == ref]
     if len(successors) > 1:
         raise ValueError(f'launch withheld: multiple outstanding completions for {ref}')
-    if successors and requested != successors[0]:
-        raise ValueError(f'launch withheld: {ref} successor requires --slot {successors[0]}')
+    if successors:
+        path, kind = successors[0]
+        if kind == 'investigation':
+            raise ValueError('launch withheld: select a different task after investigation')
+        if requested != path:
+            raise ValueError(f'launch withheld: {ref} successor requires --slot {path}')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
     return folds
@@ -535,7 +542,7 @@ def _veto_unowned_panes(inventory, folds):
 
 def _prepare_logged_successor(c, ref, item, slot, fold, repo_id):
     completion = fold.released_completion or {}
-    if completion.get('finished_ref') != ref or completion['kind'] == 'investigation':
+    if completion.get('finished_ref') != ref:
         return _prepare_branch(c, ref, item, slot)
     if (completion['repo_id'] != repo_id or completion['pad_workspace'] != c['pad_workspace']
             or completion['pad_workspace_id'] != item.get('workspace_id')
@@ -543,6 +550,7 @@ def _prepare_logged_successor(c, ref, item, slot, fold, repo_id):
         raise ValueError('same-ref launch requires the repository and Pad item recorded at retirement')
     if completion['kind'] == 'park':
         from .lane_threads import _require_pushed
+        _require_lane_git_context(slot, 'PARK resume')
         branch = completion['branch']
         if (run(['git', 'branch', '--show-current'], slot).strip() != branch
                 or run(['git', 'rev-parse', 'HEAD'], slot).strip() != completion['head']):

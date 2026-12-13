@@ -364,8 +364,9 @@ merge; Main checks the action. Launch prepares `task-N-piece-ID` from verified
 GitHub `main` containing the merge, preserving the old branch. A conflicting
 checkout or an existing piece branch away from the verified base withholds
 launch. Same-ref PARK resume uses the existing branch and exact pushed HEAD.
-A Pad-done investigation normally needs a different eligible NEXT. If launch
-refuses before input, correct the refusal and use `launch` again; after a
+For a released Pad-done investigation, choose a different eligible NEXT;
+reopening the finished item does not authorize a same-ref continuation. If
+launch refuses before input, correct the refusal and use `launch` again; after a
 dispatch intent use reconcile, not replay. No `restart` wrapper or live flip.
 
 | Boundary | Committed state | After interruption |

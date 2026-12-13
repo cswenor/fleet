@@ -1405,6 +1405,9 @@ class BranchPreparationTests(unittest.TestCase):
     def test_log_same_ref_park_preserves_branch_and_refuses_changed_head(self):
         self.git('switch', '-c', 'task-123-wip')
         with patch('fleet.lane_threads._require_pushed'):
+            with (patch.dict(os.environ, {'GIT_WORK_TREE': str(self.slot)}),
+                  self.assertRaisesRegex(ValueError, 'Git environment overrides')):
+                self.log_successor('park', branch='task-123-wip', head=self.base)
             branch, _, _ = self.log_successor('park', branch='task-123-wip', head=self.base)
             self.assertEqual(branch, 'task-123-wip')
             self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
