@@ -158,7 +158,8 @@ def main():
     t = commands.add_parser('check', help='show unacknowledged task steering, one JSON line per message')
     t.add_argument('ref')
     t.add_argument('--ack', help='acknowledge a steering token only after processing it')
-    commands.add_parser('pending', help='Main lists unacknowledged and ambiguous steering per lane')
+    t = commands.add_parser('pending', help='list unresolved lane steering or decisions')
+    t.add_argument('--decisions', action='store_true', help='inspect the log-mode decision drain')
     t = commands.add_parser('stop', help='Main interrupts one proven OMP lane; never blindly retry')
     t.add_argument('ref')
     t.add_argument('--reason', required=True)
@@ -217,6 +218,8 @@ def main():
                         print(json.dumps(message))
                 else:
                     print(json.dumps(result))
+                if args.thread_command == 'pending':
+                    return 0 if result['drained'] else 1
                 return 3 if result.get('event') == 'timeout' else 0
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -285,6 +288,8 @@ def main():
                 if args.thread_command == 'send':
                     result = steering.send(c, args.ref, args.body, args.priority)
                 elif args.thread_command == 'pending':
+                    if args.decisions:
+                        raise ValueError('thread pending --decisions is available only in log mode')
                     result = steering.pending(c)
                 else:
                     result = steering.check(c, args.ref, args.ack)

@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-351:** The [log-mode decision drain](main/task-threads.md#log-mode-decision-drain-before-rebind)
+lists unresolved decisions by lane. Main keeps the old binding until builders
+have recorded replies on Pad; native reply matching is unchanged.
+
 **TASK-371:** [Lane cutover](main/lane-cutover.md#dispose-of-legacy-claims)
 binds the reviewed claim digest to a Pad workspace and task. Log status
 and admission refuse a workspace mismatch against an attested import.

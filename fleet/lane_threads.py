@@ -16,7 +16,7 @@ from .mailbox import NativeProcessNotStarted, request, send_with_receipt
 
 
 _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
-             'result', 'ready', 'needs-next', 'parked')
+             'result', 'ready', 'needs-next', 'parked', 'pending')
 
 
 def _io_timeout():
@@ -385,10 +385,45 @@ def _read_attempt(c, lane, *, parked_replay=False):
     if parked_replay:
         # PARK is the immediately following event; replay its original receipt.
         scope['seq'] -= 1
-    attempt = state.read(c, name, {'scope': scope})
+    path = Path(c['_state']) / (name + '.json')
+    try:
+        with state.open_regular_read(path) as file:
+            attempt = json.load(file)
+    except FileNotFoundError:
+        attempt = {'scope': scope}
     if attempt.get('scope') != scope:
         raise ValueError('thread receipt does not match the current journal launch and sequence')
     return name, attempt
+
+
+def _decision_drain(c):
+    # This is an observation, not an admission guard. Main must keep launch
+    # changes and new decision requests paused across the scan and rebind.
+    lanes = []
+    for slot in c['builder']['slots']:
+        with lanelog._read_locked_snapshot(c, slot) as lane:
+            row = {'slot': slot, 'ref': lane.ref, 'launch_id': lane.launch_id, 'phase': lane.phase}
+            if not lane.imported:
+                row['decision'] = 'unverified'
+            elif lane.phase in ('FREE', 'PARKED'):
+                row['decision'] = 'clear'
+            elif (lane.phase != 'STARTED' or lane.request.get('run') != c['coordinator']['run']
+                  or lane.request.get('pad_workspace') != c['pad_workspace']):
+                row['decision'] = 'unverified'
+            else:
+                _, attempt = _read_attempt(c, lane)
+                question = _pending_decision(attempt)
+                if question is None:
+                    row['decision'] = 'clear'
+                else:
+                    row['subthread'] = question['thread_id']
+                    if question['status'] == 'sending':
+                        row['decision'] = 'send_unresolved'
+                    else:
+                        row['decision'] = 'awaiting_pad' if 'reply' in question else 'awaiting_recording'
+                        row['question_id'] = question['message_id']
+            lanes.append(row)
+    return {'drained': all(row['decision'] == 'clear' for row in lanes), 'lanes': lanes}
 
 
 def require_no_pending_park(c, lane):
@@ -543,6 +578,10 @@ def execute(c, args):
     command = args.thread_command
     if command not in _COMMANDS:
         raise ValueError(f'thread {command} is unavailable in disposable log mode')
+    if command == 'pending':
+        if not args.decisions:
+            raise ValueError('log-mode thread pending requires --decisions')
+        return _decision_drain(c)
     threads._name(args.ref)
     if command == 'send':
         return _send(c, args)

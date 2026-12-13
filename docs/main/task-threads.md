@@ -90,6 +90,29 @@ An empty pending list alone does not prove a send has finished. Legacy reply
 matching uses the current coordinator configuration; changing it before the
 drain can strand the old coordinator's reply.
 
+#### Log-mode decision drain before rebind
+
+1. Pause launches and lane changes. Have every builder confirm they have paused
+   new `thread question` and `thread report` calls and that any in-flight call
+   has returned. Keep Main's old Run binding and config in place; keep builder
+   waits running.
+2. Run `fleet --config CONFIG thread pending --decisions`. `awaiting_recording`
+   may already have a reply in Orca: check the original subthread and do not
+   reply again if the old Main already did. Otherwise old Main answers there.
+   Have the builder finish `thread wait`; for `awaiting_pad`, retry that wait
+   to record the saved reply on Pad. Reconcile `send_unresolved` without
+   resending. Resolve `unverified` lanes or scan errors before proceeding.
+3. Require exit 0 and `drained: true`. This reads per-lane receipts, not native
+   mail; an empty inbox does not prove a drain. Keep the pause until the same
+   Run is bound to the new Main and the configured terminal is updated.
+
+This procedure does not recover an unseen old-sender reply after an unplanned
+loss of the old Main. Reconcile the original question and any old ruling in
+native history with the new Main. If the original question is still replyable
+and the exact builder attempt can still run `thread wait`, have the newly
+configured Main reply in place. Otherwise keep the decision pending. Never
+send a replacement question or act on a ruling that Fleet has not recorded.
+
 ### Pending legacy decisions across a Fleet upgrade
 
 Before upgrading Fleet, drain pending legacy decisions and confirm the replies

@@ -10,6 +10,9 @@ approval. The [operator runbook](../orca-feature-map.md#task-80-restart-runbook-
 defines the schema and service identity/privilege checks.
 Both lane modes use the same native terminal, supervisor and Run-mail
 preservation checks. The conductor does not read or update lane journals.
+If the plan also moves Main to another terminal, complete the
+[decision drain](task-threads.md#before-a-coordinator-run-handoff) before
+the transfer. Native Run-mail preservation alone does not prove it.
 
 After owner approval and notice to each project Main, execute directly from the
 configured Main terminal bound to its Run; it survives the service restart.

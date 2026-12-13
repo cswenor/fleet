@@ -31,7 +31,7 @@ Before entering the command, Project Alpha Main should read the reserved termina
 current screen and confirm it is still a ready shell; accepted input alone does
 not prove a started turn. Do not start another Main if submission is ambiguous.
 If another terminal is intentionally chosen, first follow the
-[legacy decision drain procedure](main/task-threads.md#before-a-coordinator-run-handoff).
+[decision drain for your lane mode](main/task-threads.md#before-a-coordinator-run-handoff).
 Then use `run-use --from` there, update `coordinator.terminal` in private config
 (and committed host binding via PR), and reinstall only fleet's service.
 Do not use a stale handle or dual-send.
