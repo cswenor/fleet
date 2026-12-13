@@ -574,7 +574,10 @@ class RetirementTests(unittest.TestCase):
     def test_cli_same_ref_restart_cannot_use_an_earlier_id_if_final_id_is_missing(self):
         self.cli_restart_and_park(live_repo_id=None)
 
-    def cli_restart_and_park(self, *, live_repo_id=123):
+    def test_cli_same_ref_restart_rechecks_branch_dependent_push_url_after_checkout(self):
+        self.cli_restart_and_park(branch_push_override=True)
+
+    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False):
         from fleet import cli, parking
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
@@ -583,6 +586,10 @@ class RetirementTests(unittest.TestCase):
             fetch, push = push, fetch
         git('remote', 'set-url', 'origin', fetch)
         git('remote', 'set-url', '--push', 'origin', push)
+        if branch_push_override:
+            conditional = Path(self.slot) / '.git' / 'next-piece-config'
+            conditional.write_text('[remote "origin"]\n\tpushurl = git@github.com:someone/fork.git\n')
+            git('config', '--local', 'includeIf.onbranch:task-1-piece-*.path', str(conditional))
 
         def git_transport(argv, cwd, **kwargs):
             # Real Git checks the configured URLs; only network operations are local.
@@ -624,7 +631,7 @@ class RetirementTests(unittest.TestCase):
                 return {}
             if args[:2] == ('terminal', 'send'):
                 if args[-2] != '/exit':
-                    self.assertEqual(live_repo_id, 123, 'unexpected replacement input')
+                    self.assertFalse(branch_push_override or live_repo_id != 123, 'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
                     return {'accepted': True}
@@ -652,9 +659,12 @@ class RetirementTests(unittest.TestCase):
                 patch.object(restart, 'orca', side_effect=native):
             self.launch.side_effect = self.launch_builder
             args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
-            if live_repo_id != 123:
+            if branch_push_override or live_repo_id != 123:
                 error = invoke(*args, expected=2)
-                self.assertIn('final admission did not verify the next-piece GitHub repository ID', error)
+                self.assertIn('requires one canonical GitHub push URL' if branch_push_override else
+                              'final admission did not verify the next-piece GitHub repository ID', error)
+                if branch_push_override:
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
                 self.assertIn('old session retired', error)
                 self.assertEqual(queried, ['main', 'main'])
                 self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))

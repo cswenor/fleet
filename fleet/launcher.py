@@ -655,6 +655,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
+        if piece_repo_id is not None:
+            # Checkout can activate branch-dependent Git configuration.
+            _check_next_piece_origin(c, w['path'])
         if logged:
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
