@@ -6,24 +6,28 @@ Fleet PRs target `main`. Use the same `review-receipt.json` for Main GO and
 the builder's merge check. Set `PR_NUMBER` to the PR number and
 `REVIEW_RECEIPT` to the local receipt path. Main sets `GATED_HEAD`, `GATED_BASE`
 and `GATED_SESSION` from the accepted receipt's `head_sha`, `target_sha` and
-`session_id`. The guard reads the live `main` tip separately from the PR's
-target branch and head. The PR's `baseRefOid` can still reflect the base at
-the PR's last push. The guard does not substitute for review or CI.
+`session_id`. The guard reads the PR's target branch, its live tip
+(`baseRef.target.oid`) and the PR head in one GitHub query. The PR's
+`baseRefOid` can still reflect the base at its last push.
+The guard does not substitute for review or CI.
 
 ```bash
 check_manual_pr() {
-  local live live_base
-  live_base=$(GH_HOST=github.com gh api repos/cswenor/fleet/branches/main --jq .commit.sha) &&
-  live=$(GH_HOST=github.com gh pr view "${PR_NUMBER:?}" --repo github.com/cswenor/fleet \
-    --json baseRefName,headRefOid) &&
+  local live
+  live=$(GH_HOST=github.com gh api graphql -F pr="${PR_NUMBER:?}" -f query='
+    query($pr: Int!) {
+      repository(owner: "cswenor", name: "fleet") {
+        pullRequest(number: $pr) { baseRef { name target { oid } } headRefOid }
+      }
+    }' --jq '.data.repository.pullRequest') &&
   jq -e --arg pr "$PR_NUMBER" --arg head "${GATED_HEAD:?}" \
-    --arg base "${GATED_BASE:?}" --arg live_base "$live_base" --arg session "${GATED_SESSION:?}" \
+    --arg base "${GATED_BASE:?}" --arg session "${GATED_SESSION:?}" \
     --slurpfile receipt "${REVIEW_RECEIPT:?}" '
       $receipt[0] as $r |
       ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
       ($r.pr_number | tostring) == $pr and $r.session_id == $session and
-      $r.target_branch == "main" and .baseRefName == $r.target_branch and
-      $r.target_sha == $base and $live_base == $base and
+      $r.target_branch == "main" and .baseRef.name == $r.target_branch and
+      $r.target_sha == $base and .baseRef.target.oid == $base and
       .headRefOid == $head and $r.head_sha == $head
     ' <<< "$live" >/dev/null || {
       printf '%s\n' 'Withhold publication: live PR base/head or review receipt did not match.' >&2
