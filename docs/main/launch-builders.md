@@ -79,6 +79,16 @@ Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
+### Check live builder health before starting another lane
+
+Immediately before `launch`, `restart` or `relaunch`, run
+`fleet --config ~/.config/fleet/fleet.yml status` and check the existing live
+builders for `wrong_model`. If present, withhold the start and verify the
+flagged builder's current launch and observed provider. Resume only after fresh
+health evidence resolves the mismatch. A passing proposal or quota check does
+not clear the flag. This is a manual precaution, not an atomic admission check
+or permission to PARK or stop a builder.
+
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2
 fleet --config ~/.config/fleet/fleet.yml restart TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2 --finished-ref TASK-OLD
