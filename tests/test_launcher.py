@@ -69,6 +69,8 @@ class RestartTests(unittest.TestCase):
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
+        if args[:2] == ('orchestration', 'run-show'):
+            return {'runId': args[-1]}
         if args[:2] == ('terminal', 'show'):
             return {'terminal': {'connected': True, 'writable': True, 'worktreeId': 'tree', 'incarnationId': self.incarnation}}
         if args[:2] == ('terminal', 'read'):
@@ -297,6 +299,7 @@ class RestartTests(unittest.TestCase):
             self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
         self.s['github'] = {'repo_id': 1234}
+        self.s['coordinator'] = {'state': 'up'}
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
         key = state.slot_key(slot)
@@ -479,6 +482,19 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
+    def test_log_launch_requires_live_main_before_preparation_and_dispatch(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        down = dict(self.s, coordinator={'state': 'down'})
+        for before, after in ((down, self.s), (self.s, down)):
+            with self.subTest(initial=before['coordinator']['state']):
+                prepared = []
+                with self.assertRaisesRegex(ValueError, 'Main not proven up'):
+                    self.launch([before, after], preparation=lambda *args: prepared.append(args))
+                self.assertEqual(len(prepared), int(before is self.s))
+                self.assertEqual(path.read_bytes(), seed)
+                self.assertEqual(self.created, 0)
+
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
         changed = deepcopy(self.s)
@@ -567,7 +583,7 @@ class RestartTests(unittest.TestCase):
             with self.subTest(initial_pane=initial is changed, leased_pane=under_lease is changed):
                 observed = iter((under_lease['inventory'], changed['inventory']))
                 self.collect_native = lambda _c: next(observed)
-                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                     self.launch([initial, under_lease])
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
@@ -596,7 +612,7 @@ class RestartTests(unittest.TestCase):
         for handle, incarnation in (('owned', 'different-inc'), ('different-handle', 'owned-inc')):
             with self.subTest(handle=handle, incarnation=incarnation):
                 panes[:] = [{'path': other, 'terminal': handle, 'incarnation_id': incarnation}]
-                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                     self.launch()
                 self.assertEqual(self.created, 0)
         panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
@@ -623,7 +639,7 @@ class RestartTests(unittest.TestCase):
         prepared = []
         with patch.object(self, 'orca', side_effect=native):
             self.collect_native = collect
-            with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+            with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                 self.launch(preparation=lambda *args: prepared.append(args))
         self.assertEqual(prepared, [])
         self.assertEqual(self.created, 0)
@@ -646,7 +662,7 @@ class RestartTests(unittest.TestCase):
                 ({'worktreePath': self.slot}, 'inconsistent configured worktree'),
                 ({'worktreeId': 'tree'}, 'inconsistent configured worktree'),
                 ({'worktreeId': 'another', 'worktreePath': self.slot}, 'inconsistent configured worktree'),
-                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled pane'),
+                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled or ambiguous pane'),
                 ({}, 'membership is unknown')):
             with self.subTest(fields=fields):
                 pane = {'handle': 'existing', 'incarnationId': 'existing-inc', **fields}

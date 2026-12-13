@@ -15,7 +15,7 @@ from . import dispatcher, health, lanelog, publication as publication_guard, sna
 from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
-                          require_session_id_support)
+                          require_descriptor_exec, require_session_id_support)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -504,9 +504,10 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
     if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
            for f in folds.values()):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
-    if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
+    if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
-    if any((lane.released_completion or {}).get('finished_ref') == ref for lane in folds.values()):
+    if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
+                               for lane in folds.values()):
         raise ValueError('launch withheld: select a different task after log-mode retirement')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
@@ -514,14 +515,16 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
 
 
 def _veto_unowned_panes(inventory, folds):
+    seen = set()
     for pane in inventory.get('panes', []):
         path = pane['path']
         if path not in folds:
             continue
         lane = folds[path]
-        if (lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
+        if (path in seen or lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
                 pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
-            raise ValueError(f'launch withheld: unjournaled pane in slot {path}')
+            raise ValueError(f'launch withheld: unjournaled or ambiguous pane in slot {path}')
+        seen.add(path)
 
 
 def _exact_tree(inventory, path):
@@ -531,6 +534,66 @@ def _exact_tree(inventory, path):
             sum(w['id'] == matches[0]['id'] for w in trees) != 1):
         raise ValueError('slot must map to exactly one Orca worktree')
     return matches[0]
+
+
+def _require_log_launch_mode(c):
+    if c.get('publication', {}).get('mode', 'manual') != 'manual':
+        raise ValueError('auto-merge launch is unavailable in disposable log mode')
+    require_descriptor_exec()
+
+
+def _log_snapshot_admission(c, s):
+    reasons = snapshot.may_start(c, s)['reasons']
+    if not s.get('inventory'):
+        reasons.append('Orca inventory unavailable')
+    main = s.get('coordinator', {}).get('state')
+    if main != 'up':
+        reasons.append(f"configured Main not proven up ({main or 'unknown'})")
+    return {'may_start': not reasons, 'reasons': reasons}
+
+
+def _log_preflight(c, s, folds, requested):
+    """Read-only preflight shared by the default-provider probe and an exact launch."""
+    inventory = s.get('inventory', {})
+    _veto_unowned_panes(inventory, folds)
+    admission = _log_snapshot_admission(c, s)
+    if not admission['may_start']:
+        raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+    repo_id = s.get('github', {}).get('repo_id')
+    if type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: GitHub repository ID unavailable')
+    chosen = requested or next((path for path, lane in folds.items()
+                                if lane.phase == 'FREE' and Path(path).is_dir()), None)
+    if not chosen or not Path(chosen).is_dir():
+        raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+    _exact_tree(inventory, chosen)
+    if folds[chosen].released_completion is not None:
+        from .steering import _main_terminal
+        _main_terminal(c, operation='launch into a retired slot')
+    run_id = c['coordinator']['run']
+    try:
+        result = orca(c, 'orchestration', 'run-show', '--id', run_id)
+    except CommandError as error:
+        raise ValueError('launch withheld: configured Main Run unavailable: ' + str(error)) from error
+    if not isinstance(result, dict) or (result.get('runId') or
+            (result.get('run') or {}).get('id')) != run_id:
+        raise ValueError('launch withheld: configured Main Run identity unproven')
+    return chosen, repo_id
+
+
+def log_may_start(c):
+    """Check current project admission without a task, branch prep or reservation."""
+    s = {}
+    try:
+        _require_log_launch_mode(c)
+        folds = _lane_admission(c, None, None)
+        s = snapshot.collect(c)
+        _log_preflight(c, s, folds, None)
+    except (ValueError, CommandError, OSError) as error:
+        result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
+    else:
+        result = {'may_start': True, 'reasons': []}
+    return result, s.get('github_requests', {})
 
 
 def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
@@ -606,9 +669,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
-    if c.get('publication', {}).get('mode') == 'auto_merge':
-        if logged:
-            raise ValueError('auto-merge launch is unavailable in disposable log mode')
+    if logged:
+        _require_log_launch_mode(c)
+    elif c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
@@ -633,37 +696,31 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
-        if logged:
-            _veto_unowned_panes(inventory, folds)
-        occupied = (set() if logged else
-                    {b['path'] for b in inventory.get('builders', []) if health.active(b)})
         slots = c['builder']['slots']
-        chosen = (slot if logged else str(Path(slot).expanduser().resolve())) if slot else next(
-            (p for p in slots if p not in occupied and Path(p).is_dir()
-             and (folds[p].phase == 'FREE' if logged else
-                  not dispatcher.receipt_reasons(c, inventory, p))), None)
-        if chosen and chosen not in slots:
-            raise ValueError('requested slot is not in builder.slots')
-        admission = snapshot.may_start(c, s)
-        if not logged and s.get('inventory') and not s['inventory'].get('errors'):
-            requested = chosen
-            admission['reasons'].extend(dispatcher.duplicate_reasons(
-                ref, dispatcher.assignments(c, s['inventory']), requested))
-            if requested in c['builder']['slots']:
-                if any(b['path'] == requested and health.active(b) for b in s['inventory']['builders']):
-                    admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
-                admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, requested))
-            admission['may_start'] = not admission['reasons']
-        if not admission['may_start']:
-            raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
         if logged:
-            repo_id = s.get('github', {}).get('repo_id')
-            if type(repo_id) is not int or repo_id < 1:
-                raise ValueError('launch withheld: GitHub repository ID unavailable')
-        orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
-        orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-        if chosen in occupied:
-            raise ValueError('slot has a live or unconfirmed omp session; finish it first')
+            chosen, repo_id = _log_preflight(c, s, folds, slot)
+        else:
+            occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
+            chosen = str(Path(slot).expanduser().resolve()) if slot else next(
+                (p for p in slots if p not in occupied and Path(p).is_dir()
+                 and not dispatcher.receipt_reasons(c, inventory, p)), None)
+            if chosen and chosen not in slots:
+                raise ValueError('requested slot is not in builder.slots')
+            admission = snapshot.may_start(c, s)
+            if s.get('inventory') and not s['inventory'].get('errors'):
+                admission['reasons'].extend(dispatcher.duplicate_reasons(
+                    ref, dispatcher.assignments(c, s['inventory']), chosen))
+                if chosen in slots:
+                    if any(b['path'] == chosen and health.active(b) for b in s['inventory']['builders']):
+                        admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
+                    admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, chosen))
+                admission['may_start'] = not admission['reasons']
+            if not admission['may_start']:
+                raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+            orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
+            orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
+            if chosen in occupied:
+                raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = chosen is not None and Path(chosen).is_dir()
         if logged:
@@ -677,9 +734,6 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
             if current.seq != folds[chosen].seq:
                 raise ValueError('launch withheld: slot sequence changed during admission')
-            if current.released_completion is not None:
-                from .steering import _main_terminal
-                _main_terminal(c, operation='launch into a retired slot')
         elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
@@ -745,7 +799,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c)
-        admission = snapshot.may_start(c, fresh)
+        admission = _log_snapshot_admission(c, fresh) if logged else snapshot.may_start(c, fresh)
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))

@@ -105,11 +105,15 @@ def _executable_identity(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def require_descriptor_exec():
+    if os.execve not in os.supports_fd or not os.path.isdir('/proc/self/fd'):
+        raise ValueError('log mode requires descriptor-based execution via Linux procfs')
+
+
 @contextmanager
 def pin_executable(path, expected=None):
     """Hold the approved inode for probes and final exec across path replacement."""
-    if os.execve not in os.supports_fd or not os.path.isdir('/proc/self/fd'):
-        raise ValueError('log mode requires descriptor-based execution via Linux procfs')
+    require_descriptor_exec()
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):

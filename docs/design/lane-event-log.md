@@ -570,9 +570,16 @@ for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
 Plain `status` and the supervisor use the same inventory-checked projection.
-Plain `may-start` is unavailable in disposable log mode. The explicit
-`may-start --lane-log` preview is unchanged: it checks history, not launch
-eligibility. The configured Main uses the ordinary native Run `wait` after
+Plain `may-start` uses the same read-only preflight as disposable log launch:
+manual publication, descriptor-based execution support, positive Main liveness
+and Run visibility, fresh GitHub repository identity, quota, disk, committed lane
+imports, capacity and complete conflict-free launch inventory. It checks the
+default builder's quota and the worktree chosen by default slot selection. A
+positive result does not reserve a lane or prove a particular task, model
+override, branch or OMP executable is ready. `launch` checks those separately
+and revalidates before dispatch. The explicit `may-start --lane-log` preview
+is unchanged: it checks history, not launch eligibility.
+The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured
 terminal before resuming the wait; stale log-mode config cannot check or
 acknowledge Run deliveries. Lane state never filters or acknowledges its mail.

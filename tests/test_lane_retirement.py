@@ -176,7 +176,8 @@ class LaneRetirementTests(unittest.TestCase):
                                     'proof': {'source': 'fixture'}}}, expected_seq=0)
         self.c['builder'].update(slots=[other, self.slot], max=2)
         for selected in (self.slot, other, None):
-            with self.subTest(slot=selected), patch.object(launcher, 'resolve_model') as model:
+            with (self.subTest(slot=selected), patch.object(launcher, 'require_descriptor_exec'),
+                  patch.object(launcher, 'resolve_model') as model):
                 model.side_effect = AssertionError('unsafe successor reached model selection')
                 with self.assertRaisesRegex(ValueError, 'different task after log-mode retirement'):
                     launcher.launch(self.c, 'TASK-1', selected)

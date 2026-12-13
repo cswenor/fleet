@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lanelog, mailbox, snapshot, state
+from fleet import cli, health, lane_import, lanelog, launcher, mailbox, snapshot, state
+from fleet.commands import CommandError
 
 
 class LaneSupervisorTests(unittest.TestCase):
@@ -34,6 +35,10 @@ class LaneSupervisorTests(unittest.TestCase):
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
         self.inventory_omitted = []
+        self.main = {'state': 'up'}
+        self.run_id = 'run-scratch'
+        self.github = {'repo_id': 123}
+        self.quota = {'may_start': True}
 
     def run_cli(self, *args):
         def native(_, group, verb, *rest):
@@ -42,15 +47,21 @@ class LaneSupervisorTests(unittest.TestCase):
             if (group, verb) == ('terminal', 'list'):
                 return {'terminals': self.terminals,
                         'hostScope': {'omittedHostIds': self.inventory_omitted}}
+            if (group, verb) == ('orchestration', 'run-show'):
+                if self.run_id is None:
+                    raise CommandError('run_not_found')
+                return {'run': {'id': self.run_id}}
             raise AssertionError(f'unexpected Orca command: {group} {verb}')
 
         out, err = StringIO(), StringIO()
         with (patch('sys.argv', ['fleet', *args]),
               patch.object(cli, 'load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
-              patch.object(health, 'coordinator', return_value={}),
-              patch.object(snapshot, '_github', return_value={'repo_id': 123}),
-              patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
+              patch.object(launcher, 'orca', side_effect=native),
+              patch.object(launcher, 'require_descriptor_exec'),
+              patch.object(health, 'coordinator', return_value=self.main),
+              patch.object(snapshot, '_github', return_value=self.github),
+              patch.object(snapshot.quota, 'collect', return_value=self.quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               patch('fleet.supervisor.push', side_effect=AssertionError('unexpected push')),
               redirect_stdout(out), redirect_stderr(err)):
@@ -163,14 +174,79 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertEqual(status, int(in_flight), err)
                 self.assertEqual(json.loads(output)['lane_log'], view)
 
-    def test_only_explicit_file_preview_exposes_lane_capacity_as_may_start(self):
+    def assertAdmission(self, reason=None):
         code, out, err = self.run_cli('may-start', '--json')
-        self.assertEqual(code, 2)
-        self.assertEqual(out, '')
-        self.assertIn('command unavailable in disposable log mode', err)
+        self.assertEqual(code, int(reason is not None), err)
+        result = json.loads(out)
+        self.assertEqual(result['may_start'], reason is None)
+        if reason is not None:
+            self.assertIn(reason, ' '.join(result['reasons']))
+        else:
+            self.assertEqual(result['reasons'], [])
+
+    def test_plain_admission_requires_positive_main_and_visible_run(self):
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.assertAdmission()
+        for main in ({}, {'state': 'down'}, {'state': 'suspect'}, {'state': 'unknown'}):
+            with self.subTest(main=main):
+                self.main = main
+                self.assertAdmission('configured Main not proven up')
+        self.main = {'state': 'up'}
+        self.run_id = None
+        self.assertAdmission('configured Main Run unavailable')
+        self.run_id = 'run-other'
+        self.assertAdmission('configured Main Run identity unproven')
+        after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.assertEqual(after, before)
+
+    def test_plain_admission_does_not_inherit_legacy_auto_merge_or_file_capacity(self):
+        self.c['publication'] = {'mode': 'auto_merge'}
+        with patch.object(snapshot.publication, 'guard', return_value={'verified': True}):
+            self.assertAdmission('auto-merge launch is unavailable')
         code, out, err = self.run_cli('may-start', '--lane-log', '--json')
         self.assertEqual(code, 0, err)
         self.assertTrue(json.loads(out)['lane_capacity_available'])
+
+    def test_plain_admission_checks_fresh_github_quota_and_disk(self):
+        state.write(self.c, 'snapshot', {'repo': self.c['repo'], 'github': self.github})
+        for repo_id in (None, True, 0):
+            with self.subTest(repo_id=repo_id):
+                self.github = {'repo_id': repo_id}
+                self.assertAdmission('GitHub repository ID unavailable')
+        self.github = {'repo_id': 123}
+        self.quota = {'may_start': False, 'reason': 'quota unavailable'}
+        self.assertAdmission('quota unavailable')
+        self.quota = {'may_start': False, 'reason': 'quota reserve reached'}
+        self.assertAdmission('quota reserve reached')
+        self.quota = {'may_start': True}
+        self.c['disk']['min_free_gb'] = float('inf')
+        self.assertAdmission('disk reserve reached')
+        self.c['disk']['path'] += '/missing'
+        self.assertAdmission('disk collection unavailable')
+
+    def test_plain_admission_refuses_incomplete_or_conflicting_inventory(self):
+        self.inventory_omitted = ['missing-host']
+        self.assertAdmission('Orca inventory unavailable')
+        self.inventory_omitted = []
+        self.terminals = [{'handle': 'occupied', 'incarnationId': 'inc',
+                           'worktreeId': 'right', 'worktreePath': self.b}]
+        self.assertAdmission('unjournaled or ambiguous pane')
+        self.terminals[0]['worktreePath'] = self.a
+        self.assertAdmission('Orca inventory unavailable')
+        self.terminals = []
+        tree = self.trees.pop(0)
+        self.assertAdmission('exactly one Orca worktree')
+        self.trees.insert(0, tree)
+        self.dispatch(accepted=True)
+        pane = {'handle': 'pane', 'incarnationId': 'exact',
+                'worktreeId': 'left', 'worktreePath': self.a}
+        self.terminals = [pane]
+        self.assertAdmission()
+        self.terminals.append(pane)
+        self.assertAdmission('unjournaled or ambiguous pane')
+        self.terminals.pop()
+        self.c['builder']['max'] = 1
+        self.assertAdmission('builder cap reached')
 
     def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
         self.dispatch()

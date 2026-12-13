@@ -275,8 +275,9 @@ and preserves untracked files. Disposable reconcile recovers lost launch
 and retirement outcomes from exact Orca and OMP witnesses without replay.
 The disposable supervisor and `status` project the same locked folds,
 withholding capacity when a fold or its Orca inventory is unavailable or
-conflicts. Plain `may-start` remains unavailable in log mode. Slice 3
-enables bound Main `wait` with stock Orca delivery.
+conflicts. TASK-352 adds plain [log-mode admission](design/lane-event-log.md#disposable-supervisor-projection)
+using the same project preflight as launch, distinct from capacity preview.
+Slice 3 enables bound Main `wait` with stock Orca delivery.
 [Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
 remains observation-only. Fleet adds no unattended PTY input; builders keep a
 bounded decision wait because native enqueue does not prove wake.
