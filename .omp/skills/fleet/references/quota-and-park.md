@@ -7,6 +7,14 @@ commit/push WIP, write a concrete Pad resume comment, then make
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
 action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.
+If you moved branches, preserve the pushed WIP, then put it on the branch Fleet
+checks for PARK: the current canonical attempt branch in legacy mode (an
+authorized reopen can change it), or the journaled original launch branch in
+log mode. Push that branch before PARK. If you cannot do this without losing or
+overwriting work, ask Main through the task thread before parking. Name the
+intended resume branch and its full pushed SHA in the Pad note. The note does
+not select Fleet's checkout; Main confirms the intended checkout and completion
+path in the [next handoff](https://github.com/cswenor/fleet/blob/main/docs/main/launch-builders.md#brief-and-launch-builders).
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
