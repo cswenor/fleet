@@ -972,6 +972,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
+        paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
+        if paused_prs:
+            # Drop retries before wake journaling or delivery persists the ledger.
+            pending[:] = [event for event in pending if not (
+                event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs)]
         if (current_g.get('merge_group_unknown')
                 and current_g.get('repo_id') == ledger['github'].get('repo_id')):
             # Keep same-repository failures when permissions go away, not history
@@ -1108,12 +1113,6 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
     _collection_timing(c, s, previous_snapshot, collection_started)
-    if current_g is not None:
-        paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
-        if paused_prs:
-            # Persist the drop before delivery hooks can abort the cycle.
-            pending[:] = [event for event in pending if not (
-                event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs)]
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without
         # delivering them, including retries queued while opted in.

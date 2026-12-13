@@ -771,6 +771,33 @@ class UrgentRelayTests(unittest.TestCase):
                     expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
                 self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
+    def test_parked_stuck_retry_after_wake_and_snapshot_write_failure(self):
+        self.cycle(0)
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(2700)
+        self.s['github']['prs'][0]['labels'] = ['parked']
+        write = state.write
+
+        def fail_snapshot(c, key, value):
+            if key == 'snapshot':
+                raise OSError('snapshot write failed')
+            return write(c, key, value)
+
+        mailbox = {'valid': True, 'run': {'coordinator_handle': 'main'}, 'messages': [
+            {'id': 'q', 'type': 'question', 'created_at': '1970-01-01T00:00:00Z'}]}
+        with (patch('fleet.orca_capture._mailbox', return_value=mailbox),
+              patch.object(health, 'main_wake_proof', return_value={}),
+              patch.object(supervisor, 'orca', return_value={}) as orca,
+              patch.object(state, 'write', side_effect=fail_snapshot),
+              self.assertRaisesRegex(OSError, 'snapshot write failed')):
+            self.cycle(2701)
+        orca.assert_called_once()
+
+        self.c['coordinator']['wake'] = False
+        del self.s['github']
+        self.cycle(2702)
+        self.assertEqual(self.calls, [])
+
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
