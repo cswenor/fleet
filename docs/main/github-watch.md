@@ -164,6 +164,8 @@ not inherit either state. After an upgrade, a legacy churn receipt without an
 ID may cause one new advisory for an already-notified open PR; an ID-less
 auto-merge baseline cannot prove a transition. Restart the project's supervisor
 with owner approval to pick up the change. Pending relay retries are unchanged.
+An identical disarm can relay again after the PR leaves tracking or is observed
+armed again, even if that armed observation did not generate a relay.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise

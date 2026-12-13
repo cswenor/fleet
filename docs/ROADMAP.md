@@ -177,7 +177,9 @@ restoring the designation backup on downgrade.
 TASK-312 / TASK-313 bind supervisor churn suppression and auto-merge transition
 evidence to the GitHub.com repository ID and PR number, using existing reads.
 A legacy churn receipt may re-advise once; a legacy auto-merge baseline cannot
-prove a disarm. See the [supervisor relay upgrade notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
+prove a disarm. TASK-315 allows the same disarm to relay again after the PR
+leaves tracking or is observed armed again. See the
+[supervisor relay notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
 
 ## Remaining work and concrete acceptance
 

@@ -697,8 +697,15 @@ def github_relays(ledger, events, current):
     failed_groups.update(
         f'group:{r["id"]}:cancelled:superseded'
         for r in current.get('merge_group_runs', []) if r['conclusion'] == 'cancelled')
+    # An absent PR has lost its transition baseline. A positively armed
+    # observation also ends the last disarm episode, even without an armed relay.
+    retained_auto_merge = {
+        f'pr:{p["number"]}:auto_merge' for p in current['prs']
+        if p.get('auto_merge') is None or p.get('auto_merge_unknown')}
     for scope in list(streams):
-        if scope.startswith('group:') and scope not in failed_groups:
+        if (scope.startswith('group:') and scope not in failed_groups
+                or scope.startswith('pr:') and scope.endswith(':auto_merge')
+                and scope not in retained_auto_merge):
             del streams[scope]
     result = []
     for event in events:
