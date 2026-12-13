@@ -177,7 +177,7 @@ def _require_pushed(c, launch, head):
         raise ValueError('park requires the GitHub repository and ID recorded at launch')
     owner, name = repo.split('/', 1)
     query = ('query($owner: String!, $name: String!, $ref: String!) {'
-             ' repository(owner: $owner, name: $name) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
              ' databaseId ref(qualifiedName: $ref) { prefix name target { oid } } } }')
     result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
                 '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'ref=refs/heads/{branch}')

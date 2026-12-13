@@ -452,7 +452,8 @@ match the launch. The comment's first line must declare
 acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
-repository's stable ID and exact task branch head. The ID must match the launch
+repository's stable ID and exact task branch head, without following renames.
+The ID must match the launch
 and the returned head must match local HEAD. PARK never consults local Git
 remotes. It then verifies the local branch, head, index and tracked status.
 Sparse checkouts and gitlinks are refused without entering any submodule.
