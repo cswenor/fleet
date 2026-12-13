@@ -30,15 +30,14 @@ checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
 checks still use the authoritative launch slot, not the invocation directory.
 
 For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
-done or a post-publication handoff on NEXT. Same-ref restart selects the newest PR
-carrying OLD merged into `main` strictly after launch, with its merge commit
-reachable from fetched `main` and a concrete same-ref handoff strictly after
-the merge. Falling back requires non-shallow history. Lane `origin` must match
-the configured GitHub.com repository. Before exit and on every fresh-piece
-fetch, Fleet verifies the `main` tip and merged PR repository ID against GitHub.
-If `main` moved between reads, check the retirement receipt before retrying.
-Fresh-piece preparation refuses if either tree
-has a submodule or the lane contains a populated submodule checkout.
+done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
+merged into `main` after launch, reachable from fetched `main`, with a concrete
+same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
+highest PR number, not inferred chronology. Fallback requires non-shallow history.
+Lane `origin` must match the configured GitHub.com repo. Before exit and on each
+fresh-piece fetch, Fleet checks the `main` tip and PR repository ID against GitHub.
+If `main` moved, check the retirement receipt before retrying.
+Submodules in either tree and populated submodule checkouts block preparation.
 Run Fleet commands without Git environment overrides. Fresh-piece preparation
 refuses repository-local overrides and checks that Git's worktree is the lane.
 Use ordinary Git object semantics: no replace refs, grafts, alternates-based

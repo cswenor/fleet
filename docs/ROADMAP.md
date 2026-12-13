@@ -127,9 +127,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 [guarded legacy same-ref restart after publication](main/retire-builders.md#guarded-retirement)
 records the fresh-branch plan before exit and creates the branch from fetched
 `origin/main` after verifying exit. The new attempt can PARK on that branch;
-PARK resume keeps the parked branch. TASK-306 selects the newest qualifying
-merge reachable from fetched `main`; if none is reachable, it refuses before
-exit. Shared rollout is Main-owned.
+PARK resume keeps the parked branch. TASK-306 selects the qualifying reachable
+merge with the latest GitHub `mergedAt`, breaking ties by highest PR number.
+Without a reachable merge it refuses before exit. Shared rollout is Main-owned.
 
 | Phase | Status | PR / evidence |
 |---|---|---|

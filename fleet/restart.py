@@ -406,7 +406,9 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     handoffs = _handoff_proofs(c, ref, finished, boundaries,
                                concrete=same_ref or require_handoff, structured=fresh_piece)
     if fresh_piece:
-        candidates = [proof for _, proof in sorted(handoffs, key=lambda entry: entry[0], reverse=True)]
+        numbers = {pr['url']: pr['number'] for pr in prs}
+        ordered = sorted(handoffs, key=lambda entry: (entry[0], numbers[entry[1]['pr']]), reverse=True)
+        candidates = [proof for _, proof in ordered]
         if candidates:
             return {'fresh_piece_candidates': candidates}
     else:
