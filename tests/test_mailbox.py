@@ -1,6 +1,9 @@
 from argparse import Namespace
 from contextlib import redirect_stdout
 from io import StringIO
+import errno
+from pathlib import Path
+import sys
 import os
 import json
 import subprocess
@@ -20,6 +23,42 @@ def response(**changes):
         {'id': 'status', 'type': 'status', 'body': 'build finished'},
         {'id': 'question', 'type': 'question', 'body': 'approve?'}],
         'count': 2, 'timedOut': False, 'replayed': False, **changes}
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses Linux exec refusal semantics')
+class JournaledSubmitTests(unittest.TestCase):
+    def setUp(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.exe = path / 'orca'
+        self.exe.write_text("#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"result\":{\"message\":{\"id\":\"accepted\"}}}'\n")
+        self.exe.chmod(0o700)
+        self.c = {'orca': str(self.exe), 'root': str(path)}
+        self.enterContext(patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args))
+
+    def test_real_exec_refusal_does_not_confuse_text_busy_or_large_arg_with_post_start_error(self):
+        intents = []
+        with self.exe.open('r+'), self.assertRaises(mailbox.NativeProcessNotStarted) as busy:
+            mailbox.request(self.c, 'send', before_submit=lambda: intents.append('busy'))
+        self.assertEqual(busy.exception.__cause__.errno, errno.ETXTBSY)
+        with self.assertRaises(mailbox.NativeProcessNotStarted) as large:
+            mailbox.request(self.c, 'send', '--body', 'a' * (1 << 20),
+                            before_submit=lambda: intents.append('large'))
+        self.assertEqual(large.exception.__cause__.errno, errno.E2BIG)
+        result = mailbox.request(self.c, 'send', before_submit=lambda: intents.append('valid'))
+        self.assertEqual(result['message']['id'], 'accepted')
+        self.assertEqual(intents, ['busy', 'large', 'valid'])
+
+    def test_lost_reply_and_timeout_after_exec_are_not_nonstarts(self):
+        path = self.exe.with_name('ran')
+        for script, reason in ((f'echo ran > "{path}"\nexit 1', 'invalid_orca_json'),
+                               (f'echo ran > "{path}"\nexec sleep 2', 'orca_unavailable')):
+            with self.subTest(reason=reason):
+                path.unlink(missing_ok=True)
+                self.exe.write_text('#!/bin/sh\n' + script + '\n')
+                with self.assertRaisesRegex(mailbox.MailboxError, reason) as failure:
+                    mailbox.request(self.c, 'send', timeout=0.25, before_submit=lambda: None)
+                self.assertNotIsInstance(failure.exception, mailbox.NativeProcessNotStarted)
+                self.assertEqual(path.read_text().strip(), 'ran')
 
 
 class DeliveryTests(unittest.TestCase):

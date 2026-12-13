@@ -1,0 +1,265 @@
+from argparse import Namespace
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fleet import cli, lane_completion, lane_threads, lanelog, mailbox, state
+
+
+class LaneThreadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.slot = str(tmp)
+        self.c = {'root': self.slot, '_state': str(tmp / 'state'), 'lane_log': 'log',
+                  'builder': {'slots': [self.slot]}, 'coordinator': {'terminal': 'main', 'run': 'run_test'},
+                  'pad_workspace': 'scratch', 'repo': 'owner/project'}
+        self.pane = {'handle': 'pane', 'worktreePath': self.slot, 'worktreeId': 'tree',
+                     'incarnationId': 'inc', 'connected': True, 'writable': True}
+        key = state.slot_key(self.slot)
+        with lanelog.locked(self.c, self.slot) as log:
+            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
+                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
+            }}, expected_seq=0)
+            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
+                       'request': {'worktree': 'tree', 'branch': 'task-1', 'journal_dir': self.slot,
+                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
+                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
+                                   'run': 'run_test', 'pad_workspace': 'scratch',
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item'}}, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
+                'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'tree',
+            }}, expected_seq=2)
+            log.append('dispatch_accepted', lanelog._native_launch_acceptance(pending, {'terminal': self.pane}),
+                       expected_seq=3)
+            self.lane = log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
+                                              'observed_session_id': 'uuid', 'proof': {'source': 'journal'}},
+                                   expected_seq=4)
+        (tmp / 'scratch_uuid.jsonl').touch()
+        # Invalid legacy receipts must never be read or changed.
+        for name in ('threads-TASK-1', 'launches', 'needs-next'):
+            (tmp / 'state' / (name + '.json')).write_text('legacy')
+        self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'pane'}))
+        self.enterContext(patch.object(lane_threads, 'orca', return_value={'terminal': self.pane}))
+        self.bind = self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
+        self.lease = self.enterContext(patch.object(lane_threads, 'json_run',
+                                                  return_value={'held': ['uuid'], 'unknown': []}))
+        self.foreground = self.enterContext(patch.object(lane_threads.restart, '_foreground'))
+        self.branch = self.enterContext(patch.object(lane_threads, 'run', return_value='task-1\n'))
+        self.pad = self.enterContext(patch.object(lane_threads.threads, 'pad'))
+        self.enterContext(patch.object(lane_completion, 'run', return_value='yes\n'))
+        self.enterContext(patch.object(lane_threads, 'resolve_model', return_value={
+            '_model_selection': {'model_description': 'Sol medium (default)'}}))
+        self.enterContext(patch.object(lane_threads.time, 'time', return_value=self.lane.accepted_at + 70))
+        self.native = self.enterContext(patch.object(lane_threads, 'request', side_effect=self.send))
+        self.investigation = self.enterContext(patch.object(lane_completion, 'select', return_value={
+            'kind': 'investigation', 'evidence': 'inspected the lane', 'handoff': 'comment'}))
+        self.merge = self.enterContext(patch.object(lane_completion, 'select_merge', return_value={
+            'kind': 'merge', 'pr': 42, 'merged_at': self.lane.accepted_at + 120}))
+        self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
+        self.delivered = []
+
+    def receipt(self):
+        path, = Path(self.c['_state']).glob('slot-*-thread-*.json')
+        return json.loads(path.read_text())
+
+    def send(self, c, command, *args, before_submit):
+        self.assertEqual(command, 'send')
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot, existing=True):
+            self.fail('send must hold the lane lease')
+        before_submit()
+        receipt = self.receipt()
+        message = dict(zip(args[::2], args[1::2]))
+        key = 'result' if message['--type'] == 'status' else 'next_report'
+        self.assertEqual(receipt[key]['status'], 'sending')
+        self.assertEqual(message['--to'], 'run:run_test')
+        self.assertEqual(message['--thread-id'], receipt['thread_id'])
+        self.delivered.append(message)
+        return {'message': {'id': f'message-{len(self.delivered)}'}}
+
+    def thread(self, command, ref='TASK-1', *, body='', pr=None, **options):
+        return lane_threads.execute(self.c, Namespace(thread_command=command, ref=ref, body=body,
+                                                      pr=pr, **options))
+
+    def settle(self):
+        self.thread('open')
+        return self.thread('result', body='Probe complete\r\nNo-PR: inspected the lane\r\n')
+
+    def test_open_reuses_its_id_and_refuses_wrong_authority_before_writing(self):
+        for record, key, wrong, reason in (
+            (self.pane, 'incarnationId', 'other', 'ownership'),
+            (self.pane, 'worktreeId', 'other', 'ownership'),
+            (self.c['coordinator'], 'run', 'another_run', 'workspace recorded'),
+            (self.c, 'pad_workspace', 'another_workspace', 'workspace recorded'),
+        ):
+            with self.subTest(key=key), patch.dict(record, {key: wrong}), self.assertRaisesRegex(ValueError, reason):
+                self.thread('open')
+        self.bind.return_value = {'run': {'id': 'elsewhere'}}
+        with self.assertRaisesRegex(ValueError, 'must not be Run-bound'):
+            self.thread('open')
+        self.bind.return_value = {'run': None}
+        self.lease.return_value = {'held': [], 'unknown': []}
+        with self.assertRaisesRegex(ValueError, 'not positively live'):
+            self.thread('open')
+        self.lease.return_value = {'held': ['uuid'], 'unknown': []}
+        self.branch.return_value = 'wrong'
+        with self.assertRaisesRegex(ValueError, 'journaled task branch'):
+            self.thread('open')
+        self.pad.assert_not_called()
+        self.assertEqual(list(Path(self.c['_state']).glob('slot-*-thread-*.json')), [])
+
+        self.branch.return_value = 'task-1'
+        self.pad.side_effect = OSError('Pad response lost')
+        with self.assertRaises(OSError):
+            self.thread('open')
+        thread_id = self.receipt()['thread_id']
+        self.pad.side_effect = None
+        self.assertEqual(self.thread('open')['thread_id'], thread_id)
+        self.assertEqual(self.thread('open')['thread_id'], thread_id)
+        self.assertEqual(self.pad.call_count, 2)
+        self.native.assert_not_called()
+
+    def test_result_records_native_id_before_pad_then_settles_without_resending(self):
+        self.thread('open')
+        self.pad.side_effect = OSError('Pad unavailable')
+        with self.assertRaises(OSError):
+            self.thread('result', body='completed')
+        self.assertEqual(self.receipt()['result']['message_id'], 'message-1')
+        with self.assertRaisesRegex(ValueError, 'to be settled'):
+            self.thread('needs-next')
+        self.pad.side_effect = None
+        result = self.thread('result', body='completed')
+        self.assertTrue(result['settled'])
+        self.assertGreaterEqual(result['handoff_boundary'], result['settled_at'])
+        self.assertEqual(self.delivered[0]['--type'], 'status')
+        self.assertEqual(len(self.delivered), 1)
+        self.assertIn('message-1', self.pad.call_args.args[-1])
+        with self.assertRaisesRegex(ValueError, 'different body'):
+            self.thread('result', body='do not replace')
+
+    def test_investigation_ready_and_needs_next_share_a_single_question(self):
+        result = self.settle()
+        ready = self.thread('ready', 'TASK-2')
+        self.assertEqual(ready['handoff'], 'comment')
+        self.assertEqual(ready['message_id'], self.thread('ready', 'TASK-2')['message_id'])
+        self.assertEqual([msg['--type'] for msg in self.delivered], ['status', 'question'])
+        self.assertIn('FRESH-READY TASK-2', self.delivered[1]['--body'])
+        settlement = self.investigation.call_args.kwargs['settlement']
+        self.assertEqual((settlement.launch_id, settlement.result, settlement.settled_at),
+                         ('launch', result['body'], result['settled_at']))
+        self.investigation.assert_called_once()
+        self.merge.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('needs-next')
+        for name in ('threads-TASK-1', 'launches', 'needs-next'):
+            self.assertEqual((Path(self.c['_state']) / (name + '.json')).read_text(), 'legacy')
+
+    def test_explicit_merge_needs_next_ignores_no_pr_marker_and_requires_no_handoff(self):
+        self.settle()
+        report = self.thread('needs-next', pr=42)
+        self.assertIn('https://github.com/owner/project/pull/42', report['body'])
+        self.assertIn('NEEDS-NEXT-REF', report['body'])
+        self.handoff.assert_not_called()
+        self.investigation.assert_not_called()
+        self.merge.assert_called_once_with(self.c, self.lane, pr=42)
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('needs-next', pr=43)
+
+    def test_explicit_merge_ready_uses_merge_boundary_and_rejects_missing_handoff(self):
+        self.settle()
+        self.handoff.side_effect = ValueError('no timely comment')
+        with self.assertRaisesRegex(ValueError, 'no timely comment'):
+            self.thread('ready', 'TASK-2', pr=42)
+        self.assertNotIn('next_report', self.receipt())
+        self.handoff.side_effect = None
+        self.assertEqual(self.thread('ready', 'TASK-2', pr=42)['handoff'], 'merged-next')
+        self.handoff.assert_called_with(self.c, self.lane, next_ref='TASK-2',
+                                        boundary=self.lane.accepted_at + 120)
+
+    def test_cold_refusal_and_proven_nonstart_leave_no_stale_proof(self):
+        self.settle()
+        self.native.side_effect = mailbox.MailboxError('orca_capabilities_unavailable')
+        with self.assertRaisesRegex(mailbox.MailboxError, 'capabilities'):
+            self.thread('ready', 'TASK-2')
+        self.assertNotIn('next_report', self.receipt())
+
+        def no_spawn(*_, before_submit):
+            before_submit()
+            raise mailbox.NativeProcessNotStarted('not started')
+
+        self.native.side_effect = no_spawn
+        with self.assertRaises(mailbox.NativeProcessNotStarted):
+            self.thread('ready', 'TASK-2')
+        self.assertNotIn('next_report', self.receipt())
+        self.native.side_effect = self.send
+        self.investigation.side_effect = ValueError('Pad task reopened')
+        with self.assertRaisesRegex(ValueError, 'reopened'):
+            self.thread('ready', 'TASK-2')
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(self.investigation.call_count, 3)
+
+    def test_missing_native_id_fences_even_the_other_next_command(self):
+        self.settle()
+
+        def lose_reply(*_, before_submit):
+            before_submit()
+            return {}
+
+        self.native.side_effect = lose_reply
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.thread('needs-next')
+        self.native.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.thread('needs-next')
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('ready', 'TASK-2')
+        self.assertEqual(self.receipt()['next_report']['status'], 'sending')
+        self.native.assert_not_called()
+
+    def test_crash_before_commit_of_native_id_or_intent_removal_fences_retry(self):
+        self.settle()
+        write = state.write
+        for nonstart in (False, True):
+            with self.subTest(nonstart=nonstart):
+                # Replay each crash branch from the same settled attempt.
+                name, = Path(self.c['_state']).glob('slot-*-thread-*.json')
+                prior = name.read_bytes()
+
+                def interrupted(c, key, attempt):
+                    if attempt.get('next_report', {}).get('status') != 'sending':
+                        raise OSError('interrupted replacement')
+                    write(c, key, attempt)
+
+                def submit(*a, before_submit):
+                    if not nonstart:
+                        return self.send(*a, before_submit=before_submit)
+                    before_submit()
+                    raise mailbox.NativeProcessNotStarted('not started')
+
+                self.native.side_effect = submit
+                with patch.object(state, 'write', side_effect=interrupted), self.assertRaises(OSError):
+                    self.thread('needs-next')
+                self.assertEqual(self.receipt()['next_report']['status'], 'sending')
+                self.native.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+                    self.thread('needs-next')
+                self.native.assert_not_called()
+                name.write_bytes(prior)
+
+    def test_cli_routes_only_the_four_commands_and_keeps_pr_flag_log_only(self):
+        with patch.object(cli, 'load', return_value=self.c), redirect_stdout(StringIO()) as out:
+            with patch.object(sys, 'argv', ['fleet', 'thread', 'open', 'TASK-1']):
+                self.assertEqual(cli.main(), 0)
+            self.assertTrue(json.loads(out.getvalue())['recorded'])
+            with redirect_stderr(StringIO()) as error, patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1']):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('unavailable in disposable log mode', error.getvalue())
+            with patch.dict(self.c, {'lane_log': 'legacy'}), redirect_stderr(StringIO()) as error, patch.object(
+                    sys, 'argv', ['fleet', 'thread', 'needs-next', 'TASK-1', '--pr', '42']):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('only in disposable log mode', error.getvalue())

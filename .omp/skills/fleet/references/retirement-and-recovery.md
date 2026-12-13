@@ -47,13 +47,13 @@ non-empty next-piece description. It must follow the new merge or, for a
 validated no-PR result, settlement. Those are legacy examples. For disposable
 log-mode proof, attest on line one with
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after the investigation handoff boundary. Standalone merge attribution
-does not enable these commands or select a handoff. The investigation selector
-checks only the prefix and timestamp for the handoff; Main reads the comment and
-withholds restart for missing or vague work. The future log-mode PARK note uses
+60 seconds after the merge or investigation handoff boundary. In disposable
+log mode, pass `--pr N` to `thread ready` or `thread needs-next` for merged work;
+omit it for a settled Pad-done investigation. Only `thread open`, `result`,
+`ready` and `needs-next` are enabled there. The handoff proof checks prefix and
+time; Main still judges the action. The future log-mode PARK note uses
 `TASK-123 resume: Next-Action: rerun the focused checks`.
-Log-mode thread commands are not enabled yet. Pad done
-alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
+Pad done alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still
 raw-send native `status`, never keystrokes.
 

@@ -50,14 +50,15 @@ An ambiguous send lacking an ID refuses duplicates and requires reconciliation
 with Main/native history, never a raw-send workaround. Enqueue proves neither
 wake nor approval.
 
-The disposable log-mode selector does not enable task-thread commands. Its
-[readiness proof](../design/lane-event-log.md#readiness-proof-selection) uses
-`TASK-123 handoff: Next-Action: verify PARK refuses submodules` on NEXT, at least
-60 seconds after the investigation handoff boundary. The proof checks prefix
-and timing only; Main reads the comment and refuses vague or missing actions
-before restart. Standalone merge attribution is available to internal callers
-only; it does not enable delivery. The future log-mode PARK note uses
-`TASK-123 resume: Next-Action: rerun the focused checks`. Legacy notes are unchanged.
+[Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
+only `thread open`, `result`, `ready` and `needs-next`. For merged work pass
+`--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
+investigation. On NEXT, use
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
+60 seconds after the merge or the investigation handoff boundary. The proof
+checks prefix and timing only; Main checks the actual action. Ambiguous native
+sends stay fenced; retry a known ID only to finish recording. Legacy notes and
+publication rules are unchanged.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding

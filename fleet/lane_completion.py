@@ -88,6 +88,24 @@ def select_merge(c, lane: Snapshot, *, pr: int):
             'merged_at': merged_at, 'committed_at': committed_at}
 
 
+def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
+    """Check a NEXT declaration in the original Pad workspace after the selected proof."""
+    request = lane.request
+    workspace_id = request.get('pad_workspace_id')
+    if request.get('pad_workspace') != c['pad_workspace'] or not workspace_id:
+        raise ValueError('handoff requires the Pad workspace recorded at launch')
+    if not _REF.fullmatch(next_ref):
+        raise ValueError('expected an uppercase next Pad reference')
+    comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                         next_ref, '--format', 'json'], c['root'])
+    prefix = f'{lane.ref} handoff: Next-Action:'
+    for comment in comments:
+        if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
+                and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
+            return comment['id']
+    raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+
+
 def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = None):
     """Select proof for the supplied fold; caller owns its freshness and delivery."""
     _require_started(lane)
@@ -97,8 +115,6 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
     workspace_id, item_id = request.get('pad_workspace_id'), request.get('pad_item_id')
     if not workspace_id or not item_id:
         raise ValueError('completion requires the Pad workspace and item IDs recorded at launch')
-    if next_ref is not None and not _REF.fullmatch(next_ref):
-        raise ValueError('expected an uppercase next Pad reference')
     _require_clock(c)
     if any(getattr(settlement, field) != getattr(lane, field) for field in (
             'launch_id', 'slot', 'seq', 'session_id', 'terminal', 'incarnation')):
@@ -111,15 +127,7 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
     pad_item = ['pad', '--workspace', c['pad_workspace'], 'item']
     proof = {'kind': 'investigation', 'finished_ref': lane.ref, 'evidence': marker[1], 'settled_at': at}
     if next_ref is not None:
-        comments = json_run([*pad_item, 'comments', next_ref, '--format', 'json'], c['root'])
-        prefix = f'{lane.ref} handoff: Next-Action:'
-        for comment in comments:
-            if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
-                    and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
-                proof['handoff'] = comment['id']
-                break
-        else:
-            raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+        proof['handoff'] = select_handoff(c, lane, next_ref=next_ref, boundary=boundary)
     # Read done after the handoff so previously observed status can't mask a reopen.
     item = json_run([*pad_item, 'show', lane.ref, '--format', 'json'], c['root'])
     if item.get('workspace_id') != workspace_id or item.get('id') != item_id:

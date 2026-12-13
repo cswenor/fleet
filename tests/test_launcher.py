@@ -217,6 +217,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.intent['worktree'], 'tree')
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
+        self.assertEqual(pending.request['run'], c['coordinator']['run'])
         self.assertEqual(pending.request['repo'], c['repo'])
         self.assertEqual(pending.request['repo_id'], 1234)
         self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')

@@ -155,6 +155,11 @@ supervisor question replaces generic idle/missing-ready relays for proven lanes.
 Blocked/stalled/unknown observations retain their existing health treatment.
 Neither path dispatches or authorizes a fresh launch.
 
+For a disposable `lane_log: log` probe, see the
+[log-mode thread commands](task-threads.md#builder-task-threads). Pass `--pr N`
+to `ready` or `needs-next` for merged work; these commands do not launch a
+successor.
+
 Fresh independent read-only unadvised Sol medium reviewer is gate one for every
 PR; record reviewer/session/final-head findings. Fleet has no review bot: final
 head GitHub CI is gate two. Builder fixes task-caused failures and self-merges
