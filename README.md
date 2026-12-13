@@ -414,9 +414,11 @@ safe restart refusal/manual reconciliation, partial capture and real wait delive
 
 
 One service per project, private state under
-`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Atomic snapshots,
-pending events and successful per-recipient delivery receipts survive process
-restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
+`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
+capitalization of `repo`: if exactly one existing state directory matches except
+for case, Fleet refuses the new spelling without moving or changing state.
+Atomic snapshots, pending events and successful per-recipient delivery receipts
+survive process restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
 is at-least-once across a crash between Orca accepting a send and the local
 receipt write; no exactly-once guarantee. Read-only runs retain pending
 deliverable events until delivery is enabled. Routine PR status mail is off

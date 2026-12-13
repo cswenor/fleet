@@ -144,6 +144,9 @@ retryable outcome, including after a GitHub error. An event committed by the
 owning watch is returned even if another watch holds the lock during cleanup.
 TASK-301 isolates watch ownership and receipts by repository and PR, so another
 PR holding its lock cannot block an active watch from reporting a live change.
+TASK-303 protects watch continuity by refusing a case-only config change when
+a single existing state directory identifies the original spelling. No state
+is migrated.
 
 ## Remaining work and concrete acceptance
 

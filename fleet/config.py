@@ -278,5 +278,20 @@ def load(path, *, require_orca=True):
             raise ValueError('set orca to the absolute Orca CLI path')
     c['_path'] = str(path)
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    c['_state'] = str(base / 'fleet' / c['repo'].replace('/', '--'))
+    state_root = base / 'fleet' / c['repo'].replace('/', '--')
+    # Compare directory entry names: a path lookup alone accepts either spelling
+    # on a case-insensitive filesystem, but Fleet's state keys preserve case.
+    folded = state_root.name.lower()
+    try:
+        with os.scandir(state_root.parent) as siblings:
+            matches = [entry.name for entry in siblings
+                       if entry.name.lower() == folded and entry.is_dir()]
+    except FileNotFoundError:
+        matches = []
+    if len(matches) == 1 and matches[0] != state_root.name:
+        name = matches[0]
+        separator = c['repo'].index('/')
+        original = f'{name[:separator]}/{name[separator + 2:]}'
+        raise ValueError(f'repo spelling changed only in case; restore the original spelling {original}')
+    c['_state'] = str(state_root)
     return c
