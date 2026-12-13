@@ -161,7 +161,10 @@ returning shell. Retire requires a correlated `/exit` receipt and a clean native
 exit witness before it checks for closure and releases. Crashes and missing
 evidence leave the slot occupied. The readiness slice selects exact-launch
 Pad-done investigation and optional handoff evidence without delivery.
-Next: log-mode merge attribution, thread open, result and next-ref delivery; then PARK with
+The merge attribution slice checks the journal's exact source repository and task
+branch against a known GitHub PR, and requires both the merge and final head
+committer timestamps to be at least 60 seconds after accepted dispatch.
+Next: log-mode thread open, result and next-ref delivery; then PARK with
 conservative submodule refusal, reconcile, and supervisor before any live
 project flip. Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.

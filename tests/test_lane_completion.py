@@ -7,6 +7,116 @@ from fleet import lane_completion, lanelog
 from fleet.commands import CommandError
 
 
+class LaneMergeProofTests(unittest.TestCase):
+    def setUp(self):
+        self.config = {'repo': 'Owner/Project', 'root': '.'}
+        self.lane = lanelog.Snapshot(
+            5, phase='STARTED', ref='TASK-12', origin='import_free', accepted_at=1_800_000_000,
+            request={'repo': 'owner/PROJECT', 'branch': 'task-12-Exact'})
+        self.sha = '1' * 40
+        self.pull = {
+            'number': 42, 'merged_at': self.date(120), 'merge_commit_sha': '2' * 40,
+            'head': {'sha': self.sha, 'ref': 'task-12-Exact', 'repo': {'full_name': 'OWNER/project'}},
+        }
+        self.commit = {
+            'sha': self.sha, 'committer': {'date': self.date(60)}, 'author': {'date': self.date(-3600)},
+        }
+        self.clock = self.enterContext(patch.object(lane_completion, 'run', return_value='yes'))
+        self.github = self.enterContext(patch.object(lane_completion, 'gh', side_effect=self.api))
+
+    def date(self, offset):
+        return datetime.fromtimestamp(self.lane.accepted_at + offset, timezone.utc).isoformat()
+
+    def api(self, config, command, endpoint):
+        return {
+            'repos/Owner/Project/pulls/42': self.pull,
+            f'repos/Owner/Project/git/commits/{self.sha}': self.commit,
+        }[endpoint]
+
+    def select(self):
+        return lane_completion.select_merge(self.config, self.lane, pr=42)
+
+    def test_inherited_head_merged_during_restart_is_not_attributed(self):
+        self.commit['committer']['date'] = self.date(-1)
+        self.commit['author']['date'] = self.date(61)
+        with self.assertRaisesRegex(ValueError, 'final head committed less than'):
+            self.select()
+
+    def test_new_and_rebased_final_heads_qualify_at_inclusive_boundary(self):
+        self.pull['merged_at'] = self.date(60)
+        for authored in (-3600, 60):
+            with self.subTest(authored=authored):
+                self.commit['author']['date'] = self.date(authored)
+                proof = self.select()
+                self.assertEqual(proof['head_sha'], self.sha)
+                self.assertEqual(proof['pr'], 42)
+                self.assertEqual(proof['merged_at'], self.lane.accepted_at + 60)
+                self.assertEqual(proof['committed_at'], self.lane.accepted_at + 60)
+
+    def test_submargin_merge_refuses_without_fetching_commit(self):
+        self.pull['merged_at'] = self.date(59.999)
+        with self.assertRaisesRegex(ValueError, 'PR merged less than'):
+            self.select()
+        self.github.assert_called_once()
+
+    def test_submargin_final_head_refuses_despite_later_merge(self):
+        self.commit['committer']['date'] = self.date(59.999)
+        with self.assertRaisesRegex(ValueError, 'final head committed less than'):
+            self.select()
+
+    def test_wrong_pr_source_identity_or_missing_head_cannot_prove_attribution(self):
+        exact, head = self.pull, self.pull['head']
+        for fields, reason in (
+            ({'number': 43}, 'exact PR'),
+            ({'merged_at': None}, 'PR evidence unavailable'),
+            ({'head': {**head, 'repo': {'full_name': 'fork/project'}}}, 'exact PR'),
+            ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact PR'),
+            ({'head': {**head, 'repo': None}}, 'PR evidence unavailable'),
+            ({'head': {**head, 'sha': None}}, 'no valid final head SHA'),
+        ):
+            with self.subTest(fields=fields):
+                self.pull = {**exact, **fields}
+                self.github.reset_mock()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.select()
+                self.github.assert_called_once()
+
+    def test_missing_git_object_date_or_sha_cannot_be_substituted(self):
+        exact = self.commit
+        for commit, reason in (
+            (None, 'commit evidence unavailable'),
+            ({**exact, 'committer': {}}, 'commit evidence unavailable'),
+            ({**exact, 'committer': {'date': '2027-01-15T08:01:00'}}, 'commit evidence unavailable'),
+            ({**exact, 'sha': self.pull['merge_commit_sha']}, 'does not match'),
+        ):
+            with self.subTest(commit=commit):
+                self.commit = commit
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.select()
+        self.github.side_effect = [self.pull, CommandError('not found')]
+        with self.assertRaisesRegex(ValueError, 'commit evidence unavailable'):
+            self.select()
+
+    def test_unaccepted_or_unbound_launch_cannot_query_github(self):
+        exact = self.lane
+        for fields, reason in (
+            ({'phase': 'DISPATCHED'}, 'accepted STARTED'),
+            ({'accepted_at': None}, 'accepted STARTED'),
+            ({'request': {'branch': 'task-12-Exact'}}, 'repository and exact branch'),
+            ({'request': {**exact.request, 'repo': 'old/project'}}, 'repository and exact branch'),
+            ({'request': {'repo': 'Owner/Project'}}, 'repository and exact branch'),
+        ):
+            with self.subTest(fields=fields):
+                self.lane = replace(exact, **fields)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.select()
+        self.lane = exact
+        self.clock.return_value = 'no'
+        with self.assertRaisesRegex(ValueError, 'NTP-synchronized'):
+            self.select()
+        self.github.assert_not_called()
+
+
 class LaneCompletionTests(unittest.TestCase):
     def setUp(self):
         self.config = {'pad_workspace': 'test', 'root': '.'}

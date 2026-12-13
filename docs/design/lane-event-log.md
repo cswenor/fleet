@@ -380,7 +380,23 @@ receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate
 settlement and Pad must report the task done. Unavailable Pad reads cannot
-supply proof. This slice does not select merge evidence.
+supply proof.
+
+For a known PR number, `fleet.lane_completion.select_merge` reads the PR in the
+configured GitHub repository and checks that its source repository and branch
+match those recorded in the accepted `STARTED` launch. Repository names are
+case-insensitive; branch names are not. Older reservations without the repository
+cannot supply merge proof. The PR's merge time and the committer time from the
+GitHub Git commit object for its exact final head must each be at least 60 seconds
+after accepted dispatch. The squash/merge commit and author date are not evidence.
+An unchanged inherited head does not qualify just because it merges during the
+launch. A new or rebased head can qualify. This attributes work by time under
+the documented honest-clock contract: the committing host must also stay
+synchronized, and operators must not override committer timestamps or let
+another operator write the task branch during the attempt. The host NTP check
+does not verify those prerequisites. Launch records the configured repository;
+it does not query GitHub or capture a starting head for this proof. The
+selector does not discover PRs, select a handoff, or authorize delivery.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example

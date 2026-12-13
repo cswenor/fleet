@@ -55,7 +55,8 @@ The disposable log-mode selector does not enable task-thread commands. Its
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules` on NEXT, at least
 60 seconds after the investigation handoff boundary. The proof checks prefix
 and timing only; Main reads the comment and refuses vague or missing actions
-before restart. Merge proof is not enabled. The future log-mode PARK note uses
+before restart. Standalone merge attribution is available to internal callers
+only; it does not enable delivery. The future log-mode PARK note uses
 `TASK-123 resume: Next-Action: rerun the focused checks`. Legacy notes are unchanged.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks

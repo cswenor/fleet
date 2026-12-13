@@ -216,6 +216,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.intent['worktree'], 'tree')
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
+        self.assertEqual(pending.request['repo'], c['repo'])
         self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')
         self.assertEqual(pending.request['pad_item_id'], 'TASK-123-id')
         command = shlex.split(args[args.index('--command') + 1])
