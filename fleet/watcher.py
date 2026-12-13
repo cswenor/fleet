@@ -160,13 +160,13 @@ def _queue_events(before, after, number):
 
 def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False):
     deadline = time.monotonic() + timeout
-    github_usage.record()
     caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
-    # Claim the slug/PR before GitHub I/O so a slow lookup cannot reclaim a replaced watch.
+    # Claim before usage accounting or GitHub I/O so a slow watch cannot reclaim ownership.
     owners = _watch_state(c, number, None)
     key, generation = _claim(owners, caller, number)
     error = None
     try:
+        github_usage.record()
         result = _watch_repo(c, number, timeout, interval, caller, include_seen, owners,
                              key, generation, deadline)
     except (ValueError, OSError, CommandError) as exc:

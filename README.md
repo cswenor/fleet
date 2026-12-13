@@ -718,7 +718,8 @@ Independent `github_collection` timestamps describe actual normal probes;
 `full_interval_seconds`, `full_finished_at` and `full_expected_at` separately
 describe enrichment backoff. Full reuse does not reset its last-completed time.
 
-`watch-pr` looks up the repository ID on GitHub.com once per invocation. It uses
+`watch-pr` snapshot reuse supports GitHub.com only. The watch looks up the
+repository ID once per invocation. It uses
 the supervisor snapshot only when the slug and ID match, the PR is present, and
 publication age is at most one observed cycle plus 15 seconds. A snapshot with
 no ID or a different ID is ignored. Quiesce Fleet before renaming or transferring

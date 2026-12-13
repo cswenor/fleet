@@ -56,6 +56,16 @@ class WatchOwnershipTests(unittest.TestCase):
         self.assertEqual(self.collect.call_count, 2)
         self.assertEqual(state.read(self.owners(), 'watch-pr-owners'), {})
 
+    def test_replacement_during_usage_accounting_keeps_newer_invocation(self):
+        def record_first():
+            record.side_effect = None
+            self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+        with patch.object(watcher.github_usage, 'record', side_effect=record_first) as record:
+            result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
+        self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
+        self.assertEqual(self.collect.call_count, 1)
+
     def test_replacement_during_repo_lookup_keeps_newer_invocation(self):
         def resolve_first(argv_config, *args):
             watcher.gh.side_effect = None

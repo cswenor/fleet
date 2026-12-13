@@ -25,6 +25,7 @@ over the `--terminal` fallback; anonymous calls retain repeated initial delivery
 Terminal `event: merged`/`closed` always returns immediately, even with a prior
 receipt: stop looping. `github_budget_deferred` exits 5 with Unix `until`; wait
 until reset in bounded async segments with steering checkpoints before re-arming.
+`watch-pr` snapshot reuse supports GitHub.com only, not GitHub Enterprise Server.
 Watches look up the GitHub.com repository ID once per invocation. Reuse requires
 the same ID and a fresh supervisor snapshot (one observed cycle plus 15 seconds,
 including collection duration). Legacy snapshots without an ID are not evidence.
