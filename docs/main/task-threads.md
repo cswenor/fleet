@@ -55,8 +55,9 @@ with Main/native history, never a raw-send workaround. Enqueue proves neither
 wake nor approval.
 
 [Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
-only `thread open`, `result`, `ready`, `needs-next` and
-[`parked`](../design/lane-event-log.md#disposable-park). For merged work pass
+the primary builder thread, including decisions, typed reports and steering,
+but not continuation, emergency STOP or supervisor wake. Main uses native
+Run mail while log-mode `fleet wait` is unavailable. For merged work pass
 `--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
 investigation. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least

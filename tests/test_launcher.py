@@ -670,7 +670,7 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(self.created, 0)
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
-    def test_log_launch_prompt_does_not_assign_a_task_or_require_unavailable_commands(self):
+    def test_log_launch_assigns_the_task_without_promising_unavailable_lifecycle_commands(self):
         self._log_mode()
         self.c['review'] = {'accepted_verdicts': ['PASS', 'BASELINE-ONLY']}
 
@@ -678,10 +678,15 @@ class RestartTests(unittest.TestCase):
             if args[:2] == ('terminal', 'create'):
                 prompt, = Path(c['_state']).glob('prompt-*.txt')
                 text = prompt.read_text()
-                self.assertNotIn('thread open', text)
-                self.assertNotIn('Publish this task', text)
-                self.assertNotIn('INDEPENDENT REVIEW GATE', text)
-                self.assertIn('disposable startup probe', text)
+                self.assertTrue(text.startswith('Pad-Ref: TASK-123\n'))
+                self.assertIn('thread open TASK-123 --slot', text)
+                self.assertIn('thread report TASK-123', text)
+                self.assertIn('thread ready NEXT [--pr N]', text)
+                self.assertIn('thread needs-next TASK-123 [--pr N]', text)
+                self.assertIn('INDEPENDENT REVIEW GATE', text)
+                self.assertIn('Supervisor wake is unavailable', text)
+                self.assertNotIn('thread reopen TASK-123', text)
+                self.assertNotIn('thread stop TASK-123', text)
             return self._native_logged_start(c, *args)
 
         with patch.object(self, 'orca', side_effect=dispatch):

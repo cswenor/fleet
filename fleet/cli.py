@@ -198,11 +198,16 @@ def main():
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
-                print(json.dumps(lane_threads.execute(c, args)))
-                return 0
+                result = lane_threads.execute(c, args)
+                if args.thread_command == 'check':
+                    for message in result['messages']:
+                        print(json.dumps(message))
+                else:
+                    print(json.dumps(result))
+                return 3 if result.get('event') == 'timeout' else 0
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
-            if args.command not in ('launch', 'retire', 'reconcile', 'serve'):
+            if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')

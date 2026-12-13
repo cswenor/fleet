@@ -154,9 +154,9 @@ def git_is_ancestor(commit, tip, cwd):
     raise CommandError('git could not determine merge ancestry')
 
 
-def json_run(argv, cwd=None):
+def json_run(argv, cwd=None, timeout=60):
     try:
-        return json.loads(run(argv, cwd))
+        return json.loads(run(argv, cwd, timeout=timeout))
     except json.JSONDecodeError as e:
         raise CommandError('invalid command JSON') from e
 

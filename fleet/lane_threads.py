@@ -1,4 +1,5 @@
 """Disposable task thread receipts; only the lane fold grants ownership."""
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -8,23 +9,28 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
-from . import lane_completion, lanelog, restart, state, threads
+from . import lane_completion, lanelog, restart, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, run
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request
 
 
-_COMMANDS = ('open', 'result', 'ready', 'needs-next', 'parked')
+_COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
+             'result', 'ready', 'needs-next', 'parked')
 
 
-def _live(c, lane, slot):
-    row = orca(c, 'terminal', 'show', '--terminal', lane.terminal)['terminal']
+def _io_timeout():
+    return 60
+
+
+def _live(c, lane, slot, *, timeout=_io_timeout):
+    row = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=timeout())['terminal']
     launch = lane.request
     if (row.get('handle') != lane.terminal or row.get('incarnationId') != lane.incarnation
             or row.get('worktreePath') != slot or row.get('worktreeId') != launch['worktree']
             or row.get('connected') is not True or row.get('writable') is not True or row.get('orphaned')):
         raise ValueError('thread terminal ownership is unknown or changed')
-    threads.identity(c)  # Requires the caller to be unbound; never bind a builder.
+    threads._require_unbound(c, lane.terminal, timeout=timeout())
     authority, argv = launch['authority'], launch['argv']
     identity = authority.get('file_identity')
     if (authority.get('executable') != argv[0] or not isinstance(identity, list)
@@ -33,7 +39,7 @@ def _live(c, lane, slot):
     record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': launch['journal_dir'],
               'executable_identity': tuple(identity), 'pty_process': 'exec-omp'}
     restart._session_log(record, purpose='thread')
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'])
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'], timeout=timeout())
     if lease.get('held') != [lane.session_id] or lease.get('unknown') != []:
         raise ValueError('recorded OMP session is not positively live')
     restart._foreground(c, record, slot, lane.terminal)
@@ -58,32 +64,28 @@ def _open(c, lane, slot, attempt, save):
         save()
 
 
-def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label):
-    """One native send: absent -> SENDING -> SENT -> Pad recorded."""
-    thread_id = attempt['thread_id']
-    # Readiness proof can involve several external reads. Recheck the live
-    # binding after those reads, still under the same lease.
-    _live(c, lane, slot)
-    if key not in attempt:
+def _submit(c, receipts, save, key, report, *args, before_intent=None):
+    """One native send: absent -> SENDING -> SENT."""
+    previous = receipts.get(key)
+    if previous is not report:
         def intent():
-            if report.get('completion', {}).get('kind') == 'investigation':
-                # Pad may have reopened during model, liveness or capability
-                # checks. Keep this final read before SENDING, not on replay.
-                lane_completion.require_investigation_done(c, lane)
+            if before_intent is not None:
+                before_intent()
             report['status'] = 'sending'
-            attempt[key] = report
+            receipts[key] = report
             save()
 
         try:
-            reply = request(c, 'send', '--from', lane.terminal, '--to', 'run:' + lane.request['run'],
-                            '--type', kind, '--thread-id', thread_id, '--subject', subject,
-                            '--body', report['body'], before_submit=intent)
+            reply = request(c, 'send', *args, '--body', report['body'], before_submit=intent)
         except NativeProcessNotStarted:
-            del attempt[key]
+            if previous is None:
+                del receipts[key]
+            else:
+                receipts[key] = previous
             save()
             raise
         except (CommandError, OSError, UnicodeError) as exc:
-            if key not in attempt:
+            if receipts.get(key) is not report:
                 raise  # Cold capability failure never persisted an intent.
             raise ValueError('native send outcome unknown; reconcile native inbox; never resend') from exc
         message = reply.get('message')
@@ -94,6 +96,19 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
         save()
     if report['status'] != 'sent':
         raise ValueError('ambiguous native send; reconcile native inbox; never resend')
+
+
+def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label):
+    thread_id = attempt['thread_id']
+    _live(c, lane, slot)
+    # Pad may have reopened during model, liveness or capability checks.
+    def check_done():
+        if report.get('completion', {}).get('kind') == 'investigation':
+            lane_completion.require_investigation_done(c, lane)
+
+    _submit(c, attempt, save, key, report, '--from', lane.terminal,
+            '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
+            thread_id, '--subject', subject, before_intent=check_done)
     if not report.get('recorded'):
         threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
                     f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'
@@ -102,7 +117,53 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
         save()
 
 
+def _pending_decision(attempt):
+    question = attempt.get('question')
+    return question if question and not question.get('reply_recorded') else None
+
+
+def _record_question(c, lane, attempt, save, question, *, timeout=_io_timeout):
+    if not question.get('question_recorded'):
+        threads._record_question(c, lane.ref, {'id': attempt['thread_id']}, lane.launch_id, question,
+                                 timeout=timeout())
+        save()
+
+
+def _question(c, lane, slot, attempt, save, args):
+    if 'result' in attempt:
+        raise ValueError('this attempt is completing or settled')
+    if question := _pending_decision(attempt):
+        if question['status'] == 'sending':
+            raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
+        raise ValueError(f'pending decision {question["message_id"]} on {question["thread_id"]}; use thread wait')
+    _live(c, lane, slot)
+    if args.thread_command == 'report':
+        body, subject = args.text, f'{lane.ref}: {args.kind}'
+        payload = threads._report_payload(lane.ref, args.kind, args.pr, args.head, body)
+        if args.head.lower() != run(['git', 'rev-parse', 'HEAD'], slot).strip().lower():
+            raise ValueError('report head differs from current task slot HEAD')
+    else:
+        body, subject = args.body, args.subject or f'{lane.ref}: decision'
+        payload = None
+    if not body.strip():
+        raise ValueError('question body is required')
+    thread_id = f'{attempt["thread_id"]}/{lane.launch_id}/{uuid4()}'
+    question = {'body': body, 'subject': subject, 'thread_id': thread_id}
+    if payload is not None:
+        question['payload'] = payload
+    # Keep the last answered question if capability probing refuses before intent.
+    # No new question can overwrite an unresolved intent.
+    _submit(c, attempt, save, 'question', question, '--from', lane.terminal,
+            '--to', 'run:' + lane.request['run'], '--type', 'question',
+            '--thread-id', thread_id, '--subject', subject,
+            *(['--payload', json.dumps(payload)] if payload is not None else ()))
+    _record_question(c, lane, attempt, save, question)
+    return {**question, 'sent': True, 'notice': 'Use thread wait; do not send a separate question.'}
+
+
 def _result(c, lane, slot, attempt, save, body):
+    if _pending_decision(attempt):
+        raise ValueError('pending decision must be resolved and recorded before settlement')
     if not body.strip():
         raise ValueError('thread result requires a nonempty outcome')
     report = attempt.get('result')
@@ -260,6 +321,8 @@ def _park_evidence(c, lane, slot, resume_note):
 
 
 def _park(c, lane, slot, log, attempt, save, resume_note):
+    if _pending_decision(attempt):
+        raise ValueError('pending decision must be resolved and recorded before PARK')
     if 'result' in attempt:
         raise ValueError('park requires an unsettled canonical attempt with no result in progress')
     if not resume_note.strip():
@@ -326,26 +389,17 @@ def require_no_pending_park(c, lane):
         raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
 
 
-def execute(c, args):
+@contextmanager
+def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
     command = args.thread_command
-    if command not in _COMMANDS:
-        raise ValueError(f'thread {command} is unavailable in disposable log mode')
-    threads._name(args.ref)  # Validate the user-supplied Pad reference.
-    caller = os.environ.get('ORCA_TERMINAL_HANDLE')
-    if not caller or caller == c['coordinator']['terminal']:
-        raise ValueError('log-mode threads require the builder terminal identity')
-    slot = orca(c, 'terminal', 'show', '--terminal', caller)['terminal'].get('worktreePath')
-    requested = getattr(args, 'slot', None)
-    if slot not in c['builder']['slots'] or (requested is not None and str(Path(requested).resolve()) != slot):
-        raise ValueError('thread requires the exact configured slot')
-    with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
+    with lanelog.locked(c, slot, wait_seconds=min(15, timeout()), existing=True) as log:
         if str(Path(slot).resolve()) != slot:
             raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()
         launch = lane.request or {}
         parked_replay = command == 'parked' and lane.phase == 'PARKED' and lane.last_event == 'parked'
         if (not lane.imported or (lane.phase != 'STARTED' and not parked_replay)
-                or lane.terminal != caller or lane.accepted_at is None
+                or (caller is not None and lane.terminal != caller) or lane.accepted_at is None
                 or launch.get('pty_process') != 'exec-omp' or not launch.get('worktree')
                 or not launch.get('branch') or (command != 'ready' and args.ref != lane.ref)):
             raise ValueError('thread requires the exact current primary journal launch')
@@ -360,6 +414,137 @@ def execute(c, args):
 
         if command != 'parked' and 'park' in attempt:
             raise ValueError('PARK report in progress; finish the same park receipt or reconcile it')
+        yield log, lane, attempt, save
+
+
+def _wait(c, args, caller):
+    if not 1 <= args.timeout <= 1800:
+        raise ValueError('timeout must be 1 to 1800 seconds')
+    deadline = time.monotonic() + args.timeout
+
+    def timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('thread wait deadline reached')
+        return min(60, remaining)
+
+    result = {'ref': args.ref, 'readOnly': True, 'requestedLimit': 1000, 'messages': []}
+    try:
+        return _wait_until(c, args, caller, timeout, result)
+    except (CommandError, OSError, state.LauncherBusy) as exc:
+        if not isinstance(exc, TimeoutError) and time.monotonic() < deadline:
+            raise
+        return {**result, 'event': 'timeout'}
+
+
+def _wait_until(c, args, caller, timeout, result):
+    slot = _builder_slot(c, args, caller, timeout=timeout())
+    with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+        _live(c, lane, slot, timeout=timeout)
+        question = attempt.get('question')
+        if question is None:
+            raise ValueError('no question to wait for')
+        if question['status'] == 'sending':
+            raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
+        result.update(thread_id=attempt['thread_id'], attempt=lane.launch_id, question=question['message_id'])
+        _record_question(c, lane, attempt, save, question, timeout=timeout)
+        scope, token = attempt['scope'], question['thread_id']
+    while True:
+        reply = question.get('reply')
+        if reply is None:
+            history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
+            messages = history.get('messages')
+            if not isinstance(messages, list) or history.get('count') != len(messages):
+                raise ValueError('invalid terminal inbox')
+            result['messages'] = messages
+            reply = next((m for m in messages if threads._matches_native_reply(c, {'terminal': caller}, question, m)
+                          and isinstance(m.get('body'), str)), None)
+        with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+            question = attempt.get('question', {})
+            if scope != attempt['scope'] or token != question.get('thread_id'):
+                raise ValueError('launch or question changed; re-run thread wait')
+            if question.get('reply') or reply is not None:
+                if not question.get('reply_recorded'):
+                    _live(c, lane, slot, timeout=timeout)
+                    timeout()
+                    if 'reply' not in question:
+                        question['reply'] = reply
+                        save()
+                    decision = question['reply']
+                    threads.pad(c, lane.ref, f'Fleet task thread: {attempt["thread_id"]}\n'
+                                f'Attempt: {lane.launch_id}\nQuestion: {question["message_id"]}\n'
+                                f'Reply: {decision["id"]}\nNative subthread: {token}\nDecision: {decision["body"]}',
+                                timeout=timeout())
+                    question['reply_recorded'] = True
+                    save()
+                return {**result, 'event': 'reply', 'reply': question['reply']}
+        time.sleep(min(2, timeout()))
+
+
+def _send(c, args):
+    if args.priority:
+        raise ValueError('priority steering is unavailable; use normal send and bounded checks')
+    if not args.body.strip():
+        raise ValueError('steering body must be non-empty')
+    caller = steering._main(c)
+    matches = []
+    for slot in c['builder']['slots']:
+        lane = lanelog.read_snapshot(c, slot)
+        if lane.phase == 'STARTED' and lane.ref == args.ref:
+            matches.append((slot, lane.launch_id))
+    if len(matches) != 1:
+        raise ValueError('steering requires a unique current journal launch for this ref')
+    slot, launch_id = matches[0]
+    with _attempt(c, args, slot) as (_, lane, attempt, save):
+        if lane.launch_id != launch_id or 'result' in attempt:
+            raise ValueError('steering requires the same opened, unsettled attempt')
+        _live(c, lane, slot)
+        receipts = attempt.setdefault('steering', {})
+        if any(r['status'] == 'sending' for r in receipts.values()):
+            raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
+        token = str(uuid4())
+        report = {'token': token, 'body': args.body, 'at': time.time(), 'order': len(receipts) + 1}
+        _submit(c, receipts, save, token, report, '--from', caller, '--to', lane.terminal,
+                '--type', 'status', '--thread-id', attempt['thread_id'],
+                '--subject', f'{lane.ref}: steering')
+        return report
+
+
+def _check(attempt, save, token):
+    receipts = attempt.get('steering', {})
+    if token is not None:
+        receipt = receipts.get(token)
+        if not receipt or receipt['status'] != 'sent':
+            raise ValueError('unknown or unsent steering acknowledgement token')
+        if not receipt.get('acknowledged_at'):
+            receipt['acknowledged_at'] = time.time()
+            save()
+    pending = (r for r in receipts.values() if r['status'] == 'sent' and not r.get('acknowledged_at'))
+    return {'messages': sorted(pending, key=lambda r: r['order'])}
+
+
+def _builder_slot(c, args, caller, *, timeout=60):
+    slot = orca(c, 'terminal', 'show', '--terminal', caller, timeout=timeout)['terminal'].get('worktreePath')
+    requested = getattr(args, 'slot', None)
+    if slot not in c['builder']['slots'] or (requested is not None and str(Path(requested).resolve()) != slot):
+        raise ValueError('thread requires the exact configured slot')
+    return slot
+
+
+def execute(c, args):
+    command = args.thread_command
+    if command not in _COMMANDS:
+        raise ValueError(f'thread {command} is unavailable in disposable log mode')
+    threads._name(args.ref)
+    if command == 'send':
+        return _send(c, args)
+    caller = os.environ.get('ORCA_TERMINAL_HANDLE')
+    if not caller or caller == c['coordinator']['terminal']:
+        raise ValueError('log-mode threads require the builder terminal identity')
+    if command == 'wait':
+        return _wait(c, args, caller)
+    slot = _builder_slot(c, args, caller)
+    with _attempt(c, args, slot, caller) as (log, lane, attempt, save):
         if command == 'parked':
             report = _park(c, lane, slot, log, attempt, save, args.resume_note)
         elif command == 'open':
@@ -368,6 +553,11 @@ def execute(c, args):
             report = {'recorded': True}
         elif command == 'result':
             report = _result(c, lane, slot, attempt, save, args.body)
+        elif command in ('question', 'report'):
+            report = _question(c, lane, slot, attempt, save, args)
+        elif command == 'check':
+            _live(c, lane, slot)
+            report = _check(attempt, save, args.ack)
         else:
             report = _next(c, lane, slot, attempt, save, args.ref if command == 'ready' else None,
                            getattr(args, 'body', ''), args.pr)

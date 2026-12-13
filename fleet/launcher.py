@@ -603,11 +603,13 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
+    logged = c.get('lane_log') == 'log'
     if c.get('publication', {}).get('mode') == 'auto_merge':
+        if logged:
+            raise ValueError('auto-merge launch is unavailable in disposable log mode')
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    logged = c.get('lane_log') == 'log'
     if logged and _locked:
         raise ValueError('guarded replacement is not available in log mode')
     lock = nullcontext() if _locked or logged else state.lock(c, 'launcher', operation='launch')
@@ -792,9 +794,30 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         publish_instruction = (
             'Publish through the auto-merge release policy below, not project self-merge rules.'
             if auto_merge else 'Self-publish according to project rules.')
-        prompt = ('This is a disposable startup probe, not a task assignment. Do not use tools, '
-                  'open a Fleet thread, change files or send messages. Reply only: startup probe ready.'
-                  if logged else f'''Pad-Ref: {ref}
+        decision_wait = (
+            f'Supervisor wake is unavailable in disposable log mode. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions.'
+            if logged else
+            f'After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.')
+        continuation = (
+            'Log-mode thread reopen is unavailable; consult Main before settling if more decisions are needed.'
+            if logged else
+            f'If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same --config as thread open; never fall back to direct Run questions.')
+        stop_instruction = (
+            'Emergency STOP and automatic replacement are unavailable in disposable log mode; do not inject terminal input.'
+            if logged else
+            f'If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.')
+        pr_option = ' [--pr N]' if logged else ''
+        log_instructions = (
+            'Disposable log mode: if thread open reports a busy slot, retry at the next bounded checkpoint; do not work until open succeeds. '
+            'Main verifies watch-pr prerequisites before assigning disposable PR work. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
+            'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. Otherwise do investigation only; do not open a PR. '
+            'For merged work pass --pr N with ready or needs-next; omit it only for Pad-done investigation completion. '
+            f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
+            f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
+            'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
+            if logged else '')
+        no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
+        prompt = f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.
 {c['_model_selection']['model_description']}
 Prepared task branch: {branch}. Publish this task from this branch.
@@ -802,19 +825,19 @@ Prepared task branch: {branch}. Publish this task from this branch.
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
 Open the durable task thread before working: {thread_command}
-Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
+{log_instructions}Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
 Use the following durable command only for ordinary progress/PARK reports, not decisions or FRESH-READY; never use terminal input:
 {shlex.quote(c['orca'])} orchestration send --to run:{c['coordinator']['run']} --type status --subject "{ref}: report" --body "<evidence and outcome>"
 Decision requests use EXACTLY ONE channel: fleet thread question {ref}, with the same --config as thread open. It sends the native type question to run:{c['coordinator']['run']} itself; NEVER also send a direct orca send/ask/question for the same decision. Follow-ups use reply/status in the same pending native subthread, not a new direct question. Use fleet thread wait {ref} --timeout 600 for replies and fleet thread result {ref} for the final outcome, with the same --config. Ordinary direct reports use --type status only.
-After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.
+{decision_wait}
 For release-ready, review, CI-failure or result reports that need Main action, use fleet --config CONFIG thread report {ref} --kind release_ready|review_request|ci_failed|result --pr N --head FULL_SHA "text" (choose one kind; same config as thread open). This sends one typed question, not an ordinary status; await its reply with thread wait. Do not also send thread question or a direct question for the same ask. Typed result asks do not settle the task; thread result remains the final settlement.
-If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same config as thread open; never fall back to direct Run questions.
-After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
-Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref). Main-recorded exact-launch no-PR retirement evidence also qualifies. Never claim a PR was published; all publication and idle/session/ownership guards remain.
-FRESH-READY sends a native question requesting Main's launch ruling and wakes its decision-filtered wait. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
-If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command} as your last lane action and end your turn. It verifies a new merged PR after launch or an explicit pushed-WIP park completion, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
+{continuation}
+After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command}{pr_option} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
+Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref).{no_pr_retirement} Never claim a PR was published; all publication and idle/session/ownership guards remain.
+FRESH-READY sends a native question requesting Main's launch ruling{' (enqueue only, no automatic wake)' if logged else ' and wakes its decision-filtered wait'}. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
+If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command}{pr_option} as your last lane action and end your turn. It verifies {'an exact new merge or settled investigation' if logged else 'a new merged PR after launch or an explicit pushed-WIP park completion'}, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
 After a successful ready report, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path.
-An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 540 armed as a background job with a separate Bash tool `timeout` of 600 seconds and the same --config as thread open. On omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`. If the effective Bash tool cap is below 600 seconds, round it down to a whole-second deadline and set the watch's `--timeout` to that deadline minus 60 if the result is at least 30, otherwise half the deadline rounded down (minimum 1); if the deadline is below 2 seconds, resolve the tool limit before starting. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility. Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
+An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 540 armed as a background job with a separate Bash tool `timeout` of 600 seconds and the same --config as thread open. On omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`. If the effective Bash tool cap is below 600 seconds, round it down to a whole-second deadline and set the watch's `--timeout` to that deadline minus 60 if the result is at least 30, otherwise half the deadline rounded down (minimum 1); if the deadline is below 2 seconds, resolve the tool limit before starting. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. {'Automatic PR relays are disabled in disposable log mode; use watch-pr for builder visibility.' if logged else 'PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility.'} Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
 Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. After the one-time GitHub repository ID lookup, matching fresh supervisor snapshots need no PR requests; --debug shows source/fallback reason and poll counters.
 Run anything that can exceed a few minutes (test suites, evals, profilers) as a background job (in the Bash tool on omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`) with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. The long job itself may run longer than 600 seconds; EVERY foreground/background inbox or CI wait segment, including wait-tool calls and watch-pr timeouts, MUST be at most 600 seconds (10 minutes). Bound each wait, not total job runtime. On a background job timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit job timeout is the hang detector.
 Between EVERY wait segment and at natural work checkpoints, run: {check_command}
@@ -823,13 +846,13 @@ On exit 4 / "launcher busy", retry later (about 60s); never loop tightly. Normal
 If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lock was busy for 5s; retry later, never tightly. Read-only check never takes that lock.
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
-If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
+{stop_instruction}
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'The disposable PARKED lane remains occupied; retirement and reassignment are not supported.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
-''')
+'''
         verdicts = c.get('review', {}).get('accepted_verdicts')
         baseline_allowed = verdicts is not None and 'BASELINE-ONLY' in verdicts
-        if verdicts is not None and not logged:
+        if verdicts is not None:
             prompt += f'''
 INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
 This list is set at launch. Honor any narrower verdict policy communicated by Main.
@@ -840,7 +863,7 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
 '''
             prompt += '''Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
 '''
-        if auto_merge and not logged:
+        if auto_merge:
             verdict = 'accepted verdict' if baseline_allowed else 'PASS'
             accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')

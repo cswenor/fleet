@@ -67,22 +67,26 @@ def identity(c):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller:
         raise ValueError('thread commands require ORCA_TERMINAL_HANDLE')
-    bound = request(c, 'run-current', '--from', caller)
+    _require_unbound(c, caller)
+    return caller
+
+
+def _require_unbound(c, caller, **kwargs):
+    bound = request(c, 'run-current', '--from', caller, **kwargs)
     if 'run' not in bound:
         raise ValueError('builder terminal Run binding is unknown')
     if bound['run'] is not None:
         raise ValueError('builder terminal must not be Run-bound')
-    return caller
 
 
-def pad(c, ref, body):
-    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'])
+def pad(c, ref, body, **kwargs):
+    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'], **kwargs)
 
 
-def _record_question(c, ref, task, key, q):
+def _record_question(c, ref, task, key, q, **kwargs):
     if not q.get('question_recorded'):
         typed = '\nFleet typed report: ' + json.dumps(q['payload']) if 'payload' in q else ''
-        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}")
+        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}", **kwargs)
         q['question_recorded'] = True
 
 
@@ -269,8 +273,7 @@ def question(c, ref, body, subject=None, *, payload=None):
 REPORT_KINDS = ('release_ready', 'review_request', 'ci_failed', 'result')
 
 
-def report(c, ref, kind, pr, head, body):
-    """Typed action requests share question ownership, ambiguity and reply guards."""
+def _report_payload(ref, kind, pr, head, body):
     if kind not in REPORT_KINDS:
         raise ValueError('unknown report kind')
     if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
@@ -279,11 +282,16 @@ def report(c, ref, kind, pr, head, body):
         raise ValueError('report head must be a full commit SHA')
     if not isinstance(body, str) or not body.strip():
         raise ValueError('report text is required')
+    return {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
+
+
+def report(c, ref, kind, pr, head, body):
+    """Typed action requests share question ownership, ambiguity and reply guards."""
+    payload = _report_payload(ref, kind, pr, head, body)
     _, _, _, attempt = current(c, ref, identity(c))
     actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
     if head.lower() != actual_head.lower():
         raise ValueError('report head differs from current task slot HEAD')
-    payload = {'fleet_report': {'ref': ref, 'kind': kind, 'pr': pr, 'head': head}}
     return question(c, ref, body, f'{ref}: {kind}', payload=payload)
 
 
@@ -366,21 +374,21 @@ def pending_questions(c, slot, launch):
             yield ref, q
 
 
+def _matches_native_reply(c, attempt, question, message):
+    return (_matches_reply(c, attempt, question, message)
+            and message.get('run_id') == c['coordinator']['run']
+            and message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+
+
 def decision_reply(c, launch, question):
     """Native unique-question subthread evidence; never consume or acknowledge mail."""
     history = request(c, 'inbox', '--terminal', launch['terminal'], '--limit', '1000')
     messages = history.get('messages')
     if not isinstance(messages, list) or history.get('count') != len(messages):
         raise ValueError('invalid terminal inbox')
-    replies = [m for m in messages if
-               m.get('thread_id') == question['thread_id']
-               and m.get('from_handle') == c['coordinator']['terminal']
-               and m.get('to_handle') == launch['terminal']
-               and m.get('run_id') == c['coordinator']['run']
-               and m.get('type') == 'status'
-               and m.get('subject') == 'Re: ' + question['subject']
-               and isinstance(m.get('id'), str)
-               and re.fullmatch(r'msg_[A-Za-z0-9_-]+', m['id'])]
+    replies = [m for m in messages if _matches_native_reply(c, launch, question, m)]
     return min(replies, key=lambda m: (m['created_at'], m['id'])) if replies else None
 
 

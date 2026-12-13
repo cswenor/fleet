@@ -290,8 +290,10 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
-Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished STARTED probes. The disposable
+Launch requires Linux descriptor-based execution and manual publication policy.
+It assigns the actual Pad task using the shared builder prompt with log-mode
+instructions for waits, handoff and PARK. `retire` remains a disposable-only
+operator-confirmed teardown, not a real-task completion gate. The disposable
 [task-thread commands](#task-thread-delivery) do not fall back to legacy.
 Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
@@ -453,8 +455,19 @@ after merge or the investigation handoff boundary. Needs-next needs no handoff.
 For new investigation sends, check the exact Pad item again after capability
 preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
-Apart from [disposable PARK](#disposable-park), other `thread` commands remain
-unavailable. Legacy does not accept `--pr`.
+`thread question` and typed `thread report` send one native question on a unique
+subthread. An unresolved decision blocks another question, `result` and PARK.
+Run `thread wait` from the builder terminal. Its timeout budgets native reads,
+slot lease acquisition, live checks and Pad recording. It reads native history
+without consuming it or holding the lease, then rechecks the exact attempt and
+question before recording a matching native Main reply (including the Run
+and `Re:` subject of the original question). An in-thread status is not a
+decision. Another wait can finish recording after a timeout or Pad failure
+without sending again. No automatic wake.
+Main can use `thread send` for normal steering. `thread check` lists exact-attempt
+steering receipts in send order as JSON lines; acknowledge only after processing.
+Neither command types into the pane. `thread reopen`, `stop` and `pending`
+remain unavailable. Legacy does not accept `--pr`.
 
 The exact slot lease spans proof and delivery. A current accepted `STARTED`
 launch must identify the caller's unbound pane, incarnation, worktree and live
@@ -503,7 +516,8 @@ before the append allows completing the same receipt without another send.
 Disposable `retire` refuses while a PARK receipt is pending on the exact
 launch, even if the fold still says `STARTED`. After the append the same
 PARK command returns the recorded receipt. `PARKED`
-remains occupied and does not qualify for log-mode ready or needs-next.
+remains occupied; disposable mode cannot retire or reassign a parked lane.
+It does not qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
@@ -511,8 +525,16 @@ Legacy restart and reconcile instructions do not apply.
 
 Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
 or omit `--once` for repeated observations. The command reports `lane_log`
-and publishes it in the local snapshot. Each configured slot is folded under
-its existing lease; logs are not created, repaired or appended by the reader.
+and publishes it in the local snapshot. Before briefing disposable PR work, Main
+verifies the builder's `watch-pr` prerequisites:
+- If `github.read_auth` is configured, its App must resolve and successfully
+  look up the repository ID. Even a fresh snapshot cannot substitute for this.
+- If no App is configured, stock credentials must successfully look up the
+  repository ID and the supervisor must continuously refresh matching snapshots.
+  A one-shot observation is not enough.
+If neither case holds, brief investigation only; do not open a PR.
+Each configured slot is folded under its existing lease; logs are not created,
+repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
 or invalid folds and conflicts with Orca inventory withhold the partial capacity
 result; `UNAVAILABLE` is never vacant. A conflict attributable to specific
