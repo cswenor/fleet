@@ -498,7 +498,8 @@ class RetirementTests(unittest.TestCase):
         self.refused('already attempted')
 
     def same_ref(self, launched=1767225599):
-        self.prs[0].update(baseRefName='main', mergeCommit={'oid': 'a' * 40})
+        self.prs[0].update(baseRefName='main', mergeCommit={'oid': 'a' * 40},
+                           repository={'nameWithOwner': self.c['repo'], 'databaseId': 123})
         self.record['at'] = launched
         state.write(self.c, 'launches', {self.slot: self.record})
         self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: Next-Action: implement the next CLI piece',
@@ -535,6 +536,13 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
 
+    def launch_github(self, c, *args):
+        if args[:2] == ('api', 'graphql'):
+            return {'data': {'repository': {
+                'databaseId': 123, 'ref': {'prefix': 'refs/heads/', 'name': 'main',
+                                           'target': {'oid': self.github_main}}}}}
+        return []
+
     def same_ref_repo(self):
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
@@ -547,7 +555,7 @@ class RetirementTests(unittest.TestCase):
         else:
             git('switch', '-c', 'main')
         git('commit', '--allow-empty', '-m', 'published next base')
-        self.prs[0]['mergeCommit']['oid'] = git('rev-parse', 'HEAD').decode().strip()
+        self.github_main = self.prs[0]['mergeCommit']['oid'] = git('rev-parse', 'HEAD').decode().strip()
         git('push', 'origin', 'main')
         git('switch', 'task-1-wip')
         git('commit', '--allow-empty', '-m', 'local-only old-branch work')
@@ -592,7 +600,7 @@ class RetirementTests(unittest.TestCase):
 
         with patch.object(cli, 'load', return_value=self.c), \
                 patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
-                patch.object(restart.launcher, 'gh', return_value=[]), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
                 patch.object(restart.launcher, 'check_saved_resets'), \
                 patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
                 patch.object(restart.launcher, 'orca', side_effect=native), \
@@ -634,9 +642,30 @@ class RetirementTests(unittest.TestCase):
         git, old_head = self.same_ref_repo()
         self.prs[0]['mergeCommit']['oid'] = old_head.decode()
         with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
-                patch.object(restart.launcher, 'gh', return_value=[]):
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
             self.refused('merge commit is not reachable from fetched main.*old session untouched')
         self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+
+    def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'fork-only change')
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('fetched main does not match.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
+    def test_same_ref_next_piece_refuses_changed_repository_id_even_at_equal_tip(self):
+        git, old_head = self.same_ref_repo()
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.prs[0]['repository']['databaseId'] = 456
+            self.refused('requires the GitHub repository ID.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
 
     def test_same_ref_next_piece_refuses_incomplete_park_before_exit(self):
         git, old_head = self.same_ref_repo()

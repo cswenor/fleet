@@ -157,14 +157,17 @@ def _timestamp(value):
     raise ValueError('publication/handoff timestamp is missing, malformed, or lacks timezone')
 
 
-def _merged_prs(c, finished, date_filter):
+def _merged_prs(c, finished, date_filter, *, fresh_piece=False):
     """Search is only a prefilter; prove every page arrived before using it."""
     query = '''
     query($search: String!, $cursor: String) {
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url baseRefName mergeCommit { oid } } }
+        nodes { ... on PullRequest {
+          number title body mergedAt url baseRefName mergeCommit { oid }
+          repository { nameWithOwner databaseId }
+        } }
       }
     }'''
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
@@ -172,6 +175,8 @@ def _merged_prs(c, finished, date_filter):
     cursor, total = None, None
     while True:
         args = ['api', 'graphql', '-f', 'query=' + query, '-f', 'search=' + search]
+        if fresh_piece:
+            args += ['--hostname', 'github.com']
         if cursor is not None:
             args += ['-f', 'cursor=' + cursor]
         try:
@@ -339,7 +344,8 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     def matches(prs):
         return [p for p in prs if pattern.search(p['title'] + '\n' + (p['body'] or ''))]
-    prs = matches(_merged_prs(c, finished, '>=' + boundary))
+    fresh_piece = same_ref and not require_handoff
+    prs = matches(_merged_prs(c, finished, '>=' + boundary, fresh_piece=fresh_piece))
     if not prs and not same_ref:
         prs = matches(_merged_prs(c, finished, '<' + boundary))
     if not prs:
@@ -358,7 +364,6 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         fields = json.loads(fields)
     if not same_ref and not require_handoff and fields.get('status') == 'done':
         return {'finished_ref': finished, 'pr': prs[0]['url'], 'pad_status': 'done'}
-    fresh_piece = same_ref and not require_handoff
     boundaries = []
     for pr in prs:
         proof = {'finished_ref': finished, 'pr': pr['url']}
@@ -367,7 +372,12 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
             oid = merge.get('oid')
             if pr.get('baseRefName') != 'main' or not isinstance(oid, str) or not re.fullmatch(r'[0-9a-f]{40}', oid):
                 continue
-            proof['main_merge'] = oid
+            repository = pr.get('repository') or {}
+            name, repo_id = repository.get('nameWithOwner'), repository.get('databaseId')
+            if (not isinstance(name, str) or name.casefold() != c['repo'].casefold()
+                    or type(repo_id) is not int or repo_id < 1):
+                raise ValueError('same-ref restart requires the GitHub repository ID of the merged PR')
+            proof.update(main_merge=oid, main_repo_id=repo_id)
         boundaries.append((_timestamp(pr['mergedAt']), proof))
     if fresh_piece and not boundaries:
         raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
@@ -665,7 +675,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             branch, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
                                                  keep_uncommitted=keep_uncommitted,
                                                  next_piece_branch=next_piece_branch,
-                                                 next_piece_merge=completion.get('main_merge'))
+                                                 next_piece_proof=completion)
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)

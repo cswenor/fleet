@@ -198,7 +198,27 @@ def _check_next_piece_submodules(slot, destination):
             raise ValueError(reason)
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
+def _require_github_main(c, repo_id, destination):
+    owner, name = c['repo'].split('/', 1)
+    query = ('query($owner: String!, $name: String!) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
+             ' databaseId ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}')
+    remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('next-piece preparation requires the GitHub repository ID from the merged PR')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != 'main'
+            or (ref.get('target') or {}).get('oid') != destination):
+        raise ValueError('next-piece fetched main does not match the configured GitHub repository main; '
+                         'check lane origin and retry')
+
+
+def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
+    merge, repo_id = proof.get('main_merge'), proof.get('main_repo_id')
+    if not merge or type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: next-piece plan is missing its main merge commit or repository ID')
     replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
     grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
     if replacements or os.path.lexists(os.path.join(slot, grafts)):
@@ -223,8 +243,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
-    if not merge:
-        raise ValueError('launch withheld: next-piece plan is missing its main merge commit')
+        _require_github_main(c, repo_id, destination)
     try:
         run(['git', 'merge-base', '--is-ancestor', merge, destination], slot)
     except CommandError as exc:
@@ -256,7 +275,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_merge=None):
+                    next_piece_branch=None, next_piece_proof=None):
     """Return the branch and user-file inventory; a dry run neither switches nor inventories."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
@@ -274,7 +293,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         retirement = state.read(c, 'retirements', {}).get(slot, {})
         if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
             next_piece_branch = retirement.get('next_piece_branch')
-            next_piece_merge = retirement.get('completion', {}).get('main_merge')
+            next_piece_proof = retirement.get('completion', {})
             if next_piece_branch:
                 resolution = state.read(c, 'reconciliations', {}).get(previous['id'], {})
                 if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
@@ -284,7 +303,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         branch = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
-                                     next_piece_merge, dry_run=dry_run)
+                                     next_piece_proof, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
         return branch, None if dry_run else _untracked(slot)
     # Ordinary launches retain the inventory from before preparation can hide files.

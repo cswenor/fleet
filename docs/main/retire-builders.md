@@ -33,8 +33,12 @@ For publication-based completion, different-ref `restart` requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
 restart requires a PR carrying OLD merged into `main` strictly after the retiring
 launch, its merge commit reachable from fetched `main`, and a concrete handoff
-on that ref strictly after the merge. Fresh-piece preparation refuses if either
-tree has a submodule or the lane contains a populated submodule checkout.
+on that ref strictly after the merge. Lane `origin` must be the configured
+GitHub.com repository. Before exit and whenever it fetches a new piece base,
+Fleet checks the fetched tip equals the configured repository's `main` and the
+repository ID matches the merged PR. If `main` moved between reads, retry after
+checking the retirement receipt. Fresh-piece preparation refuses if either tree
+has a submodule or the lane contains a populated submodule checkout.
 Use ordinary Git object semantics: no replace refs, grafts, alternates-based
 object substitution, or other object rewriting. Fleet refuses replace refs
 and grafts; reconcile manually before retrying. The Pad handoff's first line

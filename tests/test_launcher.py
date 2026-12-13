@@ -1319,9 +1319,16 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', '-u', 'origin', 'main')
         self.base = self.git('rev-parse', 'HEAD').strip()
         self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state')}
-        self.github = patch.object(launcher, 'gh', return_value=[])
+        self.github = patch.object(launcher, 'gh', side_effect=self.github_response)
         self.github.start()
         self.addCleanup(self.github.stop)
+
+    def github_response(self, c, *args):
+        if args[:2] == ('api', 'graphql'):
+            oid = self.git('--git-dir=' + str(self.remote), 'rev-parse', 'refs/heads/main').strip()
+            return {'data': {'repository': {
+                'databaseId': 123, 'ref': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': oid}}}}}
+        return []
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.slot, check=True,
@@ -1532,7 +1539,7 @@ class BranchPreparationTests(unittest.TestCase):
         piece = 'task-123-piece-100'
         state.write(self.c, 'retirements', {str(self.slot): {
             'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
-            'completion': {'main_merge': self.base},
+            'completion': {'main_merge': self.base, 'main_repo_id': 123},
             'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
         return piece
 
@@ -1587,6 +1594,20 @@ class BranchPreparationTests(unittest.TestCase):
             with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'), redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(cli.main(), 2)
             self.assertIn('requires the configured Main terminal', errors.getvalue())
+            fsync = os.fsync
+
+            def fail_sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    self.assertEqual(state.read(self.c, 'reconciliations')[launch_id]
+                                     ['abandoned_fresh_plan']['branch'], piece)
+                    raise OSError('injected reconciliation directory sync failure')
+                fsync(fd)
+
+            with patch.object(os, 'fsync', side_effect=fail_sync), \
+                    redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('injected reconciliation directory sync failure', errors.getvalue())
+            self.assertEqual(result.getvalue(), '')
             with redirect_stdout(io.StringIO()) as result:
                 self.assertEqual(cli.main(), 0)
             self.assertEqual(json.loads(result.getvalue())['abandoned_fresh_plan']['branch'], piece)
@@ -1690,8 +1711,8 @@ class BranchPreparationTests(unittest.TestCase):
             with self.subTest(dry_run=dry_run):
                 with self.assertRaisesRegex(ValueError, reason):
                     if dry_run:
-                        launcher._prepare_branch(self.c, 'TASK-123', {}, str(self.slot), dry_run=True,
-                                                 next_piece_branch=piece, next_piece_merge=self.base)
+                        self.prepare(dry_run=True, next_piece_branch=piece,
+                                     next_piece_proof={'main_merge': self.base, 'main_repo_id': 123})
                     else:
                         self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')

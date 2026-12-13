@@ -180,6 +180,12 @@ def reconcile(c, slot, launch_id, evidence, *, clear_fresh_plan=False):
                 }
         reconciled[launch_id] = receipt
         state.write(c, 'reconciliations', reconciled)
+        if clear_fresh_plan:
+            fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return receipt
 
 
