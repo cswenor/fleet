@@ -743,6 +743,97 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def _fail_original_stuck_delivery(self, *, carry=False):
+        self.c['builder'] = {'slots': ['/slot']}
+        builder = self.s['inventory']['builders'][0]
+        builder.update(launch_id='original', incarnation_id='i', binding={'state': 'none'})
+        branch = 'task-38-carried' if carry else 'feature'
+        self.s['github']['prs'][0]['branch'] = self.s['inventory']['worktrees'][0]['branch'] = branch
+        launch = {'id': 'original', 'ref': 'TASK-37', 'terminal': 'builder',
+                  'terminal_incarnation_id': 'i', 'at': 1,
+                  'worktree': {'path': '/slot'}, 'branch': 'feature'}
+        state.write(self.c, 'launches', {'/slot': launch})
+        self.cycle(0)
+
+        def fail_builder(c, event, recipient):
+            if recipient == 'builder':
+                raise CommandError('offline')
+            return self.enqueue(c, event, recipient)
+
+        with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
+            _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        return builder, launch
+
+    def _stuck_recipients(self):
+        return [r for e, r in self.calls if e['key'].startswith('pr_stuck:')]
+
+    def _deliver_stuck_retry(self, now):
+        def confirm_destination(c, event, recipient):
+            self.enqueue(c, event, recipient)
+            return {'message': {'id': 'm', 'to_handle': recipient}}
+
+        with patch.object(supervisor, 'enqueue', side_effect=confirm_destination):
+            return self.cycle(now)[1]['pending']
+
+    def test_pinned_stuck_copy_survives_disconnect_and_reconnect_after_branch_change(self):
+        builder, launch = self._fail_original_stuck_delivery()
+        builder['connected'] = False
+        self.assertEqual(self._deliver_stuck_retry(2701), 1)
+        inventory = self.s.pop('inventory')
+        self.assertEqual(self._deliver_stuck_retry(8 * 86400), 1)
+        self.s['inventory'] = inventory
+        builder['connected'] = True
+        inventory['worktrees'][0]['branch'] = 'another-branch'
+        state.write(self.c, 'launches', {})
+        self.assertEqual(self._deliver_stuck_retry(8 * 86400 + 1), 1)
+        state.write(self.c, 'launches', {'/slot': launch})
+        self.assertEqual(self._deliver_stuck_retry(8 * 86400 + 2), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r', 'builder'])
+
+    def test_pinned_stuck_copy_drops_on_replacement_even_in_same_pane(self):
+        builder, launch = self._fail_original_stuck_delivery()
+        state.write(self.c, 'launches', {'/slot': {**launch, 'id': 'replacement'}})
+        builder['launch_id'] = 'replacement'
+        self.assertEqual(self._deliver_stuck_retry(2701), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r'])
+        receipts = state.read(self.c, 'supervisor')['sent'].values()
+        self.assertIn('builder launch replaced', [r.get('suppressed') for r in receipts])
+
+    def test_pinned_stuck_copy_waits_for_ambiguous_dispatch_then_drops_on_retirement(self):
+        _, launch = self._fail_original_stuck_delivery()
+        state.write(self.c, 'launch-preparations', {
+            '/slot': {'stage': 'launch-attempted', 'session_id': 'pending', 'started_at': 2}})
+        self.assertEqual(self._deliver_stuck_retry(2701), 1)
+        state.write(self.c, 'retirements', {'/slot': {
+            'launch_id': launch['id'], 'terminal': 'builder',
+            'terminal_incarnation_id': 'i', 'stage': 'shell-verified'}})
+        self.assertEqual(self._deliver_stuck_retry(2702), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r'])
+        receipts = state.read(self.c, 'supervisor')['sent'].values()
+        self.assertIn('builder launch retired', [r.get('suppressed') for r in receipts])
+
+    def test_pinned_carry_uses_only_matching_task_settlement(self):
+        for settled in (False, True):
+            with self.subTest(settled=settled):
+                self.calls.clear()
+                self.s = snapshot()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                attempt = {'slot': '/slot', 'terminal': 'builder', 'settled': True, 'result': 'done'}
+                state.write(self.c, 'threads-TASK-37', {'TASK-37': {
+                    'id': 'primary', 'attempts': {'original': attempt}}})
+                state.write(self.c, 'carries', {'original': {'TASK-38': {
+                    'slot': '/slot', 'launch_id': 'original', 'ref': 'TASK-38'}}})
+                self._fail_original_stuck_delivery(carry=True)
+                if settled:
+                    state.write(self.c, 'threads-TASK-38', {'TASK-38': {
+                        'id': 'carry', 'attempts': {'original': attempt}}})
+                self.assertEqual(self._deliver_stuck_retry(2701), 0)
+                self.assertEqual(self._stuck_recipients(), ['run:r'] if settled else ['run:r', 'builder'])
+                receipts = state.read(self.c, 'supervisor')['sent'].values()
+                self.assertEqual('builder task settled' in [r.get('suppressed') for r in receipts], settled)
+
     def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
         for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
             with self.subTest(case=case):

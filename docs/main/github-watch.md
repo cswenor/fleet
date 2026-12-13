@@ -182,9 +182,13 @@ discarded when a later collection observes a different repository ID.
 Legacy notices without an ID, and retries when no current ID is available,
 follow the existing delivery rules.
 
-A builder's copy of a `pr_stuck` notice can be lost if delivery to Main succeeds,
-the builder enqueue fails, and Fleet then reports the builder disconnected.
-Main still receives the notice and forwards it to the builder if needed.
+When Fleet knows the repository ID and discovers a connected branch owner with
+an exact launch, it records the builder copy before enqueue. Disconnection or
+unknown occupancy keeps that copy pending, even after Main receives its copy.
+The same launch can receive it on reconnect even after switching branches.
+A known replacement, verified retirement, or settlement of the notice's task
+on that launch discards the builder copy with a reason; a successor never
+inherits it. Notices without that initial identity still use branch discovery.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise

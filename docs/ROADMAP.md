@@ -188,8 +188,10 @@ A legacy churn receipt may re-advise once; a legacy auto-merge baseline cannot
 prove a disarm. TASK-315 allows the same disarm to relay again after the PR
 leaves tracking or is observed armed again. See the
 [supervisor relay notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
-TASK-316 documents a known stall notice limitation: Main can receive a
-`pr_stuck` notice even when the builder copy is lost. No retry fix shipped.
+TASK-319 fixes the TASK-316 stall notice loss for a known original launch:
+its builder copy survives disconnection and retries only to that launch.
+Known replacement, retirement or matching task settlement drops the copy
+with a recorded reason. Main's copy is unchanged.
 TASK-317 prevents a discarded stall notice for a parked PR from replaying
 if a delivery hook fails and the supervisor restarts during a GitHub outage,
 when the notice and the parked observation have the same GitHub.com repository ID.

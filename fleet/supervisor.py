@@ -543,6 +543,57 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     return result
 
 
+def _stuck_builder_settled(c, event, launch, slot):
+    # A primary result does not settle a carried PR on the same launch.
+    from .threads import authorized
+    branch = health.branch(event.get('branch'))
+    ref_match = health.REF.search(branch)
+    ref = launch['ref'] if branch == launch.get('branch') else (
+        ref_match[1].upper() if ref_match else None)
+    if not ref or not authorized(c, launch, slot, ref):
+        return False
+    task = state.read(c, 'threads-' + ref, {}).get(ref, {})
+    attempt = task.get('attempts', {}).get(launch['id'], {})
+    return (bool(task.get('id')) and attempt.get('settled') is True
+            and attempt.get('terminal') == launch['terminal'] and attempt.get('slot') == slot)
+
+
+def _deliver_stuck_builder(c, event, inventory):
+    """Return a delivery or drop receipt, or None while occupancy is unknown."""
+    target = event['stuck_builder']
+    slot, launch_id, terminal = target['slot'], target['launch'], target['terminal']
+    incarnation = target['incarnation']
+    with state.slot_lock(c, slot):
+        launch = state.read(c, 'launches', {}).get(slot, {})
+        if launch.get('id') and launch['id'] != launch_id:
+            return {'suppressed': 'builder launch replaced'}
+        retirement = state.read(c, 'retirements', {}).get(slot, {})
+        reconciliation = state.read(c, 'reconciliations', {}).get(launch_id, {})
+        if ((retirement.get('launch_id') == launch_id and retirement.get('terminal') == terminal
+             and retirement.get('terminal_incarnation_id') == incarnation
+             and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
+                or (reconciliation.get('launch_id') == launch_id and reconciliation.get('slot') == slot)):
+            return {'suppressed': 'builder launch retired'}
+        if (launch.get('id') != launch_id or launch.get('terminal') != terminal
+                or launch.get('terminal_incarnation_id') != incarnation):
+            return None
+        pending = snapshot.pending_dispatches(c).get(slot)
+        if pending and pending['started_at'] > launch['at']:
+            return None
+        if _stuck_builder_settled(c, event, launch, slot):
+            return {'suppressed': 'builder task settled'}
+        if not any(b['path'] == slot and b['terminal'] == terminal and b.get('launch_id') == launch_id
+                   and b.get('incarnation_id') == incarnation and b['connected'] and health.active(b)
+                   and b.get('binding', {}).get('state') == 'none'
+                   for b in (inventory or {}).get('builders', ())):
+            return None
+        receipt = enqueue(c, event, terminal)
+        message = receipt.get('message', {})
+        if not message.get('id') or message.get('to_handle') != terminal:
+            raise CommandError('stall notice builder destination unconfirmed')
+        return {'receipt': receipt}
+
+
 def enqueue(c, event, recipient):
     # PARK is task-addressed mail: prevent retirement/reuse between proof and
     # delivery just as for builder wake, without acquiring the global launcher.
@@ -1189,20 +1240,34 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
-        recipients = list(event.get('recipients', ['run:' + c['coordinator']['run']]))
-        # watch-pr already exposes PR/group transitions to builders. Only the
-        # supervisor's inactivity timer has no watch-pr equivalent.
-        if event['key'].startswith('pr_stuck:'):
-            owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
-            if owning_terminal:
-                recipients.append(owning_terminal)
-        if (event['key'].startswith('pr_stuck:') and current_g is not None
-                and _stuck_progress_unknown(current_g, event.get('pr'))):
+        recipients = {r: digest([event['key'], r]) for r in
+                      event.get('recipients', ['run:' + c['coordinator']['run']])}
+        stuck = event['key'].startswith('pr_stuck:')
+        progress_unknown = stuck and current_g is not None and _stuck_progress_unknown(current_g, event.get('pr'))
+        target = event.get('stuck_builder')
+        # Discover once from the PR branch. A pinned retry follows the launch,
+        # not whatever branch or terminal is later reported as the PR owner.
+        if stuck and not target and inventory and event.get('branch'):
+            terminal = health.owner(inventory, event['branch'])
+            if terminal:
+                key = digest([event['key'], terminal])
+                builder = next(b for b in inventory['builders'] if b['terminal'] == terminal)
+                if (deliver and not progress_unknown and event.get('repo_id') is not None and key not in ledger['sent']
+                        and builder.get('launch_id') and builder.get('incarnation_id')):
+                    target = event['stuck_builder'] = {
+                        'slot': builder['path'], 'launch': builder['launch_id'],
+                        'terminal': terminal, 'incarnation': builder['incarnation_id']}
+                    state.write(c, 'supervisor', ledger)
+                else:
+                    recipients[terminal] = key
+        if target:
+            recipients[target['terminal']] = digest(
+                [event['key'], event['repo_id'], event['pr'], target['launch']])
+        if progress_unknown:
             remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
+            protected.update(recipients.values())
             continue
-        for recipient in recipients:
-            key = digest([event['key'], recipient])
+        for recipient, key in recipients.items():
             if key in ledger['sent']:
                 continue
             if event.get('park') and recipient == event['recipients'][0]:
@@ -1216,11 +1281,17 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             if not deliver:
                 continue
             try:
-                outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
-                receipt = enqueue(c, outgoing, recipient)
-                if isinstance(receipt, dict) and receipt.get('pending_receipts'):
-                    ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
-                ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                if target and recipient == target['terminal']:
+                    result = _deliver_stuck_builder(c, event, inventory)
+                    if result is None:
+                        continue
+                else:
+                    outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
+                    receipt = enqueue(c, outgoing, recipient)
+                    if isinstance(receipt, dict) and receipt.get('pending_receipts'):
+                        ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
+                    result = {'receipt': receipt}
+                ledger['sent'][key] = {'at': time.time(), **result}
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
@@ -1228,11 +1299,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 failures.append({'recipient': recipient,
                                  'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
         # Only supervisor-only inactivity alerts need branch ownership discovery.
-        resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
-        done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
+        resolved = not stuck or target is not None or inventory is not None
+        done = resolved and all(key in ledger['sent'] for key in recipients.values())
         if not done:
             remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
+            protected.update(recipients.values())
         elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
