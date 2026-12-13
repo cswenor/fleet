@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import parking, restart, state, threads
+from fleet import mailbox, parking, restart, state, threads
 
 
 class ParkingTests(unittest.TestCase):
@@ -148,6 +148,24 @@ class ParkingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ambiguous park send'):
             self.park()
         self.assertEqual(self.sent, [])
+
+    def test_park_recovers_original_native_receipt_and_settles_once(self):
+        def native(c, verb, *args):
+            if verb == 'send':
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='park-request')
+            self.assertEqual((verb, args), ('request-show', ('--request', 'park-request')))
+            receipt = state.read(c, 'parks')['launch']
+            self.assertEqual(receipt['request_id'], 'park-request')
+            self.assertNotIn('message_id', receipt)
+            return {'requestId': 'park-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'msg_original_park'}}}
+
+        with patch.object(parking, 'request', side_effect=native) as transport:
+            receipt = self.park()
+            self.assertEqual(self.park(), receipt)
+        self.assertEqual([call.args[1] for call in transport.call_args_list], ['send', 'request-show'])
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park']['message_id'], 'msg_original_park')
+        self.assertIn('Park report: msg_original_park', self.pads[0][-1])
 
     def test_pad_failure_retries_known_message_only(self):
         with patch.object(threads, 'pad', side_effect=ValueError('Pad unavailable')):

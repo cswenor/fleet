@@ -307,6 +307,32 @@ class ThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             threads.result(self.c, 'TASK-1', 'not actually done')
 
+    def test_question_recovers_original_id_before_pad_and_stays_pending(self):
+        self.open()
+        calls = []
+
+        def lost_reply(c, verb, *args):
+            if verb == 'run-current':
+                return {'run': None}
+            calls.append(verb)
+            if verb == 'send':
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='original-request')
+            self.assertEqual(args, ('--request', 'original-request'))
+            questions = state.read(c, 'threads-TASK-1')['TASK-1']['attempts']['one']['questions']
+            q, = questions.values()
+            self.assertEqual(q['request_id'], 'original-request')
+            self.assertNotIn('message_id', q)
+            return {'requestId': 'original-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'msg_original_question'}}}
+
+        with patch.object(threads, 'request', side_effect=lost_reply):
+            q = threads.question(self.c, 'TASK-1', 'approve?')
+            with self.assertRaisesRegex(ValueError, 'pending question msg_original_question'):
+                threads.question(self.c, 'TASK-1', 'approve?')
+        self.assertEqual(q['message_id'], 'msg_original_question')
+        self.assertIn('Question: msg_original_question', self.pads[-1][1])
+        self.assertEqual(calls, ['send', 'request-show'])
+
     def test_rebinding_builder_refuses_thread_access(self):
         self.open()
         with patch.object(threads, 'request', return_value={'run': {'id': 'scratch'}}):

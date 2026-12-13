@@ -8,7 +8,7 @@ import time
 import uuid
 from . import snapshot, state
 from .commands import run, orca
-from .mailbox import request, MailboxError
+from .mailbox import request, MailboxError, send_with_receipt
 
 
 INBOX_LIMIT = 64
@@ -257,12 +257,13 @@ def question(c, ref, body, subject=None, *, payload=None):
             q['payload'] = payload
         attempt['latest_question'] = token
         state.write(c, name, ledger)
-        args = ['send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
+        args = ['--from', caller, '--to', 'run:' + c['coordinator']['run'],
                 '--type', 'question', '--thread-id', token,
                 '--subject', q['subject'], '--body', body]
         if payload is not None:
             args.extend(['--payload', json.dumps(payload)])
-        message = request(c, *args)['message']
+        message = send_with_receipt(request, c, q, lambda: state.write(c, name, ledger),
+                                    *args)['message']
         q.update(message_id=message['id'], status='pending')
         state.write(c, name, ledger)
         _record_question(c, ref, task, key, q)
@@ -480,11 +481,11 @@ def ready(c, next_ref, body=''):
                 with state.lock(c, 'needs-next', wait_seconds=5, operation='ready reserve'):
                     attempt['ready'] = report
                     state.write(c, name, ledger)
-                message = request(c, 'send', '--from', caller,
-                                  '--to', 'run:' + c['coordinator']['run'],
-                                  '--type', 'question', '--thread-id', attempt.get('thread_id', task['id']),
-                                  '--subject', f'{ref}: FRESH-READY {next_ref}',
-                                  '--body', report['body'])['message']
+                message = send_with_receipt(
+                    request, c, report, lambda: state.write(c, name, ledger),
+                    '--from', caller, '--to', 'run:' + c['coordinator']['run'],
+                    '--type', 'question', '--thread-id', attempt.get('thread_id', task['id']),
+                    '--subject', f'{ref}: FRESH-READY {next_ref}', '--body', report['body'])['message']
                 report.update(message_id=message['id'], status='sent', at=time.time())
                 state.write(c, name, ledger)
             if not report.get('recorded'):
@@ -535,12 +536,11 @@ def needs_next(c, ref):
                           'body': f'Pad-Ref: {ref}\nNEEDS-NEXT-REF\n'
                                   f'{ref} complete in {slot}; needs next ref'}
                 _record_next_report(c, key, report)
-                message = request(c, 'send', '--from', caller,
-                                  '--to', 'run:' + c['coordinator']['run'],
-                                  '--type', 'question',
-                                  '--thread-id', attempt.get('thread_id', task['id']),
-                                  '--subject', f'{ref}: NEEDS-NEXT-REF',
-                                  '--body', report['body'])['message']
+                message = send_with_receipt(
+                    request, c, report, lambda: _record_next_report(c, key, report),
+                    '--from', caller, '--to', 'run:' + c['coordinator']['run'],
+                    '--type', 'question', '--thread-id', attempt.get('thread_id', task['id']),
+                    '--subject', f'{ref}: NEEDS-NEXT-REF', '--body', report['body'])['message']
                 report.update(message_id=message['id'], status='sent', at=time.time())
                 # Preserve the returned native ID under our task lock before any
                 # contended shared-report write. A retry repairs that shared copy.

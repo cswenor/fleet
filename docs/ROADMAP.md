@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
+recover a lost reply from a completed Orca request receipt without reissuing
+the send. Missing or inconclusive receipts stay fenced. Launch, wake and
+other terminal sends are unchanged.
+
 **TASK-358** documents the [lane origin contract](main/launch-builders.md#brief-and-launch-builders):
 use a full, nonsparse clone, point `origin` at the configured GitHub.com
 repository, and do not define a same-named fetch group. TASK-363 tracks
@@ -309,11 +314,13 @@ switch back before any lifecycle write. Retained claims block cutover; there
 is no reverse importer. Last-resort vacancy (TASK-296) is deferred.
 TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervisor-projection)
 `orca-restart`, `relays clear-stale --dry-run`, and `critical-path` in log mode
-without consulting legacy lane state. Log-mode `next` is deferred to TASK-365;
-Main picks refs manually. TASK-367 adds a legacy Main attestation for the
+without consulting legacy lane state. TASK-365 enables the read-only
+[ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
+ranks tasks by Pad priority and requires fresh quota for the effective provider
+and an imported vacant lane. TASK-367 adds a legacy Main attestation for the
 complete claim set after guarded retirement and verified vacant slots, and
 the [live cutover and rollback runbook](main/lane-cutover.md). No live flip
-yet; Main owns cutover. The log-mode supervisor remains observation-only.
+yet; Main owns cutover and retirement. The supervisor remains observation-only.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
