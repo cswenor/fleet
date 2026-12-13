@@ -42,8 +42,10 @@ without fetch or switch, except for a [published next piece](retire-builders.md#
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
-Before fetching, different-ref launch checks that the effective `origin` fetch
-URL names the configured GitHub.com repository. It refuses detached or unpushed
+Use full, nonsparse clones for launch lanes; partial clones and sparse checkouts
+are outside the supported setup. Before its explicit branch-preparation fetch,
+different-ref launch checks that the effective `origin` fetch URL names the
+configured GitHub.com repository. It refuses detached or unpushed
 work and prepares `task-<n>-<title-slug>` from `origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt

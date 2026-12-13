@@ -278,7 +278,7 @@ def _check_launch_fetch_origin(c, slot):
         raise ValueError('launch withheld: branch preparation refuses Git environment overrides: '
                          + ', '.join(overrides))
     slug = re.escape(c['repo'].encode('utf-8'))
-    canonical = (rb'(?:https://github\.com/|git@github\.com:|'
+    canonical = (rb'(?:https://github\.com(?::443)?/|git@github\.com:|'
                  rb'ssh://git@(?:github\.com(?::22)?|ssh\.github\.com:443)/)' + slug + rb'(?:\.git)?')
     reason = f"launch withheld: lane origin fetch URL must point to github.com/{c['repo']}"
     try:

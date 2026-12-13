@@ -1566,6 +1566,7 @@ class BranchPreparationTests(unittest.TestCase):
     def test_ordinary_prepare_fetches_canonical_https_and_ssh_in_both_modes(self):
         for mode, origin in (('legacy', 'https://github.com/OWNER/Repo'),
                              ('log', 'https://github.com/owner/repo.git'),
+                             ('log', 'https://github.com:443/OWNER/Repo.git'),
                              ('log', 'git@github.com:Owner/REPO.git'),
                              ('log', 'ssh://git@github.com/OWNER/repo.git'),
                              ('log', 'ssh://git@github.com:22/owner/repo.git'),
