@@ -38,11 +38,11 @@ supervisor wake, automatic PARK, or relay delivery.
   Ctrl-U journal, from positive evidence under legacy authority. The tool does
   not infer which replacement belongs to an interrupted retirement. Do not
   retry input or attest a claim whose outcome cannot be established.
-- For historical PARK receipts, including governor reconciliations, verify
-  remaining work is recoverable via Pad and its pushed branch, or record
-  completion. A cutover
-  does not carry parked ownership or reconstruct a resume decision. Work that
-  still depends on legacy PARK admission must be resolved before cutover.
+- For historical PARK claims (builder receipts, governor reconciliations,
+  and the supervisor's parked history), verify work is recoverable via Pad
+  and its pushed branch, or record completion. A cutover does not carry parked
+  ownership or reconstruct a resume decision. Resolve any work that still
+  depends on legacy PARK admission before cutover.
 - For every STOP guard, resolve the exact target and outcome from its legacy
   thread and positive exit/replacement evidence; age or a different current
   ref is not proof. For Fleet's historical TASK-123 guard, Pad and the roadmap

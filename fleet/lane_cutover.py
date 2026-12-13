@@ -7,7 +7,7 @@ from . import dispatcher, health, lane_import, snapshot, state, steering
 
 def _read_sources(c):
     root = Path(c['_state'])
-    sources = {name: lane_import._read(root, name) for name in lane_import._RECORD_FILES}
+    sources = lane_import._read_sources(root)
     if lane_import._unknown_slots(sources, set(c['builder']['slots'])):
         raise ValueError('cutover withheld: legacy claims name unconfigured slots')
     return sources
@@ -16,12 +16,14 @@ def _read_sources(c):
 def _disposition_ids(sources):
     stop_ids = sorted(key for key, row in sources['stops'].items() if row)
     park_ids = {key for key, row in sources['parks'].items() if row}
-    for row in sources['park-reconciliations'].values():
-        if row:
-            launch_id = row.get('launch_id')
-            if not lane_import._text(launch_id) or launch_id.split() != [launch_id]:
-                raise ValueError('cutover withheld: historical PARK reconciliation lacks an exact launch ID')
-            park_ids.add(launch_id)
+    for source, field in (('park-reconciliations', 'launch_id'),
+                          (lane_import._GOVERNOR_HISTORY, 'launch_record_id')):
+        for row in sources[source].values():
+            if row:
+                launch_id = row.get(field)
+                if not lane_import._text(launch_id) or launch_id.split() != [launch_id]:
+                    raise ValueError(f'cutover withheld: {source} lacks an exact PARK launch ID')
+                park_ids.add(launch_id)
     return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids)}
 
 

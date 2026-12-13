@@ -9,8 +9,10 @@ from . import lanelog, state
 
 
 _SLOT_FILES = ('launches', 'launch-preparations', 'retirements', 'supervisor')
-_RECEIPT_FILES = ('reconciliations', 'parks', 'park-reconciliations', 'stops')
-_RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_RECEIPT_FILES)
+_DISK_RECEIPTS = ('reconciliations', 'parks', 'park-reconciliations', 'stops')
+_GOVERNOR_HISTORY = 'governor-park-history'
+_RECEIPT_FILES = (*_DISK_RECEIPTS, _GOVERNOR_HISTORY)
+_RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_DISK_RECEIPTS)
 ATTESTATION = 'lane-cutover'
 
 
@@ -62,26 +64,50 @@ def _read(scratch, name):
     if not isinstance(value, dict):
         raise ValueError(f'{name} is not an object')
     if name == 'supervisor':
-        governor = value.get('governor', {})
-        if not isinstance(governor, dict):
-            raise ValueError('supervisor governor is not an object')
-        active = governor.get('active')
-        if active is None or active == {}:
-            return {}
-        if not isinstance(active, dict) or not _slot_path(active.get('path')):
-            raise ValueError('supervisor PARK request has no valid slot')
-        value = {active['path']: active}
+        return value
     rows = (('', value),) if name == 'last-launch' else value.items()
     for key, row in rows:
         if not isinstance(row, dict):
             raise ValueError(f'{name} contains a malformed receipt')
-        declared = _declared_slot(row, worktree_is_id=name == 'supervisor')
+        declared = _declared_slot(row)
         if name in _SLOT_FILES:
             if not _slot_path(key):
                 raise ValueError(f'{name} contains an invalid slot key')
             if declared is not None and declared != key:
                 raise ValueError(f'{name} contains a conflicting slot assignment')
     return value
+
+
+def _governor_slot(row):
+    path = row.get('path')
+    declared = _declared_slot(row, worktree_is_id=True)
+    if not _slot_path(path) or declared not in (None, path):
+        raise ValueError('supervisor PARK receipt has no exact slot')
+    return path
+
+
+def _read_sources(root):
+    sources = {name: _read(root, name) for name in _RECORD_FILES}
+    governor = sources['supervisor'].get('governor', {})
+    if not isinstance(governor, dict):
+        raise ValueError('supervisor governor is not an object')
+    active = governor.get('active')
+    if active is None or active == {}:
+        sources['supervisor'] = {}
+    elif isinstance(active, dict):
+        sources['supervisor'] = {_governor_slot(active): active}
+    else:
+        raise ValueError('invalid active supervisor PARK receipt')
+    parked = governor.get('parked', [])
+    if not isinstance(parked, list):
+        raise ValueError('supervisor PARK history is not a list')
+    history = sources[_GOVERNOR_HISTORY] = {}
+    for entry in parked:
+        if not isinstance(entry, dict) or not _text(key := entry.get('key')) or key in history:
+            raise ValueError('invalid or ambiguous supervisor PARK history')
+        _governor_slot(entry)
+        history[key] = entry
+    return sources
 
 
 def _slot_path(value):
@@ -111,7 +137,7 @@ def _unknown_slots(sources, slots):
             continue  # The launch-wide guard has no slot attribution.
         records = (sources[name],) if name == 'last-launch' else sources[name].values()
         for row in records:
-            declared = _declared_slot(row)
+            declared = _governor_slot(row) if name == _GOVERNOR_HISTORY else _declared_slot(row)
             if declared is not None and declared not in slots:
                 unknown.add(declared)
     return unknown
@@ -124,8 +150,11 @@ def _collect(sources, slot):
     for name in _RECEIPT_FILES:
         # A slotless receipt cannot prove a particular slot empty. Preserve it
         # wherever it cannot be excluded without cross-file inference.
-        rows[name] = {key: row for key, row in sources[name].items()
-                      if row and (name == 'stops' or _declared_slot(row) in (None, slot))}
+        if name == _GOVERNOR_HISTORY:
+            rows[name] = {key: row for key, row in sources[name].items() if row['path'] == slot}
+        else:
+            rows[name] = {key: row for key, row in sources[name].items()
+                          if row and (name == 'stops' or _declared_slot(row) in (None, slot))}
     return rows
 
 
@@ -149,18 +178,24 @@ def _summary(row):
     return summary
 
 
+def _governor_summary(row, summary):
+    for key, source in (('slot', 'path'), ('terminal_incarnation_id', 'incarnation_id'),
+                        ('park_key', 'key'), ('worktree_id', 'worktree'), ('stage', 'status')):
+        if _text(row.get(source)):
+            summary[key] = row[source]
+
+
 def _event(rows):
     if not any(rows.values()):
         return 'import_free', {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'checked': list(_RECORD_FILES)}}
     claims = {name: _summary(row) for name, row in rows.items() if row and name not in _RECEIPT_FILES}
     if active := rows['supervisor']:
-        for key, source in (('slot', 'path'), ('terminal_incarnation_id', 'incarnation_id'),
-                            ('park_key', 'key'), ('worktree_id', 'worktree'), ('stage', 'status')):
-            if _text(active.get(source)):
-                claims['supervisor'][key] = active[source]
+        _governor_summary(active, claims['supervisor'])
     for name in _RECEIPT_FILES:
         if rows[name]:
             claims[name] = {key: _summary(row) for key, row in rows[name].items()}
+    for key, row in rows[_GOVERNOR_HISTORY].items():
+        _governor_summary(row, claims[_GOVERNOR_HISTORY][key])
     prep, retirement = rows['launch-preparations'], rows['retirements']
     reasons = []
     if prep.get('stage') == 'launch-attempted':
@@ -216,7 +251,7 @@ def import_legacy(c, scratch_dir):
     if next(scratch.glob('slot-*.jsonl'), None) is not None:
         raise ValueError('scratch directory already contains a lane log; use a fresh copy')
     try:
-        sources = {name: _read(scratch, name) for name in _RECORD_FILES}
+        sources = _read_sources(scratch)
     except (OSError, ValueError, RecursionError) as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
     if unknown := _unknown_slots(sources, slots):

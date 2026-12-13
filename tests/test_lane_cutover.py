@@ -129,6 +129,34 @@ class LaneCutoverTests(unittest.TestCase):
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
         self.attest('STOP old and PARK older and governor-park disposed on Pad', digest=reviewed['claim_digest'])
 
+    def test_governor_parked_history_is_bound_even_without_park_receipts(self):
+        before = self.claims()
+        row = {'key': 'window-park', 'path': self.left, 'ref': 'TASK-3', 'status': 'parked',
+               'launch_record_id': 'governor-only', 'launch_id': 'pane-incarnation',
+               'resolution': {'evidence': 'not part of public claim summary'}}
+        state.write(self.c, 'supervisor', {'governor': {'active': None, 'parked': [row]}})
+        with self.assertRaisesRegex(ValueError, 'claim digest changed'):
+            self.attest(digest=before['claim_digest'])
+        reviewed = self.claims()
+        self.assertEqual(reviewed['park_ids'], ['governor-only', 'older'])
+        claim = reviewed['slots'][self.left]['governor-park-history']['window-park']
+        self.assertEqual(claim['launch_record_id'], 'governor-only')
+        self.assertEqual(claim['stage'], 'parked')
+        self.assertNotIn('resolution', claim)
+        with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: governor-only'):
+            self.attest(digest=reviewed['claim_digest'])
+        self.attest('STOP old and PARK older and governor-only disposed on Pad', digest=reviewed['claim_digest'])
+
+        for label, entries, phase in (
+                ('exact', [row], 'FREE'),
+                ('changed history', [{**row, 'status': 'superseded'}], 'LEGACY_INPUT_PENDING'),
+                ('duplicate key', [row, row], 'UNAVAILABLE')):
+            with self.subTest(label=label), tempfile.TemporaryDirectory(dir=self.root) as dest:
+                scratch = Path(dest) / 'copy'
+                shutil.copytree(self.c['_state'], scratch)
+                state.write({**self.c, '_state': scratch}, 'supervisor', {'governor': {'parked': entries}})
+                self.assertEqual(lane_import.import_legacy(self.c, scratch)[self.left]['phase'], phase)
+
     def test_attestation_releases_reviewed_retirement_history_without_rewriting_it(self):
         retirements = {self.left: {'stage': 'launch-attempted', 'launch_id': 'old',
                                    'next_ref': 'TASK-2', 'at': 10}}
