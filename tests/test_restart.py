@@ -266,6 +266,26 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
 
+    def test_ordinary_investigation_restart_refuses_run_unbound_during_pad_lookup(self):
+        self.investigation()
+        ledger = state.read(self.c, 'threads-TASK-1')
+        ledger['TASK-1']['attempts']['old'].update(
+            result='No-PR: Investigation below threshold', settled_at=2)
+        state.write(self.c, 'threads-TASK-1', ledger)
+
+        def lookup(argv, cwd):
+            if argv[0] == 'pad':
+                self.main_binding.return_value = {'run': {'id': 'run', 'coordinator_handle': 'other'}}
+            return self.pad(argv, cwd)
+
+        with patch.object(restart, 'json_run', side_effect=lookup), \
+                patch.object(restart.threads, 'pad') as record_authorization:
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.run_restart()
+        record_authorization.assert_not_called()
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+
     def test_investigation_restart_keeps_idle_and_main_guards(self):
         self.investigation()
         with patch.dict('os.environ', ORCA_TERMINAL_HANDLE='builder'):

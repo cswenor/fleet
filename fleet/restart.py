@@ -680,6 +680,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                       _investigation_completion(c, finished_ref, record, no_pr_evidence)
                       if no_pr_evidence is not None else _completion(c, ref, finished_ref, record))
         if completion.get('kind') == 'investigation':
+            if no_pr_evidence is None:
+                # The Run binding may have changed while reading completion evidence.
+                actor = steering._main(c, operation=operation)
             completion['actor'] = actor
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
