@@ -192,6 +192,7 @@ def verify_repository_scope(client, repo, *, timeout=None):
             or not isinstance(rows[0].get('full_name'), str)
             or rows[0].get('full_name', '').lower() != repo.lower()):
         raise ValueError('App installation must select ONLY this repository')
+    return rows[0].get('id')
 
 
 def _hold_label(github, root, name, *, create=False):

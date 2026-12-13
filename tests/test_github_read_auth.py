@@ -34,7 +34,7 @@ class ReadAuthTests(unittest.TestCase):
                              'permissions': {'contents': 'write', 'issues': 'write', 'metadata': 'read',
                                              'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
                                              'actions': 'read', 'merge_queues': 'read'}}
-        self.repositories = {'total_count': 1, 'repositories': [{'full_name': 'owner/repo'}]}
+        self.repositories = {'total_count': 1, 'repositories': [{'id': 1234, 'full_name': 'owner/repo'}]}
         self.scope = Mock()
         self.scope.request.side_effect = lambda method, path, **kw: self.repositories if method == 'GET' else None
         for target, kwargs in [
@@ -56,21 +56,47 @@ class ReadAuthTests(unittest.TestCase):
         expiry = datetime.fromtimestamp(self.clock.return_value + 3600, timezone.utc).isoformat()
         return {'token': f'ghs_app_{self.issued}', 'expires_at': expiry}
 
-    def test_cached_token_expires_and_refreshes_with_read_only_permissions(self):
+    def test_cached_token_expires_and_refreshes_with_single_repo_read_scope(self):
         env, auth = github_auth.resolve(self.c)
         self.assertEqual(env['GH_TOKEN'], 'ghs_app_2')
         self.assertEqual(env['GITHUB_TOKEN'], 'ghs_app_2')
         self.assertEqual(auth, {'kind': 'app_installation', 'installation_id': 42})
         self.assertEqual(github_auth.resolve(self.c)[0]['GH_TOKEN'], 'ghs_app_2')
         self.assertEqual(self.issued, 2)
-        self.assertEqual(self.client.request.call_args.args[2],
-                         {'permissions': {'contents': 'read', 'issues': 'read', 'metadata': 'read',
-                                          'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
-                                          'actions': 'read', 'merge_queues': 'read'}})
+        expected = {'repository_ids': [1234],
+                    'permissions': {'contents': 'read', 'issues': 'read', 'metadata': 'read',
+                                    'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
+                                    'actions': 'read', 'merge_queues': 'read'}}
+        self.assertEqual(self.client.request.call_args.args[2], expected)
         self.clock.return_value = 4540
         self.assertEqual(github_auth.resolve(self.c)[0]['GH_TOKEN'], 'ghs_app_4')
         self.assertEqual(self.issued, 4)
+        self.assertEqual(self.client.request.call_args.args[2], expected)
         self.scope.request.assert_any_call('DELETE', '/installation/token')
+
+    def test_unresolved_repo_id_does_not_mint_read_token(self):
+        rows = self.repositories['repositories']
+        for fields in ({}, {'id': '1234'}, {'id': True}, {'id': 0}):
+            with self.subTest(fields=fields):
+                rows[0] = {'full_name': 'owner/repo', **fields}
+                self.issued = 0
+                self.scope.request.reset_mock()
+                self.assertIsNone(github_auth.resolve(self.c)[0])
+                self.assertEqual(self.issued, 1)
+                self.scope.request.assert_any_call('DELETE', '/installation/token')
+
+    def test_rejected_scoped_mint_does_not_fall_back_to_stock_watch_reads(self):
+        def reject_read_mint(method, path, body=None, *, timeout):
+            if method == 'POST' and body:
+                raise APIError(422)
+            return self.request(method, path, body, timeout=timeout)
+
+        self.client.request.side_effect = reject_read_mint
+        with patch.object(commands, '_execute') as gh:
+            result = watcher.watch(self.c, 7, timeout=2)
+        self.assertEqual(result, {'pr': 7, 'event': 'snapshot_unavailable',
+                                  'reason': 'repo_identity_unavailable'})
+        gh.assert_not_called()
 
     def test_watch_deadline_in_cold_auth_and_renewal(self):
         for slow in ('lookup', 'probe_mint', 'scope', 'read_mint', 'renewal', None):
