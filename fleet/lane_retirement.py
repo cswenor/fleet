@@ -44,6 +44,40 @@ def _wait_exited(c, lane, process):
     return {'source': 'orca_terminal_wait', 'exit_code': 0, 'process': process}
 
 
+def _process_record(lane):
+    authority = lane.request['authority']
+    file_identity = authority.get('file_identity')
+    argv = lane.request['argv']
+    if (authority.get('executable') != argv[0] or not isinstance(file_identity, list)
+            or len(file_identity) != 4 or any(type(value) is not int for value in file_identity)):
+        raise ValueError('launch lacks the approved OMP executable identity')
+    return {'argv': argv, 'session_id': lane.session_id, 'session_dir': lane.request['journal_dir'],
+            'terminal_incarnation_id': lane.incarnation, 'executable_identity': tuple(file_identity),
+            'pty_process': 'exec-omp'}
+
+
+def _settle(log, pending, proof):
+    return log.append('settled_outcome', {
+        **lanelog._launch_observation(pending), 'evidence': {
+            **_exact(pending), 'disposition': 'EXITED', 'proof': proof,
+        },
+    }, expected_seq=pending.seq)
+
+
+def _release(c, log, settled, tree, *, previous=None):
+    closed = _terminal(c, settled, tree, active=False)
+    fresh = health.collect(c)
+    if ((previous is not None and (closed['tabId'], closed['leafId']) != previous)
+            or _exact_tree(fresh, tree['path'])['id'] != tree['id']
+            or any(pane['path'] == tree['path'] for pane in fresh['panes'])):
+        raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
+    return log.append('release', {'launch_id': settled.launch_id, 'shell': {
+        **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
+        'state': 'WITNESSED-CLOSED', 'proof': {'source': 'orca_terminal_show_and_inventory',
+                                             'tab': closed['tabId'], 'leaf': closed['leafId']},
+    }}, expected_seq=settled.seq)
+
+
 def retire(c, slot, launch_id):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
@@ -69,16 +103,7 @@ def retire(c, slot, launch_id):
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
         terminal = _terminal(c, lane, tree, active=True)
-        authority = lane.request['authority']
-        file_identity = authority.get('file_identity')
-        argv = lane.request['argv']
-        if (authority.get('executable') != argv[0] or not isinstance(file_identity, list)
-                or len(file_identity) != 4 or any(type(value) is not int for value in file_identity)):
-            raise ValueError('launch lacks the approved OMP executable identity')
-        record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': lane.request['journal_dir'],
-                  'terminal_incarnation_id': lane.incarnation, 'executable_identity': tuple(file_identity),
-                  'pty_process': 'exec-omp'}
-        process = _idle(c, record, tree, lane.terminal)['process']
+        process = _idle(c, _process_record(lane), tree, lane.terminal)['process']
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': {
             **_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process,
         }}, expected_seq=lane.seq)
@@ -92,23 +117,6 @@ def retire(c, slot, launch_id):
                 or send.get('handle') != lane.terminal or prompt.get('processIncarnation') != lane.incarnation):
             raise ValueError('exit reply does not match the journaled pane; do not resend /exit; reconcile required')
         witness = _wait_exited(c, pending, process)
-        settled = log.append('settled_outcome', {
-            'launch_id': launch_id, 'observed_slot': pending.slot, 'observed_seq': pending.seq,
-            'observed_session_id': pending.session_id, 'evidence': {
-                **_exact(pending), 'disposition': 'EXITED', 'proof': {
-                    **witness, 'exit_input': 'orca_terminal_send_accepted',
-                },
-            },
-        }, expected_seq=pending.seq)
-        closed = _terminal(c, settled, tree, active=False)
-        fresh = health.collect(c)
-        if (closed['tabId'] != terminal['tabId'] or closed['leafId'] != terminal['leafId']
-                or _exact_tree(fresh, slot)['id'] != tree['id']
-                or any(pane['path'] == slot for pane in fresh['panes'])):
-            raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
-        released = log.append('release', {'launch_id': launch_id, 'shell': {
-            **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
-            'state': 'WITNESSED-CLOSED', 'proof': {'source': 'orca_terminal_show_and_inventory',
-                                                 'tab': closed['tabId'], 'leaf': closed['leafId']},
-        }}, expected_seq=settled.seq)
+        settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
+        released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))
         return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq}

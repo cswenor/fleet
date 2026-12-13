@@ -116,6 +116,7 @@ environments.
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
 | `SETTLED` | `record_residue` | `RESIDUE` | `shell`: `RESIDUE`, observed after `SETTLED` |
 | `SETTLED`, `RESIDUE` | `release` | `FREE` | `shell`: `CLEAN` or `WITNESSED-CLOSED`, observed after the current event; no native input |
+| `DISPATCHING`, `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `RETIRING`, `SETTLED` | `operator_settled` | `FREE` | Exact Main attestation, complete vacant worktree inventory and no matching local launch process; not proof of the native outcome |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_accepted` | `DISPATCHED` | `launch_id`, `ref`, `session_id`, `request`, `terminal`, `incarnation`, `evidence`: exact verified ownership, no competing claim |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_parked` | `PARKED` | accepted fields as above, plus exact startup `proof` and `resume_note` |
 | `LEGACY_UNRESOLVED` | `reconcile_legacy_free` | `FREE` | `evidence`: `NO-LEGACY-OCCUPANCY` and non-empty `proof` that the imported claims were not an occupied attempt |
@@ -357,9 +358,32 @@ retire. After committing `EXITED`, Fleet verifies the same pane incarnation
 is disconnected and confirms the worktree is empty. Absence alone does not
 release a lane. Fleet never closes the terminal or sends Ctrl-U here.
 The reducer retains shell residue and release transitions for manual recovery
-of legacy-style panes; `retire` does not send input to those panes. Log-mode
-reconcile is not available in this slice. For a held disposable lane, keep the
-log as evidence and do not retry retirement.
+of legacy-style panes; `retire` does not send input to those panes. For a held
+disposable lane, retain the log and use [disposable reconcile](#disposable-reconcile),
+not another retire.
+
+### Disposable reconcile
+
+Main can reconcile one event at a time with `fleet reconcile --slot SLOT
+--launch ID --seq N`. Use the committed launch ID and sequence; a stale value
+refuses before inspecting Orca. Reconcile never sends input or reruns launch
+hooks. It uses only imported, create-only exec-OMP launches:
+
+| Fold | Positive evidence and next event |
+|---|---|
+| `RESERVED` | No committed dispatch intent: cancel. |
+| `DISPATCHING` | Sole exact worktree pane, approved foreground OMP and exact session journal: reconcile acceptance. |
+| `DISPATCHED`, `UNCONFIRMED` | Same evidence for the recorded pane/incarnation: reconcile startup. |
+| `RETIRING` | Normal-zero terminal exit, exact intent-bound process gone on the same boot, and the same disconnected pane: settle exit, not delivery. |
+| `SETTLED` | Observe the disconnected incarnation and a vacant worktree anew: release. |
+
+A timeout, missing journal, empty inventory or a live screen alone never
+proves that native input did not apply. Without the required witnesses the
+normal command appends nothing. For last-resort operator settlement see the
+[runbook](../main/retire-builders.md#disposable-log-mode-reconcile). A
+pending PARK receipt cannot be bypassed; known native IDs are recovered with
+the same `thread parked` invocation, not this command. PARKED and legacy import
+claims are not resolved here.
 
 ### Readiness proof selection
 

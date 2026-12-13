@@ -109,6 +109,34 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
+### Disposable log-mode reconcile
+
+From the configured Main terminal, inspect the disposable lane log and use the
+exact launch ID and current sequence:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
+```
+
+Normal recovery never types into or closes a pane. Use the sequence in the
+result for any next step; exit settlement and vacancy are separate
+observations. Missing or conflicting evidence keeps the lane occupied.
+Do not retry `launch` or `retire` to obtain another native receipt.
+
+If stock evidence is inconclusive, Main may use `--operator-vacate TEXT`
+on that same command **only after independently verifying** that the probe
+is gone and any in-flight native action is settled and cannot still take
+effect. Supply a non-secret single-line explanation of that verification.
+Fleet checks for an empty registered worktree and no matching local launch
+process, then records `operator_settled` with the attestation and observations.
+This is explicit operator settlement, not evidence that dispatch or `/exit`
+was accepted or refused. Unavailable inventory, any pane in the slot or a
+matching live process blocks the override. Do not use it to bypass PARK:
+finish the same known-ID receipt with `thread parked`; an unknown PARK
+send keeps the attempt fenced. This is not a live-project cutover procedure.
+
+Legacy reconcile still requires `--evidence`.
+
 ### Post-restart clipped screen
 
 If guarded retirement reports that a pane `may have a stale screen`,
