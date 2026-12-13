@@ -532,6 +532,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 0)
         self.assertEqual(self.sent, [])
 
+    def test_log_launch_refreshes_inventory_after_late_main_proof(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        inventory = self.s['inventory']
+        changed = {**inventory, 'panes': [
+            {'path': self.slot, 'terminal': 'shell', 'incarnation_id': 'shell-inc'}]}
+        native = self._native_logged_start
+        proofs = 0
+
+        def open_shell_during_late_binding(c, *args):
+            nonlocal proofs
+            if args[:2] == ('orchestration', 'run-current'):
+                proofs += 1
+            return native(c, *args)
+
+        self.collect_native = lambda _: changed if proofs >= 2 else inventory
+        with patch.object(self, 'orca', side_effect=open_shell_during_late_binding):
+            with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
+                self.launch()
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
         changed = deepcopy(self.s)

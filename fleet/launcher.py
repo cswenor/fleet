@@ -1020,12 +1020,12 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
         if logged:
+            # Finish the slower Main proof before sampling native lane
+            # membership for the local reservation.
+            _require_log_main(c, health.coordinator(c, require_current_agent=True))
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
-            # A binding can survive Main's exit; check both again after the
-            # preparation subprocesses, immediately before reservation.
-            _require_log_main(c, health.coordinator(c, require_current_agent=True))
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
