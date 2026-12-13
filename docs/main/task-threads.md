@@ -15,8 +15,10 @@ send/ask/question is needed. Success JSON confirms `sent: true` with native
 its ID/subthread; resume `thread wait`, never resend. For ambiguous sends the
 message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
-question. Main replies to the emitted message ID. Native question subthreads are
-unique per attempt/question, so a late reply cannot authorize another decision/task.
+question. Main replies to the emitted message ID. In legacy mode, a plain status
+remains visible but does not resolve the question or reset the wait deadline.
+Native question subthreads are unique per attempt/question, so a late reply
+cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related

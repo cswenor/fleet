@@ -23,13 +23,12 @@ def compact_ledger(c, ledger):
             for attempt in task.get(group, {}).values():
                 if 'inbox' not in attempt:
                     continue
-                # Rescue inbox-only legacy replies before stripping bodies or capping.
-                # Use the same sender/recipient/subthread boundary as thread wait.
+                # Rescue only native replies before stripping bodies or capping.
                 for q in attempt.get('questions', {}).values():
                     if q.get('status') != 'pending' or q.get('reply') or q.get('reply_recorded'):
                         continue
                     reply = next((m for m in attempt['inbox'].values()
-                                  if _matches_reply(c, attempt, q, m) and 'body' in m), None)
+                                  if _matches_native_reply(c, attempt, q, m) and 'body' in m), None)
                     if reply is not None:
                         q['reply'] = reply
                 tokens = {task.get('id'), attempt.get('thread_id')}
@@ -312,6 +311,10 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
+                # An older wait may have cached a plain status before recording it on Pad.
+                if (not q.get('reply_recorded') and (cached := q.get('reply'))
+                        and not _matches_native_reply(c, attempt, q, cached)):
+                    del q['reply']
                 if not q.get('reply'):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
@@ -319,9 +322,9 @@ def wait(c, ref, timeout=900):
                         raise MailboxError('invalid_terminal_inbox')
                     # Return this observation intact; retain only a bounded task index.
                     attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
-                    replies = [m for m in messages if _matches_reply(c, attempt, q, m)]
-                    if replies:
-                        q['reply'] = replies[0]
+                    reply = next((m for m in messages if _matches_native_reply(c, attempt, q, m)), None)
+                    if reply is not None:
+                        q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
