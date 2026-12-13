@@ -172,11 +172,12 @@ discarded when a later collection observes a different repository ID.
 Legacy notices without an ID, and retries when no current ID is available,
 follow the existing delivery rules.
 
-The builder copy is retried for the same owner after a disconnect. Main's
-successful delivery is not resent while Fleet waits for the builder. An exact
-settled task thread or verified retirement clears an undelivered builder copy.
-If Fleet cannot resolve an owner or prove completion, the notice can stay
-pending indefinitely; pending notices do not time out.
+A stalled PR with no matching builder lane still delivers only to Main.
+For a builder-owned PR, Fleet retries the builder copy for the same owner
+after a disconnect without resending Main's copy. Exact task settlement,
+verified retirement or manual reconciliation clears an undelivered builder
+copy. Unknown or ambiguous ownership can keep a notice pending indefinitely;
+pending notices do not time out.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise

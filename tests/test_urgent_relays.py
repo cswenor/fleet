@@ -18,9 +18,10 @@ def snapshot():
          'state': 'open', 'checks': [], 'comments': [], 'reviews': []}],
         'merge_group_runs': [], 'repo_id': 123},
         'inventory': {'errors': [], 'stray_worktrees': [],
-                      'worktrees': [{'id': 'w', 'branch': 'feature'}],
+                      'worktrees': [{'id': 'w', 'branch': 'feature', 'path': '/slot'}],
                       'builders': [{'terminal': 'builder', 'worktree': 'w', 'path': '/slot',
                                     'task': 'TASK-37', 'title': 'Builder', 'model': 'provider/model',
+                                    'incarnation_id': 'pane', 'launch_id': 'launch',
                                     'connected': True, 'flags': []}]},
         'quota': {'known': True, 'may_start': True}, 'disk': {'low': False}}
 
@@ -30,8 +31,13 @@ class UrgentRelayTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.c = {'_state': directory.name, 'coordinator': {'run': 'r', 'terminal': 'main'},
+                  'builder': {'slots': ['/slot']},
                   'repo': 'owner/project', 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = snapshot()
+        self.launch = {'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder',
+                       'terminal_incarnation_id': 'pane', 'worktree': {'path': '/slot'}}
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        self.real_enqueue = supervisor.enqueue
         self.now = 0
         self.calls = []
         collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: {
@@ -760,19 +766,16 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([recipient for _, recipient in self.calls], ['builder', 'run:r'])
 
     def test_stuck_builder_copy_waits_for_exact_settlement_or_retirement(self):
-        for proof in ('settled', 'retired'):
+        for proof in ('settled', 'retired', 'reconciled'):
             with self.subTest(proof=proof):
                 self.s = snapshot()
                 self.calls.clear()
                 state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
                                                    'active_alerts': {}})
                 owner = self.s['inventory']['builders'][0]
-                owner.update(launch_id='launch', incarnation_id='pane')
-                state.write(self.c, 'launches', {'/slot': {
-                    'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder',
-                    'terminal_incarnation_id': 'pane', 'worktree': {'path': '/slot'}}})
                 state.write(self.c, 'threads-TASK-37', {})
                 state.write(self.c, 'retirements', {})
+                state.write(self.c, 'reconciliations', {})
                 self.queue_stuck_builder_retry()
 
                 # Reuse of the same pane is not proof of settlement and must not
@@ -790,12 +793,83 @@ class UrgentRelayTests(unittest.TestCase):
                         'id': 'thread', 'attempts': {'launch': {
                             'settled': True, 'result': 'finished', 'slot': '/slot',
                             'terminal': 'builder'}}}})
-                else:
+                elif proof == 'retired':
                     retirement['launch_id'] = 'launch'
                     state.write(self.c, 'retirements', {'/slot': retirement})
+                else:
+                    state.write(self.c, 'reconciliations', {'launch': {
+                        'launch_id': 'launch', 'slot': '/slot'}})
                 _, report = self.cycle(2702)
                 self.assertEqual(report['pending'], 0)
                 self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+    def test_builderless_stall_finishes_main_only_and_runs_hook(self):
+        self.s['inventory']['worktrees'][0]['branch'] = 'other'
+        self.c.update(root=self.c['_state'], hooks={'event': ['hook']})
+        self.cycle(0)
+        with patch.object(supervisor, 'run') as hook:
+            _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+        hook.assert_called_once_with(['hook'], self.c['root'])
+
+    def test_initially_disconnected_stall_is_not_redirected_to_replacement(self):
+        owner = self.s['inventory']['builders'][0]
+        self.cycle(0)
+        owner['connected'] = False
+        _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        owner.update(connected=True, launch_id='replacement')
+        state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 1)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+    def test_stuck_builder_waits_for_late_launch_receipt(self):
+        owner = self.s['inventory']['builders'][0]
+        owner['launch_id'] = None
+        state.write(self.c, 'launches', {})
+        self.cycle(0)
+        _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+        owner['launch_id'] = 'launch'
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+
+    def test_stuck_builder_retry_checks_lease_launch_binding_and_receipt(self):
+        self.queue_stuck_builder_retry()
+        owner = self.s['inventory']['builders'][0]
+        owner['connected'] = False
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 1)
+        owner['connected'] = True
+
+        with (patch.object(supervisor, 'enqueue', side_effect=self.real_enqueue),
+              patch.object(health, 'binding', return_value={'state': 'bound'}) as binding,
+              patch.object(supervisor, '_enqueue', return_value={}) as send):
+            with state.slot_lock(self.c, '/slot'):
+                _, report = self.cycle(2702)
+                self.assertEqual(report['pending'], 1)
+            state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
+            _, report = self.cycle(2703)
+            self.assertEqual(report['pending'], 1)
+            binding.assert_not_called()
+            state.write(self.c, 'launches', {'/slot': self.launch})
+            _, report = self.cycle(2704)
+            self.assertEqual(report['pending'], 1)
+            send.assert_not_called()
+
+            binding.return_value = {'state': 'none'}
+            send.return_value = {'message': {'id': 'msg_run', 'to_handle': 'run:r'}}
+            _, report = self.cycle(2705)
+            self.assertEqual(report['pending'], 1)
+            send.return_value = {'message': {'id': 'msg_builder', 'to_handle': 'builder'}}
+            _, report = self.cycle(2706)
+            self.assertEqual(report['pending'], 0)
+            self.assertEqual([call.args[-1] for call in send.call_args_list], ['builder', 'builder'])
 
     def test_single_recipient_does_not_wait_for_inventory_or_builder(self):
         self.s = {'errors': [], 'quota': {'known': True}, 'disk': {'low': False}}
