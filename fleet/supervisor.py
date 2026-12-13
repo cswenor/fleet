@@ -849,7 +849,14 @@ def wake_builders(c, ledger, now, deliver):
                     signature = digest([question['message_id'], reply['id']])
                     if signature in lane['attempts']:
                         continue
+                    reason = 'builder idle launch/composer or config-path proof unavailable'
                     try:
+                        # Reusing a ready shell keeps the pane identity. Until
+                        # exact per-slot acceptance, the old receipt cannot
+                        # authorize input. The slot lease excludes new dispatch.
+                        if slot in snapshot.pending_dispatches(c):
+                            reason = f'builder launch {launch["id"]} not proven current; unresolved dispatch'
+                            raise ValueError(reason)
                         config_path = c.get('_path')
                         if (not isinstance(config_path, str) or not os.path.isabs(config_path)
                                 or not all(char.isprintable() for char in config_path)):
@@ -869,8 +876,7 @@ def wake_builders(c, ledger, now, deliver):
                                 'subject': ref + ' builder_reply_unwakeable',
                                 'type': 'status', 'branch': None,
                                 'recipients': ['run:' + c['coordinator']['run']],
-                                'body': f'{ref}; question {question["message_id"]}; '
-                                        'builder idle launch/composer or config-path proof unavailable'})
+                                'body': f'{ref}; question {question["message_id"]}; {reason}'})
                         continue
                     if (not deliver or (lane['last_at'] is not None
                             and now - lane['last_at'] < c['coordinator'].get(
