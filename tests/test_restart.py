@@ -41,6 +41,7 @@ class RetirementTests(unittest.TestCase):
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
         self.launch_builder = restart.launcher.launch
+        self.collect_snapshot = restart.snapshot.collect
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -88,7 +89,7 @@ class RetirementTests(unittest.TestCase):
         self.next_parent_status = 'active'
         self.next_edges = []
         self.send_error = False
-        self.patches = [patch.object(restart.health, 'collect', side_effect=lambda c: copy.deepcopy(self.inventory)),
+        self.patches = [patch.object(restart.health, 'collect', side_effect=lambda c, now=None: copy.deepcopy(self.inventory)),
                         patch.object(restart, 'orca', side_effect=self.orca),
                         patch.object(restart, 'json_run', side_effect=self.pad),
                         patch.object(restart, 'gh', side_effect=lambda *a: self.search_page(self.prs)),
@@ -571,7 +572,10 @@ class RetirementTests(unittest.TestCase):
     def test_cli_same_ref_restart_withholds_builder_when_live_repo_id_changes(self):
         self.cli_restart_and_park(live_repo_id=456)
 
-    def cli_restart_and_park(self, *, live_repo_id=123):
+    def test_cli_same_ref_restart_withholds_builder_when_pinned_auth_expires(self):
+        self.cli_restart_and_park(auth_expired=True)
+
+    def cli_restart_and_park(self, *, live_repo_id=123, auth_expired=False):
         from fleet import cli, parking
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
@@ -590,15 +594,40 @@ class RetirementTests(unittest.TestCase):
         queried = []
 
         def github(c, *args):
-            self.assertEqual(args[:5], ('api', 'graphql', '--hostname', 'github.com', '-f'))
-            query = args[5]
-            self.assertIn('followRenames: false', query)
-            queried.append('main' if 'refs/heads/main' in query else 'id')
-            if queried[-1] == 'main':
-                return self.launch_github(c, *args)
+            self.assertIn('refs/heads/main', args[5])
+            queried.append('main')
+            return self.launch_github(c, *args)
+
+        app = live_repo_id == 123
+        self.c.update(github={'read_auth': {'test': True}}, disk={'path': self.slot, 'min_free_gb': 0})
+        if app:
+            auth = (dict(os.environ, GH_TOKEN='fixture-app'), {'kind': 'app_installation', 'installation_id': 7})
+        else:
+            auth = (None, {'kind': 'stock', 'fallback': 'fixture missing grant'})
+        execute = commands._execute
+        resolutions_at_snapshot = None
+
+        def collect_github(c):
+            nonlocal resolutions_at_snapshot
+            resolutions_at_snapshot = resolve.call_count
+            return {'repo_id': 123}
+
+        def execute_with_identity(argv, *args, **kwargs):
+            if argv[0] != 'gh':
+                return execute(argv, *args, **kwargs)
+            self.assertEqual(resolve.call_count, resolutions_at_snapshot)
+            self.assertEqual(argv[1:6], ['api', 'graphql', '--hostname', 'github.com', '-f'])
+            self.assertIn('followRenames: false', argv[6])
+            self.assertNotIn('refs/heads/main', argv[6])
+            self.assertEqual(kwargs['github_identity'], 'app_installation:7' if app else 'stock')
+            self.assertEqual(kwargs['env']['GH_TOKEN'], 'fixture-app' if app else 'fixture-stock')
             self.assertTrue(self.exited)
             self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
-            return {'data': {'repository': {'databaseId': live_repo_id}}}
+            queried.append('id')
+            if auth_expired:
+                return subprocess.CompletedProcess(argv, 1, '', 'HTTP 401')
+            return subprocess.CompletedProcess(argv, 0, json.dumps({
+                'data': {'repository': {'databaseId': live_repo_id}}}), '')
         self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
         self.terminal['handle'] = 'target'
         self.c.update(hooks={}, orca='/orca')
@@ -618,7 +647,7 @@ class RetirementTests(unittest.TestCase):
                 return {}
             if args[:2] == ('terminal', 'send'):
                 if args[-2] != '/exit':
-                    self.assertEqual(live_repo_id, 123, 'unexpected replacement input after ID change')
+                    self.assertFalse(auth_expired or live_repo_id != 123, 'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
                     return {'accepted': True}
@@ -634,6 +663,13 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(cli.main(), expected, errors.getvalue())
             return errors.getvalue() if expected else json.loads(output.getvalue())
 
+        self.enterContext(patch.dict(os.environ, GH_TOKEN='fixture-stock'))
+        resolve = self.enterContext(patch('fleet.github_auth.resolve', return_value=auth))
+        self.enterContext(patch.object(commands, '_execute', side_effect=execute_with_identity))
+        self.enterContext(patch.object(restart.snapshot, 'collect', wraps=self.collect_snapshot))
+        self.enterContext(patch.object(restart.snapshot.github, 'collect', side_effect=collect_github))
+        self.enterContext(patch.object(restart.snapshot.health, 'coordinator', return_value={}))
+        self.enterContext(patch.object(restart.snapshot.quota, 'collect', return_value={'may_start': True}))
         with patch.object(cli, 'load', return_value=self.c), \
                 patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
                 patch.object(restart.launcher, 'run', side_effect=git_transport), \
@@ -645,9 +681,10 @@ class RetirementTests(unittest.TestCase):
                 patch.object(restart, 'orca', side_effect=native):
             self.launch.side_effect = self.launch_builder
             args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
-            if live_repo_id != 123:
+            if auth_expired or live_repo_id != 123:
                 error = invoke(*args, expected=2)
-                self.assertIn('requires the GitHub repository ID from the merged PR', error)
+                self.assertIn('GitHub graphql: HTTP 401' if auth_expired else
+                              'requires the GitHub repository ID from the merged PR', error)
                 self.assertIn('old session retired', error)
                 self.assertEqual(queried, ['main', 'main', 'id'])
                 self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -853,10 +890,15 @@ class RetirementTests(unittest.TestCase):
                 (rewrite, [canonical], 'fetch'),
                 ('remote.origin.pushurl', [fork], 'push'),
                 ('remote.origin.pushurl', [canonical, 'git@github.com:Owner/Repo.git'], 'push'),
-                ('remote.origin.pushurl', ['ssh://git@github.com/owner/repo'], 'push')):
+                ('remote.origin.pushurl', ['ssh://git@github.com/owner/repo'], 'push'),
+                ('remote.origin.pushurl', ['git@github.com:Owner/Repo.git\r'], 'push')):
             with self.subTest(key=key, values=values):
                 for value in values:
-                    git('config', '--add', key, value)
+                    if value.endswith('\r'):
+                        with (Path(self.slot) / '.git/config').open('ab') as config:
+                            config.write(f'\n[remote "origin"]\n\tpushurl = "{value}"\n'.encode())
+                    else:
+                        git('config', '--add', key, value)
                 errors = io.StringIO()
                 with patch.object(cli, 'load', return_value=self.c), \
                         patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,

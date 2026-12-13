@@ -12,10 +12,13 @@ from .commands import CommandError
 from .display import duration
 
 
-def _github(c, result, **kwargs):
+def _github(c, result, *, capture_github_query=None, **kwargs):
     with github_api.Session(c, persistent=True) as session:
         try:
-            return github.collect(c, **kwargs)
+            data = github.collect(c, **kwargs)
+            if capture_github_query is not None:
+                capture_github_query(session.pin_github_com_query())
+            return data
         finally:
             result['github_requests'] = dict(session.stats)
             result['github_auth'] = dict(session.auth)
@@ -85,7 +88,8 @@ def shared(c, *, repo_id=None):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
+            capture_github_query=None):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -108,7 +112,7 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
             return saved['github']
         if github_scheduler is not None:
             return github_scheduler.collect(c, result, _github)
-        return _github(c, result)
+        return _github(c, result, capture_github_query=capture_github_query)
 
     def collect_inventory():
         if lane_projection:

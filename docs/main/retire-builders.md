@@ -37,10 +37,10 @@ non-partial clone; fallback also requires non-shallow history.
 The effective lane `origin` fetch URL and its single push URL must both name
 the configured repo as `https://github.com/OWNER/REPO` or
 `git@github.com:OWNER/REPO`, optionally with `.git`. Only owner and repo casing
-may differ. Before exit and on each fresh-piece fetch, Fleet checks the `main`
-tip and PR repository ID against GitHub. Before starting the replacement
-builder it rechecks the ID. If `main` moved or the ID changed, inspect the
-retirement receipt before retrying.
+may differ. Fleet verifies the fetched `main` tip and PR repository ID before
+exit and on each fresh-piece fetch. Before replacement input, one ID-only
+query reuses the admission snapshot's credentials without renewal.
+Inspect the retirement receipt before retrying a refusal.
 Submodules in either tree and populated submodule checkouts block preparation.
 No Git environment overrides or concurrent Git mutations in the lane
 repository, including linked worktrees, during restart. Fleet checks Git's

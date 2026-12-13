@@ -199,25 +199,26 @@ def _check_next_piece_submodules(slot, destination):
 
 
 def _check_next_piece_origin(c, slot):
-    slug = re.escape(c['repo'])
-    canonical = re.compile(r'(?:https://github\.com/|git@github\.com:)'
-                           rf'(?ai:{slug})(?:\.git)?')
-    fetch = run(['git', 'remote', 'get-url', 'origin'], slot).removesuffix('\n')
+    slug = re.escape(c['repo'].encode('utf-8'))
+    canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
+                           rb'(?i:' + slug + rb')(?:\.git)?')
+    fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
     if not canonical.fullmatch(fetch):
         raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
-    push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot).removesuffix('\n')
+    push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot, text=False).removesuffix(b'\n')
     if not canonical.fullmatch(push):
         raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
 
 
-def _require_piece_github_repo(c, repo_id, *, destination=None):
+def _require_piece_github_repo(c, repo_id, *, destination=None, pinned_query=None):
     owner, name = c['repo'].split('/', 1)
     main = ' ref(qualifiedName: "refs/heads/main") { prefix name target { oid } }' if destination is not None else ''
     query = ('query($owner: String!, $name: String!) {'
              ' repository(owner: $owner, name: $name, followRenames: false) {'
              f' databaseId{main} }} }}')
-    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
-                '-f', f'owner={owner}', '-f', f'name={name}')
+    result = (pinned_query(query, owner=owner, name=name) if pinned_query is not None else
+              gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                 '-f', f'owner={owner}', '-f', f'name={name}'))
     remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
     if not remote or remote.get('databaseId') != repo_id:
         raise ValueError('next-piece requires the GitHub repository ID from the merged PR')
@@ -662,7 +663,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        fresh = snapshot.collect(c)
+        if piece_repo_id is None:
+            fresh = snapshot.collect(c)
+        else:
+            queries = []
+            fresh = snapshot.collect(c, capture_github_query=queries.append)
         admission = snapshot.may_start(c, fresh)
         preparation['admission'] = admission
         if not admission['may_start']:
@@ -851,7 +856,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                     'session_id': outcome.session_id, 'session_dir': str(session_dir),
                     'phase': outcome.phase, 'seq': outcome.seq}
         if piece_repo_id is not None:
-            _require_piece_github_repo(c, piece_repo_id)
+            pinned_query, = queries
+            _require_piece_github_repo(c, piece_repo_id, pinned_query=pinned_query)
         handle = None
         terminal = None
         reason = 'no_ready_shell'
