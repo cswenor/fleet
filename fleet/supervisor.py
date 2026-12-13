@@ -130,15 +130,38 @@ def _lane_free_candidate(c, builder):
             return None
         cache = c.setdefault('_lane_free_completions', {})
         proof_key = (launch['id'], identity['attempt_id'], launch['terminal_incarnation_id'])
-        if cache.get(slot) != proof_key:
+        cached_key, _ = cache.get(slot, (None, False))
+        if cached_key != proof_key:
             cache.pop(slot, None)
             from . import restart
-            if not restart._finished_completion(c, launch['ref'], launch):
+            proof = restart._finished_completion(c, launch['ref'], launch)
+            if not proof:
                 return None
-            cache[slot] = proof_key
+            cache[slot] = (proof_key, proof.get('kind') == 'investigation')
         return identity
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _lane_free_pad_skip(c, identity):
+    # The candidate was just revalidated. Only No-PR proof depends on Pad done.
+    slot = identity['slot']
+    cache = c['_lane_free_completions']
+    _, requires_pad_done = cache[slot]
+    if not requires_pad_done:
+        return None
+    try:
+        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                         identity['ref'], '--format', 'json'], c['root'])
+        status = dispatcher.fields(item).get('status')
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        return 'pad_status_unavailable'
+    if not status:
+        return 'pad_status_unavailable'
+    if status != 'done':
+        cache.pop(slot)
+        return 'pad_not_done'
+    return None
 
 
 def _lane_free_reported(c, identity):
@@ -1186,6 +1209,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     inventory = s.get('inventory')
     remaining = []
     failures = []
+    lane_free_skipped = []
     protected = set()
     if current_g is not None:
         reclassified = []
@@ -1236,6 +1260,10 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 remaining.append(event)
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
+                continue
+            if deliver and (reason := _lane_free_pad_skip(c, identity)):
+                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
+                lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})
                 continue
         if event.get('missing_ready') and event['missing_ready']['slot'] in lane_free:
             continue
@@ -1308,6 +1336,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
+    if lane_free_skipped:
+        report['lane_free_skipped'] = lane_free_skipped
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report

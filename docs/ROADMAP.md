@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-389:** The legacy supervisor rechecks Pad done before sending a
+[lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
+completion. New merge and PARK receipts do not depend on Pad status.
+
 **TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
 before escalating size-only advisories on reused branches. Counting is unchanged.
 TASK-399 tracks the code change without affecting admission or snapshot delivery.
