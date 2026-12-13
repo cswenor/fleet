@@ -904,7 +904,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         # The nearest PLAN is the only mutable input to the pinned model and
         # quota provider. Compare it using the eligibility walk, not another read.
         item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
-                                       expected_plan=c['_model_selection']['plan_ref'] if logged else None)
+                                       expected_plan=c['_model_selection']['plan_ref'])
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():

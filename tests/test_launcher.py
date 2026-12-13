@@ -367,6 +367,34 @@ class RestartTests(unittest.TestCase):
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
 
+    def test_legacy_launch_withholds_reparenting_before_dispatch(self):
+        self.c['builder'].update(
+            plan_models={'PLAN-2': {'model': 'other/planned', 'thinking': 'high'}},
+            allowed_models={'other/planned': ['high']})
+        parent_plan = 'PLAN-1'
+
+        def pad_item(c, *args):
+            row = type(self).pad_item(self, c, *args)
+            if args[1:] == ('show', 'TASK-123'):
+                row['parent_ref'] = parent_plan
+            elif args[1:] == ('show', 'PLAN-2'):
+                row['fields']['status'] = 'active'
+            return row
+
+        def reparent(*_):
+            nonlocal parent_plan
+            parent_plan = 'PLAN-2'
+            return 'task-123-test'
+
+        with patch.object(self, 'pad_item', side_effect=pad_item):
+            with self.assertRaisesRegex(ValueError, 'task reparented during launch; retry'):
+                self.launch(preparation=reparent)
+            self.assertEqual((self.sent, self.created), ([], 0))
+            receipt = self.launch()
+
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(receipt['argv'][1:5], ['--model', 'other/planned', '--thinking', 'high'])
+
     def test_log_launch_withholds_when_nearest_plan_changes_during_preparation(self):
         path = self._log_mode()
         seed = path.read_bytes()
