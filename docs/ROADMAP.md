@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-391:** The [portable skill recipe](../.omp/skills/fleet/references/review-and-publication.md)
+checks `origin` without Bash-specific match state. Run the full review recipe
+in Bash on Linux and macOS. Consumer re-sync is Main-owned.
+
 **TASK-384:** Legacy [guarded restart](main/retire-builders.md#guarded-retirement)
 checks launch admission before `/exit` and rechecks the selected provider's
 quota after the branch preview. A preflight refusal leaves the old session
