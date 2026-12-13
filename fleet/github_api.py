@@ -196,17 +196,11 @@ class Session:
             if self.persistent and scope:
                 self._load()
 
-
-    def prepare_collection(self):
-        # A watch refreshes before collecting, never between bounded PR data requests.
-        if self.c.get('github', {}).get('read_auth'):
-            self._refresh_identity()
-
     def read_environment(self, c, args):
         # GraphQL POST is a read only when its document is explicitly a query.
         # Mutations and all other non-GET commands retain their original identity.
         if c == self.c and is_read(args):
-            if self.deadline is None and self.c.get('github', {}).get('read_auth'):
+            if self.c.get('github', {}).get('read_auth'):
                 self._refresh_identity()
             if self.require_app and self.auth.get('kind') != 'app_installation':
                 raise CommandError('App read identity unavailable', code='app_read_unavailable')
@@ -229,7 +223,7 @@ class Session:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise CollectionDeadlineExpired()
-        timeout = min(60, max(0.05, remaining))
+        timeout = min(60, remaining)
         try:
             process = commands._execute(argv, cwd, timeout=timeout, **options)
         except CommandError as error:
@@ -345,7 +339,7 @@ class Session:
         raise CommandError('invalid command JSON')
 
     def _page(self, c, endpoint, headers):
-        if self.deadline is None and self.c.get('github', {}).get('read_auth'):
+        if self.c.get('github', {}).get('read_auth'):
             self._refresh_identity()
         if self.require_app and self.auth.get('kind') != 'app_installation':
             raise CommandError('App read identity unavailable', code='app_read_unavailable')

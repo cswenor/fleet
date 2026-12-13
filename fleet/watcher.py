@@ -169,9 +169,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                 # App configuration can resolve to stock; require actual identity.
                 if session.auth.get('kind') == 'app_installation':
                     try:
-                        if timeout:
-                            session.prepare_collection()
-                            session.check_deadline()
+                        session.check_deadline()
                         after = github.collect(c, number)
                         waiting_snapshot = False
                     except github_api.CollectionDeadlineExpired:

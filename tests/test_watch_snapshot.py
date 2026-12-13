@@ -89,20 +89,35 @@ class SharedSnapshotTests(unittest.TestCase):
               'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
               'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
         next_page = 'https://api.github.com/repos/owner/repo/commits/sha/check-runs?page=2'
-        for slow in (next_page, 'graphql', None):
-            with self.subTest(slow=slow):
+        cases = ((next_page, 0.125), (next_page, 1.859375), ('graphql', 0.125),
+                 ('renewal', 0.125), (None, 0.125))
+        for slow, page_time in cases:
+            with self.subTest(slow=slow, page_time=page_time):
                 clock = [1000]
                 calls = []
+                first_bootstrap = True
 
-                def run(argv, *, timeout, **kwargs):
-                    self.assertEqual(resolve.call_count, 3)
-                    self.assertEqual(kwargs['env']['GH_TOKEN'], 'fixture-app-token')
+                def resolve(c):
+                    nonlocal first_bootstrap
+                    if first_bootstrap:
+                        first_bootstrap = False
+                        return None, {'kind': 'stock'}
+                    if clock[0] >= 1000.25 and slow == 'renewal':
+                        clock[0] = 1003
+                    token = 'renewed' if clock[0] >= 1000.25 else 'original'
+                    return {'GH_TOKEN': token}, {'kind': 'app_installation', 'installation_id': 42}
+
+                def run(argv, *, timeout, env, **kwargs):
                     endpoint = argv[5] if argv[2] == '-i' else argv[2]
                     calls.append((endpoint, timeout))
+                    # The token used by the first check page expires before the second.
+                    if clock[0] >= 1000.25 and env['GH_TOKEN'] != 'renewed':
+                        return subprocess.CompletedProcess(argv, 1, 'HTTP/2 401\n\n{}', 'gh: Bad credentials')
                     if endpoint == slow:
+                        self.assertEqual(timeout, 1002 - clock[0])
                         clock[0] += timeout
                         raise subprocess.TimeoutExpired(argv, timeout)
-                    clock[0] += 0.125
+                    clock[0] += page_time if 'check-runs?' in endpoint and endpoint != next_page else 0.125
                     headers = ''
                     if endpoint.endswith('/pulls/7'):
                         data = pr
@@ -121,14 +136,16 @@ class SharedSnapshotTests(unittest.TestCase):
                     return subprocess.CompletedProcess(
                         argv, 0, f'HTTP/2 200{headers}\n\n{json.dumps(data)}', '')
 
-                app = ({'GH_TOKEN': 'fixture-app-token'}, {'kind': 'app_installation', 'installation_id': 42})
-                # A failed first bootstrap still recovers; refresh is not repeated mid-collection.
-                with patch('fleet.github_auth.resolve', side_effect=[(None, {'kind': 'stock'}), app, app]) as resolve, \
+                with patch('fleet.github_auth.resolve', side_effect=resolve), \
                         patch('fleet.commands.subprocess.run', side_effect=run), \
                         patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
                     result = self.watch(timeout=2)
                 self.assertEqual(calls[0], ('repos/owner/repo/pulls/7', 2))
-                self.assertEqual(calls[2], (next_page, 1.75))
+                if slow == 'renewal':
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+                    continue
+                self.assertEqual(calls[2], (next_page, 2 - 0.125 - page_time))
                 if slow:
                     self.assertEqual(calls[-1][0], slow)
                     self.assertEqual(clock[0], 1002)

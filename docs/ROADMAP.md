@@ -229,7 +229,7 @@ required for progress-titled widgets; they never count as idle.
 
 Direct PR data requests share the remaining watch deadline; expired collections
 return `timeout`, not partial results. [App bootstrap or renewal](main/github-watch.md#github-read-identity-and-budgets)
-can exceed a short `--timeout` (TASK-297); it runs before direct collection.
+can exceed a short `--timeout`, including between pages (TASK-297).
 
 ### TASK-185 — Advisory PR churn and divergence
 
