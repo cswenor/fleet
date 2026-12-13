@@ -77,6 +77,15 @@ class IdleCollectionTests(unittest.TestCase):
         self.assertEqual(second['repo_id'], 4321)
         self.assertEqual(second['merge_group_runs'], [])
 
+    def test_collection_identifies_pr_heads_from_the_configured_repository(self):
+        for number, name in enumerate(('Owner/Repo', 'fork/repo', 'owner/other', None), 1):
+            pr = self.pr('closed')
+            pr['number'] = number
+            pr['head']['repo'] = {'full_name': name} if name else None
+            self.prs.append(pr)
+        collected = self.collect({})
+        self.assertEqual([pr['number'] for pr in collected['prs'] if pr['head_in_project']], [1])
+
     def test_collection_refuses_pr_from_a_different_repository(self):
         self.prs = [self.pr('closed', merged=self.now)]
         self.repo_id = 4321  # Metadata and listed PR now disagree.

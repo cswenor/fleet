@@ -547,7 +547,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
         merged = p.get('merged_at')
+        head_repo = (p['head'].get('repo') or {}).get('full_name') or ''
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
+                       'head_in_project': head_repo.lower() == repo.lower(),
                        **churn,
                        'state': 'merged' if merged else p['state'], 'created_at': p['created_at'],
                        'draft': p.get('draft', False), 'labels': [label['name'] for label in p.get('labels', [])],

@@ -651,7 +651,7 @@ Only `serve --no-deliver --push-status` enables configured Central pushes in
 log mode. Leave `--push-status` off for disposable observations, even if they
 inherit the live Central URL and token. The builder table shows lane tasks and
 states, including unreadable lanes. It does not link log-mode builder rows to
-PRs: branch names alone do not identify the PR source repository.
+PRs because the lane projection omits branch details.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
 relays run. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main

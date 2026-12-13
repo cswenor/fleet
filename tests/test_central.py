@@ -89,6 +89,24 @@ class CentralTests(unittest.TestCase):
         self.assertNotIn('NEVER RECEIVED', html)
         self.assertEqual(self.request('GET', '/project/owner%2Funknown')[0], 404)
 
+    def test_builder_pr_links_require_matching_branch_and_project_head(self):
+        prs = [
+            {'number': 1, 'state': 'open', 'branch': 'work', 'head_in_project': True},
+            {'number': 2, 'state': 'open', 'branch': 'work', 'head_in_project': False},
+            {'number': 3, 'state': 'open', 'branch': 'work'},
+            {'number': 4, 'state': 'open', 'branch': 'other', 'head_in_project': True},
+            {'number': 5, 'state': 'open', 'head_in_project': True},
+        ]
+        builders = [{'task': 'TASK-1', 'branch': 'work'}, {'task': 'TASK-2'}]
+        self.assertEqual(self.request('POST', '/snapshots', self.snapshot(
+            github={'prs': prs}, inventory={'builders': builders}))[0], 204)
+        _, html = self.request('GET', '/project/owner%2Ffirst')
+        activity, sessions = html.split('<h3>Builder sessions</h3>', 1)
+        for pr in prs:
+            self.assertIn(f"#{pr['number']} —", activity)
+        self.assertIn('<td>TASK-1</td><td>#1 — title unavailable</td>', sessions)
+        self.assertIn('<td>TASK-2</td><td>—</td>', sessions)
+
     def test_activity_window_excludes_expired_events_even_on_stale_snapshot(self):
         iso = lambda seconds: central.datetime.fromtimestamp(seconds, central.timezone.utc).isoformat()
         self.request('POST', '/snapshots', self.snapshot(github={'prs': [

@@ -179,6 +179,11 @@ Receipts made before task-bound digests need re-attestation only if not yet impo
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.
 
+**TASK-375:** Central links PRs to builders only when the PR's head is from the
+project repository and the branch matches. Older snapshots without head
+repository evidence still show PR activity but omit builder PR links. Log-mode
+builder rows still omit branch details. No extra GitHub reads.
+
 **TASK-369 / TASK-390:** Final Pad eligibility withholds dispatch if the nearest
 plan differs from the one used for model selection. TASK-369 covers disposable
 log mode before lane reservation; TASK-390 extends the same check to legacy
