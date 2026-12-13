@@ -1,15 +1,18 @@
 from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from fleet import cli, lane_completion, lane_threads, lanelog, mailbox, state
+from fleet.commands import run
 
 
 class LaneThreadTests(unittest.TestCase):
@@ -77,7 +80,7 @@ class LaneThreadTests(unittest.TestCase):
         before_submit()
         receipt = self.receipt()
         message = dict(zip(args[::2], args[1::2]))
-        key = 'result' if message['--type'] == 'status' else 'next_report'
+        key = {'TASK-1: result': 'result', 'TASK-1: PARKED': 'park'}.get(message['--subject'], 'next_report')
         self.assertEqual(receipt[key]['status'], 'sending')
         self.assertEqual(message['--to'], 'run:run_test')
         self.assertEqual(message['--thread-id'], receipt['thread_id'])
@@ -268,7 +271,108 @@ class LaneThreadTests(unittest.TestCase):
                 self.native.assert_not_called()
                 name.write_bytes(prior)
 
-    def test_cli_routes_only_the_four_commands_and_keeps_pr_flag_log_only(self):
+    def park_checkout(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.slot, text=True,
+                                           stderr=subprocess.PIPE).strip()
+
+        git('init', '-b', 'task-1')
+        git('config', 'user.name', 'Fleet test')
+        git('config', 'user.email', 'fleet-test@example.invalid')
+        tracked = Path(self.slot, 'tracked')
+        tracked.write_text('initial\n')
+        git('add', 'tracked')
+        git('commit', '-m', 'Initial')
+        bare = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        git('init', '--bare', str(bare))
+        git('remote', 'add', 'origin', str(bare))
+        git('push', 'origin', 'task-1')
+        self.enterContext(patch.object(lane_threads, 'run', side_effect=run))
+        note = {'id': 'resume', 'workspace_id': 'workspace', 'item_id': 'item',
+                'created_at': datetime.fromtimestamp(self.lane.accepted_at + 60, timezone.utc).isoformat(),
+                'body': 'TASK-1 resume: Next-Action: rerun the checks'}
+        lease = self.lease.return_value
+        self.lease.return_value = None
+        self.lease.side_effect = lambda argv, cwd: [note] if argv[0] == 'pad' else lease
+        self.thread('open')
+        return git, tracked, note
+
+    def park(self, note='resume'):
+        return self.thread('parked', resume_note=note)
+
+    def test_park_records_once_and_finishes_after_append_failure(self):
+        git, _, _ = self.park_checkout()
+        # Ignore the private test fixture files so the bound is observable.
+        Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
+        for n in range(52):
+            Path(self.slot, f'local-{n:02d}').write_text('keep me')
+        with patch.object(lanelog._LockedLog, 'append', side_effect=OSError('interrupted append')):
+            with self.assertRaisesRegex(OSError, 'interrupted append'):
+                self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertIn('message-1', self.pad.call_args.args[-1])
+        result = self.park()
+        self.assertEqual(result['head'], git('rev-parse', 'HEAD'))
+        self.assertEqual(result['untracked_count'], 52)
+        self.assertEqual(result['untracked_files'], [f'local-{n:02d}' for n in range(50)])
+        self.assertEqual(Path(self.slot, 'local-51').read_text(), 'keep me')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+        self.assertEqual(self.park(), result)
+        self.assertEqual(len(self.delivered), 1)
+        with self.assertRaisesRegex(ValueError, 'different resume note'):
+            self.park('another-note')
+        for command in ('ready', 'needs-next', 'result'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'current primary'):
+                self.thread(command, body='cannot replace park')
+
+    def test_park_refuses_untrusted_note_dirty_hidden_gitlink_and_unpushed_wip(self):
+        git, tracked, note = self.park_checkout()
+        for change, reason in (
+            ({'item_id': 'elsewhere'}, 'recorded Pad item'),
+            ({'workspace_id': 'elsewhere'}, 'recorded Pad item'),
+            ({'body': 'TASK-1 resume: Next-Action: <next step>'}, 'must start'),
+            ({'created_at': datetime.fromtimestamp(self.lane.accepted_at + 59, timezone.utc).isoformat()},
+             'at least 60 seconds'),
+        ):
+            with self.subTest(change=change), patch.dict(note, change), self.assertRaisesRegex(ValueError, reason):
+                self.park()
+        tracked.write_text('dirty\n')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            git('update-index', '--' + flag, 'tracked')
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'assume-unchanged or skip-worktree'):
+                self.park()
+            git('update-index', '--no-' + flag, 'tracked')
+        tracked.write_text('initial\n')
+        git('update-index', '--add', '--cacheinfo', f'160000,{git("rev-parse", "HEAD")},submodule')
+        with self.assertRaisesRegex(ValueError, 'does not support Git submodules'):
+            self.park()
+        git('update-index', '--force-remove', 'submodule')
+        git('commit', '--allow-empty', '-m', 'Ahead')
+        with self.assertRaisesRegex(ValueError, 'actual origin branch head'):
+            self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_unknown_park_send_fences_retries_and_other_results(self):
+        self.park_checkout()
+
+        def lost(*a, before_submit):
+            self.send(*a, before_submit=before_submit)
+            raise mailbox.MailboxError('timeout')
+
+        self.native.side_effect = lost
+        with self.assertRaisesRegex(ValueError, 'outcome unknown'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'PARK report in progress'):
+            self.thread('result', body='do not replace')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertEqual(len(self.delivered), 1)
+
+    def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
         with patch.object(cli, 'load', return_value=self.c), redirect_stdout(StringIO()) as out:
             with patch.object(sys, 'argv', ['fleet', 'thread', 'open', 'TASK-1']):
                 self.assertEqual(cli.main(), 0)

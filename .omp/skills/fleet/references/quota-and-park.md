@@ -17,7 +17,24 @@ no background jobs, and never a job that waits on your own terminal/idle state o
 sends input to your own terminal. Main (or the owner) retires the idle session via
 the documented retirement path (`fleet restart` for eligible finished work, or
 manual idle-proof `/exit` + `fleet reconcile`). No next task or FRESH-READY.
-Main reconciles positive exit and confirms a **fresh** resume session.
+Main reconciles positive exit and confirms a **fresh** resume session. That
+restart/reconcile procedure is legacy-only.
+
+## Disposable log-mode PARK
+
+Use the same `thread parked` command with the exact Pad comment ID. The first
+line must be `TASK-123 resume: Next-Action: rerun the focused checks`, using the
+current ref and a concrete action. Write it at least 60 seconds after accepted
+dispatch. Do not edit the note, change the checkout, or let another writer push
+the task branch during PARK. Untracked files stay in place. Git submodules and
+index flags that hide tracked edits are refused.
+
+A known native message ID can complete the same Pad receipt without a resend.
+If delivery is unknown, reconcile native history with Main; never send again.
+A completed `PARKED` fold remains occupied. Do not use legacy restart or
+reconcile, log-mode ready, or log-mode needs-next to release it.
+
+## Reserve and reset approvals
 Timeout is escalation, not stop permission. Saved resets are never auto-spent;
 owner approval must be durably recorded **before** a separate manual spend.
 Main's cost authority is not budget or reset permission. Do not invoke a reset
