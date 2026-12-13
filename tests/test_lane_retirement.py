@@ -15,7 +15,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.slot = str(Path(temp.name).resolve())
         self.c = {'_state': self.slot, 'lane_log': 'log', 'builder': {'slots': [self.slot]},
-                  'coordinator': {'terminal': 'main'}, 'repo': 'test/project',
+                  'coordinator': {'terminal': 'main', 'run': 'run_test'}, 'repo': 'test/project',
                   'pad_workspace': 'test', 'root': self.slot}
         key = state.slot_key(self.slot)
         self.journal = Path(self.slot) / (key + '.jsonl')
@@ -204,15 +204,58 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assert_successor_rejects_other_slots()
 
-    def test_parked_launch_remains_occupied_and_cannot_retire(self):
+    def record_park(self, note='note'):
         lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True, 'park': {
+            'recorded': True, 'resume_note': note, 'message_id': 'park-message',
+        }})
         with lanelog.locked(self.c, self.slot, existing=True) as log:
-            log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'}, expected_seq=5)
-        for pr in (None, 42):
-            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, 'PARKED retirement is unavailable'):
-                self.retire(pr=pr)
+            log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
+                       expected_seq=lane.seq)
+
+    def test_park_retire_refuses_unparked_launch_and_mismatched_receipt(self):
+        with self.assertRaisesRegex(ValueError, 'requires --pr or a completed PARK'):
+            self.retire(pr=None)
+        self.record_park(note='different-note')
+        with self.assertRaisesRegex(ValueError, 'exact recorded PARK receipt'):
+            self.retire(pr=None)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'PARKED')
+
+    def test_park_retirement_fences_old_ref_until_replacement_is_accepted(self):
+        self.record_park()
+        with self.assertRaisesRegex(ValueError, 'does not accept --pr'):
+            self.retire()
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.fold().released_completion, {
+            'kind': 'park', 'finished_ref': 'TASK-1', 'launch_id': 'launch', 'resume_note': 'note',
+        })
+        self.assert_successor_rejects_other_slots()
+
+        new_tree = {**self.tree, 'branch': 'task-2'}
+        new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': new_tree['id']}
+
+        def create(*args):
+            self.assertEqual(self.fold().phase, 'DISPATCHING')
+            self.assertEqual(self.fold().released_completion['finished_ref'], 'TASK-1')
+            return {'terminal': new_pane}
+
+        with (lanelog.locked(self.c, self.slot, existing=True) as log,
+              patch.object(launcher, 'orca', side_effect=create),
+              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+              ))):
+            launched = launcher._dispatch_logged(
+                self.c, log, new_tree, self.inventory, 'TASK-2', 'new', 'new-uuid',
+                ['/bin/omp', '--session-id', 'new-uuid'], self.session_dir,
+                [1, 2, 3, 4], 'exec omp',
+                {'workspace_id': 'workspace', 'id': 'new-item'}, 9,
+            )
+        self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
+        launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):

@@ -350,10 +350,11 @@ fleet --config CONFIG retire --slot SLOT --launch ID --pr N
 fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
-Omit `--pr` only for a historical startup probe. A merged PR must be attributable
-to this launch and the exact task thread must be settled. A `No-PR:` result,
-an unsettled result, or a pending or completed PARK does not qualify. Under
-the slot lease `retire` also checks
+Omit `--pr` for a historical startup probe or a `PARKED` lane with the exact
+recorded `thread parked` receipt. Otherwise the known merged PR must be
+attributable to this launch and its task thread must be settled. A `No-PR:`
+result, an unsettled result, or a pending PARK does not qualify. Under the slot
+lease `retire` also checks
 the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
 live session lease and exact foreground process. The intent carries completion
 through reconcile, release, and any canceled reservation. It no longer
@@ -362,8 +363,10 @@ constrains the slot after an accepted successor dispatch.
 The second command is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different
 eligible task: a released completion blocks a same-ref continuation across
-configured slots while its receipt is outstanding. This slice does not prepare a
-same-task branch or resume parked WIP. If launch refuses
+configured slots until a different ref is accepted into the released slot.
+The parked ref then returns to ordinary eligibility and branch preparation;
+there is no special PARK resume or guarantee of the recorded WIP head.
+If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
 Main launches a given ref into only one slot at a time; even a refused launch
@@ -544,9 +547,9 @@ record are durable, append `parked` under the same slot lease. Interruption
 before the append allows completing the same receipt without another send.
 Disposable `retire` refuses while a PARK receipt is pending on the exact
 launch, even if the fold still says `STARTED`. After the append the same
-PARK command returns the recorded receipt. `PARKED`
-remains occupied; disposable mode cannot retire or reassign a parked lane.
-It does not qualify for log-mode ready or needs-next.
+PARK command returns the recorded receipt. `PARKED` remains occupied until
+[guarded retirement](#disposable-log-mode-retire-and-launch). It does not
+qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
