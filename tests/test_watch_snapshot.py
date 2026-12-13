@@ -49,8 +49,8 @@ class SharedSnapshotTests(unittest.TestCase):
         old = history(pull(state='merged'))
         with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
                 patch.object(watcher.time, 'time', return_value=1000):
-            for saved in (dict(old, repo_id=4321), old):
-                with self.subTest(saved_id=saved.get('repo_id')), \
+            for saved in (dict(old, repo_id=4321), dict(old, repo_id=None), old):
+                with self.subTest(saved_id=saved.get('repo_id', 'missing')), \
                         patch.object(watcher.github, 'collect',
                                      return_value=history(pull(draft=True))) as collect:
                     state.write(self.c, 'snapshot', dict(self.saved, github=saved))
@@ -102,6 +102,8 @@ class SharedSnapshotTests(unittest.TestCase):
 
     def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
         self.c.update(root=self.c['_state'], github={'read_auth': {'configured': True}})
+        state.write(self.c, 'snapshot', dict(self.saved,
+                    github=dict(history(pull(state='merged')), repo_id=None)))
         pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
               'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
               'base': {'repo': {'id': 1234}},
@@ -160,7 +162,8 @@ class SharedSnapshotTests(unittest.TestCase):
                 with patch('fleet.github_auth.resolve', side_effect=resolve), \
                         patch.object(watcher, 'gh', gh), \
                         patch('fleet.commands.subprocess.run', side_effect=run), \
-                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(watcher.time, 'time', side_effect=lambda: clock[0]):
                     result = self.watch(timeout=2)
                 self.assertEqual(calls[:2], [('https://api.github.com/repos/owner/repo', 2),
                                             ('repos/owner/repo/pulls/7', 1.875)])
@@ -406,6 +409,22 @@ class SharedSnapshotTests(unittest.TestCase):
                 watcher.time, 'sleep', side_effect=publish), patch.object(
                 watcher.github, 'collect', side_effect=AssertionError('stock network')):
             self.assertEqual(self.watch(timeout=60)['event'], 'merged')
+
+    def test_legacy_or_mismatched_stock_snapshot_never_supplies_pr_evidence(self):
+        old = history(pull(state='merged'))
+        for data, reason in ((old, 'repo_id_missing'),
+                             (dict(old, repo_id=None), 'repo_id_missing'),
+                             (dict(old, repo_id=4321), 'repo_id_mismatch')):
+            with self.subTest(repo_id=data.get('repo_id', 'missing')):
+                state.write(self.c, 'snapshot', dict(self.saved, github=data))
+                with patch.object(watcher.time, 'time', return_value=1000), \
+                        patch.object(watcher.github, 'collect', side_effect=AssertionError('stock PR read')):
+                    result = self.watch()
+                expected = {'pr': 7, 'event': 'snapshot_unavailable', 'reason': reason}
+                if reason == 'repo_id_missing':
+                    expected['hint'] = (
+                        'supervisor snapshot predates repo-ID binding; restart the project supervisor')
+                self.assertEqual(result, expected)
 
     def test_invalid_app_cannot_verify_even_a_fresh_snapshot_using_stock(self):
         self.saved['github'] = dict(history(pull(state='merged')), repo_id=1234)

@@ -739,7 +739,7 @@ interval; legacy snapshots infer collection duration from their publication mtim
 `--debug` reports source, publication age, period, expected next completion,
 poll request counts (zero for a fresh snapshot after the ID lookup) and budget
 metadata. Reasons include `fresh`, `missing`, `stale`, `repo_mismatch`,
-`repo_id_mismatch`, `pr_absent` and `unavailable`.
+`repo_id_missing`, `repo_id_mismatch`, `pr_absent` and `unavailable`.
 Missing merge-group membership does not invalidate a fresh snapshot: only an
 older failure with unresolved newer candidates is deferred. Queue position,
 state and synthetic-head check/job progress still wake the watch; merged/closed
@@ -750,12 +750,13 @@ supplies PR evidence. If a configured App cannot establish the repository ID,
 the watch fails closed without switching to stock credentials. After three missed cycles
 plus 15 seconds, or the requested watch timeout while still waiting, it returns
 `snapshot_unavailable` (exit 6). Missing/malformed snapshots get a bounded wait
-of three configured intervals plus 15 seconds. Diagnose the supervisor before
-re-arming; this event never authorizes a stock-token fallback. With a resolved
-App installation identity, direct per-PR collection is allowed; credential failure
-cannot silently switch those reads to stock. An unchanged armed PR doubles its
-interval up to 300 seconds (never below the requested interval); any observed
-change resets it. Snapshot and App paths share event/receipt semantics.
+of three configured intervals plus 15 seconds. For a legacy snapshot without
+an ID, exit 6 includes a project supervisor restart hint. With a resolved App
+installation identity, direct per-PR collection can replace missing or rejected
+snapshot evidence; the PR's base repository ID must match the verified ID.
+Credential failure never switches those reads to stock. An unchanged armed PR
+doubles its interval up to 300 seconds (never below the requested interval);
+any observed change resets it. Snapshot and App paths share event/receipt semantics.
 `status` also reuses the fresh snapshot's GitHub section and budget, retaining
 current local health/quota collection; admission still collects independently.
 

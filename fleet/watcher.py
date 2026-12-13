@@ -209,6 +209,13 @@ def _watch_repo(c, number, timeout, interval, caller, include_seen, owners, key,
                       key, generation, deadline, session, repo_id)
 
 
+def _snapshot_unavailable(number, source):
+    result = {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+    if source == 'repo_id_missing':
+        result['hint'] = 'supervisor snapshot predates repo-ID binding; restart the project supervisor'
+    return result
+
+
 def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners, key, generation,
            deadline, session, repo_id):
     before = None
@@ -271,7 +278,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
             if not _owns(owners, key, generation):
                 return superseded
             if unavailable:
-                return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+                return _snapshot_unavailable(number, source)
             # Admit a direct result before touching baseline or receipt state.
             # Once admitted, finish publication even if local writes cross the deadline.
             if direct and (after is not None or deferred is not None) and timeout and time.monotonic() >= deadline:
@@ -325,7 +332,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
         if not _owns(owners, key, generation):
             return superseded
         if waiting_snapshot:
-            return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+            return _snapshot_unavailable(number, source)
         result = {'pr': number, 'event': 'timeout', 'seconds': timeout, **churn}
         if unknown:
             result['github_unknown'] = unknown
