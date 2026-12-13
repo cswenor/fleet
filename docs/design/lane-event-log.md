@@ -609,7 +609,8 @@ vacant lane. After Pad collection it checks the shared project preflight,
 samples each eligible task's effective provider at most once, then folds the
 lanes. A provider whose oldest usage report has expired cannot support a
 proposal. Occupied refs and refs barred by a retirement receipt are excluded.
-`next` does not reserve anything; explicit `launch` rechecks admission.
+`next` is advisory: a concurrent launch can consume a slot after the locked
+fold read. Explicit `launch` rechecks admission; `next` reserves nothing.
 
 The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured
