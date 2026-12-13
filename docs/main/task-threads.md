@@ -17,13 +17,10 @@ message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
-New legacy questions and typed reports check the configured Run's native
-coordinator before sending. If the binding disagrees, correct the configuration
-and retry; no question was sent. For sent questions, replies must match the
-recorded coordinator and Run even if the configuration changes. Questions
-already pending at upgrade still use the previous matching rules.
-Main does not rebind its Run while a builder question is being sent. During a
-coordinator Run handoff, drain pending decisions and pause new questions.
+Before transferring the coordinator Run in legacy mode, pause new decision
+requests (including typed reports), wait for in-flight sends to finish, and
+drain pending decisions. Legacy reply matching uses the current coordinator
+configuration; an old coordinator's reply can otherwise be stranded.
 Native question subthreads are unique per attempt/question, so a late reply
 cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process

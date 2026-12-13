@@ -50,15 +50,11 @@ def compact_ledger(c, ledger):
                     for m in relevant[-INBOX_LIMIT:]}
 
 
-def _matches_reply(c, attempt, question, message, *, require_run=False):
-    binding = question.get('coordinator_binding')
-    coordinator = c['coordinator'] if binding is None else binding
+def _matches_reply(c, attempt, question, message):
     return (message.get('thread_id') == question['thread_id']
-            and message.get('from_handle') == coordinator['terminal']
+            and message.get('from_handle') == c['coordinator']['terminal']
             and message.get('to_handle') == attempt['terminal']
-            and message.get('type') == 'status'
-            and (not (require_run or binding is not None)
-                 or message.get('run_id') == coordinator['run']))
+            and message.get('type') == 'status')
 
 
 def _name(ref):
@@ -251,23 +247,17 @@ def question(c, ref, body, subject=None, *, payload=None):
                 ident = pending.get('message_id', 'unknown (ambiguous send)')
                 raise ValueError(f"pending question {ident}; native subthread {pending['thread_id']}; "
                                  'resume thread wait, never resend or send a separate direct question')
-        coordinator = c['coordinator']
-        binding = {'run': coordinator['run'], 'terminal': coordinator['terminal']}
-        actual = request(c, 'run-show', '--id', binding['run']).get('run')
-        if (not isinstance(actual, dict) or actual.get('id') != binding['run']
-                or actual.get('coordinator_handle') != binding['terminal']):
-            raise ValueError('configured coordinator does not own the configured Run; no question sent')
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
         q = {'thread_id': token, 'body': body, 'subject': subject or ref + ': decision',
-             'status': 'sending', 'coordinator_binding': binding}
+             'status': 'sending'}
         attempt['questions'][token] = q
         if payload is not None:
             q['payload'] = payload
         attempt['latest_question'] = token
         state.write(c, name, ledger)
-        args = ['send', '--from', caller, '--to', 'run:' + binding['run'],
+        args = ['send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
                 '--type', 'question', '--thread-id', token,
                 '--subject', q['subject'], '--body', body]
         if payload is not None:
@@ -322,7 +312,7 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                if not _has_saved_decision(c, attempt, q):
+                if not q.get('reply') or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, q['reply'])):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
@@ -336,9 +326,8 @@ def wait(c, ref, timeout=900):
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                if _has_saved_decision(c, attempt, q):
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _has_native_reply_envelope(q, m)):
                     if not q.get('reply_recorded'):
-                        m = q['reply']
                         pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
                         state.write(c, name, ledger)
@@ -391,16 +380,9 @@ def _has_native_reply_envelope(question, message):
             and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
 
 
-def _has_saved_decision(c, attempt, question):
-    reply = question.get('reply')
-    # Pre-binding candidates retain their previous cached-reply rules.
-    return bool(reply and (question.get('reply_recorded') or (
-        _has_native_reply_envelope(question, reply)
-        and ('coordinator_binding' not in question or _matches_reply(c, attempt, question, reply)))))
-
-
 def _matches_native_reply(c, attempt, question, message):
-    return (_matches_reply(c, attempt, question, message, require_run=True)
+    return (_matches_reply(c, attempt, question, message)
+            and message.get('run_id') == c['coordinator']['run']
             and _has_native_reply_envelope(question, message))
 
 

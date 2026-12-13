@@ -25,18 +25,12 @@ class CarryTests(unittest.TestCase):
                   patch.object(dispatcher, 'run', return_value='main'),
                   patch.object(threads, 'run', return_value='task-1'),
                   patch.object(threads, 'pad'),
-                  patch.object(threads, 'request', side_effect=self.request)):
+                  patch.object(threads, 'request', side_effect=lambda c, verb, *a:
+                               {'run': None} if verb == 'run-current' else {'message': {'id': 'message'}})):
             p.start()
             self.addCleanup(p.stop)
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'):
             threads.open_thread(self.c, 'TASK-1', self.slot)
-
-    def request(self, c, verb, *args):
-        if verb == 'run-current':
-            return {'run': None}
-        if verb == 'run-show':
-            return {'run': {'id': 'scratch', 'coordinator_handle': 'main'}}
-        return {'message': {'id': 'message'}}
 
     def carry(self, ref='TASK-2', launch='one', evidence='Main approved prerequisite'):
         return dispatcher.carry(self.c, self.slot, launch, ref, evidence)
