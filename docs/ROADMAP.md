@@ -190,6 +190,8 @@ leaves tracking or is observed armed again. See the
 [supervisor relay notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
 TASK-316 documents a known stall notice limitation: Main can receive a
 `pr_stuck` notice even when the builder copy is lost. No retry fix shipped.
+TASK-317 prevents a discarded stall notice for a parked PR from replaying
+if a delivery hook fails and the supervisor restarts during a GitHub outage.
 
 ## Remaining work and concrete acceptance
 

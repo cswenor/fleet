@@ -2,6 +2,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -737,25 +738,38 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def test_replacement_drops_pending_stuck_notice_before_delivery_hooks(self):
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        ledger = state.read(self.c, 'supervisor')
-        ledger['pending'].append({'key': 'unrelated', 'subject': 'Other notice',
-                                  'body': 'Other notice', 'branch': None})
-        state.write(self.c, 'supervisor', ledger)
+    def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
+        for case in ('replacement', 'parked', 'active'):
+            with self.subTest(case=case):
+                self.s = snapshot()
+                self.calls.clear()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                self.cycle(0)
+                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+                    self.cycle(2700)
+                ledger = state.read(self.c, 'supervisor')
+                notice, = ledger['pending']
+                ledger['pending'].insert(0, {'key': 'unrelated', 'subject': 'Other notice',
+                                             'body': 'Other notice', 'branch': None})
+                state.write(self.c, 'supervisor', ledger)
+                if case == 'replacement':
+                    self.s['github']['repo_id'] = 456
+                elif case == 'parked':
+                    self.s['github']['prs'][0]['labels'] = ['parked']
+                self.c.update(root=self.c['_state'],
+                              hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
+                with self.assertRaisesRegex(CommandError, 'exited 23'):
+                    self.cycle(2701)
+                self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
 
-        self.c.update(root=self.c['_state'], hooks={'event': ['hook']})
-        self.s['github']['repo_id'] = 456
-        with (patch.object(supervisor, 'run', side_effect=CommandError('hook failed')),
-              self.assertRaises(CommandError)):
-            self.cycle(2701)
-
-        self.c['hooks'].clear()
-        del self.s['github']
-        self.cycle(2702)
-        self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
+                self.c['hooks'].clear()
+                del self.s['github']
+                self.cycle(2702)  # Reload the on-disk ledger without a fresh PR observation.
+                expected = [('unrelated', 'run:r')]
+                if case == 'active':
+                    expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
+                self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
