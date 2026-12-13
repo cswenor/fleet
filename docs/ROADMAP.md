@@ -130,11 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-386 (slice 2):** [PARK](../.omp/skills/fleet/references/quota-and-park.md)
-can record pushed WIP on a replacement branch created during the attempt. A later
-admitted launch takes the latest recorded PARK branch for the ref and refuses
-if origin no longer has it. Log-mode retirement and admission are unchanged.
-
 **TASK-394:** Run the [Fleet manual review recipe](main/independent-review.md#run-the-pinned-recipe)
 in Bash on Linux and macOS, even if the lane uses Zsh. The pinned receipt and
 publication gates are unchanged.
@@ -243,6 +238,11 @@ against fresh post-checkout admission without extra GitHub requests. TASK-302
 reports ignored or untracked paths that conflict with the pinned tree before
 exit. It rechecks the final checkout tree before the protected switch.
 Shared rollout is Main-owned.
+
+**TASK-386 (slice 2):** [PARK](../.omp/skills/fleet/references/quota-and-park.md)
+can record pushed WIP on a replacement branch created during the attempt. A later
+admitted launch takes the latest recorded PARK branch for the ref and refuses
+if origin no longer has it. Log-mode retirement and admission are unchanged.
 
 | Phase | Status | PR / evidence |
 |---|---|---|
