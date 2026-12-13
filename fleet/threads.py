@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import state
+from . import snapshot, state
 from .commands import run, orca
 from .mailbox import request, MailboxError
 
@@ -186,12 +186,16 @@ def open_thread(c, ref, slot=None):
     if slot not in c['builder']['slots']:
         raise ValueError('thread slot must be configured')
     branch = run(['git', 'branch', '--show-current'], slot).strip()
-    launch = state.read(c, 'launches', {}).get(slot, {})
-    if not authorized(c, launch, slot, ref) or launch.get('terminal') != caller:
-        raise ValueError('task/terminal must match the authoritative launch receipt')
-    if launch.get('ref') == ref and launch.get('branch') and branch != launch['branch']:
-        raise ValueError('task branch differs from prepared launch branch; restore it before thread open')
-    with state.lock(c, name):
+    with state.lock(c, name, operation='thread open'):
+        # A reused shell's handle can survive dispatch. Its old receipt is
+        # not authority until the new intent has exact per-slot acceptance.
+        if pending := snapshot.pending_dispatches(c).get(slot):
+            raise ValueError(snapshot.dispatch_reason(slot, pending))
+        launch = state.read(c, 'launches', {}).get(slot, {})
+        if not authorized(c, launch, slot, ref) or launch.get('terminal') != caller:
+            raise ValueError('task/terminal must match the authoritative launch receipt')
+        if launch.get('ref') == ref and launch.get('branch') and branch != launch['branch']:
+            raise ValueError('task branch differs from prepared launch branch; restore it before thread open')
         ledger = state.read(c, name, {})
         task = ledger.setdefault(ref, {'id': 'fleet-' + str(uuid.uuid4()), 'attempts': {}})
         attempt = task['attempts'].setdefault(launch['id'], {

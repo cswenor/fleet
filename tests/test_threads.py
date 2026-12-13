@@ -61,6 +61,50 @@ class ThreadTests(unittest.TestCase):
         with patch.object(threads, 'run', return_value='task-1-prepared\n'):
             self.assertEqual(self.open()['branch'], 'task-1-prepared')
 
+    def test_same_ref_dispatch_without_per_slot_publication_refuses_old_attempt(self):
+        slot = self.temp.name
+        first = state.read(self.c, 'launches')[slot]
+        first['session_id'] = 'old-session'
+        state.write(self.c, 'launches', {slot: first})
+        self.open()
+        threads.question(self.c, 'TASK-1', 'old launch question')
+        old_ledger = state.read(self.c, 'threads-TASK-1')
+        old_pads = self.pads.copy()
+
+        # Native send used the old shell; only the new OMP session ID differs.
+        state.write(self.c, 'launch-preparations', {slot: {
+            'stage': 'launch-attempted', 'ref': 'TASK-1', 'session_id': 'new-session'}})
+        for failure, last in (
+                ('lost native reply on reused shell', first),
+                ('failed canonical launch publication', {**first, 'id': 'two', 'session_id': 'new-session'})):
+            with self.subTest(failure=failure):
+                state.write(self.c, 'last-launch', last)
+                with self.assertRaisesRegex(ValueError, 'unresolved dispatch; reconcile with --launch new-session'):
+                    self.open()
+                self.assertEqual(state.read(self.c, 'threads-TASK-1'), old_ledger)
+                self.assertEqual(self.pads, old_pads)
+                self.assertEqual(len(self.sent), 1)
+
+    def test_exact_replacement_opens_own_attempt_without_changing_unsettled_predecessor(self):
+        slot = self.temp.name
+        opened = self.open()
+        self.assertEqual(self.open(), opened)
+        self.assertEqual(len(self.pads), 1)
+        threads.question(self.c, 'TASK-1', 'old launch question')
+        old = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
+        # The launcher accepted the new session, then exited before updating the marker.
+        state.write(self.c, 'launch-preparations', {slot: {
+            'stage': 'launch-attempted', 'ref': 'TASK-1', 'session_id': 'new-session'}})
+        state.write(self.c, 'launches', {slot: {
+            'id': 'two', 'ref': 'TASK-1', 'terminal': 'term_builder', 'session_id': 'new-session'}})
+        fresh = self.open()
+        self.assertEqual(fresh['attempt'], 'two')
+        self.assertEqual(fresh['thread_id'], opened['thread_id'])
+        self.assertEqual(fresh['questions'], {})
+        self.assertEqual(state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one'], old)
+        new_question = threads.question(self.c, 'TASK-1', 'new launch question')
+        self.assertIn('/two/', new_question['thread_id'])
+
     def test_late_previous_task_reply_does_not_resolve_new_task(self):
         first = self.open()
         old = threads.question(self.c, 'TASK-1', 'old question')
@@ -199,7 +243,9 @@ class ThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no unique current'):
             threads.wait(self.c, 'TASK-1', 1)
         state.write(self.c, 'launches', {self.temp.name: {'id': 'two', 'ref': 'TASK-1', 'terminal': 'term_builder'}})
-        self.assertEqual(self.open()['thread_id'], opened['thread_id'])
+        fresh = self.open()
+        self.assertEqual(fresh['thread_id'], opened['thread_id'])
+        self.assertEqual(fresh['attempt'], 'two')
 
     def test_question_cli_confirms_send_and_refuses_pending_id_without_resending(self):
         self.open()
