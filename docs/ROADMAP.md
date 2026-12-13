@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-255:** Legacy [builder wake](main/supervisor-health.md#health-signals-and-wake-delivery)
+withholds a reminder while a replacement dispatch is unresolved, even if the
+replacement reuses the same pane. A matching late reply to the previous
+attempt follows the delayed Main-only notice path. Shared rollout is Main-owned.
+
 **TASK-249:** Legacy [`thread open`](main/task-threads.md#builder-task-threads)
 refuses unresolved dispatches rather than reusing an old attempt on the same
 terminal. An accepted launch opens only its own attempt, leaving any unsettled

@@ -115,9 +115,13 @@ TASK-101 adds `coordinator.builder_wake` (boolean, default true), independent of
 Main wake. Each cycle reads only current open primary/carried attempts and
 matches native status mail to the pending question's unique subthread,
 configured Main terminal/Run, builder recipient and exact `Re:` subject.
-Before one fixed reminder + Enter, prove the launch worktree/incarnation,
-unbound builder identity and the same exact-pane idle/empty composer as Main.
-No draft, working/background, dialog, unavailable screen or unknown proof inputs.
+ Before one fixed reminder + Enter, prove the launch worktree/incarnation,
+ unbound builder identity and the same exact-pane idle/empty composer as Main.
+ A legacy replacement dispatch without exact per-slot acceptance blocks wake,
+ even when the new omp reuses the same pane. A matching reply to the older
+ attempt follows the delayed Main-only notice below; it never prompts the
+ replacement. No draft, working/background, dialog, unavailable screen or
+ unknown proof inputs.
 The private `supervisor.json` → `builder_wakes` journal precedes input; one
 attempt per question/reply pair survives ambiguous sends without retry for that
 launch. Different decisions also honor `wake_cooldown_seconds`. After

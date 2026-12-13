@@ -20,7 +20,7 @@ class BuilderWakeTests(unittest.TestCase):
         self.c = {'_state': tmp.name, '_path': '/private/fleet.yml', 'builder': {'slots': ['/lane']},
                   'coordinator': {'terminal': 'main', 'run': 'run_test'}}
         self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder',
-                       'terminal_incarnation_id': 'one',
+                       'terminal_incarnation_id': 'one', 'session_id': 'session-a',
                        'worktree': {'id': 'tree', 'path': '/lane'}}
         state.write(self.c, 'launches', {'/lane': self.launch})
         self.token = 'fleet-task/launch/question'
@@ -94,6 +94,49 @@ class BuilderWakeTests(unittest.TestCase):
 
     def wake(self, seconds=0, deliver=True):
         return supervisor.wake_builders(self.c, self.ledger, self.now + seconds, deliver)
+
+    def test_reused_pane_without_per_slot_acceptance_relays_old_reply_only_to_main(self):
+        replacement = {**self.launch, 'id': 'replacement', 'session_id': 'session-b'}
+        state.write(self.c, 'launch-preparations', {'/lane': {
+            'ref': 'TASK-1', 'stage': 'launch-attempted', 'session_id': 'session-b'}})
+        for global_receipt in (None, replacement):
+            with self.subTest(global_receipt=global_receipt):
+                self.ledger = {}
+                if global_receipt:
+                    state.write(self.c, 'last-launch', global_receipt)
+                self.messages = []
+                self.assertEqual(self.wake(900), [])
+                self.messages = [self.reply]
+                self.assertEqual(self.wake(899), [])
+                event, = self.wake(900)
+                self.assertEqual(event['type'], 'status')
+                self.assertEqual(event['recipients'], ['run:run_test'])
+                self.assertEqual(event['subject'], 'TASK-1 builder_reply_unwakeable')
+                self.assertIn('question msg_question', event['body'])
+                self.assertIn('unresolved dispatch', event['body'])
+                self.assertEqual(self.wake(901), [])
+                self.assertEqual(self.sends, [])
+
+    def test_per_slot_acceptance_allows_only_the_replacement_question(self):
+        replacement = {**self.launch, 'id': 'replacement', 'session_id': 'session-b'}
+        state.write(self.c, 'launch-preparations', {'/lane': {
+            'ref': 'TASK-1', 'stage': 'launch-attempted', 'session_id': 'session-b'}})
+        state.write(self.c, 'launches', {'/lane': replacement})
+        token = 'fleet-task/replacement/question'
+        old_question, old_reply = self.q, self.reply
+        self.q = {**old_question, 'message_id': 'msg_new_question', 'thread_id': token}
+        self.reply = {**old_reply, 'id': 'msg_new_reply', 'thread_id': token}
+        task = state.read(self.c, 'threads-TASK-1')
+        task['TASK-1']['attempts']['replacement'] = {
+            **self.attempt, 'latest_question': token, 'questions': {token: self.q}}
+        state.write(self.c, 'threads-TASK-1', task)
+        self.messages = [old_reply]
+        self.assertEqual(self.wake(1000), [])
+        self.assertEqual(self.sends, [])
+        self.messages.append(self.reply)
+        self.assertEqual(self.wake(1001), [])
+        send, = self.sends
+        self.assertIn('pending decision msg_new_question', send[5])
 
     def test_idle_reply_wakes_once_with_exact_fixed_line_even_after_reload(self):
         self.assertEqual(self.wake(), [])
