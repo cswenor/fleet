@@ -297,6 +297,8 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
         caller = caller or terminal
         if not caller:
             raise MailboxError('caller_identity_required')
+        if c.get('lane_log') == 'log' and caller != c['coordinator']['terminal']:
+            raise MailboxError('caller_not_configured_main')
         recovery = _Recovery(c, run, caller, limit=retry_deadline)
         bound = recovery.read('run-current', '--from', caller).get('run')
         wait_deadline = time.monotonic() + timeout

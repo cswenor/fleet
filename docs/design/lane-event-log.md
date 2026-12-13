@@ -571,8 +571,10 @@ for diagnosis only: the slots and Orca inventory are not one atomic observation.
 Plain `status` and the supervisor use the same inventory-checked projection.
 Plain `may-start` is unavailable in disposable log mode. The explicit
 `may-start --lane-log` preview is unchanged: it checks history, not launch
-eligibility. A bound Main uses the ordinary native Run `wait`;
-lane state never filters or acknowledges its mail.
+eligibility. The configured Main uses the ordinary native Run `wait` after
+Orca confirms its binding. After rebinding Main, update the configured
+terminal before resuming the wait; stale log-mode config cannot check or
+acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 
 Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane

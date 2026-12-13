@@ -195,6 +195,23 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(batch['deliveryId'], 'delivery_native')
         self.assertEqual([m['id'] for m in batch['messages']], [m['id'] for m in letters])
 
+    def test_rebound_main_with_stale_config_cannot_check_or_ack_run_mail(self):
+        def request(_, verb, *args, **kwargs):
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'replacement'}}
+            if verb == 'inbox':
+                return {'messages': [], 'count': 0}
+            self.fail(f'unexpected native {verb} with stale Main config')
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'replacement',
+                                     'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            code, out, err = self.run_cli('wait', '--timeout', '1', '--ack-run', 'delivery_old')
+        self.assertEqual(code, 2, err)
+        result = json.loads(out)
+        self.assertEqual(result['error'], 'caller_not_configured_main')
+        self.assertEqual(result['batches'], [])
+
     def test_delivery_is_refused_before_any_snapshot(self):
         code, _, err = self.run_cli('serve', '--once')
         self.assertEqual(code, 2)
