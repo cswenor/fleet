@@ -22,7 +22,7 @@ other repositories use their pinned declaration, not Fleet's model.
 Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
 PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository,
 not a fork. Use `gh pr view --repo "github.com/$REVIEW_REPO"` to identify the
-base, fetch it from `origin`, and set `REVIEW_RECIPE_COMMIT` to its SHA.
+base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
 Extract the Bash block from that exact revision with `git --no-replace-objects show`.
 Set `PR_NUMBER` and the other inputs in Bash before running the block. On Linux
 and macOS, save the block as a script and run it asynchronously from the
@@ -54,7 +54,8 @@ REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
-review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
+printf '%s\n' "$REVIEW_ORIGIN" > "$REVIEW_DIR/origin-url" &&
+review_git fetch --no-tags --no-write-fetch-head "$REVIEW_ORIGIN" "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
 TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
 review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
 REVIEW_RUNBOOK=docs/main/independent-review.md &&
@@ -199,10 +200,12 @@ policy. If Main narrows the list, notify in-flight builders; their launch prompt
 do not update. A Fleet manual verdict cannot authorize arming.
 
 Before accepting either eligible verdict, use explicit `--repo` to match the
-receipt's repository/PR, target branch and head to the live PR again. Fetch it from the same
-repository and verify the merge base equals the receipt's base SHA.
-Re-resolve the applicable policy paths and compare with the receipt's list.
-Use `review_git` throughout. Compare
+receipt's repository/PR, target branch and head to the live PR again.
+In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
+Fetch the target using the URL saved in `origin-url` beside the receipt, not
+the current `origin`. Use `review_git` throughout. Verify the merge base equals
+the receipt's base SHA and re-resolve the applicable policy paths against the
+receipt's list. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` at the
 recorded target SHA and the freshly fetched commit for the recorded overlay
 source and each policy path. A successful empty result means absent; addition

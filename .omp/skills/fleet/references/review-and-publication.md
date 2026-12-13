@@ -3,7 +3,7 @@
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
 from Fleet config or the intended PR URL. Confirm `git remote get-url origin`
 points to that GitHub.com repository, not a fork. Identify the base with
-`gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it from `origin`, and set
+`gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it by the verified URL, and set
 `REVIEW_RECIPE_COMMIT` to its SHA. Extract this recipe there with
 `git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
 Bash (including on macOS).
@@ -32,7 +32,8 @@ REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 REVIEW_DIR=$(mktemp -d) &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
-review_git fetch --no-tags --no-write-fetch-head origin "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
+printf '%s\n' "$REVIEW_ORIGIN" > "$REVIEW_DIR/origin-url" &&
+review_git fetch --no-tags --no-write-fetch-head "$REVIEW_ORIGIN" "refs/heads/$REVIEW_TARGET:$REVIEW_REF" &&
 TARGET_COMMIT=$(review_git rev-parse --verify "$REVIEW_REF^{commit}") &&
 review_git update-ref -d "$REVIEW_REF" "$TARGET_COMMIT" &&
 REVIEW_RUNBOOK=.omp/skills/fleet/references/review-and-publication.md &&
@@ -154,9 +155,10 @@ Resolve blocking findings and re-review the new head.
 
 Before accepting a verdict, look up the PR with `--repo "github.com/$REVIEW_REPO"`
 and require the same publication repository/PR, `REVIEW_TARGET`, and head.
-Fetch that target again; verify the merge base and re-resolve the policy path
-list. Require the same paths.
-Use `review_git` throughout. Compare
+In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
+Fetch the target using the URL saved in `origin-url` in the private review
+directory, not the current `origin`. Use `review_git` throughout. Verify the
+merge base and re-resolve the policy path list. Require the same paths. Compare
 `review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
 freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
 path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition

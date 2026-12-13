@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,69 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
         with tempfile.TemporaryDirectory() as directory:
             self.check_origin_guard(Path(directory), block, ('bash',))
+
+    def test_fetch_uses_verified_url_after_origin_retarget(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language)
+
+    def check_fetch(self, scratch, recipe, language):
+        consumer = scratch / 'consumer'
+        consumer.mkdir()
+        (scratch / 'reviews').mkdir()
+        env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'TMPDIR': str(scratch / 'reviews'), 'REVIEW_REPO': 'owner/project',
+               'PR_NUMBER': '1'}
+
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
+                     Path('.omp/unadvised-review.yml')):
+            dest = consumer / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(FLEET_ROOT / path, dest)
+        if recipe == MANUAL_RECIPE:
+            receipt_writer = Path('scripts/write_review_receipt.py')
+            (consumer / receipt_writer.parent).mkdir()
+            shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
+
+        git('init', '-q', '--initial-branch=main')
+        git('add', '.')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Target policy')
+        env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
+        git('switch', '-qc', 'change')
+        (consumer / 'change.txt').write_text('candidate change\n')
+        git('add', 'change.txt')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Proposed change')
+        verified = 'https://github.com/owner/project.git'
+        retargeted = 'https://github.com/fork/project.git'
+        git('remote', 'add', 'origin', verified)
+
+        # Change origin at the PR lookup, after validation. Route both URLs
+        # locally so the real Git fetch never needs network or credentials.
+        pr = json.dumps({'url': 'https://github.com/owner/project/pull/1',
+                         'baseRefName': 'main', 'headRefOid': git('rev-parse', 'HEAD')})
+        lookup = (
+            'gh() {\n'
+            f'  git remote set-url origin {retargeted} &&\n'
+            f'  git config url.{shlex.quote(consumer.as_uri())}.insteadOf {verified} &&\n'
+            f'  git config url.{shlex.quote((scratch / "missing").as_uri())}.insteadOf {retargeted} &&\n'
+            f'  printf "%s\\n" {shlex.quote(pr)}\n'
+            '}\n'
+        )
+        block = self.recipe_block(consumer / recipe, language)
+        prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
+        result = subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
+                                cwd=consumer, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        artifacts = Path(result.stdout.strip())
+        self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
+        self.assertIn('+candidate change', (artifacts / 'diff.patch').read_text())
+        self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
 
     @staticmethod
     def recipe_block(path, language):
