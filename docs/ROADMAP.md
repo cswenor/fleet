@@ -191,7 +191,9 @@ leaves tracking or is observed armed again. See the
 TASK-316 documents a known stall notice limitation: Main can receive a
 `pr_stuck` notice even when the builder copy is lost. No retry fix shipped.
 TASK-317 prevents a discarded stall notice for a parked PR from replaying
-if a delivery hook fails and the supervisor restarts during a GitHub outage.
+if a delivery hook fails and the supervisor restarts during a GitHub outage,
+when the notice and the parked observation have the same GitHub.com repository ID.
+Without matching IDs, delivery-time pause handling is unchanged.
 
 ## Remaining work and concrete acceptance
 

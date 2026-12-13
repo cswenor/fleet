@@ -635,8 +635,9 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_pause_discards_pending_stuck_but_keeps_other_relays(self):
         self.c['github'] = {'relay_status_events': True}
-        for pause in ({'draft': True}, {'labels': ['parked']}):
-            with self.subTest(pause=pause):
+        for pause, legacy in (({'draft': True}, False), ({'labels': ['parked']}, False),
+                              ({'labels': ['parked']}, True)):
+            with self.subTest(pause=pause, legacy=legacy):
                 self.s = snapshot()
                 self.calls.clear()
                 state.write(self.c, 'supervisor', {
@@ -644,7 +645,11 @@ class UrgentRelayTests(unittest.TestCase):
                 self.cycle(0)
                 with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
                     self.cycle(2700)
-                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
+                ledger = state.read(self.c, 'supervisor')
+                notice, = ledger['pending']
+                if legacy:
+                    del notice['repo_id']
+                    state.write(self.c, 'supervisor', ledger)
                 self.s['github']['prs'][0].update(
                     **pause, checks=[{'id': 1, 'name': 'CI', 'conclusion': 'failure'}])
                 self.cycle(2701)
@@ -739,7 +744,7 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
     def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
-        for case in ('replacement', 'parked', 'active'):
+        for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
             with self.subTest(case=case):
                 self.s = snapshot()
                 self.calls.clear()
@@ -750,13 +755,17 @@ class UrgentRelayTests(unittest.TestCase):
                     self.cycle(2700)
                 ledger = state.read(self.c, 'supervisor')
                 notice, = ledger['pending']
+                if case == 'legacy_notice':
+                    del notice['repo_id']
                 ledger['pending'].insert(0, {'key': 'unrelated', 'subject': 'Other notice',
                                              'body': 'Other notice', 'branch': None})
                 state.write(self.c, 'supervisor', ledger)
                 if case == 'replacement':
                     self.s['github']['repo_id'] = 456
-                elif case == 'parked':
+                elif case != 'active':
                     self.s['github']['prs'][0]['labels'] = ['parked']
+                    if case == 'unknown_repo':
+                        del self.s['github']['repo_id']
                 self.c.update(root=self.c['_state'],
                               hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
                 with self.assertRaisesRegex(CommandError, 'exited 23'):
@@ -767,7 +776,7 @@ class UrgentRelayTests(unittest.TestCase):
                 del self.s['github']
                 self.cycle(2702)  # Reload the on-disk ledger without a fresh PR observation.
                 expected = [('unrelated', 'run:r')]
-                if case == 'active':
+                if case not in ('replacement', 'parked'):
                     expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
                 self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
