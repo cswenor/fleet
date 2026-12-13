@@ -12,7 +12,8 @@ supervisor wake, automatic PARK, or relay delivery.
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
    deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
-   Stop the project's supervisor; keep the coordinator Run and Orca running.
+   Resolve any active governor PARK and verify the legacy supervisor consumed
+   the reconciliation before stopping it. Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
    state privately. Keep `lane_log: legacy` or its default throughout cleanup.
@@ -37,9 +38,9 @@ supervisor wake, automatic PARK, or relay delivery.
   Ctrl-U journal, from positive evidence under legacy authority. The tool does
   not infer which replacement belongs to an interrupted retirement. Do not
   retry input or attest a claim whose outcome cannot be established.
-- Resolve any active governor PARK under legacy authority before the final
-  freeze. For historical PARK receipts, verify remaining work is independently
-  recoverable via Pad and its pushed branch, or record completion. A cutover
+- For historical PARK receipts, including governor reconciliations, verify
+  remaining work is recoverable via Pad and its pushed branch, or record
+  completion. A cutover
   does not carry parked ownership or reconstruct a resume decision. Work that
   still depends on legacy PARK admission must be resolved before cutover.
 - For every STOP guard, resolve the exact target and outcome from its legacy

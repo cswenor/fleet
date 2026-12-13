@@ -13,8 +13,16 @@ def _read_sources(c):
     return sources
 
 
-def _ids(sources, name):
-    return sorted(key for key, row in sources[name].items() if row)
+def _disposition_ids(sources):
+    stop_ids = sorted(key for key, row in sources['stops'].items() if row)
+    park_ids = {key for key, row in sources['parks'].items() if row}
+    for row in sources['park-reconciliations'].values():
+        if row:
+            launch_id = row.get('launch_id')
+            if not lane_import._text(launch_id) or launch_id.split() != [launch_id]:
+                raise ValueError('cutover withheld: historical PARK reconciliation lacks an exact launch ID')
+            park_ids.add(launch_id)
+    return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids)}
 
 
 def _authorize(c, action):
@@ -29,8 +37,7 @@ def claims(c):
     sources = _read_sources(c)
     return {
         'claim_digest': lane_import._claim_digest(c, sources),
-        'stop_ids': _ids(sources, 'stops'),
-        'park_ids': _ids(sources, 'parks'),
+        **_disposition_ids(sources),
         'slots': {slot: lane_import._event(lane_import._collect(sources, slot))[1].get('claims', {})
                   for slot in c['builder']['slots']},
     }
@@ -63,8 +70,9 @@ def attest(c, digest, evidence):
         if dispatcher.unresolved(c, inventory):
             raise ValueError('cutover withheld: unresolved legacy launch; reconcile before closing the shell')
         words = set(evidence.split())
-        for label in ('STOP', 'PARK'):
-            if missing := [key for key in _ids(sources, label.lower() + 's') if key not in words]:
+        for name, ids in _disposition_ids(sources).items():
+            if missing := [key for key in ids if key not in words]:
+                label = name.split('_')[0].upper()
                 raise ValueError(f'cutover evidence must name exact {label} launch IDs: ' + ', '.join(missing))
         receipt = {'version': 1, 'actor': actor, 'at': time.time(), 'evidence': evidence,
                    'claim_digest': claim_digest}

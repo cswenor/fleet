@@ -118,6 +118,17 @@ class LaneCutoverTests(unittest.TestCase):
             self.attest(digest=after['claim_digest'])
         self.attest('STOP old and PARK older and later released per Pad', digest=after['claim_digest'])
 
+    def test_park_reconciliation_without_builder_park_requires_its_launch_id(self):
+        state.write(self.c, 'park-reconciliations', {
+            'request': {'id': 'request', 'launch_id': 'governor-park', 'park_key': 'window'},
+        })
+        reviewed = self.claims()
+        self.assertEqual(reviewed['park_ids'], ['governor-park', 'older'])
+        with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: governor-park'):
+            self.attest('STOP old and PARK older and request disposed on Pad', digest=reviewed['claim_digest'])
+        self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        self.attest('STOP old and PARK older and governor-park disposed on Pad', digest=reviewed['claim_digest'])
+
     def test_attestation_releases_reviewed_retirement_history_without_rewriting_it(self):
         retirements = {self.left: {'stage': 'launch-attempted', 'launch_id': 'old',
                                    'next_ref': 'TASK-2', 'at': 10}}
