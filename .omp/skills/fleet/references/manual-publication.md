@@ -6,41 +6,44 @@ GO. Use the guard from the pinned target, not the candidate. A GO must cover
 this repository, PR, head, target commit and reviewer session. Fleet itself
 uses its [project-specific GO and merge procedure](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-manual-publication).
 
-In Bash, set `REVIEW_DIR` to the accepted review's private artifact directory,
-`REVIEW_REPO` and `PR_NUMBER` to the intended repository and PR, and
-`GATED_HEAD`, `GATED_TARGET` and `GATED_BASE` to the authorized head, target
-branch and target commit. Where Main GO is required, use the authorized values,
-not values taken from a replacement review. Reconfirm the applicable policy
-paths against the accepted review. The live target must still be the exact
-commit whose policy and overlay were accepted, even if an advance would have
-left the merge base and those files unchanged.
+In Bash, set `REVIEW_DIR` to the accepted review's private artifact directory.
+Where Main GO is required, take **all** other inputs from that ruling, not
+from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
+`GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (target commit), and
+`GATED_SESSION` (reviewer session ID). Otherwise take them from the accepted
+review. Reconfirm its applicable policy paths. The live target must still be
+the exact commit whose policy and overlay were accepted.
 
 Run the guard and merge together, with no intervening work. Use the project's
 configured merge method in place of `--squash` if different.
 
 ```bash
 check_manual_pr() {
-  local live url tip base
-  local input="${REVIEW_DIR:?}/review-input.json"
-  local ref="refs/heads/${GATED_TARGET:?}"
-  live=$(GH_HOST=github.com gh pr view "${PR_NUMBER:?}" --repo "github.com/${REVIEW_REPO:?}" \
-    --json url,baseRefName,headRefOid) &&
-  jq -e --arg repo "$REVIEW_REPO" --arg pr "$PR_NUMBER" --arg target "$GATED_TARGET" \
-    --arg tip "${GATED_BASE:?}" --arg head "${GATED_HEAD:?}" --slurpfile input "$input" '
-      $input[0] as $r |
-      ($r.target_repo | ascii_downcase) == ($repo | ascii_downcase) and
-      ($r.pr_number | tostring) == $pr and
-      (.url | ascii_downcase) == ("https://github.com/\($repo)/pull/\($pr)" | ascii_downcase) and
-      .baseRefName == $target and $r.target_branch == $target and
-      .headRefOid == $head and $r.head_sha == $head and $r.target_sha == $tip
-    ' <<< "$live" >/dev/null &&
-  base=$(command git --no-replace-objects merge-base "$GATED_BASE" "$GATED_HEAD") &&
-  jq -e --arg base "$base" '.base_sha == $base' "$input" >/dev/null &&
-  url=$(cat "$REVIEW_DIR/origin-url") &&
-  test "$(command git --no-replace-objects ls-remote --get-url "$url")" = "$url" &&
-  tip=$(command git --no-replace-objects ls-remote --exit-code "$url" "$ref") &&
-  test "$tip" = "$GATED_BASE"$'\t'"$ref" || {
-    printf '%s\n' 'Withhold publication: live PR, reviewed target or merge base did not match.' >&2
+  local live base
+  set -- "${REVIEW_DIR:?}"/session/*.jsonl
+  test "$#" -eq 1 &&
+  jq -ne --arg session "${GATED_SESSION:?}" \
+    'first(inputs | select(.type == "session")).id == $session' "$1" >/dev/null &&
+  base=$(command git --no-replace-objects merge-base "${GATED_BASE:?}" "${GATED_HEAD:?}") &&
+  jq -e --arg repo "${REVIEW_REPO:?}" --arg pr "${PR_NUMBER:?}" --arg target "${GATED_TARGET:?}" \
+    --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" --arg base "$base" '
+      (.target_repo | ascii_downcase) == ($repo | ascii_downcase) and
+      (.pr_number | tostring) == $pr and .target_branch == $target and
+      .head_sha == $head and .target_sha == $tip and .base_sha == $base
+    ' "$REVIEW_DIR/review-input.json" >/dev/null &&
+  live=$(GH_HOST=github.com gh api graphql --hostname github.com \
+    -f owner="${REVIEW_REPO%/*}" -f name="${REVIEW_REPO#*/}" -F pr="$PR_NUMBER" -f query='
+    query($owner: String!, $name: String!, $pr: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $pr) { url baseRef { name target { oid } } headRefOid }
+      }
+    }' --jq '.data.repository.pullRequest') &&
+  jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
+    --arg target "$GATED_TARGET" --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" '
+      (.url | ascii_downcase) == ($url | ascii_downcase) and
+      .baseRef.name == $target and .baseRef.target.oid == $tip and .headRefOid == $head
+    ' <<< "$live" >/dev/null || {
+    printf '%s\n' 'Withhold publication: live PR or review evidence does not match the authorized inputs.' >&2
     return 1
   }
 }
@@ -50,6 +53,9 @@ check_manual_pr &&
     --squash --match-head-commit "$GATED_HEAD"
 ```
 
+`gh api` uses `--hostname` and the explicit repository in the query, not
+`--repo`. One query observes the PR target branch, that branch's current tip
+(not `baseRefOid`), and the head together.
 If a lookup fails, do not merge. On a retarget, restore the authorized branch
 and recheck. For a changed target commit or head, obtain a fresh review and
 any required GO, with CI green for the exact head. GitHub enforces the head

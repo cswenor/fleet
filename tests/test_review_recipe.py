@@ -123,42 +123,53 @@ class ReviewOriginTests(unittest.TestCase):
                         'target_branch': 'main', 'target_sha': target, 'base_sha': target}
         self.assertEqual(json.loads((artifacts / 'review-input.json').read_text()), review_input)
         if recipe == PORTABLE_RECIPE:
-            self.check_publication(consumer, git, env, artifacts, lookup, pr, review_input)
+            self.check_publication(consumer, git, env, artifacts, review_input)
 
-    def check_publication(self, consumer, git, env, artifacts, lookup, pr, review_input):
+    def check_publication(self, consumer, git, env, artifacts, review_input):
         guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
         target = review_input['target_sha']
         head = review_input['head_sha']
-        env.update(REVIEW_DIR=str(artifacts), GATED_HEAD=head, GATED_BASE=target, GATED_TARGET='main')
-        # Observe the actual final command without sending a GitHub mutation.
-        cli = '''gh() {
-  if [ "$1 $2" = 'pr merge' ]; then
-    printf '%s\\n' "$GH_HOST/$*"
-  else
-    lookup_pr "$@"
-  fi
+        env.update(REVIEW_DIR=str(artifacts), GATED_HEAD=head, GATED_BASE=target,
+                   GATED_TARGET='main', GATED_SESSION='accepted-review')
+        journal = artifacts / 'session/reviewer.jsonl'
+        journal.write_text('{"type":"title"}\n{"type":"session","id":"accepted-review"}\n')
+        # Observe the final command without sending a GitHub mutation.
+        cli = r'''gh() {
+  case "$1 $2" in
+    'pr merge') printf '%s\n' "$GH_HOST/$*" ;;
+    'api graphql')
+      test "$GH_HOST/$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10}" = \
+        'github.com/api graphql --hostname github.com -f owner=owner -f name=project -F pr=1' ||
+        return 99
+      printf '%s\n' "$LIVE_PR" ;;
+    *) return 99 ;;
+  esac
 }
 '''
-        block = lookup.replace('gh()', 'lookup_pr()', 1) + cli + guard
+        block = cli + guard
+        pr = {'url': 'https://github.com/owner/project/pull/1', 'headRefOid': head,
+              'baseRef': {'name': 'main', 'target': {'oid': target}}}
+        newer = git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+                    'commit-tree', f'{target}^{{tree}}', '-p', target, '-m', 'Advance main')
         cases = (
-            ('unchanged', {}, {}, True),
-            ('retarget', {'baseRefName': 'release'}, {}, False),
-            ('new head', {'headRefOid': target}, {}, False),
-            ('wrong live PR', {'url': pr['url'] + '0'}, {}, False),
-            ('overlapping receipt from another repo', {}, {'target_repo': 'other/project'}, False),
-            ('overlapping receipt from another PR', {}, {'pr_number': 2}, False),
-            ('wrong merge base', {}, {'base_sha': head}, False),
-            ('target advanced with unchanged policy and merge base', {}, {}, False),
+            ('unchanged', {}, {}, {}, True),
+            ('retarget at same tip', {'baseRef': pr['baseRef'] | {'name': 'release'}}, {}, {}, False),
+            ('new head', {'headRefOid': target}, {}, {}, False),
+            ('wrong live PR', {'url': pr['url'] + '0'}, {}, {}, False),
+            ('overlapping receipt from another repo', {}, {'target_repo': 'other/project'}, {}, False),
+            ('other PR and review at the same head', {'url': pr['url'][:-1] + '2'},
+             {'pr_number': 2}, {}, False),
+            ('GO from another session for the same PR and head', {}, {},
+             {'GATED_SESSION': 'other-review'}, False),
+            ('wrong merge base', {}, {'base_sha': head}, {}, False),
+            ('target advanced with unchanged policy and merge base',
+             {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, False),
         )
-        for name, live_changes, receipt_changes, merges in cases:
+        for name, live_changes, receipt_changes, go_changes, merges in cases:
             with self.subTest(case=name):
                 (artifacts / 'review-input.json').write_text(json.dumps(review_input | receipt_changes))
-                if name.startswith('target advanced'):
-                    newer = git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
-                                'commit-tree', f'{target}^{{tree}}', '-p', target, '-m', 'Advance main')
-                    git('update-ref', 'refs/heads/main', newer, target)
                 result = subprocess.run(['bash', '-c', block], cwd=consumer,
-                                        env={**env, 'LIVE_PR': json.dumps(pr | live_changes)},
+                                        env={**env, **go_changes, 'LIVE_PR': json.dumps(pr | live_changes)},
                                         capture_output=True, text=True)
                 if merges:
                     self.assertEqual(result.returncode, 0, result.stderr)
