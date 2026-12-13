@@ -105,14 +105,17 @@ def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=F
 def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label):
     thread_id = attempt['thread_id']
     _live(c, lane, slot)
-    # Pad may have reopened during model, liveness or capability checks.
-    def check_done():
-        if report.get('completion', {}).get('kind') == 'investigation':
+    # Refresh mutable closure and Pad evidence after capability preflight.
+    def check_completion():
+        proof = report.get('completion', {})
+        if 'closed_pr' in proof:
+            lane_completion.require_closed_pr(c, lane, pr=proof['closed_pr'])
+        if proof.get('kind') == 'investigation':
             lane_completion.require_investigation_done(c, lane)
 
     _submit(c, attempt, save, key, report, '--from', lane.terminal,
             '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
-            thread_id, '--subject', subject, before_intent=check_done, recover=key in ('next_report', 'park'))
+            thread_id, '--subject', subject, before_intent=check_completion, recover=key in ('next_report', 'park'))
     if not report.get('recorded'):
         threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
                     f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'

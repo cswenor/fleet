@@ -202,8 +202,11 @@ class LaneThreadTests(unittest.TestCase):
             self.thread('needs-next', pr=43)
 
     def closed_pr_cli(self, result, *, pr_state='closed', pad_status='done', command='needs-next',
-                      error=None, branch='task-1'):
-        pull = {'number': 42, 'state': pr_state, 'merged_at': None,
+                      error=None, branch='task-1', closed_offset=65, preflight_change=None):
+        def date(offset):
+            return datetime.fromtimestamp(self.lane.accepted_at + offset, timezone.utc).isoformat()
+
+        pull = {'number': 42, 'state': pr_state, 'merged_at': None, 'closed_at': date(closed_offset),
                 'head': {'ref': branch, 'sha': '1' * 40,
                          'repo': {'id': 123, 'full_name': 'owner/project'}},
                 'base': {'repo': {'id': 123}}}
@@ -212,6 +215,12 @@ class LaneThreadTests(unittest.TestCase):
         self.pad_item['fields']['status'] = pad_status
         self.thread('open')
         self.thread('result', body=result)
+        if preflight_change:
+            def change_during_preflight(*args, before_submit):
+                pull.update(preflight_change)
+                return self.send(*args, before_submit=before_submit)
+
+            self.native.side_effect = change_during_preflight
         target = 'TASK-1' if command == 'needs-next' else 'TASK-2'
         with (patch.object(lane_completion, 'gh', return_value=pull) as github,
               patch.object(cli, 'load', return_value=self.c),
@@ -228,7 +237,9 @@ class LaneThreadTests(unittest.TestCase):
                 self.assertIn('Closed without merge: https://github.com/owner/project/pull/42', first['body'])
                 self.assertNotIn('Published:', first['body'])
                 self.assertEqual(self.thread('needs-next', pr=42)['message_id'], first['message_id'])
-            github.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/owner/project/pulls/42')
+            api = (self.c, 'api', 'https://api.github.com/repos/owner/project/pulls/42')
+            expected_reads = 2 if not error or preflight_change else 1
+            self.assertEqual([call.args for call in github.call_args_list], [api] * expected_reads)
         self.assertEqual([msg['--type'] for msg in self.delivered],
                          ['status'] if error else ['status', 'question'])
 
@@ -246,6 +257,13 @@ class LaneThreadTests(unittest.TestCase):
 
     def test_cli_needs_next_refuses_unrelated_closed_pr(self):
         self.closed_pr_cli('No-PR: closed', branch='different-branch', error='exact PR base and source')
+
+    def test_cli_needs_next_refuses_closed_pr_inherited_from_previous_launch(self):
+        self.closed_pr_cli('No-PR: closed', closed_offset=0, error='closed after launch acceptance')
+
+    def test_cli_needs_next_refuses_pr_reopened_during_send_preflight(self):
+        self.closed_pr_cli('No-PR: closed', preflight_change={'state': 'open', 'closed_at': None},
+                           error='merged GitHub PR evidence unavailable')
 
     def test_cli_ready_does_not_accept_explicit_closed_pr(self):
         self.closed_pr_cli('No-PR: closed', command='ready', error='merged GitHub PR evidence unavailable')

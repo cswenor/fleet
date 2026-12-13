@@ -451,7 +451,7 @@ class ReadyTests(unittest.TestCase):
         self.assertIn('Investigation complete (no PR)', first['body'])
 
     def test_no_pr_needs_next_accepts_closed_without_merge_result_and_no_handoff(self):
-        self.investigation('Closed without merge\r\nNo-PR: closed after investigation\r\n')
+        self.investigation('Closed without merge\nNo-PR: closed after investigation\n')
         self.comments = []
         first = threads.needs_next(self.c, 'TASK-1')
         self.assertEqual(first['completion']['kind'], 'investigation')

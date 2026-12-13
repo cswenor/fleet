@@ -62,13 +62,19 @@ def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
         source_branch, head_sha = head['ref'], head['sha']
         number = pull['number']
         closed = allow_closed and pull.get('state') == 'closed' and pull['merged_at'] is None
-        merged_at = None if closed else _timestamp(pull['merged_at']).timestamp()
+        if closed:
+            closed_at = _timestamp(pull['closed_at']).timestamp()
+            merged_at = None
+        else:
+            merged_at = _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
     if (number != pr or source_repo != repo.casefold() or source_id != repo_id or base_id != repo_id
             or (exact_branch and source_branch != branch)):
         requirement = ' and source branch' if exact_branch else ''
         raise ValueError('merge proof requires the exact PR base and source repository IDs' + requirement)
+    if closed and closed_at <= lane.accepted_at:
+        raise ValueError('PR must have closed after launch acceptance')
     return root, source_branch, head_sha, merged_at
 
 
@@ -95,6 +101,13 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
         raise ValueError('final head committed less than 60 seconds after launch acceptance')
     return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
             'merged_at': merged_at, 'committed_at': committed_at}
+
+
+def require_closed_pr(c, lane: Snapshot, *, pr: int):
+    """Refresh closure evidence at the send boundary without reading a commit."""
+    _, _, _, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=True)
+    if merged_at is not None:
+        raise ValueError('PR is no longer closed without merge; retry with merge proof')
 
 
 def select_attested_merge(c, lane: Snapshot, *, pr: int):

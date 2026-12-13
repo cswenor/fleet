@@ -262,7 +262,7 @@ def _investigation_completion(c, finished, record, evidence=None):
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
-        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', result, re.M | re.I)
+        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
                   if isinstance(result, str) else None)
         receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
         recorded = receipt.get('completion', {})
