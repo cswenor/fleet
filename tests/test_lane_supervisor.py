@@ -542,7 +542,7 @@ class LaneSupervisorTests(unittest.TestCase):
         pr = self.notice_pr()
         self.c['urgent'] = {'pr_stuck_minutes': 0, 'events': ['pr_churn', 'merge_group_failure']}
         run = {'id': 42, 'head_sha': 'b' * 40, 'conclusion': 'failure', 'prs': [4],
-               'url': 'https://github.com/owner/scratch/actions/runs/42'}
+               'notice_attempt': 1, 'url': 'https://github.com/owner/scratch/actions/runs/42'}
 
         def collect(repo_id=123, prs=(pr,), groups=(run,), unknown=False):
             self.github = {'repo_id': repo_id, 'prs': list(prs),
@@ -551,7 +551,8 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertFalse(json.loads(out)['delivery_enabled'])
             saved = state.read(self.c, 'snapshot')
-            self.assertEqual(saved['github']['merge_group_runs'], list(groups))
+            self.assertEqual(saved['github']['merge_group_runs'],
+                             [{k: v for k, v in run.items() if k != 'notice_attempt'} for run in groups])
             self.assertNotIn('notices', saved)
             return state.read(self.c, 'local-notices')['notices']
 
@@ -567,6 +568,11 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(replaced[:5], reopened)
         self.assertEqual([row['repoId'] for row in replaced[5:]], [456, 456, 456])
         self.assertEqual(len({row['id'] for row in replaced}), 8)
+        unbound = {k: v for k, v in run.items() if k != 'notice_attempt'}
+        self.assertEqual(collect(repo_id=456, groups=({**unbound, 'id': 43},)), replaced)
+        retried = collect(repo_id=456, groups=({**run, 'notice_attempt': 2},))
+        self.assertEqual(retried[:-1], replaced)
+        self.assertEqual((retried[-1]['kind'], retried[-1]['occurrence'][:2]), ('merge_group', ['42', 2]))
 
     def test_log_wait_wakes_on_local_notice_and_resumes_class_cursors_after_restart(self):
         self.github['prs'] = [self.notice_pr()]
@@ -612,6 +618,14 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual(code, 3, err)
             self.assertEqual(json.loads(out)['batches'], [])
 
+            (self.directory / 'local-notices.json').rename(self.directory / 'archived-notices.json')
+            self.github['repo_id'] = 456
+            self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
+            code, out, err = self.run_cli(*args, '--wake-on', 'urgent')
+            self.assertEqual(code, 0, err)
+            fresh, = json.loads(out)['batches'][0]['messages']
+            self.assertEqual(fresh['repoId'], 456)
+
     def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
         self.dispatch(accepted=True)
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
@@ -640,6 +654,17 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual((row['task'], row['state']), ('TASK-1', 'DISPATCHED'))
             self.assertNotEqual(row.get('branch'), projected['github']['prs'][0]['branch'])
             self.assertEqual(payload['generated_at'], state.read(self.c, 'snapshot')['generated_at'])
+
+            # A damaged notice file must not turn a local-only error into a Central outage.
+            notices = self.directory / 'local-notices.json'
+            notices.write_text('broken')
+            self.addCleanup(notices.unlink, missing_ok=True)
+            transport.reset_mock()
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)['local_notice_error'], 'local notice journal unavailable')
+            transport.assert_called_once()
+            notices.unlink()
 
             with lanelog.locked(self.c, self.a, existing=True):
                 code, out, err = self.run_cli(*args)

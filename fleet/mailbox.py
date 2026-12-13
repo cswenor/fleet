@@ -296,16 +296,19 @@ def _local_pending(c, classes, cursor):
         notices = state.read(c, 'local-notices', {}).get('notices', [])
     except (OSError, ValueError) as error:
         raise MailboxError('local_notice_journal_unavailable') from error
-    start = min(cursor.get(kind, 0) for kind in classes)
     counts, next_cursor = dict.fromkeys(CLASSES, 0), {}
+    # Use an occurrence ID rather than an offset: the state directory can
+    # be archived and reused without changing Main's native wait receipt.
+    anchors = {index_row['id']: index for index, index_row in enumerate(notices)
+               if index_row['id'] in cursor.values()}
+    after = {kind: anchors.get(cursor.get(kind), -1) for kind in classes}
     rows = []
-    for index in range(start, len(notices)):
-        row = notices[index]
+    for index, row in enumerate(notices):
         kind = row['classification']
-        if kind in classes and index >= cursor.get(kind, 0):
+        if kind in classes and index > after[kind]:
             rows.append(row)
             counts[kind] += 1
-            next_cursor[kind] = index + 1
+            next_cursor[kind] = row['id']
     if rows:
         return {'source': 'local-supervisor', 'deliveryId': None, 'messages': rows,
                 'counts': counts, 'noticeCursor': next_cursor}

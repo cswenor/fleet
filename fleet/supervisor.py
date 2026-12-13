@@ -1042,14 +1042,14 @@ def _record_local_notices(c, current, now):
         ledger['churn'] = churn
 
     if not current.get('merge_group_unknown'):
-        runs = current.get('merge_group_runs', [])
+        runs = [run for run in current.get('merge_group_runs', []) if run.get('notice_attempt')]
         groups = {str(run['id']): run for run in runs}
         events = github.events({}, {'prs': [], 'merge_group_runs': runs})
         for event in _group_alerts(events, current):
             _, run_id, conclusion, *_ = event['key'].split(':')
             run = groups[run_id]
             record(event, run.get('head_sha'), 'merge_group',
-                   [run_id, conclusion, bool(event.get('superseded_cancelled'))])
+                   [run_id, run['notice_attempt'], conclusion, bool(event.get('superseded_cancelled'))])
 
     if new:
         ledger['notices'] = notices + new
@@ -1068,10 +1068,18 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
+        observed = s.get('github') or {}
+        if any('notice_attempt' in run for run in observed.get('merge_group_runs', [])):
+            s['github'] = {**observed, 'merge_group_runs': [
+                {key: value for key, value in run.items() if key != 'notice_attempt'}
+                for run in observed['merge_group_runs']]}
         state.write(c, 'snapshot', s)
-        _record_local_notices(c, s.get('github') or {}, s['generated_at'])
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
+        try:
+            _record_local_notices(c, observed, s['generated_at'])
+        except (OSError, ValueError):
+            report['local_notice_error'] = 'local notice journal unavailable'
         if push_status:
             try:
                 _push_logged(c, s)
