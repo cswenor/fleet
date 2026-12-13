@@ -302,8 +302,12 @@ launches of one ref before hooks or checkout. Legacy launch is unchanged.
 Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
 quiesce, import a fixed legacy copy, compare folds with native inventory, and
 switch back before any lifecycle write. Retained claims block cutover; there
-is no reverse importer. Last-resort vacancy (TASK-296) is deferred. No live
-flip yet; Main owns cutover and legacy retirement.
+is no reverse importer. Last-resort vacancy (TASK-296) is deferred.
+TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervisor-projection)
+`orca-restart`, `relays clear-stale --dry-run`, and `critical-path` in log mode
+without consulting legacy lane state. Log-mode `next` is deferred to TASK-365;
+Main picks refs manually. No live flip yet; Main owns cutover and legacy
+retirement. The log-mode supervisor remains observation-only.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit

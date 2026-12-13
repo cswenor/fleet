@@ -161,6 +161,8 @@ bodies. Only unthreaded supervisor STATUS relays from this project that predate
 the lane launch count as proven stale. Matching text does not prove the same
 relay occurrence. Capped history cannot prove an all-stale inbox.
 Fleet has no mutation mode or automatic cleanup.
+In log mode, assessment requires a current journal pane with a recorded
+dispatch intent. Only messages before that intent can count as stale.
 
 On stock Orca 1.4.266, a standalone terminal's `orca orchestration check
 --terminal TERMINAL --peek --full --json` is read-only. A peek is not an

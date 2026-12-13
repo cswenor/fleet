@@ -106,16 +106,21 @@ class ConductorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             plan = self.plan(Path(tmp))
             after = self.snapshot(True)
+            lane = {'handle': 'builder', 'incarnationId': 'builder-inc', 'worktreePath': '/lane',
+                    'connected': True, 'orphaned': False, 'binding': None}
+            after['terminals'].append(lane)
+            proof = self.proof()
+            proof['snapshot']['terminals'].append(lane)
             after['mailboxes']['project-run']['messages'].append({'id': 'new-mail'})
             with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}, clear=True), \
                     patch.object(restart, 'load_plan', return_value=plan), \
-                    patch.object(restart, 'inspect', return_value=self.proof()), \
+                    patch.object(restart, 'inspect', return_value=proof), \
                     patch.object(restart, 'orca', side_effect=self.native) as native, \
                     patch.object(restart.orca_capture, 'collect', return_value=after), \
                     patch.object(restart, '_wait_ready', return_value={'runtime_id': 'new', 'service_pid': 111}), \
                     patch.object(restart, '_service', return_value={'ActiveState': 'active', 'MainPID': '111'}), \
                     patch.object(restart, 'run', return_value='') as command:
-                result = restart.conduct(self.config(), 'plan')
+                result = restart.conduct({**self.config(), 'lane_log': 'log'}, 'plan')
             self.assertEqual(result['event'], 'complete')
             self.assertEqual(result['pending_mail']['project-run'], {'lost': [], 'new': ['new-mail']})
             self.assertEqual(command.call_count, 1)

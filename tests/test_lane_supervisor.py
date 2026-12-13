@@ -1,13 +1,15 @@
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lanelog, launcher, mailbox, snapshot, state
+from fleet import cli, critical_path, health, lane_import, lanelog, launcher, mailbox, relays, snapshot, state
 from fleet.commands import CommandError
 
 
@@ -42,6 +44,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
+
 
     def run_cli(self, *args):
         def native(_, group, verb, *rest):
@@ -102,6 +105,73 @@ class LaneSupervisorTests(unittest.TestCase):
             if accepted:
                 log.append('dispatch_accepted', lanelog._launch_acceptance(
                     pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
+
+
+    def test_log_relay_assessment_uses_dispatch_intent_and_refuses_a_replaced_pane(self):
+        self.dispatch(accepted=True)
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            lane = log.snapshot()
+
+        def relay(at):
+            return {'created_at': datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                    'type': 'status', 'to_handle': 'pane', 'from_handle': 'main',
+                    'run_id': self.c['coordinator']['run'], 'body': '[fleet owner/scratch] notice'}
+
+        def native(_, verb, *args):
+            if verb == 'run-current':
+                return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
+            self.assertEqual((verb, *args), ('inbox', '--terminal', 'pane', '--limit', '1000'))
+            return {'messages': [relay(lane.dispatch_intent_at - 10), relay(lane.dispatch_intent_at)]}
+
+        pane = {'handle': 'pane', 'worktreePath': self.a, 'worktreeId': 'left',
+                'incarnationId': 'exact', 'connected': True, 'orphaned': False}
+        args = ('relays', 'clear-stale', '--terminal', 'pane', '--dry-run')
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(relays, 'request', side_effect=native),
+              patch.object(relays, 'orca', return_value={'terminal': pane})):
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data['stale_relays'], 1)
+            self.assertFalse(data['would_be_all_stale'])
+            self.assertFalse(data['mutation_supported'])
+            pane['incarnationId'] = 'replacement'
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 2)
+            self.assertIn('current journal terminal incarnation', err)
+
+    def test_log_critical_path_manages_only_matching_github_designations(self):
+        now = time.time()
+        state.write(self.c, 'snapshot', {'repo': self.c['repo'], 'generated_at': now,
+                                       'github': self.github, 'collection': {'finished_at': now}})
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(critical_path, 'gh', return_value={
+                  'id': 123, 'url': 'https://api.github.com/repos/owner/scratch'}) as repo):
+            for args, expected in ((('add', '42'), [42]), (('list',), [42]), (('remove', '42'), [])):
+                code, out, err = self.run_cli('critical-path', *args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out), expected)
+            repo.return_value['id'] = 456
+            code, _, err = self.run_cli('critical-path', 'add', '42')
+            self.assertEqual(code, 2)
+            self.assertIn('No fresh matching GitHub.com snapshot', err)
+            self.assertEqual(state.read(self.c, 'critical-path'), {'repo_id': 123, 'prs': []})
+
+    def test_log_mode_still_refuses_next_legacy_mutations_and_supervisor_delivery(self):
+        for args in (
+            ('next',),
+            ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
+            ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
+            ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
+            ('park-reconcile', '--launch', 'L', '--evidence', 'approved'),
+            ('review-bot', 'status'),
+            ('serve', '--once'),
+        ):
+            with self.subTest(args=args):
+                code, _, err = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertIn('requires --no-deliver' if args[0] == 'serve' else
+                              'command unavailable in disposable log mode', err)
 
     def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
         view = self.observe()
