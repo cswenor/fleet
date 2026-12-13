@@ -417,7 +417,9 @@ One service per project, private state under
 `$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
 capitalization of `repo`. Before creating a project state directory, Fleet refuses
 a new spelling if it finds exactly one existing directory that matches except
-for case. It does not move or change that state. Config loading and existing
+for case. It does not move or change that state. If a different repository
+reused the name, follow the [state isolation procedure](docs/main/installation.md#repository-name-reuse).
+Config loading and existing
 paths are unaffected. A case alias on a case-insensitive volume still uses the
 existing directory, but changing `repo` casing there can reset PR watch continuity.
 Atomic snapshots, pending events and successful per-recipient delivery receipts

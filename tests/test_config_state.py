@@ -37,8 +37,9 @@ class ConfigStateTests(unittest.TestCase):
         receipt.write_text('existing watch receipt')
 
         loaded = self.load('mixed-owner/mixed--repo')
-        with self.assertRaisesRegex(ValueError, 'repo spelling changed only in case; '
-                                    'restore the original spelling Mixed-Owner/Mixed--Repo'):
+        with self.assertRaisesRegex(ValueError, 'if this is the same repository, restore the original '
+                                    'spelling Mixed-Owner/Mixed--Repo; if this is a different '
+                                    'repository reusing the name, use an isolated XDG_STATE_HOME'):
             state.directory(loaded)
 
         self.assertEqual(list(self.state.iterdir()), [original])

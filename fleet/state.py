@@ -39,7 +39,12 @@ def _check_project_root_creation(path, repo):
         name = matches[0]
         separator = repo.index('/')
         original = f'{name[:separator]}/{name[separator + 2:]}'
-        raise ValueError(f'repo spelling changed only in case; restore the original spelling {original}')
+        raise ValueError(
+            'repo spelling matches existing state only by case; '
+            f'if this is the same repository, restore the original spelling {original}; '
+            'if this is a different repository reusing the name, use an isolated XDG_STATE_HOME '
+            'or quiesce the old project and archive its state outside the Fleet state parent'
+        )
 
 
 def directory(c):
