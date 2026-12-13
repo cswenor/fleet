@@ -35,7 +35,7 @@ class LaneSupervisorTests(unittest.TestCase):
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
         self.inventory_omitted = []
-        self.main = {'state': 'up'}
+        self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.run_id = 'run-scratch'
         self.run_owner = 'main'
         self.on_run_read = None
@@ -63,7 +63,7 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(health, 'orca', side_effect=native),
               patch.object(launcher, 'orca', side_effect=native),
               patch.object(launcher, 'require_descriptor_exec'),
-              patch.object(health, 'coordinator', return_value=self.main),
+              patch.object(health, 'coordinator', side_effect=lambda _: self.main),
               patch.object(snapshot, '_github', return_value=self.github),
               patch.object(snapshot.quota, 'collect', return_value=self.quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
@@ -195,7 +195,7 @@ class LaneSupervisorTests(unittest.TestCase):
             with self.subTest(main=main):
                 self.main = main
                 self.assertAdmission('configured Main not proven up')
-        self.main = {'state': 'up'}
+        self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.run_id = None
         self.assertAdmission('configured Main Run binding unproven')
         self.run_id = 'run-other'
@@ -205,6 +205,16 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertAdmission('configured Main Run binding unproven')
         after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         self.assertEqual(after, before)
+
+    def test_plain_admission_requires_same_live_main_across_binding_read(self):
+        for after, reason in (
+            ({'state': 'suspect', 'incarnation_id': 'main-inc'}, 'Main not proven up (suspect)'),
+            ({'state': 'up', 'incarnation_id': 'new-inc'}, 'Main incarnation changed or unproven'),
+        ):
+            with self.subTest(after=after):
+                self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
+                self.on_run_read = lambda: setattr(self, 'main', after)
+                self.assertAdmission(reason)
 
     def test_plain_admission_sees_dispatch_started_during_native_read(self):
         self.c['builder']['max'] = 1

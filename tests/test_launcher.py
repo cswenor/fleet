@@ -48,7 +48,7 @@ class RestartTests(unittest.TestCase):
         self.prompt = 'user@host:~/slot$ '
         self.binding = {'run': None}
         self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'main'}}
-        self.main_liveness = {'state': 'up'}
+        self.main_liveness = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.calls = []
         self.incarnation = 'inc'
         self.collect_native = lambda _c: self.s['inventory']
@@ -301,7 +301,7 @@ class RestartTests(unittest.TestCase):
             self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
         self.s['github'] = {'repo_id': 1234}
-        self.s['coordinator'] = {'state': 'up'}
+        self.s['coordinator'] = self.main_liveness
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
         key = state.slot_key(slot)
@@ -478,6 +478,7 @@ class RestartTests(unittest.TestCase):
 
         with patch.object(launcher.snapshot, 'collect', side_effect=collect_snapshot), \
                 patch.object(launcher, 'orca', side_effect=self.orca), \
+                patch.object(health, 'coordinator', return_value=self.main_liveness), \
                 patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')):
             with self.assertRaisesRegex(ValueError, 'slot sequence changed'):
                 launcher.launch(self.c, 'TASK-123', self.slot)

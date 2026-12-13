@@ -556,15 +556,22 @@ def _log_snapshot_admission(c, s):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
-def _require_log_main_binding(c):
+def _require_log_main(c, before):
     from .mailbox import _binding
 
+    if reason := _log_main_refusal(before):
+        raise ValueError('launch withheld: ' + reason)
     main = c['coordinator']
     try:
         bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
         _binding(bound.get('run'), main['run'], main['terminal'])
     except CommandError as error:
         raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+    after = health.coordinator(c)
+    if reason := _log_main_refusal(after):
+        raise ValueError('launch withheld: ' + reason)
+    if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
+        raise ValueError('launch withheld: configured Main incarnation changed or unproven')
 
 
 def _log_project_admission(c, s):
@@ -575,7 +582,7 @@ def _log_project_admission(c, s):
     repo_id = s.get('github', {}).get('repo_id')
     if type(repo_id) is not int or repo_id < 1:
         raise ValueError('launch withheld: GitHub repository ID unavailable')
-    _require_log_main_binding(c)
+    _require_log_main(c, s['coordinator'])
     return repo_id
 
 
@@ -652,9 +659,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # A binding can survive when Main's omp exits. Observe both after the
     # preparation subprocesses, just before the local reservation.
-    _require_log_main_binding(c)
-    if reason := _log_main_refusal(health.coordinator(c)):
-        raise ValueError('launch withheld: ' + reason)
+    _require_log_main(c, health.coordinator(c))
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
