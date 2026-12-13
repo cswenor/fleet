@@ -33,10 +33,14 @@ class LaneCutoverTests(unittest.TestCase):
         state.write(self.c, 'stops', {'old': {'ref': 'TASK-1', 'token': 'old-stop'}})
         state.write(self.c, 'parks', {'older': {'slot': self.left, 'resume_note': 'pad-note'}})
 
-    def attest(self, evidence='STOP old settled by replacement; parked WIP handed off on Pad'):
+    def claims(self):
+        with patch.object(lane_cutover.steering, '_main', return_value='main'):
+            return lane_cutover.claims(self.c)
+
+    def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad', *, digest=None):
         with (patch.object(lane_cutover.steering, '_main', return_value='main'),
               patch.object(lane_cutover.health, 'collect', return_value=self.inventory)):
-            return lane_cutover.attest(self.c, evidence)
+            return lane_cutover.attest(self.c, self.claims()['claim_digest'] if digest is None else digest, evidence)
 
     def test_exact_disposition_imports_free_without_rewriting_history(self):
         stops = state.read(self.c, 'stops')
@@ -73,12 +77,14 @@ class LaneCutoverTests(unittest.TestCase):
                 rows = lane_import.import_legacy(config, scratch)
                 self.assertEqual([row['phase'] for row in rows.values()], ['LEGACY_INPUT_PENDING'] * 2)
 
-    def test_log_mode_and_non_main_cannot_attest(self):
+    def test_log_mode_and_non_main_cannot_review_or_attest(self):
         for config, reason in (({**self.c, 'lane_log': 'log'}, 'requires legacy mode'),
                                ({**self.c, 'coordinator': {'terminal': 'main'}}, 'configured Main')):
             with self.subTest(reason=reason), patch.dict('os.environ', ORCA_TERMINAL_HANDLE='builder'):
                 with self.assertRaisesRegex(ValueError, reason):
-                    lane_cutover.attest(config, 'STOP old')
+                    lane_cutover.claims(config)
+                with self.assertRaisesRegex(ValueError, reason):
+                    lane_cutover.attest(config, 'unreviewed', 'STOP old')
                 self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
     def test_requires_all_slots_empty_and_exact_stop_named(self):
@@ -92,40 +98,47 @@ class LaneCutoverTests(unittest.TestCase):
         self.inventory['worktrees'].append(worktree)
         with self.assertRaisesRegex(ValueError, 'exact STOP launch IDs: old'):
             self.attest('STOP older is not proof')
+        with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: older'):
+            self.attest('STOP old is settled')
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
-    def test_later_exact_exit_reconciliation_settles_only_exit(self):
-        for stage, slot, at, cleanup, accepted in (
-                ('exit-attempted', self.left, 11, None, True),
-                ('exit-sent', self.left, 11, None, True),
-                ('exit-attempted', self.left, 9, None, False),
-                ('exit-attempted', self.slots[1], 11, None, False),
-                ('launch-attempted', self.left, 11, None, False),
-                ('shell-verified-with-residue', self.left, 11, 'input-attempted', False)):
-            with self.subTest(stage=stage, slot=slot, reconciled_at=at, cleanup=cleanup):
-                retirement = {'stage': stage, 'launch_id': 'current', 'at': 10}
-                if cleanup:
-                    retirement['residue_cleanup'] = {'stage': cleanup}
-                state.write(self.c, 'retirements', {self.left: retirement})
-                state.write(self.c, 'reconciliations', {
-                    'current': {**self.reconciliation, 'slot': slot, 'at': at},
-                })
-                scratch = Path(tempfile.mkdtemp(dir=self.root))
-                if accepted:
-                    self.attest()
-                else:
-                    with self.assertRaisesRegex(ValueError, 'unresolved legacy retirement input'):
-                        self.attest()
-                shutil.copytree(self.c['_state'], scratch, dirs_exist_ok=True)
-                result = lane_import.import_legacy(self.c, scratch)
-                self.assertEqual([row['phase'] for row in result.values()],
-                                 ['FREE' if accepted else 'LEGACY_INPUT_PENDING'] * 2)
+    def test_new_historical_park_cannot_be_covered_by_stale_review(self):
+        before = self.claims()
+        self.assertEqual(before['stop_ids'], ['old'])
+        self.assertEqual(before['park_ids'], ['older'])
+        self.assertEqual(before['slots'][self.left]['launches']['id'], 'current')
+        parks = state.read(self.c, 'parks')
+        state.write(self.c, 'parks', {**parks, 'later': {'slot': self.slots[1], 'resume_note': 'later-note'}})
+        with self.assertRaisesRegex(ValueError, 'claim digest changed'):
+            self.attest(digest=before['claim_digest'])
+        self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        after = self.claims()
+        self.assertEqual(after['park_ids'], ['later', 'older'])
+        with self.assertRaisesRegex(ValueError, 'exact PARK launch IDs: later'):
+            self.attest(digest=after['claim_digest'])
+        self.attest('STOP old and PARK older and later released per Pad', digest=after['claim_digest'])
+
+    def test_attestation_releases_reviewed_retirement_history_without_rewriting_it(self):
+        retirements = {self.left: {'stage': 'launch-attempted', 'launch_id': 'old',
+                                   'next_ref': 'TASK-2', 'at': 10}}
+        state.write(self.c, 'retirements', retirements)
+        reviewed = self.claims()
+        self.assertEqual(reviewed['slots'][self.left]['retirements']['stage'], 'launch-attempted')
+        scratch = self.root / 'before'
+        shutil.copytree(self.c['_state'], scratch)
+        self.assertEqual(lane_import.import_legacy(self.c, scratch)[self.left]['phase'], 'LEGACY_INPUT_PENDING')
+
+        self.attest('STOP old and PARK older plus interrupted retirement dispositions on Pad',
+                    digest=reviewed['claim_digest'])
+        scratch = self.root / 'after'
+        shutil.copytree(self.c['_state'], scratch)
+        self.assertEqual(lane_import.import_legacy(self.c, scratch)[self.left]['phase'], 'FREE')
+        self.assertEqual(state.read(self.c, 'retirements'), retirements)
 
     def test_refuses_unresolved_legacy_claims_even_with_empty_inventory(self):
         for name, value, reason in (
                 ('supervisor', {'governor': {'active': {'path': self.left}}}, 'active legacy PARK'),
                 ('launch-preparations', {self.left: {'stage': 'launch-attempted'}}, 'unresolved legacy dispatch'),
-                ('retirements', {self.left: {'stage': 'exit-attempted'}}, 'unresolved legacy retirement input'),
                 ('reconciliations', {}, 'unresolved legacy launch')):
             with self.subTest(name=name):
                 prior = state.read(self.c, name, {})

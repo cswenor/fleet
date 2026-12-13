@@ -33,10 +33,10 @@ supervisor wake, automatic PARK, or relay delivery.
   reconciliation. Reconcile unmatched dispatch intents by their exact IDs
   after proving they cannot still execute. A `launched` preparation is history;
   it is not a reason to run launch again.
-- Completed retirement and reconciliation receipts stay on disk. A later
-  legacy reconciliation for the exact slot and launch settles a pending exit
-  for cutover; it does not settle replacement or Ctrl-U input. Unresolved
-  retirement input blocks attestation. Do not retry input or bypass the refusal.
+- Disposition every retirement, including an unresolved exit, replacement, or
+  Ctrl-U journal, from positive evidence under legacy authority. The tool does
+  not infer which replacement belongs to an interrupted retirement. Do not
+  retry input or attest a claim whose outcome cannot be established.
 - Resolve any active governor PARK under legacy authority before the final
   freeze. For historical PARK receipts, verify remaining work is independently
   recoverable via Pad and its pushed branch, or record completion. A cutover
@@ -48,18 +48,22 @@ supervisor wake, automatic PARK, or relay delivery.
   record exact replacement of launch `1794439792117685847` by
   `1794439948980524528`. Verify that chain in the source being migrated.
 
-Record the evidence on Pad, including STOP dispositions and PARK disposition.
-From bound Main, with all writers frozen and all configured slots empty:
+From bound Main, with all writers frozen and all configured slots empty,
+inspect `fleet --config "$CONFIG" lane-cutover claims`. Review the complete
+claim summary against the private source receipts. Record its digest and an
+explicit disposition for **every** claim on Pad, including retirement,
+STOP and PARK. Retain the reviewed digest; do not substitute a fresh one.
+In the non-secret evidence text include the Pad reference and every STOP and
+PARK launch ID as a whitespace-delimited word.
 
 ```sh
-fleet --config "$CONFIG" lane-cutover attest --evidence "$DISPOSITION"
+fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" --evidence "$DISPOSITION"
 ```
 
-Use non-secret text with each STOP launch ID as a separate whitespace-delimited
-word and the Pad evidence reference. `lane-cutover.json` binds the disposition
-to the complete legacy claim set. Existing receipts are unchanged. If any
-claim changes, repeat disposition and attestation before taking another copy;
-never edit the attestation or the legacy receipts to manufacture vacancy.
+Attest compares the reviewed digest under lock and writes `lane-cutover.json`
+only on a match. Existing receipts are unchanged. If a claim changes, repeat
+review, disposition and attestation before taking another copy; never edit
+attestation or legacy receipts to manufacture vacancy.
 
 ## Import, verify, then switch
 
