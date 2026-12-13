@@ -291,7 +291,8 @@ There is no special PARK resume or same-task branch preparation. TASK-347 adds
 retirement for exact settled Pad-done investigations, reading completion
 evidence before the idle proof and retaining the different-ref launch fence.
 TASK-344 requires the configured Main caller for all disposable log-mode
-launches before branch preparation or dispatch. Legacy launch is unchanged.
+launches before branch preparation or dispatch. TASK-345 refuses overlapping
+launches of one ref before hooks or checkout. Legacy launch is unchanged.
 Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
 quiesce, import a fixed legacy copy, compare folds with native inventory, and
 switch back before any lifecycle write. Retained claims block cutover; there
