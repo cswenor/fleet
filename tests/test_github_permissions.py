@@ -1,10 +1,11 @@
 from base64 import b64encode
 import json
+from subprocess import CompletedProcess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import github, supervisor, watcher
+from fleet import commands, github, supervisor, watcher
 from fleet.commands import CommandError
 from test_workflow_checks import check
 
@@ -141,7 +142,7 @@ class PermissionTests(unittest.TestCase):
             'prior...fleet-163': (1, 261, 'prior', 1),
         }
 
-        def response(c, *args):
+        def response(c, *args, **kwargs):
             endpoint = args[-1]
             if args[1] == 'graphql':
                 query = args[3]
@@ -203,6 +204,66 @@ class PermissionTests(unittest.TestCase):
                         if signals:
                             self.assertIn(f'signals={signals}.', alerts[0]['body'])
         self.assertEqual(compares, list(compare_cases))
+
+    def test_history_only_graphql_error_preserves_queue_exit_wake(self):
+        self.pr.update(commits=23, additions=360, deletions=32, auto_merge=None)
+        self.pr['head']['repo'] = {'node_id': 'source'}
+        self.pr['base']['ref'] = 'main'
+        payload = {'data': {'repository': {
+            'pullRequest': {'mergeQueueEntry': {'id': 'entry'}},
+            'closed': {'nodes': [], 'pageInfo': {'hasNextPage': False}},
+        }}}
+
+        def execute(argv, root, **kwargs):
+            failed = bool(payload.get('errors'))
+            return CompletedProcess(argv, int(failed), json.dumps(payload), 'gh: field error' if failed else '')
+
+        def response(c, *args, **kwargs):
+            if args[1] == 'graphql':
+                return commands.gh(c, *args, **kwargs)
+            if '/actions/runs?event=merge_group' in args[-1]:
+                return [{'workflow_runs': []}]
+            if '/check-runs?' in args[-1]:
+                return [{'check_runs': []}]
+            return self.response(c, *args)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(commands, '_execute', side_effect=execute), \
+                patch.object(github, 'gh', side_effect=response):
+            c = {'repo': 'owner/repo', 'root': '.', '_state': directory}
+            before = github.collect(c, 7)
+            payload['data']['repository']['pullRequest']['mergeQueueEntry'] = None
+            payload['data']['repository']['closed'] = None
+            payload['errors'] = [{'path': ['repository', 'closed'], 'message': 'field error'}]
+            after = github.collect(c, 7)
+            self.assertIn('PR #7 merge_queue exited',
+                          [event['subject'] for event in github.events(before, after)])
+            self.assertEqual(after['prs'][0]['churn']['commits'], 23)
+
+            payload['errors'].append({'path': ['repository', 'pullRequest', 'mergeQueueEntry'],
+                                      'message': 'queue error'})
+            unknown = github.collect(c, 7)
+            self.assertTrue(unknown['prs'][0]['merge_queue_unknown'])
+            self.assertNotIn('PR #7 merge_queue exited',
+                             [event['subject'] for event in github.events(before, unknown)])
+
+    def test_active_comparison_is_reused_after_many_other_heads(self):
+        c = {'repo': 'owner/repo'}
+        p = {'head': {'sha': 'first'}, 'commits': 23}
+        first = 'repos/owner/repo/compare/prior...first?per_page=1'
+        reads = []
+
+        def response(c, *args):
+            reads.append(args[-1])
+            return {'merge_base_commit': {'sha': 'prior'}, 'total_commits': 2, 'files': []}
+
+        with patch.object(github, 'gh', side_effect=response), \
+                patch.dict(github._pr_churn_compare_cache, clear=True):
+            github._churn_size(c, p, 'prior', 1234)
+            for head in range(512):
+                github._churn_size(c, {'head': {'sha': str(head)}, 'commits': 23}, 'prior', 1234)
+            self.assertEqual(github._churn_size(c, p, 'prior', 1234), (2, 0))
+        self.assertEqual(reads.count(first), 1)
 
     def test_inline_finding_and_issue_marker_work_without_bot_reviews(self):
         def response(c, *args):

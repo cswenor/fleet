@@ -56,10 +56,15 @@ def _pr_queue_data(c, number, *, branch=None, target=None):
         }}
       }}
     '''
+    options = {'allow_partial_graphql': True} if args else {}
     data = gh(c, 'api', 'graphql', '-f', 'query=' + query,
-              '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}', *args)
-    if data.get('errors'):
-        raise ValueError('GitHub PR queue query failed')
+              '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}', *args, **options)
+    if errors := data.get('errors'):
+        if not args or any((e.get('path') or [])[:2] != ['repository', 'closed'] for e in errors):
+            raise ValueError('GitHub PR queue query failed')
+        # The history selection is optional; do not erase a valid queue
+        # observation or use a partial list to choose a predecessor.
+        return {'pullRequest': data['data']['repository']['pullRequest']}
     return data['data']['repository']
 
 
@@ -437,8 +442,8 @@ def _churn_size(c, p, prior_head, repo_id):
                 # GitHub caps files at 300, even on a paginated compare.
                 size = (comparison['total_commits'], sum(f['additions'] + f['deletions'] for f in files)
                         if files is not None and len(files) < 300 else None)
-        if len(_pr_churn_compare_cache) >= 512:
-            _pr_churn_compare_cache.pop(next(iter(_pr_churn_compare_cache)))
+        # Retain just the derived totals (including unknown) for the process
+        # lifetime; evicting an active pair would spend another compare read.
         _pr_churn_compare_cache[key] = size
     size = _pr_churn_compare_cache[key]
     if size is None:
