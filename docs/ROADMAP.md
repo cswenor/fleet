@@ -159,7 +159,10 @@ unchanged and no state is migrated. TASK-305 tracks watch-key casing on case-ins
 volumes and overlapping first use before a state root exists.
 TASK-307 binds `watch-pr` snapshots, receipts and baselines to the GitHub.com
 repository ID. If a slug is reused, the watch ignores snapshots from the old
-repository and snapshots without an ID. See [watch evidence](main/github-watch.md).
+repository and snapshots without an ID. TASK-314 distinguishes a legacy ID-less
+snapshot from a mismatched ID. A resolved App can still collect directly;
+stock-only watches get a restart hint when legacy evidence is unavailable,
+without adding stock PR reads. See [watch evidence](main/github-watch.md).
 TASK-309 restarts supervisor PR inactivity timers when a GitHub.com repository
 ID changes or the saved timer predates ID tracking. On upgrade, a legacy timer
 can start one new inactivity episode, with no notice before the full interval

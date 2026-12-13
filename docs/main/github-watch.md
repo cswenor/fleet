@@ -37,10 +37,14 @@ snapshot, watches ignore its old snapshots. App-backed watches collect PR data
 directly during that gap, increasing GitHub reads. Main coordinates supervisor
 restarts with the owner. Stock-only watches wait for publication, then return
 `snapshot_unavailable` (exit 6) after three missed cycles plus slack or the
-bounded watch timeout. Diagnose the supervisor before re-arming. Only a resolved
-App permits direct PR reads, and the PR's base repository must have the verified
-ID. Do not rename or transfer the repository or reassign its slug while Fleet
-is watching it. Quiesce Fleet before changing the slug or its owner, then re-arm
+bounded watch timeout. If the result has `reason: repo_id_missing`, coordinate
+a restart of the project supervisor before re-arming. With owner approval, use
+`systemctl --user restart fleet-cswenor-fleet.service` for Fleet on Linux.
+`repo_id_mismatch` instead means the published ID is wrong for the watched
+repository; check the project binding. Only a resolved App permits direct PR
+reads, and the PR's base repository must have the verified ID. Do not rename or
+transfer the repository or reassign its slug while Fleet is watching it.
+Quiesce Fleet before changing the slug or its owner, then re-arm
 for the intended repository. `status` reuses fresh shared GitHub data while
 still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
