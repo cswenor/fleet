@@ -694,7 +694,7 @@ def initial_event(p):
             'branch': p['branch'], 'body': p['url'] + '\n' + detail}
 
 
-def events(previous, current, *, aggregate_checks=False):
+def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True):
     old = {p['number']: p for p in previous.get('prs', [])}
     events = []
     for p in current['prs']:
@@ -707,6 +707,8 @@ def events(previous, current, *, aggregate_checks=False):
                 events.append({'key': f'pr:{p["number"]}:opened:{p["head"]}', 'subject': f'PR #{p["number"]} {p["state"]}', 'pr': p['number'], 'branch': p['branch'], 'body': p['url']})
             continue
         old_publication = _publication_state(before)
+        if not compare_auto_merge:
+            old_publication['auto_merge'] = None
         publication = _publication_state(p)
         auto_merge_cleared = (old_publication['auto_merge'] is True and
                               publication['auto_merge'] is False)

@@ -703,12 +703,13 @@ def github_relays(ledger, events, current):
     result = []
     for event in events:
         scope = ':'.join(event['key'].split(':')[:3]) if event['key'].startswith('pr:') else event['key']
-        signature = event_signature(event)
-        previous = streams.get(scope)
-        if previous and previous['signature'] == signature:
+        stream = {'signature': event_signature(event)}
+        if scope.startswith('pr:') and scope.endswith(':auto_merge'):
+            stream['repo_id'] = current.get('repo_id')
+        if streams.get(scope) == stream:
             continue
         event = {**event, 'key': event['key'] + ':relay:' + str(time.time_ns())}
-        streams[scope] = {'signature': signature}
+        streams[scope] = stream
         result.append(event)
     return result
 
@@ -949,6 +950,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     # Churn retries are projections of the current observation/config, not stale mail.
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
+    repo_id = current_g.get('repo_id') if current_g is not None else None
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -964,7 +966,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             # Keep same-repository failures when permissions go away, not history
             # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
-        changes = github.events(ledger['github'], current_g, aggregate_checks=True)
+        changes = github.events(
+            ledger['github'], current_g, aggregate_checks=True,
+            compare_auto_merge=ledger['github'].get('repo_id') == repo_id)
         seen = set(ledger.get('seen_prs', []))
         initial = [github.initial_event(p) for p in current_g['prs'] if p['number'] not in seen]
         initial = [e for e in initial if e is not None]
@@ -974,7 +978,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         changes = _group_alerts(changes + initial, current_g)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
-            critical_prs = critical_path.listed_prs(c, current_g.get('repo_id'))
+            critical_prs = critical_path.listed_prs(c, repo_id)
         except (ValueError, OSError):
             s['errors'].append('critical-path.json unavailable; inspect with critical-path list, '
                                'repair with critical-path add/remove or delete the file')
@@ -982,11 +986,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
         ledger['seen_prs'] = sorted(seen | {p['number'] for p in current_g['prs']})
         ledger['github'] = current_g
-        # Commit closure and its dedup reset together, before relaying or running hooks.
+        # Retire churn receipts before checking either PR suppression or delivery dedup.
+        # Missing collection is not closure; only a current observation can retire them.
         terminal_prs = {pr['number'] for pr in current_g['prs'] if pr['state'] in ('closed', 'merged')}
-        if terminal_prs:
-            ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
-                              if receipt.get('churn_pr') not in terminal_prs}
+        ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
+                          if 'churn_pr' not in receipt or (
+                              receipt.get('repo_id') == repo_id and receipt['churn_pr'] not in terminal_prs)}
     pending.extend(governor.advance(c, s, ledger))
     s['governor'] = ledger['governor']
     lane_free = {}
@@ -1199,7 +1204,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 if event['key'].startswith('pr_churn:'):
-                    ledger['sent'][key]['churn_pr'] = event['pr']
+                    ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,

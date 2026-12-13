@@ -158,6 +158,13 @@ The local `hooks.event` command runs after delivery; a suppressed relay does not
 invoke it. Leave `github.relay_status_events` enabled if your hook requires those
 events.
 
+On GitHub.com, churn advisory suppression and auto-merge transition relays
+use the collected repository ID and PR number. A replacement repository does
+not inherit either state. After an upgrade, a legacy churn receipt without an
+ID may cause one new advisory for an already-notified open PR; an ID-less
+auto-merge baseline cannot prove a transition. Restart the project's supervisor
+with owner approval to pick up the change. Pending relay retries are unchanged.
+
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
 Server pagination is tested separately and does not provide designation support.
