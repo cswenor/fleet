@@ -1616,38 +1616,49 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('commit', '-m', 'add submodule')
         self.git('push', 'origin', 'main')
 
-    def test_next_piece_fetch_does_not_update_submodule_refs(self):
+    def assert_piece_refuses_submodule(self, piece):
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "doesn't support submodules; reconcile manually"):
+                    if dry_run:
+                        launcher._prepare_branch(self.c, 'TASK-123', {}, str(self.slot), dry_run=True,
+                                                 next_piece_branch=piece, next_piece_merge=self.base)
+                    else:
+                        self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_submodule_in_head_before_replacing_directory(self):
         self.add_piece_submodule()
         piece = self.plan_piece(retired=True)
-        self.git('config', 'fetch.recurseSubmodules', 'true')
-        self.git('-C', 'sub', 'config', 'protocol.file.allow', 'always')
-        before = self.git('-C', 'sub', 'rev-parse', 'origin/main')
-        self.git('-C', str(self.root / 'submodule-source'), 'commit', '--allow-empty', '-m', 'remote advance')
-        self.assertEqual(self.prepare(), piece)
-        self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'origin/main'), before)
-
-    def test_next_piece_checkout_does_not_overwrite_ignored_submodule_file(self):
-        self.add_piece_submodule()
-        self.plan_piece(retired=True)
-        old_submodule = self.git('-C', 'sub', 'rev-parse', 'HEAD').strip()
         self.git('switch', 'main')
-        notes = self.slot / 'sub' / 'notes'
-        notes.write_text('published')
-        self.git('-C', 'sub', 'add', '-f', 'notes')
-        self.git('-C', 'sub', '-c', 'user.email=test@example.invalid',
-                 '-c', 'user.name=Test', 'commit', '-m', 'publish notes path')
+        self.git('rm', '-f', 'sub')
+        (self.slot / 'sub').write_text('published')
         self.git('add', 'sub')
-        self.git('commit', '-m', 'advance submodule')
+        self.git('commit', '-m', 'replace submodule')
         self.git('push', 'origin', 'main')
-        self.git('switch', '--recurse-submodules', 'task-123-previous')
+        self.git('switch', '--no-recurse-submodules', 'task-123-previous')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
+        notes = self.slot / 'sub' / 'notes'
         notes.write_text('private')
-        self.git('config', 'submodule.recurse', 'true')
-        try:
-            with self.assertRaisesRegex(ValueError, 'checkout left uncommitted tracked work'):
-                self.prepare()
-        finally:
-            self.assertEqual(notes.read_text(), 'private')
-            self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'HEAD').strip(), old_submodule)
+        self.assert_piece_refuses_submodule(piece)
+        self.assertEqual(notes.read_text(), 'private')
+
+    def test_next_piece_refuses_submodule_in_main_even_when_not_populated(self):
+        self.add_piece_submodule()
+        self.git('switch', '--recurse-submodules', '--detach', self.base)
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses_submodule(piece)
+
+    def test_next_piece_refuses_populated_submodule_left_behind_by_checkout(self):
+        self.add_piece_submodule()
+        self.git('update-index', '--force-remove', 'sub')
+        self.git('rm', '.gitmodules')
+        self.git('commit', '-m', 'remove gitlink, leave local checkout')
+        self.git('push', 'origin', 'main')
+        self.assertTrue((self.slot / 'sub' / '.git').is_file())
+        piece = self.plan_piece(retired=True)
+        self.assert_piece_refuses_submodule(piece)
 
     def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
         piece = self.plan_piece(retired=True)

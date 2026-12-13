@@ -178,6 +178,26 @@ def _tracked(slot):
     return sorted(paths)
 
 
+def _check_next_piece_submodules(slot, destination):
+    reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
+    for tree in ('HEAD', destination):
+        entries = run(['git', 'ls-tree', '-r', '-z', tree], slot, text=False)
+        if re.search(rb'(?:^|\x00)160000 ', entries):
+            raise ValueError(reason)
+
+    # A previous checkout can leave a populated submodule behind even when
+    # neither tree has its gitlink. In the worktree it is a nested repository.
+    def unreadable(exc):
+        raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
+
+    for root, directories, files in os.walk(slot, onerror=unreadable):
+        if root == slot:
+            if '.git' in directories:
+                directories.remove('.git')
+        elif '.git' in directories or '.git' in files:
+            raise ValueError(reason)
+
+
 def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
     pins = state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
@@ -205,6 +225,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
         run(['git', 'merge-base', '--is-ancestor', merge, destination], slot)
     except CommandError as exc:
         raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main') from exc
+    _check_next_piece_submodules(slot, destination)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
