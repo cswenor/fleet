@@ -311,11 +311,8 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                # An older wait may have cached a plain status before recording it on Pad.
-                if (not q.get('reply_recorded') and (cached := q.get('reply'))
-                        and not _matches_native_reply(c, attempt, q, cached)):
-                    del q['reply']
-                if not q.get('reply'):
+                cached = q.get('reply')
+                if not cached or (not q.get('reply_recorded') and not _matches_native_reply(c, attempt, q, cached)):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
@@ -328,9 +325,9 @@ def wait(c, ref, timeout=900):
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                if q.get('reply'):
+                # A nonmatching cache is not authority, but a stale config must not erase it.
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _matches_native_reply(c, attempt, q, m)):
                     if not q.get('reply_recorded'):
-                        m = q['reply']
                         pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
                         state.write(c, name, ledger)
