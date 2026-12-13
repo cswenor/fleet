@@ -248,7 +248,8 @@ def _finished_completion(c, ref, record):
         if (pattern.search(pr['title'] + '\n' + (pr['body'] or ''))
                 and _timestamp(pr['mergedAt']) > launched):
             return {'finished_ref': ref, 'pr': pr['url']}
-    raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
+    raise ValueError('finished task requires a new merged PR after this launch, a validated park receipt, '
+                     'or a settled No-PR result with Pad done')
 
 
 def _investigation_completion(c, finished, record, evidence=None):
