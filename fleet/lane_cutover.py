@@ -26,13 +26,10 @@ def _disposition_ids(sources):
             add(park_ids, row.get('launch_id'), 'park-reconciliations')
     request_ids = set()
     for key, row in sources[lane_import._GOVERNOR_HISTORY].items():
-        launch_id = row.get('launch_record_id')
-        if launch_id is None:
-            # Without a launch receipt, the governor's fallback ID is not a
-            # unique launch identity. Acknowledge the exact request as well.
-            launch_id = row.get('launch_id')
-            add(request_ids, key, lane_import._GOVERNOR_HISTORY)
-        add(park_ids, launch_id, lane_import._GOVERNOR_HISTORY)
+        # launch_id is the governor's chosen identity. launch_record_id is
+        # only the slot's receipt at the time and need not match the pane.
+        add(request_ids, key, lane_import._GOVERNOR_HISTORY)
+        add(park_ids, row.get('launch_id'), lane_import._GOVERNOR_HISTORY)
     return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids), 'park_request_ids': sorted(request_ids)}
 
 

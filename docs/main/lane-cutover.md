@@ -55,9 +55,9 @@ claim summary against the private source receipts. Record its digest and an
 explicit disposition for **every** claim on Pad, including retirement,
 STOP and PARK. Retain the reviewed digest; do not substitute a fresh one.
 In the non-secret evidence text include the Pad reference and every ID listed
-by `claims` as a whitespace-delimited word. If a governor PARK had no Fleet
-launch receipt, disposition the exact governor request key and fallback ID
-using its slot and pane incarnation. Do not invent a launch receipt.
+by `claims` as a whitespace-delimited word. For every governor PARK, use
+its request key and the identity the governor actually selected, with its
+slot and pane incarnation. The slot's last launch receipt may be unrelated.
 
 ```sh
 fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" --evidence "$DISPOSITION"
