@@ -24,7 +24,7 @@ def compact_ledger(c, ledger):
                 if 'inbox' not in attempt:
                     continue
                 # Rescue inbox-only legacy replies before stripping bodies or capping.
-                # Use the same sender/recipient/subthread boundary as thread wait.
+                # Wait separately checks whether the saved candidate is a native reply.
                 for q in attempt.get('questions', {}).values():
                     if q.get('status') != 'pending' or q.get('reply') or q.get('reply_recorded'):
                         continue
@@ -312,22 +312,22 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                if not q.get('reply'):
+                if not q.get('reply') or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, q['reply'])):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
                         raise MailboxError('invalid_terminal_inbox')
                     # Return this observation intact; retain only a bounded task index.
                     attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
-                    replies = [m for m in messages if _matches_reply(c, attempt, q, m)]
-                    if replies:
-                        q['reply'] = replies[0]
+                    reply = next((m for m in messages if _matches_reply(c, attempt, q, m)
+                                  and _has_native_reply_envelope(q, m)), None)
+                    if reply is not None:
+                        q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                if q.get('reply'):
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _has_native_reply_envelope(q, m)):
                     if not q.get('reply_recorded'):
-                        m = q['reply']
                         pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
                         state.write(c, name, ledger)
@@ -374,12 +374,16 @@ def pending_questions(c, slot, launch):
             yield ref, q
 
 
+def _has_native_reply_envelope(question, message):
+    return (message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+
+
 def _matches_native_reply(c, attempt, question, message):
     return (_matches_reply(c, attempt, question, message)
             and message.get('run_id') == c['coordinator']['run']
-            and message.get('subject') == 'Re: ' + question['subject']
-            and isinstance(message.get('id'), str)
-            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+            and _has_native_reply_envelope(question, message))
 
 
 def decision_reply(c, launch, question):
