@@ -1621,6 +1621,7 @@ class BranchPreparationTests(unittest.TestCase):
                 (),
                 ('+refs/heads/other:refs/remotes/origin/other',),
                 ('+refs/heads/main:refs/remotes/origin/not-main',),
+                ('+heads/main:refs/remotes/origin/main',),
                 (default, '^refs/heads/main'),
                 ('^refs/heads/ma*', default)):
             for spec in specs:

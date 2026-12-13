@@ -48,8 +48,10 @@ URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
 Git can select that group instead of the remote when Fleet fetches.
 Before the ordinary different-ref fetch, Fleet checks `remote.origin.fetch`.
-It must map `refs/heads/main` to `refs/remotes/origin/main` without excluding
-`main`. If launch refuses, configure the default clone refspec
+A positive refspec must match the full `refs/heads/main` name, literally or
+with a wildcard, and map it to `refs/remotes/origin/main`. Abbreviated sources
+such as `heads/main` do not qualify. A negative refspec must not exclude `main`.
+If launch refuses, configure the default clone refspec
 `+refs/heads/*:refs/remotes/origin/*` when no Fleet command is running.
 Clone shape, origin URL and fetch groups remain operator requirements.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares

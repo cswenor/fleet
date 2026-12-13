@@ -387,7 +387,7 @@ _ORIGIN_MAIN = 'refs/remotes/origin/main'
 
 
 def _require_main_fetch_mapping(slot):
-    message = ('launch withheld: remote.origin.fetch must map refs/heads/main to '
+    message = ('launch withheld: remote.origin.fetch must map the fully qualified refs/heads/main to '
                f'{_ORIGIN_MAIN} without excluding it; configure the default fetch refspec '
                '(+refs/heads/*:refs/remotes/origin/*) and retry')
     try:
