@@ -359,8 +359,8 @@ reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
 and the single `/exit` submission. Keep the pane quiescent during retirement.
-The intent carries completion
-through reconcile, release, and any canceled reservation. It no longer
+Main coordinates with task editors: do not change the Pad status while `retire` runs.
+The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
 The second command is a separate Main decision with full launch admission.
