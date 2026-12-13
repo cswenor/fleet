@@ -77,9 +77,8 @@ seconds. It watches CI, not PR state. Inspect the PR with `view` at each
 watch completion (including timeout/error), act on failures or changed
 head/review/conflict state, and check Fleet steering and native inbox before
 re-arming. Stop on observed `MERGED` or `CLOSED`; `CLOSED` is not publication.
-For a durable PARK request, coordinate watch coverage with Main, let the current
-bounded watch finish and do not re-arm before `thread parked`. Leave the PR
-open; the resuming builder re-arms it. If checks already settled, use a bounded delay in the next async
+Keep the watch armed until Main takes coverage if the work must pause.
+If checks already settled, use a bounded delay in the next async
 segment before watching again to avoid a tight loop. Never infer a merge or
 exact-head CI from a green watcher exit alone. No Fleet PR relay or shared
 snapshot coverage is implied.

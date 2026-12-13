@@ -123,9 +123,10 @@ instructions for branch publication, watching, PR reports and completion.
 Open the normal Fleet task thread from the prepared Fleet lane. Leave its
 branch, files and remotes intact; keep its private Fleet config for task-thread
 commands. Use a task-owned private directory **outside** the lane and any
-shared checkout. Git config that redirects pushes or publishes extra refs
+shared checkout. Use ordinary full clones without sparse checkout, submodules
+or index flags. Git config that redirects pushes or publishes extra refs
 (`pushInsteadOf`, `insteadOf`, `push.followTags`, remote groups) is out of contract
-in both checkouts. For new work, use a full standalone clone and task branch:
+in both checkouts. For new work:
 
 ```sh
 clone_dir=$(mktemp -d /tmp/fleet-bot.XXXXXXXX) &&
@@ -170,7 +171,9 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-For PARK, [prove both checkouts recoverable](review-bot-park.md).
+Cross-repo bot work that must pause: stop, record a Pad resume note with the
+bot branch and head, and ask Main via `thread question`; Main coordinates
+preservation and retirement case by case.
 
 
 ### Per-launch builder model selection (TASK-121)
