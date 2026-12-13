@@ -552,22 +552,26 @@ def _log_snapshot_admission(c, s):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
-def _log_project_admission(c, s):
-    """The same live project gates apply to the probe and exact launch."""
+def _require_log_main_binding(c):
     from .mailbox import _binding
 
-    admission = _log_snapshot_admission(c, s)
-    if not admission['may_start']:
-        raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
-    repo_id = s.get('github', {}).get('repo_id')
-    if type(repo_id) is not int or repo_id < 1:
-        raise ValueError('launch withheld: GitHub repository ID unavailable')
     main = c['coordinator']
     try:
         bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
         _binding(bound.get('run'), main['run'], main['terminal'])
     except CommandError as error:
         raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+
+
+def _log_project_admission(c, s):
+    """The same live project gates apply to the probe and exact launch."""
+    admission = _log_snapshot_admission(c, s)
+    if not admission['may_start']:
+        raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+    repo_id = s.get('github', {}).get('repo_id')
+    if type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: GitHub repository ID unavailable')
+    _require_log_main_binding(c)
     return repo_id
 
 
@@ -642,6 +646,8 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'run': c['coordinator']['run'],
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
+    # Branch preparation and executable probes can outlast the initial binding.
+    _require_log_main_binding(c)
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):

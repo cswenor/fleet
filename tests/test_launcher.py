@@ -47,6 +47,7 @@ class RestartTests(unittest.TestCase):
         self.sent = []
         self.prompt = 'user@host:~/slot$ '
         self.binding = {'run': None}
+        self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'main'}}
         self.calls = []
         self.incarnation = 'inc'
         self.collect_native = lambda _c: self.s['inventory']
@@ -67,7 +68,7 @@ class RestartTests(unittest.TestCase):
         self.calls.append(args)
         if args[:2] == ('orchestration', 'run-current'):
             if args[2:] == ('--from', 'main'):
-                return {'run': {'id': 'run', 'coordinator_handle': 'main'}}
+                return self.main_binding
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
@@ -494,6 +495,21 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(len(prepared), int(before is self.s))
                 self.assertEqual(path.read_bytes(), seed)
                 self.assertEqual(self.created, 0)
+
+    def test_log_launch_rechecks_main_binding_after_branch_preparation(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+
+        def rebind(*args):
+            self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'other-main'}}
+            return 'task-123-test'
+
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            with self.assertRaisesRegex(ValueError, 'configured Main Run binding unproven'):
+                self.launch(preparation=rebind)
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
 
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
