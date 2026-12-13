@@ -1299,9 +1299,10 @@ changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
 moving or deleting them. A target checkout that conflicts with them refuses.
-For different-ref launches the launcher fetches origin and refuses
-detached or unpushed current work before switching. It creates
-`task-<n>-<title-slug>` from `origin/main`, or reuses that exact
+For different-ref launches in legacy and log mode, Fleet requires the lane's
+effective `origin` fetch URL to name the configured GitHub.com repository over
+HTTPS or SSH. It refuses detached or unpushed current work before switching.
+It creates `task-<n>-<title-slug>` from `origin/main`, or reuses that exact
 unmerged, pushed task branch. A remote-only task branch is checked out locally;
 behind/diverged local task branches refuse for manual reconciliation.
 Merged names (including GitHub squash/rebase merges) are preserved and skipped

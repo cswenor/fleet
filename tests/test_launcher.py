@@ -16,7 +16,7 @@ from unittest.mock import patch
 from uuid import UUID
 import yaml
 from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
-from fleet import service_env
+from fleet import commands, service_env
 from fleet.commands import CommandError
 
 
@@ -1509,9 +1509,20 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', '-u', 'origin', 'main')
         self.base = self.git('rev-parse', 'HEAD').strip()
         self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state')}
+        self.git('remote', 'set-url', '--push', 'origin', str(self.remote))
+        self.git('remote', 'set-url', 'origin', 'https://github.com/owner/repo.git')
+        self.fetch_source = self.remote
+        self.enterContext(patch.object(launcher, 'run', side_effect=self.local_transport))
         self.github = patch.object(launcher, 'gh', side_effect=self.github_response)
         self.github.start()
         self.addCleanup(self.github.stop)
+
+    def local_transport(self, argv, cwd, **kwargs):
+        # Keep URL inspection real; only the transport uses a local repository.
+        if argv[:3] == ['git', 'fetch', '--prune']:
+            url = self.git('remote', 'get-url', 'origin').strip()
+            argv = ['git', '-c', f'url.{self.fetch_source}.insteadOf={url}', *argv[1:]]
+        return commands.run(argv, cwd, **kwargs)
 
     def github_response(self, c, *args):
         if args[:2] == ('api', 'graphql'):
@@ -1532,6 +1543,53 @@ class BranchPreparationTests(unittest.TestCase):
         (self.slot / 'file').write_text('changed')
         self.git('add', '.')
         self.git('commit', '-m', 'change')
+
+    def test_ordinary_prepare_refuses_fork_before_fetch_in_both_modes(self):
+        fork = self.root / 'fork.git'
+        self.git('clone', '--bare', str(self.remote), str(fork))
+        self.git('switch', '-c', 'fork-only')
+        self.git('commit', '--allow-empty', '-m', 'fork-only main')
+        self.git('push', str(fork), 'HEAD:refs/heads/main')
+        self.git('switch', 'main')
+        self.fetch_source = fork
+        for mode, origin in (('legacy', 'git@github.com:someone/repo.git'),
+                             ('log', 'https://github.com/owner/other')):
+            with self.subTest(mode=mode):
+                self.c['lane_log'] = mode
+                self.git('remote', 'set-url', 'origin', origin)
+                with self.assertRaisesRegex(ValueError, 'lane origin fetch URL must point to github.com/owner/repo'):
+                    self.prepare()
+                self.assertEqual(self.git('rev-parse', 'origin/main').strip(), self.base)
+                self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                self.assertEqual(self.git('branch', '--list', 'task-123-*'), '')
+
+    def test_ordinary_prepare_fetches_canonical_https_and_ssh_in_both_modes(self):
+        for mode, origin in (('legacy', 'https://github.com/OWNER/Repo'),
+                             ('log', 'git@github.com:Owner/REPO.git'),
+                             ('log', 'ssh://git@github.com/OWNER/repo.git'),
+                             ('legacy', 'ssh://git@ssh.github.com:443/owner/repo')):
+            with self.subTest(mode=mode, origin=origin):
+                self.c['lane_log'] = mode
+                self.git('remote', 'set-url', 'origin', origin)
+                self.git('switch', '-c', 'new-main')
+                self.git('commit', '--allow-empty', '-m', 'new remote main')
+                self.git('push', str(self.remote), 'HEAD:refs/heads/main')
+                tip = self.git('rev-parse', 'HEAD').strip()
+                self.git('switch', 'main')
+                self.assertNotEqual(self.git('rev-parse', 'origin/main').strip(), tip)
+                task = self.prepare()
+                self.assertEqual(self.git('rev-parse', task).strip(), tip)
+                self.git('switch', 'main')
+                self.git('merge', '--ff-only', task)
+                self.git('branch', '-d', task, 'new-main')
+
+    def test_ordinary_prepare_refuses_git_config_override_without_exposing_value(self):
+        with patch.dict(os.environ, GIT_CONFIG_COUNT='1',
+                        GIT_CONFIG_KEY_0='remote.origin.url',
+                        GIT_CONFIG_VALUE_0='https://github.com/other/repo'):
+            with self.assertRaisesRegex(ValueError, 'Git environment overrides: GIT_CONFIG_COUNT'):
+                self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'
@@ -1725,6 +1783,7 @@ class BranchPreparationTests(unittest.TestCase):
 
     def plan_piece(self, *, retired=False):
         # These branch/pin tests use a local transport; restart tests exercise URL validation.
+        self.git('remote', 'set-url', 'origin', str(self.remote))
         self.enterContext(patch.object(launcher, '_check_next_piece_origin'))
         self.git('switch', '-c', 'task-123-previous')
         state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})

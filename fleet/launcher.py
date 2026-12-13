@@ -271,6 +271,24 @@ def _check_next_piece_worktree(slot, destination, *, check_collisions):
                          '; move conflicting paths aside and retry')
 
 
+def _check_launch_fetch_origin(c, slot):
+    overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
+                 if key in os.environ]
+    if overrides:
+        raise ValueError('launch withheld: branch preparation refuses Git environment overrides: '
+                         + ', '.join(overrides))
+    slug = re.escape(c['repo'].encode('utf-8'))
+    canonical = (rb'(?:https://github\.com/|git@github\.com:|'
+                 rb'ssh://git@(github\.com|ssh\.github\.com:443)/)' + slug + rb'(?:\.git)?')
+    reason = f"launch withheld: lane origin fetch URL must point to github.com/{c['repo']}"
+    try:
+        fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
+    except CommandError as exc:
+        raise ValueError(reason) from exc
+    if not re.fullmatch(canonical, fetch, re.IGNORECASE):
+        raise ValueError(reason)
+
+
 def _check_next_piece_origin(c, slot):
     slug = re.escape(c['repo'].encode('utf-8'))
     canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
@@ -425,6 +443,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
         return current, inventory, None
+    _check_launch_fetch_origin(c, slot)
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():

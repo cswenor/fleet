@@ -500,9 +500,18 @@ class RetirementTests(unittest.TestCase):
         git('push', 'origin', 'HEAD')
         git('switch', 'main')
         user.write_text('user')
+        url = 'https://github.com/owner/repo'
+        git('remote', 'set-url', 'origin', url)
+
+        def local_transport(argv, cwd, **kwargs):
+            if argv[:3] == ['git', 'fetch', '--prune']:
+                argv = ['git', '-c', f'url.{remote}.insteadOf={url}', *argv[1:]]
+            return commands.run(argv, cwd, **kwargs)
+
         with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'run', side_effect=local_transport), \
                 patch.object(restart.launcher, 'gh', return_value=[]):
-            self.refused('old session untouched')
+            self.refused('git exited .*old session untouched')
         self.assertFalse(self.exited)
         self.assertEqual(user.read_text(), 'user')
         self.assertEqual(git('branch', '--show-current').strip(), b'main')

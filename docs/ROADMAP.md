@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-358:** Ordinary [launch branch preparation](../README.md#main-confirmed-ready-queue)
+in legacy and log mode refuses a noncanonical lane fetch URL before fetching.
+Same-ref recovery without a fetch is unchanged.
+
 **TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
 checks the live PR's base branch, base commit and head against the review receipt
 both before Main GO and immediately before the builder's SHA-guarded merge.
