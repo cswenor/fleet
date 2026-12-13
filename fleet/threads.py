@@ -198,20 +198,8 @@ def open_thread(c, ref, slot=None):
             raise ValueError('task branch differs from prepared launch branch; restore it before thread open')
         ledger = state.read(c, name, {})
         task = ledger.setdefault(ref, {'id': 'fleet-' + str(uuid.uuid4()), 'attempts': {}})
-        attempts = task['attempts']
-        attempt = attempts.get(launch['id'])
-        if attempt is None:
-            if attempts:
-                reconciled = state.read(c, 'reconciliations', {})
-                for key, predecessor in attempts.items():
-                    resolution = reconciled.get(key, {})
-                    if not (predecessor['settled'] or
-                            (resolution.get('launch_id') == key and
-                             resolution.get('slot') == predecessor['slot'])):
-                        raise ValueError(f'{ref} predecessor launch {key} has an unsettled task attempt; '
-                                         'Main must settle or reconcile it before thread open')
-            attempt = attempts[launch['id']] = {
-                'terminal': caller, 'slot': slot, 'branch': branch, 'questions': {}, 'settled': False}
+        attempt = task['attempts'].setdefault(launch['id'], {
+            'terminal': caller, 'slot': slot, 'branch': branch, 'questions': {}, 'settled': False})
         attempt.setdefault('attempt_id', launch['id'])
         if attempt['settled']:
             raise ValueError('task attempt is settled; use thread reopen with Main authorization or a fresh launch')

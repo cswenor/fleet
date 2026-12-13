@@ -85,23 +85,25 @@ class ThreadTests(unittest.TestCase):
                 self.assertEqual(self.pads, old_pads)
                 self.assertEqual(len(self.sent), 1)
 
-    def test_exact_new_receipt_refuses_unsettled_predecessor_until_reconciled(self):
+    def test_exact_replacement_opens_own_attempt_without_changing_unsettled_predecessor(self):
         slot = self.temp.name
         opened = self.open()
         self.assertEqual(self.open(), opened)
         self.assertEqual(len(self.pads), 1)
+        threads.question(self.c, 'TASK-1', 'old launch question')
+        old = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
+        # The launcher accepted the new session, then exited before updating the marker.
         state.write(self.c, 'launch-preparations', {slot: {
             'stage': 'launch-attempted', 'ref': 'TASK-1', 'session_id': 'new-session'}})
         state.write(self.c, 'launches', {slot: {
             'id': 'two', 'ref': 'TASK-1', 'terminal': 'term_builder', 'session_id': 'new-session'}})
-        with self.assertRaisesRegex(ValueError, 'predecessor launch one has an unsettled task attempt'):
-            self.open()
-        self.assertEqual(len(self.pads), 1)
-        state.write(self.c, 'reconciliations', {'one': {'slot': slot, 'launch_id': 'one'}})
         fresh = self.open()
         self.assertEqual(fresh['attempt'], 'two')
         self.assertEqual(fresh['thread_id'], opened['thread_id'])
         self.assertEqual(fresh['questions'], {})
+        self.assertEqual(state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one'], old)
+        new_question = threads.question(self.c, 'TASK-1', 'new launch question')
+        self.assertIn('/two/', new_question['thread_id'])
 
     def test_late_previous_task_reply_does_not_resolve_new_task(self):
         first = self.open()
