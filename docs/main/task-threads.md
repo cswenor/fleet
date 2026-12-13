@@ -17,10 +17,6 @@ message ID is unknown: reconcile the saved native subthread first.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
-Before transferring the coordinator Run in legacy mode, pause new decision
-requests (including typed reports), wait for in-flight sends to finish, and
-drain pending decisions. Legacy reply matching uses the current coordinator
-configuration; an old coordinator's reply can otherwise be stranded.
 Native question subthreads are unique per attempt/question, so a late reply
 cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
@@ -79,6 +75,16 @@ the same slot and records the selection reason; live/unconfirmed sessions still
 block. Scratch proofs use separate owned terminals, private config/state and a
 scratch coordinator identity, then close only those terminals. Do not borrow the
 live coordinator sender or inject relay probes into the live Run.
+
+### Before a coordinator Run handoff
+
+Before transferring a Run in legacy mode, have affected builders pause new
+decision requests (including typed reports) and confirm their in-flight sends
+have finished. Drain pending decisions with the old coordinator: wait for
+builders to confirm the replies are recorded on Pad before transferring.
+An empty pending list alone does not prove a send has finished. Legacy reply
+matching uses the current coordinator configuration; changing it before the
+drain can strand the old coordinator's reply.
 
 ### Typed builder action requests
 

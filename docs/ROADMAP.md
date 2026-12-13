@@ -130,7 +130,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-343:** Legacy [decision requests](main/task-threads.md#builder-task-threads)
+**TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
 can be stranded by a coordinator Run handoff. The runbook documents how to
 pause, drain and transfer safely; reply matching is unchanged. TASK-346
 tracks a code fix.
