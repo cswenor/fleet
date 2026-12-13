@@ -128,6 +128,56 @@ class MainWakeTests(unittest.TestCase):
         attempt, = self.ledger['main_wakes']['attempts']
         self.assertEqual(attempt['oldest_unread_id'], 'msg_two')
 
+    def test_ack_at_cap_uses_question_newly_visible_in_refreshed_prefix(self):
+        old = self.messages[0]
+        self.messages.extend({**old, 'id': f'status_{i}', 'type': 'status'} for i in range(99))
+        replacement = {**old, 'id': 'msg_revealed'}
+
+        def read_screen(c, *args):
+            if args[:2] == ('terminal', 'read') and self.messages[0] == old:
+                self.messages = [*self.messages[1:], replacement]
+            return self.native(c, *args)
+
+        with patch.object(health, 'orca', side_effect=read_screen):
+            self.assertEqual(self.wake(), [])
+        self.assertEqual(len(self.sends), 1)
+        attempt, = self.ledger['main_wakes']['attempts']
+        self.assertEqual(attempt['oldest_unread_id'], 'msg_revealed')
+
+    def test_draft_started_during_refresh_is_not_submitted(self):
+        reads = 0
+
+        def peek(c, *args):
+            nonlocal reads
+            if args[:2] == ('orchestration', 'check'):
+                reads += 1
+                if reads == 2:
+                    self.screen = {**self.screen, 'tail': [' π > ◒ Sol>', '╰─ draft']}
+            return self.native(c, *args)
+
+        with patch.object(supervisor, 'orca', side_effect=peek):
+            self.assertEqual(self.wake(720), [])
+        self.assertEqual(self.sends, [])
+        self.assertIsNone(state.read(self.c, 'supervisor', None))
+
+    def test_refresh_transport_failure_defers_unread_wake(self):
+        reads = 0
+
+        def peek(c, *args):
+            nonlocal reads
+            if args[:2] == ('orchestration', 'check'):
+                reads += 1
+                if reads == 2:
+                    raise RuntimeError('transport unavailable')
+            return self.native(c, *args)
+
+        with patch.object(supervisor, 'orca', side_effect=peek):
+            self.assertEqual(self.wake(), [])
+        self.assertEqual(self.sends, [])
+        self.assertIsNone(state.read(self.c, 'supervisor', None))
+        self.wake()
+        self.assertEqual(len(self.sends), 1)
+
     def test_invalid_refresh_leaves_no_wake_or_relay(self):
         def read_screen(c, *args):
             if args[:2] == ('terminal', 'read'):

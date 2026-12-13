@@ -731,23 +731,26 @@ def wake_main(c, ledger, now, deliver):
     def query(label, *args):
         return orca(c, *args)
 
-    try:
-        mailbox = _mailbox(query, coordinator['run'])
-        if not mailbox['valid']:
-            return []
-        # fleet wait classifies native question/escalation as decisions or urgent;
-        # ordinary status relays must not affect age, cooldown or relay dedupe.
-        messages = [m for m in mailbox['messages'] if m.get('type') in ('question', 'escalation')]
-        if not messages:
-            return []
+    def aged_questions(messages):
+        # Status-only relays do not affect age, cooldown or relay dedupe.
         dated = []
         for message in messages:
+            if message.get('type') not in ('question', 'escalation'):
+                continue
             created = datetime.fromisoformat(message['created_at'].replace('Z', '+00:00'))
             if created.tzinfo is None:
-                return []
+                return None
             dated.append((created.timestamp(), message))
-        oldest_at = min(at for at, _ in dated)
-        if not math.isfinite(oldest_at) or now - oldest_at < coordinator.get('wake_after_seconds', 120):
+        if not dated:
+            return None
+        oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
+        if now - oldest[0] < coordinator.get('wake_after_seconds', 120):
+            return None
+        return dated, oldest
+
+    try:
+        mailbox = _mailbox(query, coordinator['run'])
+        if not mailbox['valid'] or not aged_questions(mailbox['messages']):
             return []
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
@@ -769,25 +772,26 @@ def wake_main(c, ledger, now, deliver):
     except (RuntimeError, KeyError, TypeError, AttributeError):
         reason = 'Main observation unavailable'
 
-    # Main can acknowledge the candidates while we inspect its pane. Use the
-    # same native unread source, not inbox history, for the final decision.
+    # Ack can expose older mail beyond the first capped prefix. Use the new
+    # prefix itself, not its intersection with the initial candidates.
     try:
-        unread_ids, _ = _peek_run(query, coordinator['run'], terminal)
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
+        valid, rows = _peek_run(query, coordinator['run'], terminal)
+        refreshed = aged_questions(rows) if valid else None
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
-    if not unread_ids:
+    if refreshed is None:
         return []
-    dated = [(at, message) for at, message in dated if message['id'] in unread_ids]
-    if not dated:
-        return []
-    oldest_at, oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
-    if now - oldest_at < coordinator.get('wake_after_seconds', 120):
-        return []
+    dated, (oldest_at, oldest) = refreshed
     signature = digest([coordinator['run'], sorted(message['id'] for _, message in dated)])
     journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
     if proof is not None:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
+            return []
+        # A draft can start during the peek. Do not send on pre-peek proof.
+        try:
+            proof = health.main_wake_proof(c)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
         attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],

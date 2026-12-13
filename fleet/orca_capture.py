@@ -276,7 +276,7 @@ def _peek_run(query, run_id, terminal):
             valid = False
         else:
             ids.add(row['id'])
-    return (ids if valid else None), rows
+    return valid, rows
 
 
 def _mailbox(query, run_id):
@@ -288,8 +288,7 @@ def _mailbox(query, run_id):
     history_rows = history.get('messages')
     history_returned = len(history_rows) if isinstance(history_rows, list) else None
     terminal = run.get('coordinator_handle') if run.get('id') == run_id else None
-    ids, rows = _peek_run(query, run_id, terminal)
-    valid = ids is not None
+    valid, rows = _peek_run(query, run_id, terminal)
     return {'run': _pick(run, RUN_FIELDS),
             'messages': [_pick(row, MESSAGE_FIELDS) for row in rows if isinstance(row, dict)]
                         if isinstance(rows, list) else [],
