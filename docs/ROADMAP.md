@@ -142,6 +142,8 @@ Project config updates and consumer resync are Main-owned.
 **TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
 retryable outcome, including after a GitHub error. An event committed by the
 owning watch is returned even if another watch holds the lock during cleanup.
+TASK-301 preserves comment and review deltas for a re-armed watch when the
+original watch could not commit the event under the ownership lock.
 
 ## Remaining work and concrete acceptance
 

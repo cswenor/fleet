@@ -1,4 +1,5 @@
 """Blocking process for async shell completion; no model-turn polling."""
+from contextlib import contextmanager
 import json
 import os
 import sys
@@ -43,25 +44,35 @@ def _receipt(c, caller, number, initial, include_seen=False, record_only=False):
     return unseen
 
 
-def _check_baseline(c, caller, number, pr):
-    """Retain check observations across bounded watch invocations, not cold starts."""
+_REARM_FIELDS = ('comments', 'reviews')
+
+
+@contextmanager
+def _event_baseline(c, caller, number, pr):
+    """Under the owner lock, advance only after the event receipt is committed."""
     if not caller:
-        return None
+        yield None
+        return
     key = json.dumps([caller, c['repo'], number])
     now = time.time()
-    with state.lock(c, 'watch-pr-checks'):
-        saved = state.read(c, 'watch-pr-checks', {})
-        saved = {k: v for k, v in saved.items()
-                 if 0 <= now - v['observed_at'] < 86400}
-        previous = saved.pop(key, None)
-        if pr.get('state') == 'open':
-            saved[key] = {'observed_at': now, 'head': pr['head'],
-                          'checks': pr.get('checks', [])}
-        saved = dict(sorted(saved.items(), key=lambda item: item[1]['observed_at'])[-128:])
-        state.write(c, 'watch-pr-checks', saved)
-    if previous is None or previous['head'] != pr.get('head'):
-        return None
-    return {**pr, 'checks': previous['checks']}
+    saved = {k: v for k, v in state.read(c, 'watch-pr-checks', {}).items()
+             if 0 <= now - v['observed_at'] < 86400}
+    yield saved.pop(key, None)
+    if pr.get('state') == 'open':
+        saved[key] = {'observed_at': now, 'head': pr['head'], 'checks': pr.get('checks', []),
+                      **{field: pr[field] for field in _REARM_FIELDS if field in pr}}
+    saved = dict(sorted(saved.items(), key=lambda item: item[1]['observed_at'])[-128:])
+    state.write(c, 'watch-pr-checks', saved)
+
+
+def _rearm_events(previous, pr):
+    if previous is None or pr.get('state') != 'open':
+        return []
+    baseline = {**pr, **{field: previous[field] for field in _REARM_FIELDS if field in previous}}
+    if previous['head'] == pr['head']:
+        baseline['checks'] = previous['checks']
+    return github.events({'prs': [baseline]}, {'prs': [pr], 'merge_group_runs': []},
+                         aggregate_checks=True)
 
 
 def _claim(c, caller, number):
@@ -243,26 +254,22 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                                   file=sys.stderr, flush=True)
                     pr = next((p for p in after['prs'] if p['number'] == number), {})
                     churn = {'churn': pr['churn']} if 'churn' in pr else {}
-                    baseline = _check_baseline(c, caller, number, pr)
-                    if pr.get('state') in ('merged', 'closed'):
-                        events = (_initial_events(after, number) if before is None else
-                                  [e for e in github.events(before, after) if e.get('pr') == number])
-                        _receipt(c, caller, number, _initial_events(after, number), record_only=True)
-                        return {'pr': number, 'event': pr['state'], 'events': events, **churn}
-                    if before is None:
-                        initial = _receipt(c, caller, number, _initial_events(after, number), include_seen)
-                        checks = ([e for e in github.events(
-                            {'prs': [baseline]}, after, aggregate_checks=True)
-                            if e.get('pr') == number and ':checks:' in e['key']]
-                            if baseline is not None else [])
-                        if initial or checks:
-                            return {'pr': number, 'events': initial + checks, **churn}
-                    else:
-                        changes = [e for e in github.events(before, after, aggregate_checks=True)
-                                   if e.get('pr') == number]
-                        changes += _queue_events(before, after, number)
-                        if changes:
+                    with _event_baseline(c, caller, number, pr) as previous:
+                        if pr.get('state') in ('merged', 'closed'):
+                            events = (_initial_events(after, number) if before is None else
+                                      [e for e in github.events(before, after) if e.get('pr') == number])
                             _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                            return {'pr': number, 'event': pr['state'], 'events': events, **churn}
+                        if before is None:
+                            initial = _receipt(c, caller, number, _initial_events(after, number), include_seen)
+                            changes = initial + _rearm_events(previous, pr)
+                        else:
+                            changes = [e for e in github.events(before, after, aggregate_checks=True)
+                                       if e.get('pr') == number]
+                            changes += _queue_events(before, after, number)
+                            if changes:
+                                _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                        if changes:
                             return {'pr': number, 'events': changes, **churn}
                     # Ignore rolling collection windows and unrelated repository
                     # activity; retain all selected-PR progress, even non-waking updates.

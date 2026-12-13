@@ -152,6 +152,37 @@ class WatchOwnershipTests(unittest.TestCase):
 
         self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
 
+    def test_rearm_recovers_comment_and_review_after_event_commit_lock_timeout(self):
+        changed = history(pull(comments=[{'id': 42}], reviews=[{'id': 43, 'state': 'APPROVED'}]))
+        # Claiming a different PR does not supersede this watch, but its commit
+        # can hold the shared owner lock beyond the five-second wait.
+        watcher._claim(self.c, 'lane-a', 8)
+        with ExitStack() as competing:
+            def publish_under_contention():
+                self.current = changed
+                competing.enter_context(state.lock(self.c, 'watch-pr-owners'))
+
+            self.sleep_hook = publish_under_contention
+            with self.assertRaises(ValueError) as error:
+                watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
+            self.assertIsInstance(error.exception.__cause__, BlockingIOError)
+            self.assertGreaterEqual(self.now, 106)
+
+        result = self.replace(terminal='lane-a')
+        self.assertEqual([e['subject'] for e in result['events']],
+                         ['PR #7 comments changed: open', 'PR #7 reviews changed: open'])
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+    def test_cold_watch_ignores_history_and_delivers_live_deltas_once(self):
+        self.current = history(pull(comments=[{'id': 42}], reviews=[{'id': 43, 'state': 'COMMENTED'}]))
+        self.assertEqual(self.replace(terminal='cold')['event'], 'timeout')
+        changed = history(pull(comments=[{'id': 42}, {'id': 44}], reviews=[{'id': 43, 'state': 'DISMISSED'}]))
+        self.sleep_hook = lambda: setattr(self, 'current', changed)
+        result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
+        self.assertEqual([e['subject'] for e in result['events']],
+                         ['PR #7 comments changed: open', 'PR #7 reviews changed: open'])
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
     def test_ordinary_timeout_preserves_unknown_diagnostics(self):
         self.current = {**self.current, 'unavailable': ['checks unavailable']}
         result = watcher.watch(self.c, 7, timeout=2, interval=1)

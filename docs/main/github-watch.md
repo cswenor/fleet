@@ -73,6 +73,10 @@ first-ever green stays quiet. Individual job progress is silent while the overal
 rollup is unchanged. Private baselines expire after 24 hours, cap at 128 entries
 per project, and are cleared on observed merge/closure or replaced on head change.
 `--include-seen` remains an initial-attention override, not a success replay flag.
+Comment and review changes also survive re-arm for named callers, including when
+another PR holds the owner lock and the original watch cannot commit its event.
+These baselines share the 24-hour and 128-entry limits but survive a head change.
+A caller with no baseline does not replay existing comments or reviews.
 
 TASK-133 limits initial-state attention to merged/closed, DIRTY, failing checks,
 hold active and draft. An already armed or queued PR keeps waiting, including
