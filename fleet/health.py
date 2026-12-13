@@ -426,17 +426,27 @@ def add_pr_stalls(c, inventory, github, now):
             builder['flags'].append('stalled')
 
 
-def _log_pane(terminal, by_id, slots):
+def _log_pane(terminal, by_id, slots, lane_errors):
     """Use both native membership fields; only positive non-slot evidence can be skipped."""
     tree = by_id.get(terminal.get('worktreeId'))
     registered = tree['path'] if tree is not None else None
     path = terminal.get('worktreePath')
     absolute = isinstance(path, str) and Path(path).is_absolute()
-    if registered in slots or (absolute and (path in slots or str(Path(path).resolve()) in slots)):
-        if registered not in slots or path != registered:
-            raise ValueError('Orca pane has inconsistent configured worktree identity')
+    if registered in slots and path == registered:
         return {'terminal': terminal['handle'], 'path': registered,
                 'incarnation_id': terminal.get('incarnationId')}
+    try:
+        canonical = str(Path(path).resolve()) if absolute and path not in slots else None
+    except (OSError, RuntimeError) as error:
+        raise ValueError('Orca pane path cannot be resolved; refusing partial ownership map') from error
+    affected = slots.intersection((registered, path if absolute else None, canonical))
+    if affected:
+        reason = 'Orca pane membership has inconsistent configured worktree identity'
+        if lane_errors is None:
+            raise ValueError(reason)
+        for slot in affected:
+            lane_errors[slot] = reason
+        return None
     # Native unscoped panes explicitly carry null for both membership fields.
     if (registered is not None or absolute or
             ('worktreeId' in terminal and terminal['worktreeId'] is None and
@@ -445,7 +455,7 @@ def _log_pane(terminal, by_id, slots):
     raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
 
 
-def collect(c, now=None):
+def collect(c, now=None, *, isolate_lane_conflicts=False):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
     terminals = orca(c, 'terminal', 'list')
@@ -460,12 +470,19 @@ def collect(c, now=None):
     panes = []
     errors = []
     slots = set(c['builder']['slots'])
-    if logged and any(sum(other['id'] == w['id'] or other['path'] == w['path'] for other in trees) != 1
-                      for w in trees if w['path'] in slots):
-        raise ValueError('Orca configured worktree registration is ambiguous')
+    lane_errors = {} if isolate_lane_conflicts else None
+    if logged:
+        for w in trees:
+            if w['path'] not in slots or sum(other['id'] == w['id'] or other['path'] == w['path']
+                                            for other in trees) == 1:
+                continue
+            reason = 'Orca configured worktree registration is ambiguous'
+            if lane_errors is None:
+                raise ValueError(reason)
+            lane_errors[w['path']] = reason
     for t in terminals['terminals']:
         if logged:
-            if pane := _log_pane(t, by_id, slots):
+            if pane := _log_pane(t, by_id, slots, lane_errors):
                 panes.append(pane)
             continue
         if t.get('worktreeId') not in by_id or t['handle'] == c['coordinator']['terminal']:
@@ -525,6 +542,8 @@ def collect(c, now=None):
               'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
     if logged:
         result['panes'] = panes
+        if lane_errors:
+            result['lane_errors'] = lane_errors
     return result
 
 

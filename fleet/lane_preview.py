@@ -27,6 +27,8 @@ def supervise(c, inventory):
             return 'configured slot directory unavailable or no longer canonical'
         if inventory is None or inventory['errors']:
             return 'Orca inventory unavailable'
+        if reason := inventory.get('lane_errors', {}).get(path):
+            return reason
         trees = [w['id'] for w in inventory['worktrees'] if w['path'] == path]
         if len(trees) != 1 or not trees[0]:
             return 'slot has no unique registered Orca worktree'

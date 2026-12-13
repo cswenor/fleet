@@ -915,9 +915,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
-    s = (snapshot.collect(c, github_scheduler=github_scheduler)
-         if github_scheduler is not None else snapshot.collect(c))
     if logged:
+        s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
         # Keep legacy retries, quota PARK, wake, completion, hooks and push out
         # of this observation-only slice, even if old supervisor state exists.
         from . import lane_preview
@@ -931,6 +930,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
+    s = (snapshot.collect(c, github_scheduler=github_scheduler)
+         if github_scheduler is not None else snapshot.collect(c))
     ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
     from .threads import _record_next_report
     for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):

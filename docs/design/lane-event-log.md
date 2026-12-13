@@ -515,8 +515,10 @@ and publishes it in the local snapshot. Each configured slot is folded under
 its existing lease; logs are not created, repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
 or invalid folds and conflicts with Orca inventory withhold the partial capacity
-result; `UNAVAILABLE` is never vacant. Compare the reported sequences for
-diagnosis only: the slots and Orca inventory are not one atomic observation.
+result; `UNAVAILABLE` is never vacant. A conflict attributable to specific
+slots does not hide unrelated healthy lanes. Unscoped inventory failures,
+including omitted hosts, withhold every lane. Compare the reported sequences
+for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
 Delivery is refused. This mode does not run legacy lifecycle readers or

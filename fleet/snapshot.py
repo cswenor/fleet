@@ -77,7 +77,7 @@ def shared(c):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -102,7 +102,12 @@ def collect(c, *, shared_github=False, github_scheduler=None):
             return github_scheduler.collect(c, result, _github)
         return _github(c, result)
 
-    for key, fn in (('inventory', lambda: health.collect(c, now)),
+    def collect_inventory():
+        if lane_projection:
+            return health.collect(c, now, isolate_lane_conflicts=True)
+        return health.collect(c, now)
+
+    for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
                     ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
         try:

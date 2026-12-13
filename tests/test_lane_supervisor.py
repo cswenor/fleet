@@ -137,6 +137,21 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE'] * 2)
         self.assertFalse(view['lane_capacity_available'])
 
+    def test_attributed_native_conflict_does_not_hide_unrelated_free_slot(self):
+        self.terminals = [{'handle': 'pane', 'incarnationId': 'new',
+                           'worktreeId': 'new-left', 'worktreePath': self.a}]
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE', 'FREE'])
+        self.assertIn('membership', view['lanes'][0]['reason'])
+        self.assertFalse(view['lane_capacity_available'])
+
+        self.terminals = []
+        self.trees.append({**self.trees[0], 'id': 'new-left'})
+        view = self.observe()
+        self.assertEqual([row['phase'] for row in view['lanes']], ['UNAVAILABLE', 'FREE'])
+        self.assertIn('registration', view['lanes'][0]['reason'])
+        self.assertFalse(view['lane_capacity_available'])
+
     def test_delivery_is_refused_before_any_snapshot(self):
         code, _, err = self.run_serve()
         self.assertEqual(code, 2)
