@@ -170,8 +170,10 @@ accepting completion or running `fleet --config CONFIG retire --slot SLOT --laun
 without `--pr`. All usual retirement proofs still apply.
 
 For PARK, push bot WIP and record its branch, head, PR (if any), and next action
-on Pad. The Fleet lane's `origin` fetch and push must both name `cswenor/fleet`,
-not a fork. From the prepared Fleet branch also run
+on Pad. Before pushing Fleet, use `git remote get-url origin` and
+`git remote get-url --push --all origin`: the fetch URL and exactly one push URL
+must name `github.com/cswenor/fleet`. Otherwise stop and ask Main to reconcile.
+From the prepared Fleet branch also run
 `git push origin HEAD:refs/heads/"$(git branch --show-current)"` without force.
 The unchanged Fleet branch must exist remotely at lane HEAD before `thread parked`;
 that receipt does not check the bot clone. Do not open a Fleet PR or claim no-PR
