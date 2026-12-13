@@ -206,6 +206,8 @@ def main():
                 else:
                     print(json.dumps(result))
                 return 3 if result.get('event') == 'timeout' else 0
+            if args.command == 'serve' and not args.no_deliver:
+                raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'may-start', 'wait'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')

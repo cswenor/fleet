@@ -721,7 +721,7 @@ def github_relays(ledger, events, current):
     return result
 
 
-def wake_main(c, ledger, now, deliver, *, ledger_name='supervisor'):
+def wake_main(c, ledger, now, deliver):
     """Peek only. Journal before input so ambiguous sends cannot cause rapid repeats."""
     coordinator = c['coordinator']
     if not coordinator.get('wake', True) or not coordinator.get('terminal'):
@@ -766,25 +766,23 @@ def wake_main(c, ledger, now, deliver, *, ledger_name='supervisor'):
         reason = 'Main observation unavailable'
     else:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
-        if not deliver or (previous and (ledger_name != 'supervisor'
-                          or now - max(previous) < coordinator.get('wake_cooldown_seconds', 600))):
+        if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
         since = datetime.fromtimestamp(oldest_at, timezone.utc).isoformat()
         attempt = {'at': now, 'run': coordinator['run'], 'oldest_unread_id': oldest['id'],
                    'messages': signature, 'proof': proof, 'status': 'attempted'}
         journal['attempts'].append(attempt)
         journal['attempts'] = journal['attempts'][-200:]
-        state.write(c, ledger_name, ledger)
+        state.write(c, 'supervisor', ledger)
         try:
             attempt['receipt'] = orca(
                 c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
                 f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
                 'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
-            attempt['status'] = ('sent' if ledger_name == 'supervisor'
-                                 or attempt['receipt'].get('accepted') is True else 'unknown')
+            attempt['status'] = 'sent'
         except (RuntimeError, ValueError):
             attempt['status'] = 'unknown'
-        state.write(c, ledger_name, ledger)
+        state.write(c, 'supervisor', ledger)
         return []
     extra = coordinator.get('escalation_run')
     if (not extra or signature in journal['unwakeable'] or
@@ -917,115 +915,6 @@ def wake_builders(c, ledger, now, deliver):
     return events
 
 
-_LOG_LEDGER = 'log-supervisor'
-
-
-def _wake_log_builder(c, ledger, row, now):
-    from . import lane_threads, lanelog, threads
-
-    slot = row['slot']
-    with lanelog.locked(c, slot, existing=True) as log:
-        lane = log.snapshot()
-        if (lane.phase != 'STARTED' or lane.seq != row['seq']
-                or lane.launch_id != row['launch_id']):
-            return
-        question = lane_threads.pending_wake(c, lane)
-        if question is None:
-            return
-        terminal = {'terminal': lane.terminal}
-        reply = question.get('reply') or threads.decision_reply(c, terminal, question)
-        if reply is None or not isinstance(reply.get('body'), str):
-            return
-        replied = datetime.fromisoformat(reply['created_at'].replace('Z', '+00:00'))
-        if replied.tzinfo is None:
-            return
-        journal = ledger.setdefault('builder_wakes', {})
-        wake = journal.get(slot)
-        if wake is None or wake['launch_id'] != lane.launch_id:
-            wake = {'launch_id': lane.launch_id, 'attempts': {}, 'last_at': None}
-            journal[slot] = wake
-        signature = digest([question['message_id'], reply['id']])
-        attempts = wake['attempts']
-        if signature in attempts:
-            return
-
-        config = c.get('_path')
-        try:
-            if not isinstance(config, str) or not os.path.isabs(config) or not config.isprintable():
-                raise ValueError('Builder config path unproven')
-            lane_threads._live(c, lane, slot)
-            proof = health.builder_wake_proof(c, {
-                **terminal, 'terminal_incarnation_id': lane.incarnation,
-                'worktree': {'id': lane.request['worktree'], 'path': slot},
-            }, slot)
-        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
-            if now - replied.timestamp() >= c['coordinator'].get('unwakeable_after_seconds', 900):
-                return {
-                    'key': f'builder_reply_unwakeable:{lane.launch_id}:{signature}',
-                    'subject': f'{lane.ref} builder_reply_unwakeable',
-                    'body': (f'{lane.ref}; launch {lane.launch_id}; '
-                             f'question {question["message_id"]}; exact idle proof unavailable'),
-                }
-            return
-        if (wake['last_at'] is not None
-                and now - wake['last_at'] < c['coordinator'].get('wake_cooldown_seconds', 600)):
-            return
-        command = ['fleet', '--config', config, 'thread']
-        check = shlex.join([*command, 'check', lane.ref])
-        wait = shlex.join([*command, 'wait', lane.ref, '--timeout', '600'])
-        attempt = {'at': now, 'question_id': question['message_id'], 'reply_id': reply['id'],
-                   'proof': proof, 'status': 'attempted'}
-        attempts[signature] = attempt
-        wake['last_at'] = now
-        # The slot lease excludes decision recording and retirement through send.
-        state.write(c, _LOG_LEDGER, ledger)
-        try:
-            attempt['receipt'] = orca(
-                c, 'terminal', 'send', '--terminal', lane.terminal, '--text',
-                f'fleet: Main replied to your pending decision {question["message_id"]} '
-                f'on {lane.ref}; run {check}, then {wait} '
-                'to read and record the decision before continuing.', '--enter')
-            attempt['status'] = 'sent' if attempt['receipt'].get('accepted') is True else 'unknown'
-        except (RuntimeError, ValueError, OSError):
-            attempt['status'] = 'unknown'
-        state.write(c, _LOG_LEDGER, ledger)
-
-
-def _deliver_log(c, lanes):
-    ledger = state.read(c, _LOG_LEDGER, {})
-    now = time.time()
-    events = wake_main(c, ledger, now, True, ledger_name=_LOG_LEDGER)
-    if c['coordinator'].get('builder_wake', True):
-        for row in lanes['lanes']:
-            if row['phase'] != 'STARTED':
-                continue
-            try:
-                if event := _wake_log_builder(c, ledger, row, now):
-                    events.append(event)
-            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
-                # Unproven, changed or contended authority cannot permit input.
-                continue
-    failures = []
-    receipts = ledger.setdefault('notices', {})
-    for event in events:
-        for recipient in event.get('recipients', ['run:' + c['coordinator']['run']]):
-            key = digest([event['key'], recipient])
-            if key in receipts:
-                continue
-            receipt = receipts[key] = {'status': 'attempted'}
-            state.write(c, _LOG_LEDGER, ledger)
-            try:
-                message_id = enqueue(c, event, recipient).get('message', {}).get('id')
-                if not message_id:
-                    raise ValueError('delivery acceptance unknown')
-                receipt.update(status='sent', message_id=message_id)
-            except (RuntimeError, ValueError, OSError):
-                receipt['status'] = 'unknown'
-                failures.append({'recipient': recipient, 'code': 'delivery_unknown'})
-            state.write(c, _LOG_LEDGER, ledger)
-    return failures
-
-
 def _collection_timing(c, s, previous_snapshot, collection_started):
     finished = time.time()
     started = s.get('generated_at', collection_started)
@@ -1041,16 +930,18 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
 
 def cycle(c, deliver=True, *, github_scheduler=None):
     logged = c.get('lane_log') == 'log'
+    if logged and deliver:
+        raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # No legacy retries, quota PARK, completion, hooks or central push.
+        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
+        # of this observation-only slice, even if old supervisor state exists.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
-        failures = _deliver_log(c, lanes) if deliver else []
-        report = {'pending': 0, 'delivery_failures': failures, 'delivery_enabled': deliver,
+        report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})

@@ -263,9 +263,10 @@ and preserves untracked files. Disposable reconcile recovers lost launch
 and retirement outcomes from exact Orca and OMP witnesses without replay.
 The disposable supervisor, `status`, and `may-start` project the same locked
 folds, withholding capacity when a fold or its Orca inventory is unavailable
-or conflicts. Slice 3 enables bound Main `wait` and [guarded supervisor
-wakes](design/lane-event-log.md#disposable-supervisor-projection). `serve
---no-deliver` remains observation-only; no legacy lane automation or central push.
+or conflicts. Slice 3 enables bound Main `wait` with stock Orca delivery.
+[Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
+remains observation-only. Fleet adds no unattended PTY input; builders keep a
+bounded decision wait because native enqueue does not prove wake.
 TASK-334 starts the live cutover in disposable mode: the shared task prompt,
 exact-attempt decisions, typed reports, waits and steering are now available.
 Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)

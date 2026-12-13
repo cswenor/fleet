@@ -3,12 +3,11 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, health, lane_import, lane_threads, lanelog, mailbox, snapshot, state, supervisor, threads
+from fleet import cli, health, lane_import, lanelog, mailbox, snapshot, state
 
 
 class LaneSupervisorTests(unittest.TestCase):
@@ -22,10 +21,9 @@ class LaneSupervisorTests(unittest.TestCase):
         self.directory = root / 'state'
         self.directory.mkdir(mode=0o700)
         self.c = {'lane_log': 'log', '_state': self.directory, 'root': str(root),
-                  'repo': 'owner/scratch', 'orca_repo_id': 'scratch', 'pad_workspace': 'scratch',
-                  '_path': str(root / 'config with spaces.yml'),
+                  'repo': 'owner/scratch', 'orca_repo_id': 'scratch',
                   'builder': {'slots': [self.a, self.b], 'max': 2},
-                  'coordinator': {'terminal': 'main', 'run': 'run-scratch', 'wake': False},
+                  'coordinator': {'terminal': 'main', 'run': 'run-scratch'},
                   'interval_seconds': 60, 'disk': {'path': str(root), 'min_free_gb': 0}}
         lane_import.import_legacy({**self.c, '_state': root / 'unused'}, self.directory)
         # If any old lane authority is consulted at all, parsing fails.
@@ -74,23 +72,18 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(after, before)
         return view
 
-    def dispatch(self, *, accepted=False, started=False):
+    def dispatch(self, *, accepted=False):
         with lanelog.locked(self.c, self.a, existing=True) as log:
             reserved = log.append('reserve', {'launch_id': 'L', 'ref': 'TASK-1',
                                   'session_id': 'S', 'request': {'argv': ['omp', '--session-id', 'S'],
                                   'journal_dir': '/journal', 'authority': {'id': 'approved'},
-                                  'worktree': 'left', 'pty_process': 'exec-omp',
-                                  'run': 'run-scratch', 'pad_workspace': 'scratch'}}, expected_seq=1)
+                                  'worktree': 'left'}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'L', 'intent': {
                 'mode': 'create', 'slot': reserved.slot, 'session_id': 'S', 'worktree': 'left'}},
                 expected_seq=reserved.seq)
-            if accepted or started:
-                dispatched = log.append('dispatch_accepted', lanelog._launch_acceptance(
+            if accepted:
+                log.append('dispatch_accepted', lanelog._launch_acceptance(
                     pending, 'pane', 'exact', {'source': 'native'}), expected_seq=pending.seq)
-            if started:
-                return log.append('started', {'launch_id': 'L', 'observed_slot': dispatched.slot,
-                                             'observed_seq': dispatched.seq, 'observed_session_id': 'S',
-                                             'proof': {'source': 'journal'}}, expected_seq=dispatched.seq)
 
     def test_imported_free_then_in_flight_withholds_even_with_another_free_slot(self):
         view = self.observe()
@@ -200,47 +193,8 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(batch['deliveryId'], 'delivery_native')
         self.assertEqual([m['id'] for m in batch['messages']], [m['id'] for m in letters])
 
-    def test_only_exact_idle_reply_wakes_and_lost_send_is_not_replayed(self):
-        lane = self.dispatch(started=True)
-        self.terminals = [{'handle': 'pane', 'incarnationId': 'exact',
-                           'worktreeId': 'left', 'worktreePath': self.a}]
-        name, attempt = lane_threads._read_attempt(self.c, lane)
-        question = {'thread_id': 'thread/question', 'message_id': 'msg_question', 'status': 'sent',
-                    'subject': 'TASK-1: decision'}
-        state.write(self.c, name, {**attempt, 'recorded': True, 'question': question})
-        reply = {'id': 'msg_reply', 'thread_id': question['thread_id'], 'from_handle': 'main',
-                 'to_handle': 'pane', 'run_id': 'run-scratch', 'type': 'status', 'subject': question['subject'],
-                 'body': 'Proceed', 'created_at': '2026-01-01T00:00:00Z'}
-        self.c['coordinator']['unwakeable_after_seconds'] = float('inf')
-
-        def lose_after_intent(_, *args):
-            self.assertEqual(args[:4], ('terminal', 'send', '--terminal', 'pane'))
-            self.assertIn(shlex.quote(self.c['_path']), args[5])
-            with self.assertRaises(state.LauncherBusy), lanelog.locked(self.c, self.a, existing=True):
-                self.fail('send must hold the lane lease')
-            memo = state.read(self.c, 'log-supervisor')['builder_wakes'][self.a]
-            wake, = memo['attempts'].values()
-            self.assertEqual((wake['status'], wake['reply_id']), ('attempted', 'msg_reply'))
-            raise ValueError('transport lost after send')
-
-        with (patch.object(threads, 'request', return_value={'messages': [reply], 'count': 1}),
-              patch.object(lane_threads, '_live'),
-              patch.object(health, 'builder_wake_proof', side_effect=ValueError('composer draft')) as idle,
-              patch.object(supervisor, 'orca', side_effect=lose_after_intent) as send):
-            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
-            idle.assert_not_called()  # In-thread status is not a native reply.
-            reply['subject'] = 'Re: ' + question['subject']
-            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
-            idle.assert_called_once()
-            send.assert_not_called()
-            idle.side_effect = None
-            idle.return_value = {'ui': 'idle', 'composer': 'empty'}
-            with lanelog.locked(self.c, self.a, existing=True):
-                self.assertEqual(self.run_cli('serve', '--once')[0], 0)
-            self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
-            send.assert_not_called()
-            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
-            self.assertEqual(self.run_cli('serve', '--once')[0], 0)
-            send.assert_called_once()
-        memo = state.read(self.c, 'log-supervisor')['builder_wakes'][self.a]
-        self.assertEqual([r['status'] for r in memo['attempts'].values()], ['unknown'])
+    def test_delivery_is_refused_before_any_snapshot(self):
+        code, _, err = self.run_cli('serve', '--once')
+        self.assertEqual(code, 2)
+        self.assertIn('requires --no-deliver', err)
+        self.assertFalse((self.directory / 'snapshot.json').exists())

@@ -383,21 +383,6 @@ def _read_attempt(c, lane, *, parked_replay=False):
     return name, attempt
 
 
-def pending_wake(c, lane):
-    """Read a sent, unresolved decision under the current STARTED lane lease."""
-    launch = lane.request
-    if (launch.get('run') != c['coordinator']['run']
-            or launch.get('pad_workspace') != c['pad_workspace']
-            or launch.get('pty_process') != 'exec-omp'
-            or lane.terminal == c['coordinator']['terminal']):
-        return None
-    _, attempt = _read_attempt(c, lane)
-    if not attempt.get('recorded') or 'result' in attempt or 'park' in attempt:
-        return None
-    question = _pending_decision(attempt)
-    return question if question and question['status'] == 'sent' and question.get('message_id') else None
-
-
 def require_no_pending_park(c, lane):
     """Refuse retirement under the slot lease until the same PARK is resolved."""
     if 'park' in _read_attempt(c, lane)[1]:

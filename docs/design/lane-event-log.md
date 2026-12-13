@@ -247,9 +247,9 @@ per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). Unresolved imports, pending native intents
 (`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
-check quota or protection, update caches, or repair logs. Live comparison belongs
-to reconcile. Default status/admission and the existing lifecycle writers still
-use legacy state.
+check quota or protection, update caches, or repair logs. In legacy mode, plain
+status/admission still use legacy state; in disposable log mode, they use the
+[inventory-checked projection](#disposable-supervisor-projection).
 
 ### Launch journal evidence
 
@@ -487,7 +487,8 @@ without consuming it or holding the lease, then rechecks the exact attempt and
 question before recording a matching native Main reply (including the Run
 and `Re:` subject of the original question). An in-thread status is not a
 decision. Another wait can finish recording after a timeout or Pad failure
-without sending again. An enabled supervisor may send a guarded wake reminder.
+without sending again. Native replies may wake the builder, but enqueue does
+not prove wake. Keep a bounded asynchronous decision wait armed.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
 steering receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`
@@ -573,18 +574,11 @@ does not check a specific ref, branch or replacement. Explicit file-only
 previews are unchanged. A bound Main uses the ordinary native Run `wait`;
 lane state never filters or acknowledges its mail.
 
-Disposable `serve` enables delivery unless `--no-deliver` is set. Only Main
-inbox and builder decision wakes and their delayed notices run. Builder wake
-requires an exact still-STARTED attempt, a native reply and a live, unbound
-foreground OMP pane with a positively idle empty composer. Busy or changed
-slots are skipped. The slot lease spans proof and input and excludes decision
-recording and retirement. Wake and notice intents are written in `log-supervisor`
-before sending; uncertain responses are not retried for the same decision/reply
-pair or Main unread set while retained. If wake is unavailable, keep a bounded
-builder wait armed or resume it manually. No legacy wake ledger, quota PARK,
-PR relays, completion automation, queued legacy reports, event hooks or central
-push run. Service installation and live project cutover remain out of scope.
-Main owns any future project
+Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
+PTY input in log mode: stock Orca cannot condition input on the exact pane
+still having an idle empty composer. Native Run mail and replies are unchanged.
+No legacy automation, event hooks or central push run. Service installation
+and live project cutover remain out of scope. Main owns any future project
 flip: quiesce writers, import and verify under the existing leases, then
 activate with owner approval. Rollback also requires quiescence. Never run
 old writers alongside log authority. Task-thread and delivery receipts are
