@@ -15,7 +15,7 @@ For PR state (including initial failure/DIRTY, reviews, queue failures and merge
 fleet --config ~/.config/fleet/fleet.yml watch-pr PR_NUMBER --timeout 600
 ```
 
-While owning an open PR, builders **MUST** keep this armed as an **async background
+While owning an open PR in the configured repo, builders **MUST** keep this armed as an **async background
 command** with `--timeout 600` (or less). Process each event and the steering
 checkpoint before re-arming after every completion (including timeout/error)
 until merged or closed; work on actionable items or use a wait of at most 600
@@ -59,6 +59,28 @@ CI Actions-only watches may additionally use `gh run watch` or run_watch, but ne
 replace the full PR watcher with those or retired `pr-wait.sh` scripts. No model-turn polling.
 See the [stock omp/gh audit](../stock-omp-gh-audit.md) for what stock watches
 cover and why Fleet keeps the whole-PR watcher.
+
+### Review Bot PRs from a Fleet lane
+
+Only the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+uses stock `gh` in place of `fleet watch-pr`. A Fleet snapshot, App or matching PR
+number does not identify a bot PR. Use explicit GitHub.com and repository:
+
+```sh
+GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot --watch --fail-fast
+GH_HOST=github.com gh pr view "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot \
+  --json url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit
+```
+
+Run the checks watch asynchronously with an outer timeout of at most 600
+seconds. It watches CI, not PR state. Inspect the PR with `view` at each
+watch completion (including timeout/error), act on failures or changed
+head/review/conflict state, and check Fleet steering and native inbox before
+re-arming. Stop only on observed `MERGED` or `CLOSED`; `CLOSED` is not
+publication. If checks already settled, use a bounded delay in the next async
+segment before watching again to avoid a tight loop. Never infer a merge or
+exact-head CI from a green watcher exit alone. No Fleet PR relay or shared
+snapshot coverage is implied.
 
 ## Watch events and baselines
 

@@ -113,6 +113,66 @@ without discarding or stashing it. Paired `--model`/`--thinking` flags use the
 same one-shot allowlist and nearest-PLAN precedence as launch/restart.
 
 
+### Review Bot tasks from a Fleet lane
+
+This exception is only for manual log-mode Fleet launches explicitly briefed by
+Main for `github.com/cswenor/fleet-review-bot` (TASK-382). Main verifies stock
+`gh` can read that repository and its PR checks before assigning PR work.
+Normal Fleet launches still use the configured-repo watcher prerequisites.
+
+Open the normal Fleet task thread from the prepared Fleet lane. Leave its
+branch, files and remotes intact; keep its private Fleet config for task-thread
+commands. Use a task-owned private directory **outside** the lane and any
+shared checkout. For new work, use a full standalone clone and task branch:
+
+```sh
+clone_dir=$(mktemp -d /tmp/fleet-bot.XXXXXXXX) &&
+  git clone https://github.com/cswenor/fleet-review-bot.git "$clone_dir" &&
+  git -C "$clone_dir" switch -c task-N-short-title origin/main
+```
+
+For resumed work, fetch the recorded bot branch into a private clone and verify
+its recorded head. Do not create a linked Git worktree or an Orca slot.
+Publish from the bot clone, targeting the bot repo's `main`. Use the
+[bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane).
+
+Use the [independent review evidence rules](independent-review.md#independent-review).
+Pin and read the bot repo's `main` for target policy (including `.omp/AGENTS.md`);
+review its merge-base-to-exact-PR-head patch and source, not Fleet's. When bot
+`main` does not ship the tooling, adapt the linked recipe in the bot clone:
+set `REVIEW_REPO=cswenor/fleet-review-bot`; resolve and verify the live bot
+PR and pins as usual. Source the recipe, overlay and receipt writer from one
+fetched Fleet `main` SHA in the Fleet checkout. Record that SHA separately
+instead of comparing the recipe blob to a nonexistent bot file. Build the
+policy bundle only from the bot target's committed policy files; keep the
+bot target, diff and source pins in the receipt. Main verifies both pins,
+full review coverage, actual model/thinking and final-head CI.
+
+For Main action, use the canonical `thread question`, with the full bot PR
+URL, head and relevant evidence. Do not use a bare bot number in a Fleet typed
+PR report: its payload has no repository field. Require exact-head Main GO
+identifying the bot PR, target SHA and review session. Recheck the live bot
+base/head against the reviewed pins, then merge manually with explicit bot
+`--repo` and `--match-head-commit`. No Fleet auto-merge or rollout.
+
+After confirming the bot PR merged, record the URL, merge SHA, review, CI
+and GO on Pad, mark the task done, and settle the current `thread result`
+with this standalone line (substitute the actual number):
+
+```text
+No-PR: published in cswenor/fleet-review-bot#N
+```
+
+`No-PR` means no PR in **Fleet's configured repository**. Use the no-PR
+handoff boundary for `thread ready` or `thread needs-next`, without `--pr`,
+and stop. Main uses `fleet --config CONFIG retire --slot SLOT --launch ID`
+**without `--pr`**, with the usual log-mode idle and exact-launch proofs.
+For PARK before merge, push and record the bot clone's branch, head, open PR
+and next action on Pad before the ordinary lane PARK receipt; the receipt
+only checks the Fleet lane, not the bot clone. Do not claim no-PR completion
+for open, closed-unmerged or parked bot work.
+
+
 ### Per-launch builder model selection (TASK-121)
 
 `builder.model`, `resolved_model` and `thinking` remain project defaults.
