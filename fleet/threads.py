@@ -67,22 +67,26 @@ def identity(c):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller:
         raise ValueError('thread commands require ORCA_TERMINAL_HANDLE')
-    bound = request(c, 'run-current', '--from', caller)
+    _require_unbound(c, caller)
+    return caller
+
+
+def _require_unbound(c, caller, **kwargs):
+    bound = request(c, 'run-current', '--from', caller, **kwargs)
     if 'run' not in bound:
         raise ValueError('builder terminal Run binding is unknown')
     if bound['run'] is not None:
         raise ValueError('builder terminal must not be Run-bound')
-    return caller
 
 
-def pad(c, ref, body):
-    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'])
+def pad(c, ref, body, **kwargs):
+    run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', ref, body], c['root'], **kwargs)
 
 
-def _record_question(c, ref, task, key, q):
+def _record_question(c, ref, task, key, q, **kwargs):
     if not q.get('question_recorded'):
         typed = '\nFleet typed report: ' + json.dumps(q['payload']) if 'payload' in q else ''
-        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}")
+        pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nNative subthread: {q['thread_id']}\n{q['body']}{typed}", **kwargs)
         q['question_recorded'] = True
 
 

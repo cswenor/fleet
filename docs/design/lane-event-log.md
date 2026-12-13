@@ -457,12 +457,13 @@ preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
 `thread question` and typed `thread report` send one native question on a unique
 subthread. An unresolved decision blocks another question, `result` and PARK.
-Run bounded `thread wait` from the builder terminal: it reads native history
-without consuming it or holding the slot lease, then rechecks the exact attempt
-and question before recording a matching Main reply. A failed Pad write can
-be repaired by another wait without a duplicate send. There is no automatic wake.
+Run `thread wait` from the builder terminal. Its timeout budgets native reads,
+slot lease acquisition, live checks and Pad recording. It reads native history
+without consuming it or holding the lease, then rechecks the exact attempt and
+question before recording a matching Main reply. Another wait can finish
+recording after a timeout or Pad failure without sending again. No automatic wake.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
-steering receipts as JSON lines; acknowledge a token only after processing.
+steering receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`
 remain unavailable. Legacy does not accept `--pr`.
 

@@ -19,19 +19,18 @@ _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
              'result', 'ready', 'needs-next', 'parked')
 
 
-def _live(c, lane, slot, *, from_main=False):
-    row = orca(c, 'terminal', 'show', '--terminal', lane.terminal)['terminal']
+def _io_timeout():
+    return 60
+
+
+def _live(c, lane, slot, *, timeout=_io_timeout):
+    row = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=timeout())['terminal']
     launch = lane.request
     if (row.get('handle') != lane.terminal or row.get('incarnationId') != lane.incarnation
             or row.get('worktreePath') != slot or row.get('worktreeId') != launch['worktree']
             or row.get('connected') is not True or row.get('writable') is not True or row.get('orphaned')):
         raise ValueError('thread terminal ownership is unknown or changed')
-    if from_main:
-        bound = request(c, 'run-current', '--from', lane.terminal)
-        if 'run' not in bound or bound['run'] is not None:
-            raise ValueError('steering target must be positively unbound from every Run')
-    else:
-        threads.identity(c)  # Requires the caller to be unbound; never bind a builder.
+    threads._require_unbound(c, lane.terminal, timeout=timeout())
     authority, argv = launch['authority'], launch['argv']
     identity = authority.get('file_identity')
     if (authority.get('executable') != argv[0] or not isinstance(identity, list)
@@ -40,7 +39,7 @@ def _live(c, lane, slot, *, from_main=False):
     record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': launch['journal_dir'],
               'executable_identity': tuple(identity), 'pty_process': 'exec-omp'}
     restart._session_log(record, purpose='thread')
-    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'])
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'], timeout=timeout())
     if lease.get('held') != [lane.session_id] or lease.get('unknown') != []:
         raise ValueError('recorded OMP session is not positively live')
     restart._foreground(c, record, slot, lane.terminal)
@@ -123,9 +122,10 @@ def _pending_decision(attempt):
     return question if question and not question.get('reply_recorded') else None
 
 
-def _record_question(c, lane, attempt, save, question):
+def _record_question(c, lane, attempt, save, question, *, timeout=_io_timeout):
     if not question.get('question_recorded'):
-        threads._record_question(c, lane.ref, {'id': attempt['thread_id']}, lane.launch_id, question)
+        threads._record_question(c, lane.ref, {'id': attempt['thread_id']}, lane.launch_id, question,
+                                 timeout=timeout())
         save()
 
 
@@ -390,9 +390,9 @@ def require_no_pending_park(c, lane):
 
 
 @contextmanager
-def _attempt(c, args, slot, caller=None):
+def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
     command = args.thread_command
-    with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
+    with lanelog.locked(c, slot, wait_seconds=min(15, timeout()), existing=True) as log:
         if str(Path(slot).resolve()) != slot:
             raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()
@@ -417,54 +417,68 @@ def _attempt(c, args, slot, caller=None):
         yield log, lane, attempt, save
 
 
-def _wait(c, args, slot, caller):
+def _wait(c, args, caller):
     if not 1 <= args.timeout <= 1800:
         raise ValueError('timeout must be 1 to 1800 seconds')
     deadline = time.monotonic() + args.timeout
-    with _attempt(c, args, slot, caller) as (_, lane, attempt, save):
-        _live(c, lane, slot)
+
+    def timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('thread wait deadline reached')
+        return min(60, remaining)
+
+    result = {'ref': args.ref, 'readOnly': True, 'requestedLimit': 1000, 'messages': []}
+    try:
+        return _wait_until(c, args, caller, timeout, result)
+    except (CommandError, OSError, state.LauncherBusy) as exc:
+        if not isinstance(exc, TimeoutError) and time.monotonic() < deadline:
+            raise
+        return {**result, 'event': 'timeout'}
+
+
+def _wait_until(c, args, caller, timeout, result):
+    slot = _builder_slot(c, args, caller, timeout=timeout())
+    with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+        _live(c, lane, slot, timeout=timeout)
         question = attempt.get('question')
         if question is None:
             raise ValueError('no question to wait for')
         if question['status'] == 'sending':
             raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
-        _record_question(c, lane, attempt, save, question)
+        result.update(thread_id=attempt['thread_id'], attempt=lane.launch_id, question=question['message_id'])
+        _record_question(c, lane, attempt, save, question, timeout=timeout)
         scope, token = attempt['scope'], question['thread_id']
-        result = {'ref': lane.ref, 'thread_id': attempt['thread_id'], 'attempt': lane.launch_id,
-                  'question': question['message_id'], 'readOnly': True, 'requestedLimit': 1000}
-    messages = []
     while True:
         reply = question.get('reply')
-        remaining = deadline - time.monotonic()
-        if reply is None and remaining > 0:
-            history = request(c, 'inbox', '--terminal', caller, '--limit', '1000',
-                              timeout=min(60, remaining))
+        if reply is None:
+            history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
             messages = history.get('messages')
             if not isinstance(messages, list) or history.get('count') != len(messages):
                 raise ValueError('invalid terminal inbox')
+            result['messages'] = messages
             reply = next((m for m in messages if threads._matches_reply(c, {'terminal': caller}, question, m)
                           and m.get('id') and isinstance(m.get('body'), str)), None)
-        with _attempt(c, args, slot, caller) as (_, lane, attempt, save):
+        with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
             question = attempt.get('question', {})
             if scope != attempt['scope'] or token != question.get('thread_id'):
                 raise ValueError('launch or question changed; re-run thread wait')
             if question.get('reply') or reply is not None:
                 if not question.get('reply_recorded'):
-                    _live(c, lane, slot)
+                    _live(c, lane, slot, timeout=timeout)
+                    timeout()
                     if 'reply' not in question:
                         question['reply'] = reply
                         save()
                     decision = question['reply']
                     threads.pad(c, lane.ref, f'Fleet task thread: {attempt["thread_id"]}\n'
                                 f'Attempt: {lane.launch_id}\nQuestion: {question["message_id"]}\n'
-                                f'Reply: {decision["id"]}\nNative subthread: {token}\nDecision: {decision["body"]}')
+                                f'Reply: {decision["id"]}\nNative subthread: {token}\nDecision: {decision["body"]}',
+                                timeout=timeout())
                     question['reply_recorded'] = True
                     save()
-                return {**result, 'event': 'reply', 'reply': question['reply'], 'messages': messages}
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return {**result, 'event': 'timeout', 'messages': messages}
-        time.sleep(min(2, remaining))
+                return {**result, 'event': 'reply', 'reply': question['reply']}
+        time.sleep(min(2, timeout()))
 
 
 def _send(c, args):
@@ -484,12 +498,12 @@ def _send(c, args):
     with _attempt(c, args, slot) as (_, lane, attempt, save):
         if lane.launch_id != launch_id or 'result' in attempt:
             raise ValueError('steering requires the same opened, unsettled attempt')
-        _live(c, lane, slot, from_main=True)
+        _live(c, lane, slot)
         receipts = attempt.setdefault('steering', {})
         if any(r['status'] == 'sending' for r in receipts.values()):
             raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
         token = str(uuid4())
-        report = {'token': token, 'body': args.body, 'at': time.time()}
+        report = {'token': token, 'body': args.body, 'at': time.time(), 'order': len(receipts) + 1}
         _submit(c, receipts, save, token, report, '--from', caller, '--to', lane.terminal,
                 '--type', 'status', '--thread-id', attempt['thread_id'],
                 '--subject', f'{lane.ref}: steering')
@@ -505,8 +519,16 @@ def _check(attempt, save, token):
         if not receipt.get('acknowledged_at'):
             receipt['acknowledged_at'] = time.time()
             save()
-    return {'messages': [r for r in receipts.values()
-                         if r['status'] == 'sent' and not r.get('acknowledged_at')]}
+    pending = (r for r in receipts.values() if r['status'] == 'sent' and not r.get('acknowledged_at'))
+    return {'messages': sorted(pending, key=lambda r: r['order'])}
+
+
+def _builder_slot(c, args, caller, *, timeout=60):
+    slot = orca(c, 'terminal', 'show', '--terminal', caller, timeout=timeout)['terminal'].get('worktreePath')
+    requested = getattr(args, 'slot', None)
+    if slot not in c['builder']['slots'] or (requested is not None and str(Path(requested).resolve()) != slot):
+        raise ValueError('thread requires the exact configured slot')
+    return slot
 
 
 def execute(c, args):
@@ -519,12 +541,9 @@ def execute(c, args):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     if not caller or caller == c['coordinator']['terminal']:
         raise ValueError('log-mode threads require the builder terminal identity')
-    slot = orca(c, 'terminal', 'show', '--terminal', caller)['terminal'].get('worktreePath')
-    requested = getattr(args, 'slot', None)
-    if slot not in c['builder']['slots'] or (requested is not None and str(Path(requested).resolve()) != slot):
-        raise ValueError('thread requires the exact configured slot')
     if command == 'wait':
-        return _wait(c, args, slot, caller)
+        return _wait(c, args, caller)
+    slot = _builder_slot(c, args, caller)
     with _attempt(c, args, slot, caller) as (log, lane, attempt, save):
         if command == 'parked':
             report = _park(c, lane, slot, log, attempt, save, args.resume_note)

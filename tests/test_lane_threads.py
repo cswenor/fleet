@@ -1,5 +1,5 @@
 from argparse import Namespace
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 import json
@@ -303,7 +303,7 @@ class LaneThreadTests(unittest.TestCase):
                 'body': 'TASK-1 resume: Next-Action: rerun the checks'}
         lease = self.lease.return_value
         self.lease.return_value = None
-        self.lease.side_effect = lambda argv, cwd: [note] if argv[0] == 'pad' else lease
+        self.lease.side_effect = lambda argv, cwd, **kw: [note] if argv[0] == 'pad' else lease
         self.thread('open')
         return git, tracked, note
 
@@ -540,6 +540,33 @@ class LaneThreadTests(unittest.TestCase):
         self.assertNotEqual(other['thread_id'], q['thread_id'])
         self.assertEqual(len(self.delivered), 2)
 
+    def test_late_reply_under_slot_contention_returns_timeout_and_can_be_retried(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status'}
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        with ExitStack() as held:
+            def inbox(*args, **kwargs):
+                held.enter_context(lanelog.locked(self.c, self.slot, existing=True))
+                advance(0.9)
+                return {'messages': [reply], 'count': 1}
+
+            self.native.side_effect = inbox
+            with (patch.object(lane_threads.time, 'monotonic', side_effect=lambda: now),
+                  patch.object(lane_threads.time, 'sleep', side_effect=advance)):
+                self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+                self.assertLessEqual(now, 1)
+        self.assertNotIn('reply', self.receipt()['question'])
+        self.native.side_effect = None
+        self.native.return_value = {'messages': [reply], 'count': 1}
+        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
+
     def test_wait_rejects_reply_observed_before_lane_transition(self):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
@@ -603,14 +630,17 @@ class LaneThreadTests(unittest.TestCase):
             return self.send(c, command, *args, **kwargs)
 
         self.native.side_effect = native
-        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}), patch.object(
-                lane_threads.steering, 'request', side_effect=native):
-            sent = self.thread('send', body='Pause before publication', priority=False)
-        self.assertEqual(self.thread('check', ack=None)['messages'], [sent])
-        self.assertEqual(self.thread('check', ack=None)['messages'], [sent])
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(lane_threads.steering, 'request', side_effect=native),
+              patch.object(lane_threads, 'uuid4', side_effect=['z-first', 'a-second'])):
+            first = self.thread('send', body='Resume edits', priority=False)
+            second = self.thread('send', body='Hold edits', priority=False)
+        self.assertEqual(self.thread('check', ack=None)['messages'], [first, second])
+        self.assertEqual(self.thread('check', ack=None)['messages'], [first, second])
         with self.assertRaisesRegex(ValueError, 'unknown or unsent'):
             self.thread('check', ack='old-attempt-token')
-        self.assertEqual(self.thread('check', ack=sent['token'])['messages'], [])
+        self.assertEqual(self.thread('check', ack=first['token'])['messages'], [second])
+        self.assertEqual(self.thread('check', ack=second['token'])['messages'], [])
         self.assertEqual(self.thread('check', ack=None)['messages'], [])
 
     def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
