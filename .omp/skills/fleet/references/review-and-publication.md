@@ -5,7 +5,8 @@ from Fleet config or the intended PR URL. Confirm `git remote get-url origin`
 points to that GitHub.com repository, not a fork. Identify the base with
 `gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it from `origin`, and set
 `REVIEW_RECIPE_COMMIT` to its SHA. Extract this recipe there with
-`git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously.
+`git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
+Bash (including on macOS).
 The target supplies the recipe, project policy, overlay and the
 [shared Fleet review policy](review-policy.md).
 Review reads raw committed blobs; symlinks are link text and submodule trees
@@ -15,10 +16,9 @@ skills at the fixed paths below are listed; otherwise use the prompt.
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
-REVIEW_ORIGIN_RE='^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$' &&
-{ [[ ${REVIEW_ORIGIN%.git} =~ $REVIEW_ORIGIN_RE ]] &&
-  jq -en --arg origin "${BASH_REMATCH[3]}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" \
-    '($origin | ascii_downcase) == ($repo | ascii_downcase)' >/dev/null ||
+{ jq -en --arg origin "${REVIEW_ORIGIN%.git}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" '
+    $origin | capture("\\A(https://github\\.com/|git@github\\.com:|ssh://git@(github\\.com|ssh\\.github\\.com:443)/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\z")
+    | (.slug | ascii_downcase) == ($repo | ascii_downcase)' >/dev/null ||
   { printf '%s\n' "Review origin does not match the intended GitHub.com repository" >&2; false; }; } &&
 REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,headRefOid) &&
 { jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
