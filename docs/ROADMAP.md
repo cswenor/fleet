@@ -130,11 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-376:** In log mode, Main's [bound `fleet wait`](main/inbox-wait.md#local-pr-notices-in-log-mode)
-surfaces same-host PR-stuck, churn and merge-group notices with a restart-safe
-local cursor. The supervisor sends no native mail or PTY input for these notices;
-Central and legacy delivery are unchanged.
-
 **TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.
@@ -309,6 +304,9 @@ Slice 3 enables bound Main `wait` with stock Orca delivery.
 [Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
 remains observation-only. Fleet adds no unattended PTY input; builders keep a
 bounded decision wait because native enqueue does not prove wake.
+TASK-376 adds same-host [PR-stuck, churn and merge-group notices](main/inbox-wait.md#local-pr-notices-in-log-mode)
+to Main's bound wait with a restart-safe local cursor. The log-mode supervisor
+sends no native mail or PTY input for them. Central and legacy delivery are unchanged.
 TASK-334 starts the live cutover in disposable mode: the shared task prompt,
 exact-attempt decisions, typed reports, waits and steering are now available.
 Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
