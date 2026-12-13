@@ -713,13 +713,31 @@ class LaneThreadTests(unittest.TestCase):
             log.append('import_free', {'observed_slot': state.slot_key(free_slot), 'observed_seq': 0,
                                       'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
                                                    'proof': {'source': 'fixture'}}}, expected_seq=0)
-        self.decision_drain(0)  # An omitted, imported FREE journal is not a blocker.
+        self.assertEqual(self.decision_drain(1, row=1)['decision'], 'unconfigured_lane')
         self.thread('open')
         self.thread('question', body='Change scope?', subject=None)
         self.c['builder']['slots'] = [free_slot]
         omitted = self.decision_drain(1, row=1)
         self.assertEqual((omitted['slot_key'], omitted['decision']),
                          (self.lane.slot, 'unconfigured_lane'))
+
+    def test_decision_drain_refuses_when_journal_inventory_cannot_be_read(self):
+        argv = ['fleet', 'thread', 'pending', '--decisions']
+        with (patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', argv),
+              patch.object(Path, 'iterdir', side_effect=PermissionError('lane state cannot be listed')),
+              redirect_stderr(StringIO()) as error):
+            self.assertEqual(cli.main(), 2)
+        self.assertIn('lane state cannot be listed', error.getvalue())
+
+    def test_decision_drain_refuses_missing_or_nonregular_journal(self):
+        Path(self.c['_state'], self.lane.slot + '.jsonl').unlink()
+        self.assertEqual(self.decision_drain(1)['decision'], 'missing_journal')
+        Path(self.c['_state'], self.lane.slot + '.jsonl').mkdir()
+        with (patch.object(cli, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', 'pending', '--decisions']),
+              redirect_stderr(StringIO()) as error):
+            self.assertEqual(cli.main(), 2)
+        self.assertIn('not a regular lane journal', error.getvalue())
 
     def test_decision_drain_does_not_clear_a_lane_on_the_wrong_run(self):
         self.thread('open')

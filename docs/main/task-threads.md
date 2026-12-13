@@ -102,9 +102,9 @@ drain can strand the old coordinator's reply.
    Have the builder finish `thread wait`; for `awaiting_pad`, retry that wait
    to record the saved reply on Pad. Reconcile `send_unresolved` without
    resending. Resolve `unverified` lanes or scan errors before proceeding.
-   `unconfigured_lane` means a journal for a lane not proven free is missing
-   from this config. Find the lane by its task, launch or slot key and use
-   the complete project config; do not remove its journal.
+   `unconfigured_lane` and `missing_journal` mean the config and project
+   journals disagree. Reconcile the slot roster before rebind; do not remove
+   a journal to make the scan pass.
 3. Match every paused builder to a lane in the output and require exit 0 and
    `drained: true`. This reads per-lane receipts, not native mail; an empty
    inbox does not prove a drain. Keep the pause until the same Run is bound to

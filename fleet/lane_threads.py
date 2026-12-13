@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
@@ -399,10 +400,21 @@ def _read_attempt(c, lane, *, parked_replay=False):
 def _decision_drain(c):
     # This is an observation, not an admission guard. Main must keep launch
     # changes and new decision requests paused across the scan and rebind.
-    lanes = []
     slots = {state.slot_key(slot): slot for slot in c['builder']['slots']}
+    journals = set()
+    # Do not use glob: it can suppress listing failures and falsely clear the drain.
+    for path in Path(c['_state']).iterdir():
+        if re.fullmatch(r'slot-[0-9a-f]{64}\.jsonl', path.name):
+            if not stat.S_ISREG(path.stat(follow_symlinks=False).st_mode):
+                raise ValueError(f'{path.name} is not a regular lane journal')
+            journals.add(path.stem)
+
+    lanes = []
     for key, slot in slots.items():
-        with lanelog._read_locked_snapshot(c, key, display_name=slot) as lane:
+        if key not in journals:
+            lanes.append({'slot': slot, 'decision': 'missing_journal'})
+            continue
+        with lanelog._read_locked_snapshot(c, slot) as lane:
             row = {'slot': slot, 'ref': lane.ref, 'launch_id': lane.launch_id, 'phase': lane.phase}
             if not lane.imported:
                 row['decision'] = 'unverified'
@@ -424,15 +436,7 @@ def _decision_drain(c):
                         row['decision'] = 'awaiting_pad' if 'reply' in question else 'awaiting_recording'
                         row['question_id'] = question['message_id']
             lanes.append(row)
-    # A stale config can omit a lane without changing the project's state root.
-    for path in sorted(Path(c['_state']).glob('slot-*.jsonl')):
-        key = path.stem
-        if key in slots or not re.fullmatch(r'slot-[0-9a-f]{64}', key):
-            continue
-        with lanelog._read_locked_snapshot(c, key, display_name=key) as lane:
-            if not lane.imported or lane.phase != 'FREE':
-                lanes.append({'slot_key': key, 'ref': lane.ref, 'launch_id': lane.launch_id,
-                              'phase': lane.phase, 'decision': 'unconfigured_lane'})
+    lanes.extend({'slot_key': key, 'decision': 'unconfigured_lane'} for key in sorted(journals - slots.keys()))
     return {'drained': all(row['decision'] == 'clear' for row in lanes), 'lanes': lanes}
 
 
