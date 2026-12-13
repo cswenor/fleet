@@ -117,6 +117,19 @@ def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False):
     return p.stdout
 
 
+def git_has_promisor_remote(cwd):
+    legacy = _execute(['git', 'config', '--get', 'extensions.partialClone'], cwd)
+    if legacy.returncode not in (0, 1) or legacy.stderr:
+        raise CommandError('git could not determine partial clone configuration')
+    if legacy.returncode == 0 and legacy.stdout.strip():
+        return True
+    remotes = _execute(['git', 'config', '--null', '--type=bool', '--get-regexp',
+                        r'^remote\..*\.promisor$'], cwd)
+    if remotes.returncode not in (0, 1) or remotes.stderr:
+        raise CommandError('git could not determine promisor remote configuration')
+    return any(entry.endswith('\ntrue') for entry in remotes.stdout.split('\0'))
+
+
 def git_is_ancestor(commit, tip, cwd):
     """Distinguish a missing or unrelated commit from inconclusive ancestry."""
     # A merge discarded from main may not be in the fetched objects at all.

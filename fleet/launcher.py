@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, git_is_ancestor, orca, run
+from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
                           require_session_id_support)
@@ -231,6 +231,9 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
     if replacements or os.path.lexists(os.path.join(slot, grafts)):
         raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
+    multiple = len(candidates) > 1
+    if multiple and git_has_promisor_remote(slot):
+        raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
     pins = state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
     destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
@@ -252,15 +255,23 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
         _require_github_main(c, repo_id, destination)
-    allow_fallback = (len(candidates) == 1
-                      or run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false')
-    for proof in candidates:
-        if git_is_ancestor(proof['main_merge'], destination, slot):
-            break
-        if not allow_fallback:
-            raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
+    unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
+    if multiple:
+        allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
+        for proof in candidates:
+            if git_is_ancestor(proof['main_merge'], destination, slot):
+                break
+            if not allow_fallback:
+                raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
+        else:
+            raise ValueError(unreachable)
     else:
-        raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main')
+        proof = candidates[0]
+        try:
+            run(['git', 'merge-base', '--is-ancestor', proof['main_merge'], destination],
+                slot, require_silent_stderr=True)
+        except CommandError as exc:
+            raise ValueError(unreachable) from exc
     _check_next_piece_submodules(slot, destination)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)

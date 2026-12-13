@@ -33,7 +33,8 @@ For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
 done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
 merged into `main` after launch, reachable from fetched `main`, with a concrete
 same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
-highest PR number, not inferred chronology. Fallback requires non-shallow history.
+highest PR number, not inferred chronology. Multiple candidates require a
+non-partial clone; fallback also requires non-shallow history.
 Lane `origin` must match the configured GitHub.com repo. Before exit and on each
 fresh-piece fetch, Fleet checks the `main` tip and PR repository ID against GitHub.
 If `main` moved, check the retirement receipt before retrying.

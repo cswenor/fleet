@@ -752,6 +752,25 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['completion']['main_merge'], older)
         self.assertTrue(self.exited)
 
+    def test_same_ref_restart_refuses_promisor_before_probing_multiple_merges(self):
+        git, _ = self.same_ref_repo()
+        known = self.github_main
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
+            for key, value in (('remote.origin.promisor', 'true'), ('extensions.partialClone', 'origin')):
+                with self.subTest(key=key):
+                    git('config', key, value)
+                    self.refused('requires a non-partial Git clone.*old session untouched')
+                    github_main.assert_not_called()
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    git('config', '--unset', key)
+
+            git('config', 'remote.origin.promisor', 'false')
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], known)
+
     def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
         git, old_head = self.same_ref_repo()
         git('switch', 'main')
