@@ -48,6 +48,7 @@ class ReviewReceiptTests(unittest.TestCase):
         return json.loads(path.read_text())
 
     def test_pins_artifacts_and_observed_session_without_copying_private_metadata(self):
+        self.policy.write_bytes(b'actual target policy\n' * 4096)
         self.journal(dict(MODEL, model='provider/fallback', resolvedModelIsFallback=True,
                           credentialId='private-model-metadata'),
                      dict(THINKING, thinkingLevel='high'),
