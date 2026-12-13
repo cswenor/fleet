@@ -113,9 +113,9 @@ class WatchFalseWakeTests(unittest.TestCase):
         for terminal in ('merged', 'closed'):
             with self.subTest(terminal=terminal):
                 self.watch(history(pull()))
-                self.assertTrue(state.read(self.c, 'watch-pr-checks'))
+                self.assertTrue(state.read(self.c, 'watch-pr')['baselines'])
                 self.assertEqual(self.watch(history(pull(state=terminal)))['event'], terminal)
-                self.assertEqual(state.read(self.c, 'watch-pr-checks'), {})
+                self.assertEqual(state.read(self.c, 'watch-pr')['baselines'], {})
 
     def test_rearmed_failure_reports_one_check_transition(self):
         pending = history(pull(checks=[{'name': 'proof', 'status': 'in_progress', 'conclusion': None}]))

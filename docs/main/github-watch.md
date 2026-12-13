@@ -76,6 +76,8 @@ per project, and are cleared on observed merge/closure or replaced on head chang
 Comment and review changes also survive re-arm for named callers, including when
 another PR holds the owner lock and the original watch cannot commit its event.
 These baselines share the 24-hour and 128-entry limits but survive a head change.
+Overlapping collections do not displace the last accepted comment or review
+observation. Review display metadata alone does not wake the watch on re-arm.
 A caller with no baseline does not replay existing comments or reviews.
 
 TASK-133 limits initial-state attention to merged/closed, DIRTY, failing checks,

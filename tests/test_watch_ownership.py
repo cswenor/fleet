@@ -86,7 +86,7 @@ class WatchOwnershipTests(unittest.TestCase):
         self.collect.side_effect = collect
         result = watcher.watch(self.c, 7, timeout=0, terminal='lane-a')
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
-        self.assertEqual(state.read(self.c, 'watch-pr', {}), {})
+        self.assertNotIn(json.dumps(['lane-a', 'owner/repo', 7]), state.read(self.c, 'watch-pr', {}))
 
     def test_changed_in_flight_collect_cannot_return_stale_event_or_receipt(self):
         stale = history(pull(merge_state='DIRTY'))
@@ -103,7 +103,7 @@ class WatchOwnershipTests(unittest.TestCase):
         self.collect.side_effect = collect
         result = watcher.watch(self.c, 7, timeout=30, interval=1, terminal='lane-a')
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
-        self.assertEqual(state.read(self.c, 'watch-pr', {}), {})
+        self.assertNotIn(json.dumps(['lane-a', 'owner/repo', 7]), state.read(self.c, 'watch-pr', {}))
 
     def test_replacement_at_deadline_returns_superseded_not_timeout(self):
         self.sleep_hook = lambda: self.replace()
@@ -172,6 +172,32 @@ class WatchOwnershipTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e in result['events']],
                          ['PR #7 comments changed: open', 'PR #7 reviews changed: open'])
         self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+    def test_failed_atomic_commit_does_not_consume_initial_alert(self):
+        self.current = history(pull(checks=[{'name': 'CI', 'conclusion': 'failure'}]))
+        write = state.write
+
+        def fail_commit(c, name, value):
+            if name == 'watch-pr-checks' or (name == 'watch-pr' and 'baselines' in value):
+                raise OSError('disk full')
+            write(c, name, value)
+
+        with patch.object(state, 'write', side_effect=fail_commit), self.assertRaises(OSError):
+            self.replace(terminal='lane-a')
+        result = self.replace(terminal='lane-a')
+        self.assertIn('failing checks: CI', result['events'][0]['subject'])
+
+    def test_rearm_ignores_review_display_changes_but_reports_dismissal(self):
+        review = {'id': 42, 'state': 'APPROVED', 'carrier': {'reviewed_head': 'old'}}
+        self.current = history(pull(reviews=[review]))
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+        self.current = history(pull(reviews=[{**review, 'carrier': None}]))
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
+
+        self.current = history(pull(reviews=[{**review, 'state': 'DISMISSED', 'carrier': None}]))
+        result = self.replace(terminal='lane-a')
+        self.assertEqual([e['subject'] for e in result['events']], ['PR #7 reviews changed: open'])
 
     def test_cold_watch_ignores_history_and_delivers_live_deltas_once(self):
         self.current = history(pull(comments=[{'id': 42}], reviews=[{'id': 43, 'state': 'COMMENTED'}]))

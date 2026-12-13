@@ -52,7 +52,8 @@ class SharedSnapshotTests(unittest.TestCase):
         self.assertEqual(result['event'], 'timeout')
         self.assertEqual(result['churn'], churn)
         changed = history(pull(churn=churn, merge_state='DIRTY'))
-        with patch.object(watcher, '_shared_snapshot', return_value=(changed, 'fresh', None)):
+        state.write(self.c, 'snapshot', {**self.saved, 'github': changed})
+        with patch.object(watcher.time, 'time', return_value=1000):
             result = self.watch()
         self.assertEqual(result['churn'], churn)
         self.assertIn('DIRTY', result['events'][0]['body'])
@@ -215,7 +216,7 @@ class SharedSnapshotTests(unittest.TestCase):
         write = state.write
 
         def write_slow_baseline(c, name, value):
-            if name == 'watch-pr-checks':
+            if name == 'watch-pr':
                 clock[0] = 1003
             write(c, name, value)
 
@@ -228,6 +229,25 @@ class SharedSnapshotTests(unittest.TestCase):
             # The next watch does not redeliver the event after the slow write.
             result = watcher.watch(self.c, 7, timeout=0, terminal='same-caller')
             self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 0})
+
+    def test_overlapping_snapshot_does_not_reverse_newer_direct_comment(self):
+        direct = history(pull(comments=[{'id': 42}]))
+        with patch.object(watcher.time, 'time', return_value=1000), \
+                patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.github, 'collect', return_value=self.current):
+            self.assertEqual(watcher.watch(self.c, 7, timeout=0, terminal='lane')['event'], 'timeout')
+        with patch.object(watcher.time, 'time', return_value=1002), \
+                patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.github, 'collect', return_value=direct):
+            result = watcher.watch(self.c, 7, timeout=0, terminal='lane')
+            self.assertEqual([e['subject'] for e in result['events']], ['PR #7 comments changed: open'])
+
+        for started, finished, evidence in [(1001, 1003, self.current), (1004, 1005, direct)]:
+            with self.subTest(started=started), patch.object(watcher.time, 'time', return_value=finished):
+                self.saved.update(github=evidence, collection={'started_at': started,
+                                                               'finished_at': finished, 'period_seconds': 60})
+                state.write(self.c, 'snapshot', self.saved)
+                self.assertEqual(watcher.watch(self.c, 7, timeout=0, terminal='lane')['event'], 'timeout')
 
     def follow(self, samples):
         clock = [1000]

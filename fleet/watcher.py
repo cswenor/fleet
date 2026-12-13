@@ -29,46 +29,59 @@ def _initial_events(current, number):
     return [e for e in github.events({}, _initial_view(current, number)) if e.get('pr') == number]
 
 
-def _receipt(c, caller, number, initial, include_seen=False, record_only=False):
-    if not caller:
-        return initial
-    key = json.dumps([caller, c['repo'], number])
-    keys = [e['key'] for e in initial]
-    with state.lock(c, 'watch-pr'):
-        receipts = state.read(c, 'watch-pr', {})
-        seen = receipts.get(key, [])
-        unseen = [e for e in initial if include_seen or e['key'] not in seen]
-        if unseen or record_only:
-            receipts[key] = keys
-            state.write(c, 'watch-pr', receipts)
+def _receipt(receipts, key, initial, include_seen=False, record_only=False):
+    seen = receipts.get(key, [])
+    unseen = [e for e in initial if include_seen or e['key'] not in seen]
+    if unseen or record_only:
+        receipts[key] = [e['key'] for e in initial]
     return unseen
 
 
-_REARM_FIELDS = ('comments', 'reviews')
+def _review_versions(reviews):
+    # Collector-derived head/carrier/App display fields can change without a review mutation.
+    return sorted(([r['id'], r.get('state'), r.get('submitted_at'), r.get('commit_id')]
+                   for r in reviews), key=lambda row: row[0])
 
 
 @contextmanager
-def _event_baseline(c, caller, number, pr):
-    """Under the owner lock, advance only after the event receipt is committed."""
+def _event_commit(c, caller, number, pr, timing):
+    """Atomically publish initial-event receipts and baselines under the owner lock."""
     if not caller:
-        yield None
+        yield {}, None, None, {}
         return
     key = json.dumps([caller, c['repo'], number])
     now = time.time()
-    saved = {k: v for k, v in state.read(c, 'watch-pr-checks', {}).items()
-             if 0 <= now - v['observed_at'] < 86400}
-    yield saved.pop(key, None)
+    receipts = state.read(c, 'watch-pr', {})
+    bases = receipts.get('baselines')
+    if bases is None:
+        bases = state.read(c, 'watch-pr-checks', {})
+    bases = {k: v for k, v in bases.items() if 0 <= now - v['observed_at'] < 86400}
+    previous = bases.pop(key, None)
+    previous_delta = previous.get('delta', {}) if previous else {}
+    comparison = {}
     if pr.get('state') == 'open':
-        saved[key] = {'observed_at': now, 'head': pr['head'], 'checks': pr.get('checks', []),
-                      **{field: pr[field] for field in _REARM_FIELDS if field in pr}}
-    saved = dict(sorted(saved.items(), key=lambda item: item[1]['observed_at'])[-128:])
-    state.write(c, 'watch-pr-checks', saved)
+        # Finish time alone cannot order a slow snapshot against a direct read.
+        # Overlapping collections cannot replace or be diffed against the saved delta.
+        started, finished = timing
+        ordered = started >= previous_delta.get('finished_at', 0)
+        delta = (dict(finished_at=finished, comments=pr.get('comments'),
+                      reviews=_review_versions(pr.get('reviews', [])))
+                 if ordered else previous_delta)
+        comparison = {field: pr.get(field) for field in ('comments', 'reviews')}
+        if previous_delta and ordered:
+            comparison['comments'] = previous_delta['comments']
+            if previous_delta['reviews'] != delta['reviews']:
+                comparison['reviews'] = previous_delta['reviews']
+        bases[key] = dict(observed_at=now, head=pr['head'], checks=pr.get('checks', []), delta=delta)
+    yield receipts, key, previous, comparison
+    receipts['baselines'] = dict(sorted(bases.items(), key=lambda item: item[1]['observed_at'])[-128:])
+    state.write(c, 'watch-pr', receipts)
 
 
-def _rearm_events(previous, pr):
+def _rearm_events(previous, pr, comparison):
     if previous is None or pr.get('state') != 'open':
         return []
-    baseline = {**pr, **{field: previous[field] for field in _REARM_FIELDS if field in previous}}
+    baseline = {**pr, **comparison}
     if previous['head'] == pr['head']:
         baseline['checks'] = previous['checks']
     return github.events({'prs': [baseline]}, {'prs': [pr], 'merge_group_runs': []},
@@ -110,12 +123,12 @@ def _shared_snapshot(c, number):
     try:
         saved, info = snapshot.shared(c)
         if saved is None or info['source'] != 'fresh':
-            return None, info['source'], saved.get('github_budget') if saved else None
+            return None, info['source'], saved.get('github_budget') if saved else None, None
         current = saved.get('github')
         if not isinstance(current, dict) or not isinstance(current.get('prs'), list):
-            return None, 'unavailable', saved.get('github_budget')
+            return None, 'unavailable', saved.get('github_budget'), None
         if not any(p.get('number') == number for p in current['prs']):
-            return None, 'pr_absent', saved.get('github_budget')
+            return None, 'pr_absent', saved.get('github_budget'), None
         if not isinstance(current.get('merge_group_runs'), list):
             current = {**current, 'merge_group_runs': []}
         # Missing group membership must not hide fresh queue or terminal state.
@@ -127,9 +140,14 @@ def _shared_snapshot(c, number):
                 r.get('conclusion') in ('failure', 'cancelled', 'timed_out', 'action_required') and
                 any(not other.get('membership_complete') and groups.newer_group(other, r)
                     for other in runs))]}
-        return current, 'fresh', saved.get('github_budget')
+        timing = saved.get('github_collection', saved.get('collection', {}))
+        started = timing.get('started_at', saved['generated_at'])
+        finished = timing.get('finished_at')
+        if finished is None:
+            finished = started + info['collection_seconds']
+        return current, 'fresh', saved.get('github_budget'), (started, finished)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None, 'unavailable', None
+        return None, 'unavailable', None, None
 
 
 def _queue_progress(current, number):
@@ -193,7 +211,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
             if not _owns(c, key, generation):
                 return superseded
             started = dict(session.stats)
-            after, source, budget = _shared_snapshot(c, number)
+            after, source, budget, timing = _shared_snapshot(c, number)
             deferred = None
             unavailable = False
             waiting_snapshot = after is None
@@ -203,7 +221,9 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                 if session.auth.get('kind') == 'app_installation':
                     try:
                         session.check_deadline()
+                        started_at = time.time()
                         after = github.collect(c, number)
+                        timing = started_at, time.time()
                         waiting_snapshot = False
                     except github_api.CollectionDeadlineExpired:
                         waiting_snapshot = False
@@ -254,21 +274,24 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                                   file=sys.stderr, flush=True)
                     pr = next((p for p in after['prs'] if p['number'] == number), {})
                     churn = {'churn': pr['churn']} if 'churn' in pr else {}
-                    with _event_baseline(c, caller, number, pr) as previous:
+                    with _event_commit(c, caller, number, pr, timing) as (receipts, receipt_key, previous, comparison):
                         if pr.get('state') in ('merged', 'closed'):
                             events = (_initial_events(after, number) if before is None else
                                       [e for e in github.events(before, after) if e.get('pr') == number])
-                            _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                            _receipt(receipts, receipt_key, _initial_events(after, number), record_only=True)
                             return {'pr': number, 'event': pr['state'], 'events': events, **churn}
                         if before is None:
-                            initial = _receipt(c, caller, number, _initial_events(after, number), include_seen)
-                            changes = initial + _rearm_events(previous, pr)
+                            initial = _receipt(receipts, receipt_key, _initial_events(after, number), include_seen)
+                            changes = initial + _rearm_events(previous, pr, comparison)
                         else:
-                            changes = [e for e in github.events(before, after, aggregate_checks=True)
+                            prior_pr = previous_progress[0]
+                            event_before = ({**before, 'prs': [{**prior_pr, **comparison}]}
+                                            if comparison and prior_pr else before)
+                            changes = [e for e in github.events(event_before, after, aggregate_checks=True)
                                        if e.get('pr') == number]
                             changes += _queue_events(before, after, number)
                             if changes:
-                                _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                                _receipt(receipts, receipt_key, _initial_events(after, number), record_only=True)
                         if changes:
                             return {'pr': number, 'events': changes, **churn}
                     # Ignore rolling collection windows and unrelated repository
