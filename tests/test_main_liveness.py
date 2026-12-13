@@ -12,7 +12,8 @@ from fleet.commands import CommandError
 
 
 class MainObservationTests(unittest.TestCase):
-    def observe(self, text='', terminal=None, truncated=False, current=None, omitted_hosts=None):
+    def observe(self, text='', terminal=None, truncated=False, current=None,
+                omitted_hosts=None, require_current_agent=False):
         terminal = terminal or {'handle': 'main', 'connected': True, 'incarnationId': 'one'}
         def native(c, *args):
             if args[:2] == ('terminal', 'list'):
@@ -24,7 +25,19 @@ class MainObservationTests(unittest.TestCase):
                 return {'terminal': current or terminal}
             self.fail(args)
         with patch.object(health, 'orca', side_effect=native):
-            return health.coordinator({'coordinator': {'terminal': 'main'}})
+            return health.coordinator({'coordinator': {'terminal': 'main'}},
+                                      require_current_agent=require_current_agent)
+
+    def test_strict_admission_does_not_borrow_omp_screen_after_process_exits(self):
+        screens = json.loads((Path(__file__).parent / 'fixtures' /
+                              'orca-main-ui.json').read_text())
+        text = '\n'.join(next(iter(screens.values()))['tail'])
+        terminal = {'handle': 'main', 'connected': True, 'incarnationId': 'one',
+                    'agentIdentity': 'omp'}
+        self.assertEqual(self.observe(text, terminal, require_current_agent=True)['state'], 'up')
+        shell = {**terminal, 'agentIdentity': None}
+        self.assertEqual(self.observe(text, terminal, current=shell,
+                                      require_current_agent=True)['state'], 'unknown')
 
     def test_captured_busy_and_idle_main_screens_remain_up(self):
         screens = json.loads((Path(__file__).parent / 'fixtures' /

@@ -49,6 +49,8 @@ class RestartTests(unittest.TestCase):
         self.sent = []
         self.prompt = 'user@host:~/slot$ '
         self.binding = {'run': None}
+        self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'main'}}
+        self.main_liveness = {'state': 'up', 'incarnation_id': 'main-inc'}
         self.calls = []
         self.incarnation = 'inc'
         self.collect_native = lambda _c: self.s['inventory']
@@ -68,6 +70,8 @@ class RestartTests(unittest.TestCase):
     def orca(self, config, *args):
         self.calls.append(args)
         if args[:2] == ('orchestration', 'run-current'):
+            if args[2:] == ('--from', 'main'):
+                return self.main_binding
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
@@ -115,7 +119,7 @@ class RestartTests(unittest.TestCase):
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
             return branch, inventory, None
 
-        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main_liveness), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -301,6 +305,7 @@ class RestartTests(unittest.TestCase):
         self.c['lane_log'] = 'log'
         self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}))
         self.s['github'] = {'repo_id': 1234}
+        self.s['coordinator'] = self.main_liveness
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
         key = state.slot_key(slot)
@@ -558,11 +563,82 @@ class RestartTests(unittest.TestCase):
 
         with patch.object(launcher.snapshot, 'collect', side_effect=collect_snapshot), \
                 patch.object(launcher, 'orca', side_effect=self.orca), \
+                patch.object(health, 'coordinator', return_value=self.main_liveness), \
                 patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')):
             with self.assertRaisesRegex(ValueError, 'slot sequence changed'):
                 launcher.launch(self.c, 'TASK-123', self.slot)
         self.assertEqual(self.created, 0)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+
+    def test_log_launch_requires_live_main_before_preparation_and_dispatch(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        down = dict(self.s, coordinator={'state': 'down'})
+        for before, after in ((down, self.s), (self.s, down)):
+            with self.subTest(initial=before['coordinator']['state']):
+                prepared = []
+                with self.assertRaisesRegex(ValueError, 'Main not proven up'):
+                    self.launch([before, after], preparation=lambda *args: prepared.append(args))
+                self.assertEqual(len(prepared), int(before is self.s))
+                self.assertEqual(path.read_bytes(), seed)
+                self.assertEqual(self.created, 0)
+
+    def test_log_launch_rechecks_main_binding_after_branch_preparation(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+
+        def rebind(*args):
+            self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'other-main'}}
+            return 'task-123-test'
+
+        with patch.object(self, 'orca', side_effect=self._native_logged_start):
+            with self.assertRaisesRegex(ValueError, 'configured Main Run binding unproven'):
+                self.launch(preparation=rebind)
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_rechecks_main_process_after_executable_probe(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        reset_probe = self.reset_probe
+
+        def probe(*args, **kwargs):
+            result = reset_probe(*args, **kwargs)
+            if args[0][1:] != ['--version']:
+                self.main_liveness = {'state': 'suspect'}
+            return result
+
+        with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+              patch.object(self, 'reset_probe', side_effect=probe)):
+            with self.assertRaisesRegex(ValueError, 'Main not proven up \\(suspect\\)'):
+                self.launch()
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_refreshes_inventory_after_late_main_proof(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        inventory = self.s['inventory']
+        changed = {**inventory, 'panes': [
+            {'path': self.slot, 'terminal': 'shell', 'incarnation_id': 'shell-inc'}]}
+        native = self._native_logged_start
+        proofs = 0
+
+        def open_shell_during_late_binding(c, *args):
+            nonlocal proofs
+            if args[:2] == ('orchestration', 'run-current'):
+                proofs += 1
+            return native(c, *args)
+
+        self.collect_native = lambda _: changed if proofs >= 2 else inventory
+        with patch.object(self, 'orca', side_effect=open_shell_during_late_binding):
+            with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
+                self.launch()
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
 
     def test_log_launch_refuses_worktree_replacement_between_inventory_reads(self):
         self._log_mode()
@@ -652,7 +728,7 @@ class RestartTests(unittest.TestCase):
             with self.subTest(initial_pane=initial is changed, leased_pane=under_lease is changed):
                 observed = iter((under_lease['inventory'], changed['inventory']))
                 self.collect_native = lambda _c: next(observed)
-                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                     self.launch([initial, under_lease])
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
@@ -681,10 +757,10 @@ class RestartTests(unittest.TestCase):
         for handle, incarnation in (('owned', 'different-inc'), ('different-handle', 'owned-inc')):
             with self.subTest(handle=handle, incarnation=incarnation):
                 panes[:] = [{'path': other, 'terminal': handle, 'incarnation_id': incarnation}]
-                with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+                with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                     self.launch()
                 self.assertEqual(self.created, 0)
-        panes[:] = [{'path': other, 'terminal': 'owned', 'incarnation_id': 'owned-inc'}]
+        panes.clear()
         with patch.object(self, 'orca', side_effect=self._native_logged_start):
             self.assertEqual(self.launch()['phase'], 'STARTED')
 
@@ -708,7 +784,7 @@ class RestartTests(unittest.TestCase):
         prepared = []
         with patch.object(self, 'orca', side_effect=native):
             self.collect_native = collect
-            with self.assertRaisesRegex(ValueError, 'unjournaled pane'):
+            with self.assertRaisesRegex(ValueError, 'unjournaled or ambiguous pane'):
                 self.launch(preparation=lambda *args: prepared.append(args))
         self.assertEqual(prepared, [])
         self.assertEqual(self.created, 0)
@@ -731,7 +807,7 @@ class RestartTests(unittest.TestCase):
                 ({'worktreePath': self.slot}, 'inconsistent configured worktree'),
                 ({'worktreeId': 'tree'}, 'inconsistent configured worktree'),
                 ({'worktreeId': 'another', 'worktreePath': self.slot}, 'inconsistent configured worktree'),
-                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled pane'),
+                ({'worktreeId': 'tree', 'worktreePath': self.slot}, 'unjournaled or ambiguous pane'),
                 ({}, 'membership is unknown')):
             with self.subTest(fields=fields):
                 pane = {'handle': 'existing', 'incarnationId': 'existing-inc', **fields}

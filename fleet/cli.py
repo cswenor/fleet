@@ -210,7 +210,7 @@ def main():
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
-                                    'status', 'wait'):
+                                    'status', 'wait', 'may-start'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -368,6 +368,13 @@ def main():
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
         if c.get('lane_log') == 'log':
+            if args.command == 'may-start':
+                from .launcher import log_may_start
+                result, requests = log_may_start(c)
+                if c.get('_github_debug'):
+                    print(json.dumps({'github_requests': requests}), file=sys.stderr)
+                print(json.dumps(result))
+                return 0 if result['may_start'] else 1
             s = snapshot.collect(c, shared_github=True, lane_projection=True)
         else:
             s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
