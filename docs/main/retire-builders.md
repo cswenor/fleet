@@ -8,8 +8,8 @@ background jobs, especially no job waiting on its own terminal/idle state or
 sending input to its own terminal. Main (or the owner), not the builder, retires
 the idle session. A job waiting for its owning turn to become idle deadlocks.
 
-For eligible finished work, use guarded `fleet restart` below. An explicit
-`fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` also makes
+For eligible finished work, use guarded `fleet restart` below. In legacy mode,
+an explicit `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` makes
 pushed WIP eligible for same-ref resume or different-ref reassignment without a
 fake merge. Tracked changes must be committed and pushed. Non-ignored untracked
 files are preserved regardless of age; up to 50 relative paths and their total

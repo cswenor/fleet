@@ -1,17 +1,20 @@
 """Disposable task thread receipts; only the lane fold grants ownership."""
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
 from . import lane_completion, lanelog, restart, state, threads
-from .commands import CommandError, json_run, orca, run
+from .commands import CommandError, gh, json_run, orca, run
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request
 
 
-_COMMANDS = ('open', 'result', 'ready', 'needs-next')
+_COMMANDS = ('open', 'result', 'ready', 'needs-next', 'parked')
 
 
 def _live(c, lane, slot):
@@ -167,6 +170,162 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     return report
 
 
+def _require_pushed(c, launch, head):
+    repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1):
+        raise ValueError('park requires the GitHub repository and ID recorded at launch')
+    owner, name = repo.split('/', 1)
+    query = ('query($owner: String!, $name: String!, $ref: String!) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
+             ' databaseId ref(qualifiedName: $ref) { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'ref=refs/heads/{branch}')
+    remote = result.get('data', {}).get('repository')
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('park requires the GitHub repository ID recorded at launch')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != branch
+            or (ref.get('target') or {}).get('oid') != head):
+        raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
+
+
+def _park_evidence(c, lane, slot, resume_note):
+    launch = lane.request
+    workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
+    if not workspace_id or not item_id:
+        raise ValueError('park requires the Pad workspace and item IDs recorded at launch')
+    lane_completion._require_clock(c)
+    comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                         lane.ref, '--format', 'json'], c['root'])
+    notes = [row for row in comments if row.get('id') == resume_note]
+    if (len(notes) != 1 or notes[0].get('workspace_id') != workspace_id
+            or notes[0].get('item_id') != item_id):
+        raise ValueError('park requires the exact resume-note comment on the recorded Pad item')
+    note = notes[0]
+    prefix = f'{lane.ref} resume: Next-Action:'
+    first, _, _ = note['body'].partition('\n')
+    action = first[len(prefix):].strip() if first.startswith(prefix) else ''
+    if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
+            or re.fullmatch(r'<[^<>]+>', action)):
+        raise ValueError(f'park resume note must start with "{prefix} <next step>"')
+    if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
+        raise ValueError('park resume note must be written at least 60 seconds after launch')
+
+    git_cmd = ['git', '--no-replace-objects']
+
+    def inspect(argv, *, text=True):
+        return run(argv, slot, text=text, require_silent_stderr=True)
+
+    def git(*args):
+        return inspect([*git_cmd, *args]).strip()
+
+    overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
+    if overrides:
+        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
+    if git('rev-parse', '--show-toplevel') != slot:
+        raise ValueError('park requires the exact launched Git worktree')
+    branch = launch['branch']
+    if git('branch', '--show-current') != branch:
+        raise ValueError('park requires the journaled task branch')
+    head = git('rev-parse', 'HEAD')
+    _require_pushed(c, launch, head)
+    # The sole branch writer keeps the checkout quiescent through PARK. The
+    # final inventory follows Pad I/O and the GitHub branch observation.
+    if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
+        raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
+        raise ValueError('log-mode PARK does not support sparse checkouts; leave this lane unparked')
+    index = inspect([*git_cmd, 'ls-files', '-v', '--stage', '-z'], text=False)
+    if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
+        raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+    status = ('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
+              '-c', 'core.fileMode=true', '-c', 'core.symlinks=true',
+              'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty')
+    if git(*status):
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    # A same-size edit with restored timestamps can match even default Git's
+    # cached stat fields. Verify against HEAD with no cached stat data.
+    with TemporaryDirectory(prefix='fleet-park-index-') as scratch:
+        fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *git_cmd, '-c', 'core.splitIndex=false']
+        inspect([*fresh_git, 'read-tree', '--no-sparse-checkout', head])
+        dirty = inspect([*fresh_git, *status]).strip()
+    if dirty:
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    paths = inspect([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                     'ls-files', '--others', '--exclude-standard', '-z'], text=False)
+    return branch, head, paths
+
+
+def _park(c, lane, slot, log, attempt, save, resume_note):
+    if 'result' in attempt:
+        raise ValueError('park requires an unsettled canonical attempt with no result in progress')
+    if not resume_note.strip():
+        raise ValueError('park requires a resume-note comment ID')
+    report = attempt.get('park')
+    if report is not None and report['resume_note'] != resume_note:
+        raise ValueError('park already journaled with a different resume note')
+    if lane.phase == 'PARKED':
+        if not report or not report.get('recorded') or lane.park['resume_note'] != resume_note:
+            raise ValueError('park receipt does not match the journaled completion')
+        _live(c, lane, slot)
+        return report
+    if report is None:
+        branch, head, paths = _park_evidence(c, lane, slot, resume_note)
+        body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
+                f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
+                'Committed WIP is pushed; fresh session required for resume.')
+        count = paths.count(b'\0')
+        files, rendered = [], []
+        # Native status and its Pad receipt pass the body as a single argv
+        # element. Count ASCII JSON bytes after escaping filenames.
+        remaining, start = 8192, 0
+        for _ in range(min(count, 50)):
+            end = paths.index(b'\0', start)
+            file = os.fsdecode(paths[start:end])
+            line = json.dumps(file)
+            if len(line) + 1 > remaining:
+                break
+            files.append(file)
+            rendered.append(line)
+            remaining -= len(line) + 1
+            start = end + 1
+        if count:
+            body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):'
+                     + ''.join('\n' + line for line in rendered))
+        report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
+                  'untracked_files': files, 'untracked_count': count}
+    _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
+             subject=f'{lane.ref}: PARKED', label='Park report')
+    log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,
+                          'observed_seq': lane.seq, 'observed_slot': lane.slot,
+                          'observed_session_id': lane.session_id}, expected_seq=lane.seq)
+    return report
+
+
+def _read_attempt(c, lane, *, parked_replay=False):
+    # The slot lease covers the read and every atomic replacement.
+    digest = sha256(lane.launch_id.encode()).hexdigest()
+    name = f'{lane.slot}-thread-{digest}'
+    scope = {field: getattr(lane, field) for field in (
+        'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
+    if parked_replay:
+        # PARK is the immediately following event; replay its original receipt.
+        scope['seq'] -= 1
+    attempt = state.read(c, name, {'scope': scope})
+    if attempt.get('scope') != scope:
+        raise ValueError('thread receipt does not match the current journal launch and sequence')
+    return name, attempt
+
+
+def require_no_pending_park(c, lane):
+    """Refuse retirement under the slot lease until the same PARK is resolved."""
+    if 'park' in _read_attempt(c, lane)[1]:
+        raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
+
+
 def execute(c, args):
     command = args.thread_command
     if command not in _COMMANDS:
@@ -184,28 +343,26 @@ def execute(c, args):
             raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()
         launch = lane.request or {}
-        if (not lane.imported or lane.phase != 'STARTED' or lane.terminal != caller or lane.accepted_at is None
+        parked_replay = command == 'parked' and lane.phase == 'PARKED' and lane.last_event == 'parked'
+        if (not lane.imported or (lane.phase != 'STARTED' and not parked_replay)
+                or lane.terminal != caller or lane.accepted_at is None
                 or launch.get('pty_process') != 'exec-omp' or not launch.get('worktree')
                 or not launch.get('branch') or (command != 'ready' and args.ref != lane.ref)):
             raise ValueError('thread requires the exact current primary journal launch')
         if launch.get('run') != c['coordinator']['run'] or launch.get('pad_workspace') != c['pad_workspace']:
             raise ValueError('thread requires the Run and Pad workspace recorded at launch')
-        # One file per launch, independent of all legacy receipts. The slot
-        # lease covers the read, observations, send and every atomic replacement.
-        digest = sha256(lane.launch_id.encode()).hexdigest()
-        name = f'{lane.slot}-thread-{digest}'
-        scope = {field: getattr(lane, field) for field in (
-            'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
-        attempt = state.read(c, name, {'scope': scope})
-        if attempt.get('scope') != scope:
-            raise ValueError('thread receipt does not match the current journal launch and sequence')
+        name, attempt = _read_attempt(c, lane, parked_replay=parked_replay)
         if command != 'open' and not attempt.get('recorded'):
             raise ValueError('thread requires the recorded primary attempt; run thread open first')
 
         def save():
             state.write(c, name, attempt)
 
-        if command == 'open':
+        if command != 'parked' and 'park' in attempt:
+            raise ValueError('PARK report in progress; finish the same park receipt or reconcile it')
+        if command == 'parked':
+            report = _park(c, lane, slot, log, attempt, save, args.resume_note)
+        elif command == 'open':
             _live(c, lane, slot)
             _open(c, lane, slot, attempt, save)
             report = {'recorded': True}
@@ -215,4 +372,4 @@ def execute(c, args):
             report = _next(c, lane, slot, attempt, save, args.ref if command == 'ready' else None,
                            getattr(args, 'body', ''), args.pr)
         return {'ref': lane.ref, 'thread_id': attempt['thread_id'], 'attempt': lane.launch_id, 'slot': slot,
-                'settled': 'settled_at' in attempt.get('result', {}), **report}
+                'settled': command == 'parked' or 'settled_at' in attempt.get('result', {}), **report}

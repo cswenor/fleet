@@ -291,7 +291,7 @@ replacement during send.
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished probes. The four disposable
+a task assignment. `retire` releases finished STARTED probes. The disposable
 [task-thread commands](#task-thread-delivery) do not fall back to legacy.
 Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
@@ -426,7 +426,8 @@ after merge or the investigation handoff boundary. Needs-next needs no handoff.
 For new investigation sends, check the exact Pad item again after capability
 preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
-Other `thread` commands remain unavailable; legacy does not accept `--pr`.
+Apart from [disposable PARK](#disposable-park), other `thread` commands remain
+unavailable. Legacy does not accept `--pr`.
 
 The exact slot lease spans proof and delivery. A current accepted `STARTED`
 launch must identify the caller's unbound pane, incarnation, worktree and live
@@ -442,7 +443,44 @@ The thread receipt does not change lane ownership or release capacity.
 | `SENT` with native ID | Record the same ID on Pad if needed, never resend or re-prove the historical send. A Pad write with a lost reply may leave a duplicate copy of the same ID. |
 | Pad recorded | Return the existing receipt. For result, finish durable settlement before sampling the separate investigation handoff boundary. |
 
-Do not flip a live project before PARK, reconcile and supervisor all support
+### Disposable PARK
+
+`thread parked REF --resume-note COMMENT_ID` uses the canonical opened attempt
+and the same native status receipt. The exact Pad workspace and item IDs must
+match the launch. The comment's first line must declare
+`REF resume: Next-Action: <concrete next step>`, at least 60 seconds after dispatch
+acceptance under the same clock contract. Do not edit or delete the note during
+proof. The builder is the only branch writer through PARK and keeps the checkout
+quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
+repository's stable ID and exact task branch head, without following renames.
+The ID must match the launch, and the returned head must match local HEAD.
+PARK never consults local Git remotes. It then verifies the local branch,
+head, index and tracked status. Git inspection diagnostics on stderr withhold
+PARK even when Git exits successfully.
+Sparse checkouts and gitlinks are refused without entering any submodule.
+So are assume-unchanged or skip-worktree entries and
+Git environment overrides that can redirect the checkout or index. Fleet also
+compares tracked files with HEAD using a private fresh index, so cached file
+metadata cannot hide content changes. Both checks compare executable bits and
+symlink types even if the checkout opts out. This proof assumes a POSIX
+filesystem and Git's normal content semantics; filter or attribute drivers
+that misreport content and non-POSIX filesystems are out of scope. Fleet does
+not clean or stage files; the report gives the non-ignored untracked total and
+lists up to 50 paths, stopping at an 8 KiB budget for JSON-quoted path lines.
+
+A refused proof leaves `STARTED` without a send receipt. An ambiguous send
+leaves `STARTED` with the exact attempt fenced against further task-thread
+actions except resolving the same receipt. After a known native ID and Pad
+record are durable, append `parked` under the same slot lease. Interruption
+before the append allows completing the same receipt without another send.
+Disposable `retire` refuses while a PARK receipt is pending on the exact
+launch, even if the fold still says `STARTED`. After the append the same
+PARK command returns the recorded receipt. `PARKED`
+remains occupied and does not qualify for log-mode ready or needs-next.
+The native message alone is not proof of completion; Main checks the fold.
+Legacy restart and reconcile instructions do not apply.
+
+Do not flip a live project before reconcile and supervisor also support
 `log`. Main owns the project flip: quiesce writers,
 import and verify under the existing leases, then activate with owner approval.
 Rollback also requires quiescence. Never run old writers alongside log authority.

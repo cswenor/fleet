@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
  
-from . import health, lanelog
+from . import health, lane_threads, lanelog
 from .commands import CommandError, orca
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -57,6 +57,7 @@ def retire(c, slot, launch_id):
             raise ValueError('retire requires the exact current imported launch ID')
         if lane.phase != 'STARTED':
             raise ValueError(f'cannot retire launch in {lane.phase}; do not repeat native actions; reconcile required')
+        lane_threads.require_no_pending_park(c, lane)
         if lane.request.get('pty_process') != 'exec-omp':
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')
         if lane.terminal in (os.environ.get('ORCA_TERMINAL_HANDLE'), c['coordinator']['terminal']):

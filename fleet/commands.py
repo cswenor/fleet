@@ -104,7 +104,7 @@ def _git_diagnostic(text):
     return _gh_reason(text)
 
 
-def run(argv, cwd=None, timeout=60, *, text=True):
+def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False):
     p = _execute(argv, cwd, timeout, text=text)
     if p.returncode:
         error = CommandError(f'{argv[0].split("/")[-1]} exited {p.returncode}')
@@ -112,6 +112,8 @@ def run(argv, cwd=None, timeout=60, *, text=True):
             error.command = _git_diagnostic(shlex.join(argv))
             error.stderr = _git_diagnostic(p.stderr or '')
         raise error
+    if require_silent_stderr and p.stderr:
+        raise CommandError(f'{argv[0].split("/")[-1]} reported diagnostics on stderr')
     return p.stdout
 
 
