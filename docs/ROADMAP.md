@@ -326,13 +326,13 @@ The default 180-second refresh window never overrides source staleness or a proj
 reserve. Failed refreshes replace passing observations and back off across projects;
 unknown quota remains an admission refusal, not a PARK signal. Main owns rollout.
 
-### TASK-158 — Same-task restart accepts the next brief
+### TASK-158 — Same-task restart reports the missing handoff
 
-After a PR carrying the task ref merges during the retiring launch, Main can
-post `TASK-N brief:` or `TASK-N handoff:` followed by the next piece on that
-Pad item. A missing or stale note now reports the PR URL, merge time, and the
-comment to post before retrying. Builder FRESH-READY and retirement guards are
-unchanged; shared CLI deployment is Main-owned.
+A missing or stale note reports the PR URL, merge time, and the comment to
+post before retrying. TASK-269 supersedes the older brief format for fresh
+same-ref pieces: use `TASK-N handoff: Next-Action:`, followed by the action
+on the same line. Builder FRESH-READY is unchanged; shared CLI deployment
+is Main-owned.
 
 ### TASK-156 — Stable supervisor PATH at install
 

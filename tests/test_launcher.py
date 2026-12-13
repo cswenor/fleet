@@ -1,5 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+import io
 import json
 import os
 import shlex
@@ -1526,6 +1528,66 @@ class BranchPreparationTests(unittest.TestCase):
             'completion': {'main_merge': self.base},
             'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
         return piece
+
+    def test_recovered_piece_plan_refuses_complete_and_incomplete_parks(self):
+        from fleet import cli, dispatcher, parking
+
+        piece = self.plan_piece()
+        slot, ref, launch_id = str(self.slot), 'TASK-123', '100'
+        branch = 'task-123-previous'
+        launch = {'id': launch_id, 'ref': ref, 'at': 1, 'terminal': 'builder',
+                  'terminal_incarnation_id': 'incarnation', 'worktree': {'path': slot}}
+        self.c['builder'] = {'slots': [slot]}
+        self.c['coordinator'] = {'terminal': 'main'}
+        state.write(self.c, 'launches', {slot: launch})
+        state.write(self.c, 'reconciliations', {launch_id: {'launch_id': launch_id, 'slot': slot}})
+        receipt = {'launch_id': launch_id, 'ref': ref, 'slot': slot, 'at': 2, 'terminal': 'builder',
+                   'terminal_incarnation_id': 'incarnation', 'attempt': launch_id, 'branch': branch,
+                   'head': self.base, 'resume_note': 'resume', 'message_id': 'park-message',
+                   'recorded': True, 'body': 'Parked published WIP'}
+        state.write(self.c, f'threads-{ref}', {ref: {'attempts': {launch_id: {
+            'attempt_id': launch_id, 'branch': branch, 'terminal': 'builder', 'slot': slot,
+            'settled': True, 'settled_at': 2, 'result': receipt['body']}}}})
+
+        for record in (receipt, {'status': 'sending'}, {}):
+            with self.subTest(record=record):
+                state.write(self.c, 'parks', {launch_id: record})
+                if record is receipt:
+                    self.assertEqual(parking.completion(self.c, ref, launch)['park'], receipt)
+                with self.assertRaisesRegex(ValueError, 'stale fresh-piece plan plus PARK record'):
+                    self.prepare()
+                self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+                self.assertEqual(self.git('branch', '--list', piece), '')
+        retirements = state.read(self.c, 'retirements')
+        args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
+                '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
+        with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \
+                patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
+                patch.object(dispatcher.health, 'collect', return_value={'builders': []}):
+            state.write(self.c, 'parks', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires a PARK record', errors.getvalue())
+
+            state.write(self.c, 'parks', {launch_id: receipt})
+            state.write(self.c, 'retirements', {})
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the exact current fresh-piece plan', errors.getvalue())
+            self.assertEqual(self.prepare(), branch)
+
+            state.write(self.c, 'retirements', retirements)
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('requires the configured Main terminal', errors.getvalue())
+            with redirect_stdout(io.StringIO()) as result:
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(json.loads(result.getvalue())['abandoned_fresh_plan']['branch'], piece)
+            dispatcher.reconcile(self.c, slot, launch_id, 'verified shell again')
+            self.assertEqual(self.prepare(), branch)
+        self.assertEqual(state.read(self.c, 'retirements'), retirements)
+        self.assertEqual(state.read(self.c, 'parks'), {launch_id: receipt})
+        self.assertEqual(self.git('branch', '--list', piece), '')
 
     def test_reconciled_same_ref_retirement_recovers_post_checkout_failure(self):
         piece = self.plan_piece()

@@ -216,3 +216,10 @@ remains uncertain, stop.
    then run `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
    If the original restart supplied `--model` and `--thinking`, pass the same
    override pair to `launch`.
+
+If `launch` reports `stale fresh-piece plan plus PARK record; Main reconciles`,
+do not retry blindly. After verifying exact exit and the clean shell, Main
+can abandon only that plan with
+`fleet reconcile --slot PATH --launch EXACT_ID --clear-fresh-plan --evidence TEXT`.
+Fleet keeps the retirement facts and PARK record. Verify the PARK is complete
+and the lane is on its parked branch before resuming with ordinary `launch`.

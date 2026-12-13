@@ -275,6 +275,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
             next_piece_branch = retirement.get('next_piece_branch')
             next_piece_merge = retirement.get('completion', {}).get('main_merge')
+            if next_piece_branch:
+                resolution = state.read(c, 'reconciliations', {}).get(previous['id'], {})
+                if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
+                        and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
+                    next_piece_branch = None
+                elif previous['id'] in state.read(c, 'parks', {}):
+                    raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
     if next_piece_branch:
         return _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                    next_piece_merge, dry_run=dry_run)
