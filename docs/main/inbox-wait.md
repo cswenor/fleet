@@ -95,7 +95,9 @@ in the existing private wait receipt. Without it, unacknowledged notices can
 repeat. `--ack-run` still acknowledges only native deliveries. The supervisor
 does not send Run mail, inject input or push this journal to Central.
 `serve` reports `local_notice_error` on journal I/O or JSON failure; it still
-publishes observations. Check the local state directory before trusting quiet.
+publishes observations. Wait reports a local notice read error separately from
+native mail and rechecks the Run binding before returning a notice block.
+Check local state before trusting quiet.
 
 ## Cutover and delivery custody
 

@@ -626,6 +626,47 @@ class LaneSupervisorTests(unittest.TestCase):
             fresh, = json.loads(out)['batches'][0]['messages']
             self.assertEqual(fresh['repoId'], 456)
 
+    def test_local_notice_errors_and_run_handoff_preserve_native_deliveries(self):
+        journal = self.directory / 'local-notices.json'
+        letters = [{'id': 'msg_question', 'type': 'question', 'from_handle': 'pane'}]
+        owner = 'main'
+        handoff = False
+
+        def request(_, verb, *args, **kwargs):
+            nonlocal owner
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': owner}}
+            if verb == 'check':
+                result = {'runId': 'run-scratch', 'messages': letters, 'count': len(letters)}
+                if '--wait' in args:
+                    if handoff:
+                        owner = 'replacement'
+                    result.update(deliveryId='delivery_native', timedOut=False, deliveryAcknowledged=True)
+                return result
+            self.assertEqual(verb, 'inbox')
+            return {'messages': [], 'count': 0}
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main',
+                                     'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            journal.write_text('broken')
+            for selector in ('urgent,builder', 'all'):
+                code, out, err = self.run_cli('wait', '--timeout', '1', '--wake-on', selector)
+                self.assertEqual(code, 0, err)
+                result = json.loads(out)
+                self.assertEqual(result['localNoticeError'], 'local_notice_journal_unavailable')
+                self.assertEqual([batch['deliveryId'] for batch in result['batches']], ['delivery_native'])
+            journal.unlink()
+
+            self.github['prs'] = [self.notice_pr()]
+            self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
+            handoff = True
+            code, out, err = self.run_cli('wait', '--timeout', '1', '--auto-ack')
+            self.assertEqual(code, 0, err)
+            result = json.loads(out)
+            self.assertEqual(result['localNoticeError'], 'caller_not_bound_to_configured_run')
+            self.assertEqual([batch['deliveryId'] for batch in result['batches']], ['delivery_native'])
+
     def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
         self.dispatch(accepted=True)
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,

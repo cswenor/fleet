@@ -377,7 +377,13 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
 
         def local_pending():
             nonlocal local_batch
-            local_batch = _local_pending(c, notice_classes, notice_cursor or {})
+            if 'localNoticeError' in result:
+                return False
+            try:
+                local_batch = _local_pending(c, notice_classes, notice_cursor or {})
+            except MailboxError as error:
+                # A project-local storage failure must not block native mail.
+                result['localNoticeError'] = str(error)
             return local_batch is not None
         if caller and terminal and caller != terminal:
             raise MailboxError('caller_identity_mismatch')
@@ -527,10 +533,19 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
     else:
         result['legacyTerminalInbox']['error'] = 'caller_identity_required'
     if result['event'] in ('messages', 'timeout') and local_batch:
-        result['batches'].append(local_batch)
-        for kind, count in local_batch['counts'].items():
-            result['counts'][kind] += count
-        result['event'] = 'messages'
+        try:
+            # Local notices never pass through Orca's consuming check. Confirm
+            # the Run is still ours after the wait, at release of the batch.
+            _binding(recovery.read('run-current', '--from', caller).get('run'), run, caller)
+        except MailboxError as error:
+            result['localNoticeError'] = str(error)
+            if not result['batches']:
+                result.update(event='error', error=str(error))
+        else:
+            result['batches'].append(local_batch)
+            for kind, count in local_batch['counts'].items():
+                result['counts'][kind] += count
+            result['event'] = 'messages'
     return result
 
 
@@ -693,6 +708,8 @@ def summary(result, bodies=False, legacy_history=False):
     lines = [f"FLEET-WAIT event={result['event']} counts={json.dumps(result['counts'])}"]
     if result.get('error'):
         lines.append(f"ERROR {field(result['error'])}")
+    if result.get('localNoticeError'):
+        lines.append(f"NOTICE ERROR {field(result['localNoticeError'])}")
     for batch in result['batches']:
         heading = ('NOTICES' if batch['source'] == 'local-supervisor'
                    else f"DELIVERY {field(batch['deliveryId'])}")
