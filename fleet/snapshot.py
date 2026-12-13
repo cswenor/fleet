@@ -211,10 +211,10 @@ def may_start(c, s):
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
     if c.get('lane_log') != 'log':
-        active = [b.get('path') for b in inventory.get('builders', []) if health.active(b)]
+        active = sum(health.active(b) for b in inventory.get('builders', []))
         pending = pending_dispatches(c)
-        occupied = len(active) + (len(pending.keys() - active) if pending else 0)
-        capped = occupied >= c['builder']['max']
+        # A pane in the same slot may not belong to the unresolved dispatch.
+        capped = active + len(pending) >= c['builder']['max']
         if capped:
             reasons.append('builder cap reached')
         if pending and (capped or pending.keys() == set(c['builder']['slots'])):

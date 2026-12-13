@@ -182,7 +182,7 @@ the shell; observed residue requires a new observation before release.
 
 A legacy dispatch without matching per-slot acceptance holds its slot and
 counts against the builder cap. A ready shell does not release it. Main
-[reconciles by the reported dispatch ID](../README.md#quota-and-park) after
+[reconciles by the reported dispatch ID](../README.md#main-confirmed-ready-queue) after
 verifying the dispatch cannot still take effect. Log-mode admission is unchanged.
 
 ### TASK-226 — Mint a session ID for every builder launch

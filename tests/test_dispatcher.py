@@ -226,9 +226,18 @@ class DispatcherTests(unittest.TestCase):
             self.assertFalse(result['admission']['may_start'])
             self.assertIn('builder cap reached', result['admission']['reasons'])
             self.assertIsNone(result['proposal'])
+            # Even if the active pane is the unresolved attempt, slot equality
+            # is not acceptance and capacity remains conservatively withheld.
             self.builder['shell_ready'] = False
             self.c['builder']['max'] = 2
-            self.assertTrue(self.propose()['admission']['may_start'])
+            result = self.propose()
+            self.assertFalse(result['admission']['may_start'])
+            self.assertIn('builder cap reached', result['admission']['reasons'])
+            self.assertIsNone(result['proposal'])
+            state.write(self.c, 'launches', {self.path: {'id': 'accepted',
+                'worktree': {'path': self.path}, 'ref': 'TASK-2', 'terminal': 'term',
+                'session_id': 'pending-session', 'terminal_incarnation_id': 'inc'}})
+            self.assertEqual(self.propose()['proposal'], {'ref': 'TASK-3', 'slot': second})
 
     def test_main_can_reconcile_exact_pre_uuid_dispatch(self):
         self.c['coordinator'] = {'terminal': 'main'}

@@ -253,6 +253,35 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'launches', {}), {})
         self.assert_dispatch_retry_withheld()
 
+    def test_missing_create_receipt_counts_in_addition_to_original_bound_pane(self):
+        second = Path(self.directory.name) / 'second'
+        second.mkdir()
+        self.c['builder']['slots'].append(str(second))
+        self.c['builder']['max'] = 2
+        self.s['inventory']['worktrees'].append({'path': str(second), 'id': 'second-tree'})
+        self.s['inventory']['builders'] = [self.s['inventory']['builders'][0]]
+        original_pane = self.s['inventory']['builders'][0]
+        original_pane['binding'] = {'state': 'bound', 'run_id': 'other-run'}
+        original = self.orca
+
+        def lost_create_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'create'):
+                raise CommandError('lost create reply')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_create_reply):
+            with self.assertRaisesRegex(CommandError, 'lost create reply'):
+                self.launch(current_branch='main')
+        self.assertEqual((self.sent, self.created), ([], 1))
+        self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
+        # The original shell runs a command; the separately created pane has
+        # not appeared in the inventory yet.
+        original_pane['shell_ready'] = False
+        admission = snapshot.may_start(self.c, self.s)
+        self.assertFalse(admission['may_start'])
+        self.assertIn('builder cap reached', admission['reasons'])
+
     def _log_mode(self, slot=None):
         if sys.platform != 'linux':
             self.skipTest('descriptor-pinned OMP is Linux-only')

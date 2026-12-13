@@ -18,7 +18,7 @@ Use exact shell/incarnation evidence or `restart`'s durable shell verification.
 For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live/unknown/incomplete health refuses. For an
-[unresolved legacy dispatch](../../README.md#quota-and-park), use the reported
+[unresolved legacy dispatch](../../README.md#main-confirmed-ready-queue), use the reported
 dispatch ID only after verifying the dispatch cannot take effect. Reconcile
 records evidence; it never infers exit from missing terminals or stops processes.
 
