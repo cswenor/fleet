@@ -155,9 +155,11 @@ invoke it. Leave `github.relay_status_events` enabled if your hook requires thos
 events.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
-terminal. Each command checks the live GitHub.com repository ID; if unavailable,
-it refuses without changing designations. The supervisor uses its existing
-repository observation. Another repository's list and legacy lists without an
+terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
+Server pagination is tested separately and does not provide designation support.
+Each command checks the live GitHub.com repository ID; if unavailable, it refuses
+without changing designations. The supervisor uses its existing repository
+observation with no additional periodic reads. Another repository's list and legacy lists without an
 ID are ignored; re-add still-relevant legacy PRs. Local changes take effect on
 the next cycle without changing GitHub labels or CI. Listed open PRs replace
 the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`

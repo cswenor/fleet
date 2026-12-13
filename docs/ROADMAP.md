@@ -157,7 +157,8 @@ ID changes or the saved timer predates ID tracking. On upgrade, a legacy timer
 can start one new inactivity episode, with no notice before the full interval
 and normal urgency upgrades afterward. Retry behavior for notices already
 queued is unchanged (TASK-311).
-TASK-310 also binds critical-path designations to the repository ID; legacy
+TASK-310 also binds critical-path designations to the repository ID. Designations
+are GitHub.com-only, separate from Enterprise pagination support. Legacy
 designations are ignored until Main re-adds them. The
 [cutover procedure](main/github-watch.md#supervisor-pr-relays-and-critical-paths)
 requires an owner-approved supervisor restart before `add` or `remove` and
@@ -421,8 +422,9 @@ exact-head GO gated and held for Email Sherpa's empty queue.
 Main designates PRs through `fleet critical-path add/remove/list`, using private
 project state rather than GitHub labels that can cancel in-flight CI. Listed
 open PRs use the same persisted inactivity episode and exclusions as `pr_stuck`,
-with a separate 60-minute default and no additional GitHub reads. Shared rollout
-is Main-owned and held for Email Sherpa's empty merge queue.
+with a separate 60-minute default and no additional periodic supervisor reads.
+As of TASK-310, each explicit command checks the live GitHub.com repository ID.
+Shared rollout is Main-owned and held for Email Sherpa's empty merge queue.
 
 ### TASK-148 — Check completion survives watch re-arm
 
