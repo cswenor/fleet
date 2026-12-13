@@ -737,6 +737,26 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def test_replacement_drops_pending_stuck_notice_before_delivery_hooks(self):
+        self.cycle(0)
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(2700)
+        ledger = state.read(self.c, 'supervisor')
+        ledger['pending'].append({'key': 'unrelated', 'subject': 'Other notice',
+                                  'body': 'Other notice', 'branch': None})
+        state.write(self.c, 'supervisor', ledger)
+
+        self.c.update(root=self.c['_state'], hooks={'event': ['hook']})
+        self.s['github']['repo_id'] = 456
+        with (patch.object(supervisor, 'run', side_effect=CommandError('hook failed')),
+              self.assertRaises(CommandError)):
+            self.cycle(2701)
+
+        self.c['hooks'].clear()
+        del self.s['github']
+        self.cycle(2702)
+        self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
+
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):

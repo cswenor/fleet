@@ -958,6 +958,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
+    if repo_id is not None:
+        # Persist these removals with the cycle's first ledger write, before delivery.
+        pending[:] = [event for event in pending if not (
+            event['key'].startswith('pr_stuck:') and event.get('repo_id') not in (None, repo_id))]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -1145,13 +1149,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
             continue
-        if event['key'].startswith('pr_stuck:'):
-            if repo_id is not None and event.get('repo_id') not in (None, repo_id):
-                # The PR number now belongs to a different repository.
-                continue
-            if event.get('pr') in paused_prs:
-                # A newly observed pause also invalidates undelivered old occurrences.
-                continue
+        if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
+            # A newly observed pause also invalidates undelivered old occurrences.
+            continue
         if event.get('lane_free'):
             identity = event['lane_free']
             builder = next((b for b in (inventory or {}).get('builders', [])
