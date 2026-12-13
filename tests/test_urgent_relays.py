@@ -34,7 +34,7 @@ class UrgentRelayTests(unittest.TestCase):
                   'builder': {'slots': ['/slot']},
                   'repo': 'owner/project', 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = snapshot()
-        self.launch = {'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder',
+        self.launch = {'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder', 'branch': 'feature',
                        'terminal_incarnation_id': 'pane', 'worktree': {'path': '/slot'}}
         state.write(self.c, 'launches', {'/slot': self.launch})
         self.real_enqueue = supervisor.enqueue
@@ -824,6 +824,39 @@ class UrgentRelayTests(unittest.TestCase):
         _, report = self.cycle(2701)
         self.assertEqual(report['pending'], 1)
         self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+    def test_stuck_notice_ignores_retired_launch_seen_with_new_branch(self):
+        self.cycle(0)
+        state.write(self.c, 'launches', {'/slot': {**self.launch, 'branch': 'previous'}})
+        state.write(self.c, 'retirements', {'/slot': {
+            'launch_id': 'launch', 'terminal': 'builder',
+            'terminal_incarnation_id': 'pane', 'stage': 'shell-verified'}})
+        _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+        # Same-branch restart can also expose the retired receipt.
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 1)
+        owner = self.s['inventory']['builders'][0]
+        owner['launch_id'] = 'replacement'
+        state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
+        _, report = self.cycle(2702)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+
+    def test_stall_waits_when_inventory_omits_configured_lane(self):
+        self.cycle(0)
+        inventory = self.s['inventory']
+        self.s['inventory'] = {**inventory, 'worktrees': [], 'builders': []}
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        self.s['inventory'] = inventory
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
 
     def test_stuck_builder_waits_for_late_launch_receipt(self):
         owner = self.s['inventory']['builders'][0]
