@@ -507,11 +507,26 @@ remains occupied and does not qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
-Do not flip a live project before reconcile and supervisor also support
-`log`. Main owns the project flip: quiesce writers,
-import and verify under the existing leases, then activate with owner approval.
-Rollback also requires quiescence. Never run old writers alongside log authority.
-Task-thread and delivery receipts are separate protocols, not lane authority.
+### Disposable supervisor projection
+
+Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
+or omit `--once` for repeated observations. The command reports `lane_log`
+and publishes it in the local snapshot. Each configured slot is folded under
+its existing lease; logs are not created, repaired or appended by the reader.
+The snapshot counts known non-free folds even if a pane vanished. Busy, missing
+or invalid folds and conflicts with Orca inventory withhold the partial capacity
+result; `UNAVAILABLE` is never vacant. Compare the reported sequences for
+diagnosis only: the slots and Orca inventory are not one atomic observation.
+`lane_capacity_available` does not authorize launch or replace its checks.
+
+Delivery is refused. This mode does not run legacy lifecycle readers or
+automation (wake, PARK, completion, queued reports), run event hooks, or push
+to central. Explicit file-only previews are unchanged. Service installation
+and live project cutover remain out of scope. Main owns any future project
+flip: quiesce writers, import and verify under the existing leases, then
+activate with owner approval. Rollback also requires quiescence. Never run
+old writers alongside log authority. Task-thread and delivery receipts are
+separate protocols, not lane authority.
 
 ## Regression acceptance by piece
 

@@ -197,7 +197,9 @@ def main():
                 from . import lane_threads
                 print(json.dumps(lane_threads.execute(c, args)))
                 return 0
-            if args.command not in ('launch', 'retire', 'reconcile'):
+            if args.command == 'serve' and not args.no_deliver:
+                raise ValueError('disposable log-mode serve requires --no-deliver')
+            if args.command not in ('launch', 'retire', 'reconcile', 'serve'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')

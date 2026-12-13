@@ -1,4 +1,6 @@
-"""Read-only lane projection; never an authority for live Fleet commands."""
+"""Read-only lane projections; neither authorizes a live Fleet command."""
+from pathlib import Path
+
 from . import lanelog, state
 
 
@@ -10,6 +12,41 @@ _UNCLASSIFIED = {'LEGACY_INPUT_PENDING': 'legacy native input is unresolved',
 
 
 def collect(c):
+    return _collect(c)
+
+
+def supervise(c, inventory):
+    """Project locked folds; native inventory can veto, never grant capacity."""
+    def conflict(path, lane):
+        directory = Path(path)
+        try:
+            canonical = directory.is_dir() and str(directory.resolve()) == path
+        except (OSError, RuntimeError):
+            canonical = False
+        if not canonical:
+            return 'configured slot directory unavailable or no longer canonical'
+        if inventory is None or inventory['errors']:
+            return 'Orca inventory unavailable'
+        trees = [w['id'] for w in inventory['worktrees'] if w['path'] == path]
+        if len(trees) != 1 or not trees[0]:
+            return 'slot has no unique registered Orca worktree'
+        worktree = (lane.request or {}).get('worktree')
+        if worktree and trees[0] != worktree:
+            return 'registered Orca worktree differs from the lane log'
+        panes = [p for p in inventory['panes'] if p['path'] == path]
+        if panes and (not lane.terminal or not lane.incarnation or panes != [
+                {'path': path, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}]):
+            return 'Orca pane membership conflicts with the lane log'
+        if not panes and lane.phase in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED'):
+            return 'journaled Orca pane missing from inventory'
+        return None
+
+    result = _collect(c, conflict=conflict)
+    return {**result['lane_log'], 'lane_capacity_available': result['lane_capacity_available'],
+            'reasons': result['reasons']}
+
+
+def _collect(c, *, conflict=None):
     rows = []
     errors = []
     occupied = free = 0
@@ -26,11 +63,18 @@ def collect(c):
             reason = 'lane log unreadable or invalid'
         else:
             row = {'slot': path, 'phase': lane.phase, 'seq': lane.seq, 'last_event': lane.last_event}
-            if lane.phase == 'FREE':
-                free += 1
-            else:
+            if lane.phase != 'FREE':
                 occupied += 1
-            if reason := _UNCLASSIFIED.get(lane.phase):
+            reason = _UNCLASSIFIED.get(lane.phase)
+            if conflict is not None:
+                if lane.launch_id is not None:
+                    row.update(launch_id=lane.launch_id, ref=lane.ref)
+                if discrepancy := conflict(path, lane):
+                    row.update(phase='UNAVAILABLE', folded_phase=lane.phase)
+                    reason = discrepancy
+            if row['phase'] == 'FREE':
+                free += 1
+            if reason:
                 row['reason'] = reason
                 errors.append(f'{path}: {reason}')
             rows.append(row)

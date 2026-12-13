@@ -172,8 +172,12 @@ fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
 branch, requires a clean tracked tree without submodules or sparse checkout,
 and preserves untracked files. Disposable reconcile recovers lost launch
 and retirement outcomes from exact Orca and OMP witnesses without replay.
-Next: supervisor, then last-resort operator vacancy with verified host
-process visibility (Main ruling `msg_4c06d9deb87b`). No live flip yet.
+The disposable supervisor publishes a read-only projection of the locked
+folds and withholds capacity when a fold or its Orca inventory is unavailable
+or conflicts. Run `serve --no-deliver`; no legacy lane automation or central
+push runs in this mode.
+Next: last-resort operator vacancy with verified host process visibility
+(Main ruling `msg_4c06d9deb87b`). No live flip yet.
 Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
