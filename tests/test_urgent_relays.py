@@ -163,6 +163,60 @@ class UrgentRelayTests(unittest.TestCase):
             self.cycle(now * 2 + 1)
         self.assertEqual([e['subject'] for e, _ in self.calls], ['PR #1 auto_merge disarmed'] * 2)
 
+    def test_reopened_armed_pr_can_disarm_again_after_aging_out(self):
+        self.c['github'] = {'relay_status_events': True}
+        prs = self.s['github']['prs']
+        pr = prs[0]
+        armed = {'enabled_by': {'login': 'owner'}}
+        pr.update(auto_merge=armed, merge_queue_entry=None)
+        self.cycle(0)
+        pr['auto_merge'] = None
+        self.cycle(1)
+        pr['state'] = 'closed'
+        self.cycle(2)
+        prs.clear()
+        self.cycle(86403)
+        pr.update(state='open', auto_merge=armed)
+        prs.append(pr)
+        self.cycle(86404)
+        pr['auto_merge'] = None
+        self.cycle(86405)
+        self.assertEqual(self.auto_merge_subjects(), ['PR #1 auto_merge disarmed'] * 2)
+
+    def test_armed_observation_resets_disarm_even_without_an_armed_relay(self):
+        self.c['github'] = {'relay_status_events': True}
+        pr = self.s['github']['prs'][0]
+        armed = {'enabled_by': {'login': 'owner'}}
+        pr.update(auto_merge=armed, merge_queue_entry=None)
+        self.cycle(0)
+        pr['auto_merge'] = None
+        self.cycle(1)
+        pr['auto_merge_unknown'] = True
+        self.cycle(2)
+        pr.update(auto_merge=armed, auto_merge_unknown=False)
+        self.cycle(3)
+        pr['auto_merge'] = None
+        self.cycle(4)
+        self.assertEqual(self.auto_merge_subjects(), ['PR #1 auto_merge disarmed'] * 2)
+
+    def test_replayed_disarm_dedupes_without_a_new_armed_observation(self):
+        self.c['github'] = {'relay_status_events': True}
+        pr = self.s['github']['prs'][0]
+        pr.update(auto_merge={'enabled_by': {'login': 'owner'}}, merge_queue_entry=None)
+        self.cycle(0)
+        armed_baseline = state.read(self.c, 'supervisor')['github']
+        pr['auto_merge'] = None
+        self.cycle(1)
+        # Re-evaluate the disarm with the earlier baseline but its receipt intact.
+        ledger = state.read(self.c, 'supervisor')
+        ledger['github'] = armed_baseline
+        state.write(self.c, 'supervisor', ledger)
+        self.cycle(2)
+        self.assertEqual(self.auto_merge_subjects(), ['PR #1 auto_merge disarmed'])
+
+    def auto_merge_subjects(self):
+        return [event['subject'] for event, _ in self.calls if ' auto_merge ' in event['subject']]
+
     def test_churn_threshold_overrides_and_marker_only_alert(self):
         pr = self.s['github']['prs'][0]
         settings = {'commits': None, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 32}
