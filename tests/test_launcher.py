@@ -366,6 +366,7 @@ class RestartTests(unittest.TestCase):
         prompt = Path(prompt_arg.removeprefix('@')).read_text()
         self.assertIn('only when the project rules document it and Main explicitly names the approved repository', prompt)
         self.assertIn('Never pass an external PR number to a Fleet command', prompt)
+        self.assertIn('Use thread question instead of typed PR reports for Main action on external PRs.', prompt)
         self.assertIn('For PRs in the configured repository, Main verifies watch-pr prerequisites', prompt)
         records = [json.loads(line) for line in path.read_bytes().splitlines()]
         self.assertEqual([r['type'] for r in records], [

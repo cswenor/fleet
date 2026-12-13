@@ -155,26 +155,27 @@ identifying the bot PR, target SHA and review session. Recheck the live bot
 base/head against the reviewed pins, then merge manually with explicit bot
 `--repo` and `--match-head-commit`. No Fleet auto-merge or rollout.
 
-After confirming the bot PR merged, record the URL, merge SHA, review, CI
-and GO on Pad, mark the task done, and settle the current `thread result`
-with this standalone line (substitute the actual number):
+After confirming the bot PR merged, record URL, review and CI on Pad, mark the
+task done, and settle the current `thread result` with this standalone line:
 
 ```text
-No-PR: published in cswenor/fleet-review-bot#N
+No-PR: published in cswenor/fleet-review-bot#N merge MERGE_SHA GO MSG_ID
 ```
 
-`No-PR` means no PR in **Fleet's configured repository**. Use the no-PR
-handoff boundary for `thread ready` or `thread needs-next`, without `--pr`,
-and stop. Main uses `fleet --config CONFIG retire --slot SLOT --launch ID`
-**without `--pr`**, with the usual log-mode idle and exact-launch proofs.
-For PARK before merge, push the bot branch and record its head, PR (if any)
-and next action on Pad. From the Fleet lane on its prepared branch, also run
+`No-PR` means no Fleet PR. Use the no-PR handoff boundary for `thread ready`
+or `thread needs-next`, without `--pr`, and stop. Before accepting completion or
+retiring, Main uses the bot `gh pr view` above to verify `MERGED`, the cited merge
+SHA, `mergedAt` after the accepted launch, and the URL, `main`, and head against
+the cited exact GO. Then run `fleet --config CONFIG retire --slot SLOT --launch ID`
+without `--pr`, retaining the log-mode idle and exact-launch proofs.
+
+For PARK, push bot WIP and record its branch, head, PR (if any), and next action
+on Pad. The Fleet lane's `origin` fetch and push must both name `cswenor/fleet`,
+not a fork. From the prepared Fleet branch also run
 `git push origin HEAD:refs/heads/"$(git branch --show-current)"` without force.
-Push that unchanged Fleet HEAD even if all edits were in the bot clone:
-`thread parked` requires the Fleet branch to exist remotely at the lane's HEAD.
-Do not open a Fleet PR. Run the ordinary lane PARK receipt only after both
-pushes succeed; it checks the Fleet lane, not the bot clone. Do not claim
-no-PR completion for open, closed-unmerged or parked bot work.
+The unchanged Fleet branch must exist remotely at lane HEAD before `thread parked`;
+that receipt does not check the bot clone. Do not open a Fleet PR or claim no-PR
+completion for unfinished bot work.
 
 
 ### Per-launch builder model selection (TASK-121)

@@ -952,7 +952,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             if logged else '')
         no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
         cross_repo_instruction = (
-            'Cross-repo exception: only when the project rules document it and Main explicitly names the approved repository in the Pad brief, follow that procedure instead of the prepared-branch publication, watch-pr and merged-PR completion instructions below. Keep the prepared branch and Fleet config for task-thread commands. Never pass an external PR number to a Fleet command that looks up a configured-repository PR.\n'
+            'Cross-repo exception: only when the project rules document it and Main explicitly names the approved repository in the Pad brief, follow that procedure instead of the prepared-branch publication, watch-pr and merged-PR completion instructions below. Keep the prepared branch and Fleet config for task-thread commands. Use thread question instead of typed PR reports for Main action on external PRs. Never pass an external PR number to a Fleet command that looks up a configured-repository PR.\n'
             if logged and not auto_merge else '')
         prompt = f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.

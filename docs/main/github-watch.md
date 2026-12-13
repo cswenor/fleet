@@ -69,7 +69,7 @@ number does not identify a bot PR. Use explicit GitHub.com and repository:
 ```sh
 GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot --watch --fail-fast
 GH_HOST=github.com gh pr view "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot \
-  --json url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit
+  --json url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
 ```
 
 Run the checks watch asynchronously with an outer timeout of at most 600
