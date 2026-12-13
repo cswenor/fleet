@@ -167,6 +167,11 @@ with owner approval to pick up the change. Pending relay retries are unchanged.
 An identical disarm can relay again after the PR leaves tracking or is observed
 armed again, even if that armed observation did not generate a relay.
 
+Queued PR inactivity notices carry the GitHub.com repository ID. A notice is
+discarded when a later collection observes a different repository ID.
+Legacy notices without an ID, and retries when no current ID is available,
+follow the existing delivery rules.
+
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
 Server pagination is tested separately and does not provide designation support.

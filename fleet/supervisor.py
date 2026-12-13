@@ -958,6 +958,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
+    if repo_id is not None:
+        # Persist these removals with the cycle's first ledger write, before delivery.
+        pending[:] = [event for event in pending if not (
+            event['key'].startswith('pr_stuck:') and event.get('repo_id') not in (None, repo_id))]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -1073,7 +1077,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                                                   'subject': '[urgent] ' + ordinary['subject']}):
                     previous = 'question'
             if previous is None or (kind == 'question' and previous == 'status'):
-                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns())})
+                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns()),
+                                'repo_id': repo_id})
             next_active[a['key']] = kind if previous in (None, 'status') else previous
             continue
         signature = event_signature(a)

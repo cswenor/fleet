@@ -169,8 +169,9 @@ without adding stock PR reads. See [watch evidence](main/github-watch.md).
 TASK-309 restarts supervisor PR inactivity timers when a GitHub.com repository
 ID changes or the saved timer predates ID tracking. On upgrade, a legacy timer
 can start one new inactivity episode, with no notice before the full interval
-and normal urgency upgrades afterward. Retry behavior for notices already
-queued is unchanged (TASK-311).
+and normal urgency upgrades afterward. TASK-311 drops queued stall notices
+when the notice and current observation have different GitHub.com repository
+IDs. Legacy notices and retries without a current ID are unchanged.
 TASK-310 also binds critical-path designations to the repository ID. Designations
 are GitHub.com-only, separate from Enterprise pagination support. Legacy
 designations are ignored until Main re-adds them. The
