@@ -8,8 +8,8 @@ import sys
 
 _VERDICTS = {'PASS', 'BASELINE-ONLY', 'WITHHOLD'}
 _EVENT_FIELDS = {
-    'model_change': ('model', 'resolvedModelIsFallback'),
-    'thinking_level_change': ('thinkingLevel',),
+    'model_change': ('model', 'role', 'resolvedModelIsFallback'),
+    'thinking_level_change': ('thinkingLevel', 'configured'),
 }
 
 
@@ -21,32 +21,38 @@ def _session_evidence(session_dir, exit_code):
 
     log = logs[0]
     evidence['session_jsonl'] = str(log)
+    session_id = None
+    events = []
+    last_message = {}
     try:
         with log.open(encoding='utf-8') as stream:
-            header = json.loads(stream.readline())
-            if header.get('type') != 'session' or not header.get('id'):
-                return evidence
-            events = []
-            last_message = {}
             for line in stream:
                 event = json.loads(line)
                 kind = event.get('type')
-                if kind in _EVENT_FIELDS:
-                    events.append({key: event[key] for key in ('type', 'timestamp', *_EVENT_FIELDS[kind])
-                                   if key in event})
+                if kind == 'session':
+                    # Stock omp can write title metadata before the session header.
+                    if session_id or not event.get('id'):
+                        return evidence
+                    session_id = event['id']
+                elif kind in _EVENT_FIELDS:
+                    fields = ('type', 'id', 'timestamp', *_EVENT_FIELDS[kind])
+                    events.append({key: event[key] for key in fields if key in event})
                 elif kind == 'message':
                     last_message = event['message']
     except (OSError, ValueError):
         return evidence
 
-    evidence.update(session_id=header['id'], observed_events=events)
+    if not session_id:
+        return evidence
+    evidence.update(session_id=session_id, observed_events=events)
     if (exit_code == 0 and last_message.get('role') == 'assistant'
             and last_message.get('stopReason') == 'stop'):
         text = ''.join(part['text'] for part in last_message.get('content', [])
-                       if part.get('type') == 'text').rstrip()
-        final_line = text.rsplit('\n', 1)[-1].strip()
-        if final_line in _VERDICTS:
-            evidence['verdict'] = final_line
+                       if part.get('type') == 'text')
+        lines = text.strip().splitlines()
+        verdicts = [line.strip() for line in lines if line.strip() in _VERDICTS]
+        if len(verdicts) == 1 and verdicts[0] == lines[-1].strip():
+            evidence['verdict'] = verdicts[0]
     return evidence
 
 

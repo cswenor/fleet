@@ -154,7 +154,8 @@ checklist and retain fresh project-local discovery evidence.
 The recipe prints the private `review-receipt.json` path beside `diff.patch`.
 Main checks the receipt's exit code, verdict, session ID and JSONL path,
 artifact paths and SHA-256 hashes, and diff file count. Missing evidence or a
-null verdict cannot pass. Read the recorded model/thinking events:
+null verdict cannot pass. The final answer must end in its only standalone
+verdict. Read the recorded model/thinking events:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Inspect the cited session JSONL
 locally to verify no subsequent model/effort change or advisor/delegation
