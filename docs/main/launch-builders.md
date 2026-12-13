@@ -170,8 +170,9 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-Before PARK, require empty `git status --porcelain --untracked-files=no` in the
-bot clone after committing WIP. Verify each checkout's `origin` fetch and sole push URLs
+Before PARK, commit bot WIP and require empty tracked status in the bot clone:
+`git -c core.fileMode=true status --porcelain --untracked-files=no`.
+Verify each checkout's `origin` fetch and sole push URLs
 (`git remote get-url --push --all origin`) name its canonical GitHub.com repo.
 Push only its current branch, without force:
 `git push --no-follow-tags origin HEAD:refs/heads/"$(git branch --show-current)"`.
