@@ -34,10 +34,12 @@ carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
 restart requires a PR carrying OLD merged into `main` strictly after the retiring
 launch, its merge commit reachable from fetched `main`, and a concrete handoff
 on that ref strictly after the merge. Fresh-piece preparation refuses if either
-tree has a submodule or the lane contains a populated submodule checkout;
-reconcile manually before retrying. For this PR path, a comment starting with
-`TASK-N brief:` followed by the next piece on
-the same line also qualifies. After verified exit, Fleet creates
+tree has a submodule or the lane contains a populated submodule checkout.
+Use ordinary Git object semantics: no replace refs, grafts, alternates-based
+object substitution, or other object rewriting. Fleet refuses replace refs
+and grafts; reconcile manually before retrying. For this PR path, a comment
+starting with `TASK-N brief:` followed by the next piece on the same line
+also qualifies. After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
 in the new launch. Local commits stay on the old branch. A retry accepts an
 existing piece branch only at the pinned base; extra commits are preserved and

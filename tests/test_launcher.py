@@ -1616,10 +1616,10 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('commit', '-m', 'add submodule')
         self.git('push', 'origin', 'main')
 
-    def assert_piece_refuses_submodule(self, piece):
+    def assert_piece_refuses(self, piece, reason):
         for dry_run in (True, False):
             with self.subTest(dry_run=dry_run):
-                with self.assertRaisesRegex(ValueError, "doesn't support submodules; reconcile manually"):
+                with self.assertRaisesRegex(ValueError, reason):
                     if dry_run:
                         launcher._prepare_branch(self.c, 'TASK-123', {}, str(self.slot), dry_run=True,
                                                  next_piece_branch=piece, next_piece_merge=self.base)
@@ -1641,14 +1641,14 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init')
         notes = self.slot / 'sub' / 'notes'
         notes.write_text('private')
-        self.assert_piece_refuses_submodule(piece)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
         self.assertEqual(notes.read_text(), 'private')
 
     def test_next_piece_refuses_submodule_in_main_even_when_not_populated(self):
         self.add_piece_submodule()
         self.git('switch', '--recurse-submodules', '--detach', self.base)
         piece = self.plan_piece(retired=True)
-        self.assert_piece_refuses_submodule(piece)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
 
     def test_next_piece_refuses_populated_submodule_left_behind_by_checkout(self):
         self.add_piece_submodule()
@@ -1658,7 +1658,27 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'main')
         self.assertTrue((self.slot / 'sub' / '.git').is_file())
         piece = self.plan_piece(retired=True)
-        self.assert_piece_refuses_submodule(piece)
+        self.assert_piece_refuses(piece, "doesn't support submodules; reconcile manually")
+
+    def test_next_piece_refuses_published_commit_with_replacement_tree(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        self.commit()
+        self.git('push', 'origin', 'main')
+        published = self.git('rev-parse', 'HEAD').strip()
+        replacement = self.git('commit-tree', f'{self.base}^{{tree}}', '-p', self.base, '-m', 'alternate tree').strip()
+        self.git('switch', 'task-123-previous')
+        self.git('replace', published, replacement)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(self.git('rev-parse', f'refs/replace/{published}').strip(), replacement)
+
+    def test_next_piece_refuses_grafts_without_rewriting_them(self):
+        piece = self.plan_piece(retired=True)
+        grafts = self.slot / '.git' / 'info' / 'grafts'
+        contents = self.base + '\n'
+        grafts.write_text(contents)
+        self.assert_piece_refuses(piece, 'does not support Git replace refs or grafts')
+        self.assertEqual(grafts.read_text(), contents)
 
     def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
         piece = self.plan_piece(retired=True)

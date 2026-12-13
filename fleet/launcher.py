@@ -199,6 +199,10 @@ def _check_next_piece_submodules(slot, destination):
 
 
 def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
+    replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
+    grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
+    if replacements or os.path.lexists(os.path.join(slot, grafts)):
+        raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
     pins = state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
     destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
