@@ -156,8 +156,9 @@ before merging, check URL, `baseRef.name == main`, `baseRef.target.oid` and
 
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
 head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
-question and GO. Read the squash commit's first parent from the bot repository;
-it must equal the GO base SHA. On mismatch, reconcile with Main, never settle.
+question and GO. Read the merge commit from the bot repository: it must have
+exactly one parent, equal to the GO base SHA. On mismatch, reconcile with Main,
+never settle.
 Record the evidence, review and CI on Pad and settle
 `thread result` with this standalone line:
 
