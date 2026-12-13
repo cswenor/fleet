@@ -525,9 +525,14 @@ Legacy restart and reconcile instructions do not apply.
 
 Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
 or omit `--once` for repeated observations. The command reports `lane_log`
-and publishes it in the local snapshot. Assign disposable PR work only with
-a continuously refreshed matching supervisor snapshot or a resolved GitHub App
-for `watch-pr` fallback. A one-shot observation is not enough for PR work.
+and publishes it in the local snapshot. Before briefing disposable PR work, Main
+verifies the builder's `watch-pr` prerequisites:
+- If `github.read_auth` is configured, its App must resolve and successfully
+  look up the repository ID. Even a fresh snapshot cannot substitute for this.
+- If no App is configured, stock credentials must successfully look up the
+  repository ID and the supervisor must continuously refresh matching snapshots.
+  A one-shot observation is not enough.
+If neither case holds, brief investigation only; do not open a PR.
 Each configured slot is folded under its existing lease; logs are not created,
 repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
