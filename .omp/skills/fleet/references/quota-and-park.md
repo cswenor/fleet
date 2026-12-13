@@ -5,20 +5,17 @@ Known reserve may cooperatively request PARK of one lowest-priority lane; Fleet
 never injects exit/interrupt/kill. On durable PARK, finish the current step,
 commit/push WIP, write a concrete Pad resume comment, then make
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
-action. It verifies clean tracked files and HEAD equal to the actual origin branch
-head. Non-ignored untracked files are preserved regardless of age and listed
-(up to 50 relative paths plus total count); launch still refuses tracked dirt.
-It records park completion and settles the attempt without a merged PR.
-Main may use guarded different-ref restart to reassign the slot, or same-ref
-restart to confirm a fresh resume on the parked branch. PARKED attempts cannot
-send FRESH-READY.
+action. In legacy mode, PARK verifies clean tracked files and HEAD against the
+actual origin branch and lists up to 50 preserved untracked paths plus the total.
+PARK records completion and settles the attempt without a merged PR. PARKED
+attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
 no background jobs, and never a job that waits on your own terminal/idle state or
 sends input to your own terminal. Main (or the owner) retires the idle session via
 the documented retirement path (`fleet restart` for eligible finished work, or
-manual idle-proof `/exit` + `fleet reconcile`). No next task or FRESH-READY.
-Main reconciles positive exit and confirms a **fresh** resume session. That
-restart/reconcile procedure is legacy-only.
+manual idle-proof `/exit` + `fleet reconcile`; both legacy-only for PARK).
+No next task or FRESH-READY. After positive exit, Main confirms a **fresh**
+session for resume on the parked branch or reassignment.
 
 ## Disposable log-mode PARK
 
@@ -28,8 +25,9 @@ current ref and a concrete action. Write it at least 60 seconds after accepted
 dispatch. Do not edit the note, change the checkout, or let another writer push
 the task branch during PARK. Log mode verifies HEAD against the exact task
 branch in the recorded GitHub.com repository, not a local remote. Untracked
-files stay in place. Submodules, sparse checkouts and index flags that hide
-tracked edits are refused.
+files stay in place. The receipt gives the total and lists up to 50 paths,
+with fewer when long or escaped names exceed the report budget. Submodules,
+sparse checkouts and index flags that hide tracked edits are refused.
 
 A known native message ID can complete the same Pad receipt without a resend.
 If delivery is unknown, reconcile native history with Main; never send again.

@@ -327,6 +327,24 @@ class LaneThreadTests(unittest.TestCase):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'current primary'):
                 self.thread(command, body='cannot replace park')
 
+    def test_park_preserves_all_long_paths_but_bounds_escaped_receipt_inventory(self):
+        self.park_checkout()
+        Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
+        directory = Path(self.slot).joinpath(*(['d' * 215] * 12))
+        directory.mkdir(parents=True)
+        for n in range(50):
+            (directory / (f'{n:02d}-' + 'é' * 45)).write_text('keep me')
+        result = self.park()
+        files = result['untracked_files']
+        self.assertEqual(result['untracked_count'], 50)
+        self.assertGreater(len(files), 0)
+        self.assertLess(len(files), 50)
+        self.assertIn(f'50 total; listing {len(files)}', result['body'])
+        listing = result['body'].split('):\n', 1)[1]
+        self.assertLessEqual(len(listing.encode('ascii')), 8192)
+        self.assertEqual(len(list(directory.iterdir())), 50)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+
     def test_park_refuses_untrusted_note_dirty_hidden_gitlink_and_unpushed_wip(self):
         git, tracked, note = self.park_checkout()
         for change, reason in (

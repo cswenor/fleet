@@ -463,8 +463,8 @@ metadata cannot hide content changes. Both checks compare executable bits and
 symlink types even if the checkout opts out. This proof assumes a POSIX
 filesystem and Git's normal content semantics; filter or attribute drivers
 that misreport content and non-POSIX filesystems are out of scope. Fleet does
-not clean or stage files; the report lists up to 50 non-ignored untracked
-paths and their total count.
+not clean or stage files; the report gives the non-ignored untracked total and
+lists up to 50 paths, stopping at an 8 KiB budget for JSON-quoted path lines.
 
 A refused proof leaves `STARTED` without a send receipt. An ambiguous send
 leaves `STARTED` with the exact attempt fenced against further task-thread

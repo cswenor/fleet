@@ -253,14 +253,7 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     paths = run([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
                  'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
-    count = paths.count(b'\0')
-    files = []
-    start = 0
-    for _ in range(min(count, 50)):
-        end = paths.index(b'\0', start)
-        files.append(os.fsdecode(paths[start:end]))
-        start = end + 1
-    return branch, head, files, count
+    return branch, head, paths
 
 
 def _park(c, lane, slot, log, attempt, save, resume_note):
@@ -277,13 +270,28 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
         _live(c, lane, slot)
         return report
     if report is None:
-        branch, head, files, count = _park_evidence(c, lane, slot, resume_note)
+        branch, head, paths = _park_evidence(c, lane, slot, resume_note)
         body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
                 f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
                 'Committed WIP is pushed; fresh session required for resume.')
+        count = paths.count(b'\0')
+        files, rendered = [], []
+        # Native status and its Pad receipt pass the body as a single argv
+        # element. Count ASCII JSON bytes after escaping filenames.
+        remaining, start = 8192, 0
+        for _ in range(min(count, 50)):
+            end = paths.index(b'\0', start)
+            file = os.fsdecode(paths[start:end])
+            line = json.dumps(file)
+            if len(line) + 1 > remaining:
+                break
+            files.append(file)
+            rendered.append(line)
+            remaining -= len(line) + 1
+            start = end + 1
         if count:
-            body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):\n'
-                     + '\n'.join(json.dumps(path) for path in files))
+            body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):'
+                     + ''.join('\n' + line for line in rendered))
         report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
                   'untracked_files': files, 'untracked_count': count}
     _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
