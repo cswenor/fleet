@@ -323,14 +323,14 @@ class ThreadTests(unittest.TestCase):
             self.assertEqual(q['request_id'], 'original-request')
             self.assertNotIn('message_id', q)
             return {'requestId': 'original-request', 'state': 'completed', 'method': 'orchestration.send',
-                    'receipt': {'message': {'id': 'original-question'}}}
+                    'receipt': {'message': {'id': 'msg_original_question'}}}
 
         with patch.object(threads, 'request', side_effect=lost_reply):
             q = threads.question(self.c, 'TASK-1', 'approve?')
-            with self.assertRaisesRegex(ValueError, 'pending question original-question'):
+            with self.assertRaisesRegex(ValueError, 'pending question msg_original_question'):
                 threads.question(self.c, 'TASK-1', 'approve?')
-        self.assertEqual(q['message_id'], 'original-question')
-        self.assertIn('Question: original-question', self.pads[-1][1])
+        self.assertEqual(q['message_id'], 'msg_original_question')
+        self.assertIn('Question: msg_original_question', self.pads[-1][1])
         self.assertEqual(calls, ['send', 'request-show'])
 
     def test_rebinding_builder_refuses_thread_access(self):

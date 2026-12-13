@@ -199,7 +199,8 @@ def send_with_receipt(submit, c, record, save, *args, **kwargs):
                 and observed.get('method') == 'orchestration.send'):
             receipt = observed.get('receipt')
             message = receipt.get('message') if isinstance(receipt, dict) else None
-            if isinstance(message, dict) and isinstance(message.get('id'), str) and message['id']:
+            message_id = message.get('id') if isinstance(message, dict) else None
+            if isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id):
                 return receipt
         raise
 

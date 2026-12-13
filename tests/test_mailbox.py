@@ -54,7 +54,7 @@ class SendRecoveryTests(unittest.TestCase):
         with (patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args),
               patch.object(mailbox.subprocess, 'run', side_effect=native)):
             if accepted:
-                self.assertEqual(send()['message']['id'], 'original')
+                self.assertEqual(send()['message']['id'], 'msg_original')
             else:
                 with self.assertRaises(mailbox.MailboxError if save else OSError):
                     send()
@@ -64,7 +64,7 @@ class SendRecoveryTests(unittest.TestCase):
         calls, _ = self.send(
             {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}},
             {'ok': True, 'result': {'requestId': 'native-id', 'state': 'completed',
-                                    'method': 'orchestration.send', 'receipt': {'message': {'id': 'original'}}}},
+                                    'method': 'orchestration.send', 'receipt': {'message': {'id': 'msg_original'}}}},
             accepted=True)
         self.assertEqual(calls, [['send', '--body', 'message', '--json'],
                                  ['request-show', '--request', 'native-id', '--json']])
@@ -72,7 +72,7 @@ class SendRecoveryTests(unittest.TestCase):
     def test_failure_fences_without_another_send(self):
         keyed = {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}}
         completed = {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
-                     'receipt': {'message': {'id': 'original'}}}
+                     'receipt': {'message': {'id': 'msg_original'}}}
         for data, lookup, save in (
             ({}, None, True),
             ({**keyed, 'provider': 'old-host'}, None, True),
@@ -83,7 +83,8 @@ class SendRecoveryTests(unittest.TestCase):
             (keyed, {'ok': True, 'result': {'requestId': 'native-id', 'state': 'absent'}}, True),
             (keyed, {'ok': True, 'result': {**completed, 'requestId': 'another-id'}}, True),
             (keyed, {'ok': True, 'result': {**completed, 'method': 'orchestration.reply'}}, True),
-            (keyed, {'ok': True, 'result': {**completed, 'receipt': {'message': {'id': ''}}}}, True),
+            *((keyed, {'ok': True, 'result': {**completed, 'receipt': {'message': {'id': bad_id}}}}, True)
+              for bad_id in ('', ' ', 'msg_', 'original')),
         ):
             with self.subTest(data=data, lookup=lookup, save=save):
                 calls, persisted = self.send(data, lookup, save=save)

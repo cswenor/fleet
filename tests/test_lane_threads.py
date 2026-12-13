@@ -246,13 +246,13 @@ class LaneThreadTests(unittest.TestCase):
             self.assertEqual(report['request_id'], 'ready-request')
             self.assertNotIn('message_id', report)
             return {'requestId': 'ready-request', 'state': 'completed', 'method': 'orchestration.send',
-                    'receipt': {'message': {'id': 'original-ready'}}}
+                    'receipt': {'message': {'id': 'msg_original_ready'}}}
 
         self.native.side_effect = native
         first = self.thread('ready', 'TASK-2')
         self.assertEqual(self.thread('ready', 'TASK-2'), first)
-        self.assertEqual(first['message_id'], 'original-ready')
-        self.assertIn('Ready report: original-ready', self.pad.call_args.args[2])
+        self.assertEqual(first['message_id'], 'msg_original_ready')
+        self.assertIn('Ready report: msg_original_ready', self.pad.call_args.args[2])
         self.assertEqual(sent, ['send', 'request-show'])
 
     def test_missing_native_id_fences_even_the_other_next_command(self):

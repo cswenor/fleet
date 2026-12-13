@@ -158,14 +158,14 @@ class ParkingTests(unittest.TestCase):
             self.assertEqual(receipt['request_id'], 'park-request')
             self.assertNotIn('message_id', receipt)
             return {'requestId': 'park-request', 'state': 'completed', 'method': 'orchestration.send',
-                    'receipt': {'message': {'id': 'original-park'}}}
+                    'receipt': {'message': {'id': 'msg_original_park'}}}
 
         with patch.object(parking, 'request', side_effect=native) as transport:
             receipt = self.park()
             self.assertEqual(self.park(), receipt)
         self.assertEqual([call.args[1] for call in transport.call_args_list], ['send', 'request-show'])
-        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park']['message_id'], 'original-park')
-        self.assertIn('Park report: original-park', self.pads[0][-1])
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park']['message_id'], 'msg_original_park')
+        self.assertIn('Park report: msg_original_park', self.pads[0][-1])
 
     def test_pad_failure_retries_known_message_only(self):
         with patch.object(threads, 'pad', side_effect=ValueError('Pad unavailable')):
