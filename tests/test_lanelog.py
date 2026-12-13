@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import io
 import json
 import os
@@ -299,6 +300,9 @@ class LaneLogTests(unittest.TestCase):
                             self.assertEqual(self.path.read_bytes(), data)
 
     def test_every_byte_cut_keeps_last_complete_event_and_can_append(self):
+        # Both replay and a fresh append must project the same acceptance timestamp.
+        clock = self.enterContext(patch('fleet.lanelog.datetime', wraps=datetime))
+        clock.now.return_value = datetime.fromisoformat('2026-12-12T00:00:00+00:00')
         kinds = (*PREFIXES['PARKED'], 'retire_intent', 'settled_outcome', 'release')
         committed = b''
         for seq, kind in enumerate(kinds, 1):

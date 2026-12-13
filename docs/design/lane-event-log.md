@@ -291,8 +291,8 @@ replacement during send.
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
 Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` closes finished probes. Other operations refuse
-rather than fall back to legacy; explicit `status --lane-log` and
+a task assignment. `retire` releases finished probes. Task-thread commands
+are not enabled yet; no operation falls back to legacy. Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked, busy or malformed lane log cannot admit a launch.
 
@@ -309,10 +309,18 @@ The project admission lock ends at reservation. Under the same exact slot lease,
 Fleet commits a create intent with the selected worktree, then creates a new pane.
 Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
-Quiescent operator precondition: during lease-held log-mode launch and retirement,
+Quiescent operator precondition: during lease-held log-mode lifecycle commands,
 do not manually mutate the configured Orca slots or their panes, or replace,
-relocate or relink slot directories. Concurrent manual mutations outside this
-contract are FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
+relocate or relink slot directories. No editor or Git activity in the lane
+worktree during a ready command. Keep both the Pad server and the Fleet host
+NTP-synchronized throughout the attempt; relative skew must stay well below
+the fixed 60-second margin. On the Fleet host,
+`timedatectl show -p NTPSynchronized --value` must report `yes` before launch;
+the completion selector also checks it. The Pad server and endpoint
+configuration (`.pad.toml`, CLI server binding) for a
+project does not change between a lane's launch and its completion; cloned Pad
+instances preserving IDs are a non-goal. Violations of this contract are
+FOLLOW-UP. Log-mode launch requires stock OMP updated by atomic
 replacement only (the updater renames a new file into place), never in-place
 writes. The bootstrap reopens the same approved inode; it does not share the
 launcher's descriptor. Each process pins its own descriptor for its probes or
@@ -352,8 +360,41 @@ of legacy-style panes; `retire` does not send input to those panes. Log-mode
 reconcile is not available in this slice. For a held disposable lane, keep the
 log as evidence and do not retry retirement.
 
-Do not flip a live project before retirement/release, PARK/readiness, reconcile
-and supervisor all support `log`. Main owns the project flip: quiesce writers,
+### Readiness proof selection
+
+The read-only `fleet.lane_completion.select` API consumes the current accepted
+`STARTED` fold and the exact settled investigation receipt. It
+does not open a task thread, read or write legacy lifecycle state, or send
+messages. The subsequent delivery slice owns validating the live caller,
+creating settlement receipts, and holding the lane lease across proof and
+submission. Log-mode `thread open`, `result`, `ready` and `needs-next` remain
+disabled.
+
+The selector checks host NTP synchronization and requires the current Pad
+workspace slug to match the one recorded at reservation before reading evidence.
+The live item must match both the Pad workspace ID and item ID recorded then,
+and a NEXT comment must carry that workspace ID. Older disposable launches
+without these identities can still be read and retired but cannot supply
+completion proof. The exact settled investigation
+receipt must name the folded launch, sequence, slot, session, terminal and
+incarnation, contain a standalone `No-PR:` line, and show settlement at least
+60 seconds after accepted dispatch. A separate handoff boundary cannot predate
+settlement and Pad must report the task done. Unavailable Pad reads cannot
+supply proof. This slice does not select merge evidence.
+
+With NEXT specified, the selector returns the ID of a Pad comment on NEXT
+that begins with the structured prefix, for example
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
+the prefix and a timestamp at least 60 seconds after the investigation handoff
+boundary. The selector checks the finished item's live `done` status after
+observing the qualifying comment. The operator must not edit or delete the
+handoff during proof selection. The comment shows a timely declaration
+exists, not that it names concrete work. Main checks it before restart and
+withholds restart for a missing action, placeholder or otherwise unapproved
+scope. Without NEXT, no handoff is needed.
+
+Do not flip a live project before task-thread delivery, PARK, reconcile and
+supervisor all support `log`. Main owns the project flip: quiesce writers,
 import and verify under the existing leases, then activate with owner approval.
 Rollback also requires quiescence. Never run old writers alongside log authority.
 Task-thread and delivery receipts are separate protocols, not lane authority.

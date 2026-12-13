@@ -9,9 +9,8 @@ session's NEXT piece merged after its launch and a concrete next-piece handoff
 written after that merge, never an inherited boundary.
 
 Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
-jobs and actual exit codes. Keep the handoff declaration (for example
-`TASK-N handoff: <next piece>`) on line one; put the reconciled facts and first
-concrete action in the body. Add short **Choices**, **Spec corrections**, and
+jobs and actual exit codes. Put the handoff declaration on line one and the
+reconciled facts in the body. Add short **Choices**, **Spec corrections**, and
 **Release follow-through** bullets as applicable: decisions, corrected
 assumptions, and pending gates or rollout with owner. On pickup, check live
 state before acting on the note.
@@ -45,7 +44,14 @@ of the current authoritative primary launch, with a settled canonical attempt.
 For either ref choice, post a Pad comment on NEXT such as
 `TASK-123 handoff: document the findings`, using the finished ref and a
 non-empty next-piece description. It must follow the new merge or, for a
-validated no-PR result, settlement. Pad done
+validated no-PR result, settlement. Those are legacy examples. For disposable
+log-mode proof, attest on line one with
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
+60 seconds after the investigation handoff boundary. Merge proof is not enabled.
+The selector checks only the prefix and timestamp; Main reads the comment and
+withholds restart for missing or vague work. The future log-mode PARK note uses
+`TASK-123 resume: Next-Action: rerun the focused checks`.
+Log-mode thread commands are not enabled yet. Pad done
 alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still
 raw-send native `status`, never keystrokes.

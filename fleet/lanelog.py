@@ -35,6 +35,7 @@ class Snapshot:
     park: dict | None = None
     last_event: str | None = None
     origin: str | None = None
+    accepted_at: float | None = None
 
     @property
     def imported(self):
@@ -153,6 +154,11 @@ def _validate_action(current, slot, kind, payload):
                 or not _text(request.get('journal_dir'))
                 or not isinstance(authority, dict) or not authority):
             raise LaneLogError('request requires argv, journal_dir and authority')
+        if 'pad_workspace' in request and not _text(request['pad_workspace']):
+            raise LaneLogError('request Pad workspace must be nonempty text')
+        pad_ids = ('pad_workspace_id', 'pad_item_id')
+        if any(key in request for key in pad_ids) and not all(_text(request.get(key)) for key in pad_ids):
+            raise LaneLogError('request requires both Pad workspace and item IDs')
         session_option = False
         for index in range(1, len(argv)):
             arg = argv[index]
@@ -347,6 +353,8 @@ def _apply(current, event):
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
+    if kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
+        changes['accepted_at'] = stamp.timestamp()
     if 'proof' in payload:
         changes['reason'] = None
     if destination == 'RETIRING':

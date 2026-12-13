@@ -159,8 +159,11 @@ The retirement slice adds log-only `fleet retire --slot SLOT --launch EXACT_ID`
 for finished disposable probes. Launch execs OMP as the PTY process, without a
 returning shell. Retire requires a correlated `/exit` receipt and a clean native
 exit witness before it checks for closure and releases. Crashes and missing
-evidence leave the slot occupied. Next: migrate PARK/readiness, reconcile and
-supervisor before any live project flip. Then remove legacy lifecycle records.
+evidence leave the slot occupied. The readiness slice selects exact-launch
+Pad-done investigation and optional handoff evidence without delivery.
+Next: log-mode merge attribution, thread open, result and next-ref delivery; then PARK with
+conservative submodule refusal, reconcile, and supervisor before any live
+project flip. Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
