@@ -9,7 +9,10 @@ action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.
 To park on a replacement branch, create it locally and on the configured GitHub
 repository during the attempt, push it at HEAD, and put `Resume branch: BRANCH`
-on its own line in the Pad note.
+on its own line in the Pad note. After legacy `thread reopen`, PARK requires
+the original launch branch. Historical legacy PARK receipts without a recorded
+Pad workspace do not select a branch automatically; reconcile that WIP
+explicitly before launch.
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,

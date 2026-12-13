@@ -1630,6 +1630,7 @@ class BranchPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'canonical GitHub fetch URL'):
             self.prepare(log_folds=folds, repo_id=123)
         self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)))
+        self.git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
         self.assertEqual(self.prepare(log_folds=folds, repo_id=123), 'replacement/wip')
         self.assertEqual((self.slot / 'file').read_text(), 'changed')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
@@ -1889,8 +1890,6 @@ class BranchPreparationTests(unittest.TestCase):
                 self.assertEqual(self.git('branch', '--show-current').strip(), branch)
                 self.assertEqual(self.git('branch', '--list', piece), '')
         retirements = state.read(self.c, 'retirements')
-        self.git('push', 'origin', branch)
-        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)))
         args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
                 '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
         with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \

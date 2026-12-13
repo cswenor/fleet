@@ -1197,7 +1197,9 @@ bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.
 The exact Pad comment must exist on REF and be newer than the launch. To park
 on a replacement branch created during the attempt, push it at HEAD and include
-`Resume branch: BRANCH` on its own line in the comment.
+`Resume branch: BRANCH` on its own line in the comment. After legacy
+`thread reopen`, PARK requires the original launch branch. Reconcile historical
+legacy PARK WIP explicitly when the receipt has no recorded Pad workspace.
 The command reports PARKED, records the park receipt and settles the attempt;
 no merged PR or fake done status is required. Main can use guarded different-ref
 restart to reassign the slot, or same-ref restart to confirm a fresh resume on

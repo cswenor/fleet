@@ -46,14 +46,14 @@ def _settled_park(receipt, attempt):
 
 
 def _resume_branch(c, ref):
+    workspace = c.get('pad_workspace')
     parks = state.read(c, 'parks', {})
-    if not parks:
+    if not parks or not workspace:
         return None
     attempts = state.read(c, threads._name(ref), {}).get(ref, {}).get('attempts', {})
-    workspace = c.get('pad_workspace')
     completed = ((r['at'], launch_id, r.get('resume_branch', r['branch']))
                  for launch_id, r in parks.items()
-                 if r.get('ref') == ref and r.get('pad_workspace', workspace) == workspace
+                 if r.get('ref') == ref and r.get('pad_workspace') == workspace
                  and r.get('branch') and _settled_park(r, attempts.get(launch_id, {})))
     return max(completed, default=(0, '', None))[2]
 
@@ -111,8 +111,13 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     branch = run(['git', 'branch', '--show-current'], slot).strip()
     if not branch:
         raise ValueError('park requires a checked-out task branch')
+    original = launch.get('branch')
+    if not original:
+        raise ValueError('park requires the authoritative launch branch')
+    if attempt.get('authorized_by') and branch != original:
+        raise ValueError('park after thread reopen requires the authoritative launch branch')
     origin = 'origin'
-    if branch != attempt.get('branch'):
+    if branch != original:
         from .launcher import _canonical_origin_fetch
         origin = _canonical_origin_fetch(c, slot, operation='moved-branch PARK')
     head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
@@ -129,8 +134,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
     _require_resume_branch(lambda *args: run(['git', *args], slot).strip(), branch,
-                           attempt.get('branch'), launched.timestamp(), notes[0]['body'])
-    if branch != attempt.get('branch'):
+                           original, launched.timestamp(), notes[0]['body'])
+    if branch != original:
         _require_remote_creation(c, branch, launched.timestamp())
     return branch, head, tolerated, untracked_count
 

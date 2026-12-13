@@ -13,7 +13,7 @@ class ParkingTests(unittest.TestCase):
         self.slot = os.path.realpath(self.temp.name)
         self.c = {'_state': self.slot, 'root': self.slot, 'pad_workspace': 'scratch',
                   'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'}}
-        self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder',
+        self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder', 'branch': 'task-1-wip',
                        'at': 1767225600, 'terminal_incarnation_id': 'incarnation',
                        'worktree': {'id': 'tree', 'path': self.slot}}
         self.attempt = {'attempt_id': 'launch', 'terminal': 'builder', 'slot': self.slot,
@@ -124,15 +124,26 @@ class ParkingTests(unittest.TestCase):
         }})
         self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
 
-    def test_pre_upgrade_completed_park_keeps_its_branch_after_reassignment(self):
+    def test_pre_upgrade_park_without_workspace_does_not_authorize_resume(self):
         receipt = self.park()
         del receipt['pad_workspace'], receipt['resume_branch']
         state.write(self.c, 'parks', {'launch': receipt})
         state.write(self.c, 'launches', {self.slot: {'id': 'successor', 'ref': 'TASK-2'}})
-        self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
+        self.assertIsNone(parking._resume_branch(self.c, 'TASK-1'))
+        self.assertIsNone(parking._resume_branch(self.c | {'pad_workspace': 'other'}, 'TASK-1'))
+
+    def test_reopened_attempt_cannot_park_on_branch_other_than_launch(self):
+        self.branch = 'pre-existing/other'
+        self.attempt.update(branch=self.branch, authorized_by='main-reply', open_message_id='reopened')
+        self.save_attempt()
+        with self.assertRaisesRegex(ValueError, 'after thread reopen requires the authoritative launch branch'):
+            self.park()
+        self.assertEqual(self.sent, [])
 
     def test_opened_task_branch_need_not_embed_the_task_ref(self):
         self.branch = 'scratch/task-83-proof'
+        self.launch['branch'] = self.branch
+        state.write(self.c, 'launches', {self.slot: self.launch})
         self.attempt['branch'] = self.branch
         self.save_attempt()
         receipt = self.park()

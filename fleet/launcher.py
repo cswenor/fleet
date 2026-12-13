@@ -432,7 +432,7 @@ def _prepare_park_resume(c, slot, current, branch, *, dry_run, same_ref):
         if c.get('builder', {}).get('rules_file'):
             _rules_after_checkout(c, slot, local if owner is not None else remote)
     elif current != branch:
-        args = [branch] if owner is not None else ['--track', '-c', branch, remote]
+        args = [branch] if owner is not None else ['--no-track', '-c', branch, remote]
         run(['git', 'switch', '--no-overwrite-ignore', *args], slot)
 
 
