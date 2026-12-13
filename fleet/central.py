@@ -22,7 +22,8 @@ TEXT = (str, type(None))
 NUMBER = (int, float)
 PR = {'number': int, 'title': str, 'url': str, 'branch': str, 'state': str, 'created_at': TEXT,
       'closed_at': TEXT, 'merged_at': TEXT, 'time_to_merge_seconds': (int, type(None)),
-      'merge_state': str, 'checks': [{'name': str, 'status': TEXT, 'conclusion': TEXT}]}
+      'head_in_project': bool, 'merge_state': str,
+      'checks': [{'name': str, 'status': TEXT, 'conclusion': TEXT}]}
 SCHEMA = {'version': int, 'repo': str, 'generated_at': NUMBER, 'errors': [str],
           'github': {'prs': [PR], 'since': str, 'default_branch': str,
                      'commits': [{'sha': str, 'url': str, 'date': str}],
@@ -225,8 +226,10 @@ def render_project(c, store, repo, now, detail=False):
     else:
         rows = []
         for b in inventory.get('builders', []):
-            prs = [p for p in g.get('prs', []) if p.get('branch') == b.get('branch')]
-            rows.append([text(b.get('task') or b.get('title')), ', '.join(pr_link(p) for p in prs) or '—', text(b.get('model')), text(b.get('state')), text(', '.join(b.get('flags', [])))])
+            branch = b.get('branch')
+            prs = ', '.join(pr_link(p) for p in g.get('prs', ())
+                            if branch and p.get('branch') == branch and p.get('head_in_project') is True)
+            rows.append([text(b.get('task') or b.get('title')), prs or '—', text(b.get('model')), text(b.get('state')), text(', '.join(b.get('flags', [])))])
         out += table(['Task', 'PR', 'Model', 'State', 'Flags'], rows) if rows else '<p>No builder sessions</p>'
         if inventory.get('stray_worktrees'):
             out += '<p class="warning">Stray worktrees: ' + text(', '.join(inventory['stray_worktrees'])) + '</p>'

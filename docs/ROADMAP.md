@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-375:** Central links PRs to builders only when the PR's head is from the
+project repository and the branch matches. Older snapshots without head
+repository evidence still show PR activity but omit builder PR links. Log-mode
+builder rows still omit branch details. No extra GitHub reads.
+
 **TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
 before escalating size-only advisories on reused branches. Counting is unchanged.
 TASK-399 tracks the code change without affecting admission or snapshot delivery.
