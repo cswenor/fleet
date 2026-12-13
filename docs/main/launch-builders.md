@@ -118,7 +118,7 @@ same one-shot allowlist and nearest-PLAN precedence as launch/restart.
 Only for Main-briefed manual log-mode tasks in `github.com/cswenor/fleet-review-bot`
 (TASK-382). Main verifies `gh` repo/check access and links this exception in the
 Pad brief. For that task, this procedure overrides generic launch-prompt
-instructions for branch publication, watching, PR reports and completion.
+instructions for branch publication, watching, PR reports, completion and PARK.
 
 Open the normal Fleet task thread from the prepared Fleet lane. Leave its
 branch, files and remotes intact; keep its private Fleet config for task-thread
@@ -171,9 +171,10 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-To pause bot work, record branch and head on Pad. Ask Main in the pending
-subthread, or use `thread question` if none is pending. Main coordinates
-preservation and retirement case by case.
+For any pause, including a durable PARK request, do not run `thread parked`:
+it verifies only the Fleet checkout. Record bot branch and head on Pad. Ask
+Main in the pending subthread, or use `thread question` if none is pending.
+Main coordinates preservation and retirement case by case.
 
 
 ### Per-launch builder model selection (TASK-121)
