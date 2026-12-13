@@ -182,14 +182,17 @@ discarded when a later collection observes a different repository ID.
 Legacy notices without an ID, and retries when no current ID is available,
 follow the existing delivery rules.
 
-When Fleet knows the repository ID and discovers a connected branch owner with
-an exact launch, it confirms the checkout branch before recording the builder
-copy. Disconnection or unknown occupancy keeps a recorded copy pending, even
-after Main receives its copy. The same launch can receive it on reconnect even
-after switching branches. A known replacement, verified retirement, or
-settlement of the one task thread matching the PR branch on that launch
-discards the copy with a reason; a successor never inherits it. Notices without
-an exact launch still use branch discovery.
+When Fleet knows the repository ID and observes a connected branch owner with
+an exact launch, it records a candidate even if the slot lease is busy. It
+confirms the checkout branch under the lease before treating that candidate
+as the intended recipient. A branch mismatch at verification discards the
+candidate, notifies no other builder, and leaves Main's copy unchanged.
+Delivery requires a current omp screen in the original pane. Disconnection,
+an unreadable screen, or unknown occupancy leaves the copy pending. Once
+confirmed, the same launch can receive it even after switching branches.
+Known replacement, verified retirement, or settlement of the one task thread
+matching the PR branch on that launch discards the copy with a recorded
+reason. Notices without an exact launch still use branch discovery.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise

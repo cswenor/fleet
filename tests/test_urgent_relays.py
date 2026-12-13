@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import copy
 import json
 import os
@@ -743,8 +744,9 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def _fail_original_stuck_delivery(self, *, carry=False):
+    def _fail_original_stuck_delivery(self, *, carry=False, busy=False):
         self.c['builder'] = {'slots': ['/slot']}
+        self.c['coordinator'].update(wake=False, builder_wake=False)
         builder = self.s['inventory']['builders'][0]
         builder.update(launch_id='original', incarnation_id='i', binding={'state': 'none'})
         branch = 'task-37-port-for-task-38' if carry else 'feature'
@@ -760,8 +762,11 @@ class UrgentRelayTests(unittest.TestCase):
                 raise CommandError('offline')
             return self.enqueue(c, event, recipient)
 
-        with (patch.object(supervisor, 'enqueue', side_effect=fail_builder),
-              patch.object(supervisor, 'run', return_value=branch + '\n')):
+        with (state.slot_lock(self.c, '/slot') if busy else nullcontext(),
+              patch.object(supervisor, 'enqueue', side_effect=fail_builder),
+              patch.object(supervisor, 'run', return_value=branch + '\n'),
+              patch.object(supervisor, 'orca', return_value={'terminal': {
+                  'source': 'screen', 'handle': 'builder', 'tail': [' π > ○', '╰─']}})):
             _, report = self.cycle(2700)
         self.assertEqual(report['pending'], 1)
         return builder, launch
@@ -769,12 +774,15 @@ class UrgentRelayTests(unittest.TestCase):
     def _stuck_recipients(self):
         return [r for e, r in self.calls if e['key'].startswith('pr_stuck:')]
 
-    def _deliver_stuck_retry(self, now):
+    def _deliver_stuck_retry(self, now, screen=True):
         def confirm_destination(c, event, recipient):
             self.enqueue(c, event, recipient)
             return {'message': {'id': 'm', 'to_handle': recipient}}
 
-        with patch.object(supervisor, 'enqueue', side_effect=confirm_destination):
+        evidence = {'terminal': {'handle': 'builder', 'source': 'screen' if screen else 'screen-unavailable',
+                                 'tail': [' π > ○', '╰─'] if screen else []}}
+        with (patch.object(supervisor, 'enqueue', side_effect=confirm_destination),
+              patch.object(supervisor, 'orca', return_value=evidence)):
             return self.cycle(now)[1]['pending']
 
     def test_pinned_stuck_copy_survives_disconnect_and_reconnect_after_branch_change(self):
@@ -790,6 +798,22 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(self._deliver_stuck_retry(8 * 86400 + 1), 1)
         state.write(self.c, 'launches', {'/slot': launch})
         self.assertEqual(self._deliver_stuck_retry(8 * 86400 + 2), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r', 'builder'])
+
+    def test_stuck_candidate_survives_busy_lease_then_disconnect(self):
+        builder, _ = self._fail_original_stuck_delivery(busy=True)
+        builder['connected'] = False
+        with patch.object(supervisor, 'run', return_value='feature\n'):
+            self.assertEqual(self._deliver_stuck_retry(2701), 1)
+            builder['connected'] = True
+            self.assertEqual(self._deliver_stuck_retry(2702), 0)
+        self.assertEqual(self._stuck_recipients(), ['run:r', 'builder'])
+
+    def test_stuck_retry_requires_an_observed_omp_screen(self):
+        self._fail_original_stuck_delivery()
+        self.assertEqual(self._deliver_stuck_retry(2701, screen=False), 1)
+        self.assertEqual(self._stuck_recipients(), ['run:r'])
+        self.assertEqual(self._deliver_stuck_retry(2702), 0)
         self.assertEqual(self._stuck_recipients(), ['run:r', 'builder'])
 
     def test_pinned_stuck_copy_drops_on_replacement_even_in_same_pane(self):
