@@ -453,8 +453,8 @@ acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
 repository's stable ID and exact task branch head, without following renames.
-The ID must match the launch
-and the returned head must match local HEAD. PARK never consults local Git
+The ID must match the launch, and the returned head must match local HEAD.
+PARK never consults local Git
 remotes. It then verifies the local branch, head, index and tracked status.
 Sparse checkouts and gitlinks are refused without entering any submodule.
 So are assume-unchanged or skip-worktree entries and
@@ -471,8 +471,10 @@ A refused proof leaves `STARTED` without a send receipt. An ambiguous send
 leaves `STARTED` with the exact attempt fenced against further task-thread
 actions except resolving the same receipt. After a known native ID and Pad
 record are durable, append `parked` under the same slot lease. Interruption
-before the append allows completing the same receipt without another send;
-after the append the same command returns the recorded receipt. `PARKED`
+before the append allows completing the same receipt without another send.
+Disposable `retire` refuses while a PARK receipt is pending on the exact
+launch, even if the fold still says `STARTED`. After the append the same
+PARK command returns the recorded receipt. `PARKED`
 remains occupied and does not qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.

@@ -302,6 +302,27 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
     return report
 
 
+def _read_attempt(c, lane, *, parked_replay=False):
+    # The slot lease covers the read and every atomic replacement.
+    digest = sha256(lane.launch_id.encode()).hexdigest()
+    name = f'{lane.slot}-thread-{digest}'
+    scope = {field: getattr(lane, field) for field in (
+        'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
+    if parked_replay:
+        # PARK is the immediately following event; replay its original receipt.
+        scope['seq'] -= 1
+    attempt = state.read(c, name, {'scope': scope})
+    if attempt.get('scope') != scope:
+        raise ValueError('thread receipt does not match the current journal launch and sequence')
+    return name, attempt
+
+
+def require_no_pending_park(c, lane):
+    """Refuse retirement under the slot lease until the same PARK is resolved."""
+    if 'park' in _read_attempt(c, lane)[1]:
+        raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
+
+
 def execute(c, args):
     command = args.thread_command
     if command not in _COMMANDS:
@@ -327,18 +348,7 @@ def execute(c, args):
             raise ValueError('thread requires the exact current primary journal launch')
         if launch.get('run') != c['coordinator']['run'] or launch.get('pad_workspace') != c['pad_workspace']:
             raise ValueError('thread requires the Run and Pad workspace recorded at launch')
-        # One file per launch, independent of all legacy receipts. The slot
-        # lease covers the read, observations, send and every atomic replacement.
-        digest = sha256(lane.launch_id.encode()).hexdigest()
-        name = f'{lane.slot}-thread-{digest}'
-        scope = {field: getattr(lane, field) for field in (
-            'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
-        if parked_replay:
-            # PARK is the immediately following event; replay its original receipt.
-            scope['seq'] -= 1
-        attempt = state.read(c, name, {'scope': scope})
-        if attempt.get('scope') != scope:
-            raise ValueError('thread receipt does not match the current journal launch and sequence')
+        name, attempt = _read_attempt(c, lane, parked_replay=parked_replay)
         if command != 'open' and not attempt.get('recorded'):
             raise ValueError('thread requires the recorded primary attempt; run thread open first')
 

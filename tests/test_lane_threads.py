@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import cli, lane_completion, lane_threads, lanelog, mailbox, state
+from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, mailbox, state
 from fleet.commands import run
 
 
@@ -313,6 +313,11 @@ class LaneThreadTests(unittest.TestCase):
                 self.park()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertIn('message-1', self.pad.call_args.args[-1])
+        with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.object(lane_retirement.health, 'collect') as inventory,
+              self.assertRaisesRegex(ValueError, 'PARK in progress')):
+            lane_retirement.retire(self.c, self.slot, self.lane.launch_id)
+        inventory.assert_not_called()
         result = self.park()
         self.assertEqual(result['head'], git('rev-parse', 'HEAD'))
         self.assertEqual(result['untracked_count'], 52)
@@ -463,6 +468,11 @@ class LaneThreadTests(unittest.TestCase):
             self.park()
         with self.assertRaisesRegex(ValueError, 'PARK report in progress'):
             self.thread('result', body='do not replace')
+        with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.object(lane_retirement.health, 'collect') as inventory,
+              self.assertRaisesRegex(ValueError, 'PARK in progress')):
+            lane_retirement.retire(self.c, self.slot, self.lane.launch_id)
+        inventory.assert_not_called()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertEqual(len(self.delivered), 1)
 
