@@ -75,11 +75,14 @@ never edit the attestation or the legacy receipts to manufacture vacancy.
    Orca inventory, not a replay, against the actual cutover slots. Resolve any
    conflicts before proceeding; a file-only FREE is not enough.
 3. While still frozen, verify the live import inputs are unchanged from the
-   copied receipts. Check that **none** of the imported `slot-*.jsonl` or their
-   matching `slot-*.lock` filenames exists in the live state directory (including
-   symlinks); copy just those logs and locks, with mode 0600, into live state.
-   Verify every copied log matches the rehearsal. On partial copy, keep both
-   authorities stopped and reconcile before continuing. Do not replace old logs.
+   copied receipts. Check that **none** of the destination `slot-*.jsonl` names
+   exists, including symlinks. Keep each existing legacy `slot-*.lock` in
+   place: both modes lease the same inode. It must be a private regular file,
+   not a symlink or hard link. For a missing lock only, copy its matching
+   scratch lock with mode 0600. Then copy the imported logs with mode 0600
+   and verify each matches the rehearsal. On partial copy, keep both
+   authorities stopped and reconcile before continuing. Do not replace old logs
+   or locks.
    Switch the private config to `lane_log: log`. On systemd, use a project-unit
    drop-in that clears `ExecStart=` and repeats the installed command with
    `serve --no-deliver`. Do not run `install-service` in log mode; the CLI does
