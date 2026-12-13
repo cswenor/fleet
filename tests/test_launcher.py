@@ -1608,6 +1608,60 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-m', 'change')
 
+    def test_ordinary_branch_refuses_unmapped_main_before_fetch_or_checkout(self):
+        main = 'refs/remotes/origin/main'
+        default = '+refs/heads/*:refs/remotes/origin/*'
+        self.git('push', str(self.remote), 'HEAD:refs/heads/other')
+        self.git('fetch', 'origin')
+        self.git('push', str(self.remote), '--delete', 'other')
+        self.git('config', '--unset-all', 'remote.origin.fetch')
+        fetch_head = (self.slot / '.git' / 'FETCH_HEAD').read_bytes()
+        refs = self.git('show-ref')
+        for specs in (
+                (),
+                ('+refs/heads/other:refs/remotes/origin/other',),
+                ('+refs/heads/main:refs/remotes/origin/not-main',),
+                (default, '^refs/heads/main'),
+                ('^refs/heads/ma*', default)):
+            for spec in specs:
+                self.git('config', '--add', 'remote.origin.fetch', spec)
+            for mode in ('legacy', 'log'):
+                with self.subTest(specs=specs, mode=mode):
+                    self.c['lane_log'] = mode
+                    with self.assertRaisesRegex(ValueError, 'configure the default fetch refspec'):
+                        self.prepare()
+                    self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                    self.assertEqual(self.git('show-ref'), refs)
+                    self.assertEqual(self.git('rev-parse', main).strip(), self.base)
+                    self.assertEqual((self.slot / '.git' / 'FETCH_HEAD').read_bytes(), fetch_head)
+            if specs:
+                self.git('config', '--unset-all', 'remote.origin.fetch')
+
+    def test_ordinary_branch_refreshes_main_even_with_shadowing_tags(self):
+        self.git('tag', 'main')
+        self.git('tag', 'origin/main')
+        self.git('switch', '-c', 'publish')
+        (self.slot / 'new-rules').write_text('published rules')
+        self.git('add', 'new-rules')
+        self.git('commit', '-m', 'new remote main')
+        latest = self.git('rev-parse', 'HEAD').strip()
+        self.git('push', str(self.remote), 'HEAD:refs/heads/main')
+        self.git('switch', 'main')
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main').strip(), self.base)
+        self.c['builder'] = {'rules_file': 'new-rules'}
+        for mode, spec in (
+                ('legacy', '+refs/heads/*:refs/remotes/origin/*'),
+                ('log', '+refs/heads/main:refs/remotes/origin/main')):
+            with self.subTest(mode=mode):
+                self.c['lane_log'] = mode
+                self.git('config', 'remote.origin.fetch', spec)
+                self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
+                self.assertEqual(self.prepare(), 'task-123-fix-branch')
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), latest)
+                self.assertEqual((self.slot / 'new-rules').read_text(), 'published rules')
+                self.git('switch', 'main')
+                self.git('branch', '-D', 'task-123-fix-branch')
+
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'
         user.write_bytes(b'private\x00bytes')

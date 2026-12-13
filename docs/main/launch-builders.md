@@ -47,15 +47,13 @@ Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
 Git can select that group instead of the remote when Fleet fetches.
-Before ordinary different-ref preparation, check `git config --get-all remote.origin.fetch`.
-The refspecs must map `refs/heads/main` to `refs/remotes/origin/main`, with no
-negative refspec excluding `main`. The default clone mapping
-`+refs/heads/*:refs/remotes/origin/*` covers it. Otherwise a successful fetch
-can leave `origin/main` stale and Fleet can create a task branch from it.
-Correct the lane's mapping before launch, when no Fleet command is running.
-These are operator requirements, not launcher checks.
+Before the ordinary different-ref fetch, Fleet checks `remote.origin.fetch`.
+It must map `refs/heads/main` to `refs/remotes/origin/main` without excluding
+`main`. If launch refuses, configure the default clone refspec
+`+refs/heads/*:refs/remotes/origin/*` when no Fleet command is running.
+Clone shape, origin URL and fetch groups remain operator requirements.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
-`task-<n>-<title-slug>` from `origin/main` (or reuses
+`task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.

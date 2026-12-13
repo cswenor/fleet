@@ -383,6 +383,34 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
+_ORIGIN_MAIN = 'refs/remotes/origin/main'
+
+
+def _require_main_fetch_mapping(slot):
+    message = ('launch withheld: remote.origin.fetch must map refs/heads/main to '
+               f'{_ORIGIN_MAIN} without excluding it; configure the default fetch refspec '
+               '(+refs/heads/*:refs/remotes/origin/*) and retry')
+    try:
+        refspecs = run(['git', 'config', '--null', '--get-all', 'remote.origin.fetch'], slot).split('\0')
+    except CommandError as exc:
+        raise ValueError(message) from exc
+    maps_main = False
+    for refspec in refspecs:
+        source, _, destination = refspec.lstrip('+').partition(':')
+        excluded = source.startswith('^')
+        pattern = re.escape(source.removeprefix('^')).replace(r'\*', '(.*)', 1)
+        match = re.fullmatch(pattern, 'refs/heads/main')
+        if not match:
+            continue
+        if excluded:
+            raise ValueError(message)
+        if match.groups():
+            destination = destination.replace('*', match[1], 1)
+        maps_main |= destination == _ORIGIN_MAIN
+    if not maps_main:
+        raise ValueError(message)
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
@@ -394,7 +422,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     same_ref = previous.get('ref') == ref
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
-    if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+    if not keep_uncommitted and run(
+            ['git', '--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
     if same_ref and not dry_run:
         # Launch admission already proved the old session no longer owns the
@@ -425,6 +454,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
         return current, inventory, None
+    _require_main_fetch_mapping(slot)
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -461,14 +491,14 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        destination = target or 'origin/main'
+        destination = target or _ORIGIN_MAIN
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
         if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, 'origin/main'], slot)
+            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
             break
         if local in refs:
             run(['git', 'switch', branch], slot)
