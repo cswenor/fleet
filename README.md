@@ -477,8 +477,9 @@ From the configured Main terminal, run `fleet --config C critical-path add PR`,
 only private project state, not GitHub labels or CI, and takes effect on the
 next supervisor cycle without a restart. Critical-path designations are
 GitHub.com-only; GitHub Enterprise Server is not supported for this feature.
-Each command verifies the live GitHub.com repository ID before acting;
-a failed check leaves state untouched.
+The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
+Each command requires a live GitHub.com ID that matches a fresh supervisor
+snapshot. A failed check leaves state untouched.
 Designations from another repository or a legacy unbound list are ignored.
 For this upgrade, back up `critical-path.json` and restart the project's
 supervisor with owner approval before using `critical-path add` or `remove`.

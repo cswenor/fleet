@@ -1,7 +1,7 @@
 """Local critical-path PR designations scoped to a GitHub.com repository."""
 import os
 import stat
-from . import github, github_api, state
+from . import github, github_api, snapshot, state
 from .commands import CommandError, gh
 
 
@@ -40,12 +40,14 @@ def manage(c, action, pr):
         raise ValueError('critical-path requires the configured Main terminal identity')
     if action != 'list' and pr < 1:
         raise ValueError('critical-path PR number must be positive')
-    with github_api.Session(c) as session:
-        session.require_app = bool(c.get('github', {}).get('read_auth'))
-        # Resolve the same effective repository as the supervisor, then check its host.
+    with github_api.Session(c):
         repo_id = github.github_com_repo_id(gh(c, 'api', f'repos/{c["repo"]}'))
     if repo_id is None:
         raise CommandError('GitHub.com repository ID unavailable')
+    observed, info = snapshot.shared(c, repo_id=repo_id)
+    data = observed.get('github') if observed is not None else None
+    if info['source'] != 'fresh' or not isinstance(data, dict) or data.get('repo_move_error'):
+        raise CommandError('No fresh matching GitHub.com snapshot; restart or repair the project supervisor')
     if action == 'list':
         return sorted(listed_prs(c, repo_id))
     with state.lock(c, _STATE):
