@@ -7,6 +7,8 @@ import shutil
 import sys
 import yaml
 
+from .state import project_path
+
 STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
@@ -277,6 +279,5 @@ def load(path, *, require_orca=True):
         if not c['orca']:
             raise ValueError('set orca to the absolute Orca CLI path')
     c['_path'] = str(path)
-    base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    c['_state'] = str(base / 'fleet' / c['repo'].replace('/', '--'))
+    c['_state'] = str(project_path(c['repo']))
     return c

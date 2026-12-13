@@ -1,5 +1,5 @@
 """Blocking process for async shell completion; no model-turn polling."""
-from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 import sys
@@ -27,6 +27,12 @@ def _initial_view(current, number):
 
 def _initial_events(current, number):
     return [e for e in github.events({}, _initial_view(current, number)) if e.get('pr') == number]
+
+
+def _watch_state(c, number):
+    repo = c['repo']
+    repo_key = sha256(repo.encode()).hexdigest()
+    return {'repo': repo, '_state': str(state.directory(c) / 'watch-pr' / repo_key / str(number))}
 
 
 def _receipt(c, caller, number, initial, include_seen=False, record_only=False):
@@ -65,22 +71,31 @@ def _check_baseline(c, caller, number, pr):
     return {**pr, 'checks': previous['checks']}
 
 
-@contextmanager
-def _ownership(c, caller, number):
+def _claim(c, caller, number):
     key = json.dumps([c['repo'], number, caller])
     generation = uuid.uuid4().hex
     with state.lock(c, 'watch-pr-owners', wait_seconds=5):
         owners = state.read(c, 'watch-pr-owners', {})
         owners[key] = generation
         state.write(c, 'watch-pr-owners', owners)
+    return key, generation
+
+
+def _release(c, key, generation):
     try:
-        yield key, generation
-    finally:
-        with state.lock(c, 'watch-pr-owners', wait_seconds=5):
+        with state.lock(c, 'watch-pr-owners', wait_seconds=0):
             owners = state.read(c, 'watch-pr-owners', {})
-            if owners.get(key) == generation:
-                del owners[key]
-                state.write(c, 'watch-pr-owners', owners)
+            if owners.get(key) != generation:
+                return False
+            del owners[key]
+            state.write(c, 'watch-pr-owners', owners)
+            return True
+    except ValueError as error:
+        if not isinstance(error.__cause__, BlockingIOError):
+            raise
+        # The receipt is atomically replaced. Check it without waiting; the next
+        # claim replaces any generation we couldn't clean up.
+        return _owns(c, key, generation)
 
 
 def _owns(c, key, generation):
@@ -137,11 +152,26 @@ def _queue_events(before, after, number):
 
 def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
-    with _ownership(c, caller, number) as (key, generation):
-        return _watch(c, number, timeout, interval, caller, include_seen, key, generation)
+    pr_state = _watch_state(c, number)
+    key, generation = _claim(pr_state, caller, number)
+    error = None
+    try:
+        result = _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, generation)
+    except (ValueError, OSError, CommandError) as exc:
+        # These are the errors the CLI reports as re-armable watch outcomes.
+        error = exc
+    finally:
+        owned = _release(pr_state, key, generation)
+    if error is not None:
+        if owned:
+            raise error
+    elif owned or 'events' in result:
+        # Event results were committed while holding the ownership lock.
+        return result
+    return {'pr': number, 'event': 'superseded'}
 
 
-def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
+def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, generation):
     deadline = time.monotonic() + timeout
     github_usage.record()
     before = None
@@ -153,27 +183,35 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
     delay = interval
     evidence_deadline = None
     waiting_snapshot = False
-    with github_api.Session(c) as session:
+    with github_api.Session(c, deadline=deadline if timeout else None) as session:
         session.require_app = True
         while first or time.monotonic() < deadline:
             first = False
-            if not _owns(c, key, generation):
+            if not _owns(pr_state, key, generation):
                 return superseded
             started = dict(session.stats)
             after, source, budget = _shared_snapshot(c, number)
             deferred = None
             unavailable = False
             waiting_snapshot = after is None
-            if after is None:
+            direct = after is None
+            if direct:
                 # App configuration can resolve to stock; require actual identity.
                 if session.auth.get('kind') == 'app_installation':
                     try:
+                        session.check_deadline()
                         after = github.collect(c, number)
                         waiting_snapshot = False
+                    except github_api.CollectionDeadlineExpired:
+                        waiting_snapshot = False
+                        break
                     except github_api.BudgetLow as error:
                         deferred = error.reset
                         waiting_snapshot = False
                     except CommandError as error:
+                        if timeout and time.monotonic() >= deadline:
+                            waiting_snapshot = False
+                            break
                         if error.code != 'app_read_unavailable':
                             raise
                 if waiting_snapshot:
@@ -194,11 +232,15 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                                   'blocked_until': deferred or session.blocked_until}), file=sys.stderr, flush=True)
             # Serialize the ownership check and event/receipt commit with registration.
             # A replacement may have started while collect was in flight.
-            with state.lock(c, 'watch-pr-owners', wait_seconds=5):
-                if not _owns(c, key, generation):
+            with state.lock(pr_state, 'watch-pr-owners', wait_seconds=5):
+                if not _owns(pr_state, key, generation):
                     return superseded
                 if unavailable:
                     return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
+                # Admit a direct result before touching baseline or receipt state.
+                # Once admitted, finish publication even if local writes cross the deadline.
+                if direct and (after is not None or deferred is not None) and timeout and time.monotonic() >= deadline:
+                    break
                 if deferred is not None:
                     return {'pr': number, 'event': 'github_budget_deferred', 'until': deferred}
                 if after is not None:
@@ -209,14 +251,14 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                                   file=sys.stderr, flush=True)
                     pr = next((p for p in after['prs'] if p['number'] == number), {})
                     churn = {'churn': pr['churn']} if 'churn' in pr else {}
-                    baseline = _check_baseline(c, caller, number, pr)
+                    baseline = _check_baseline(pr_state, caller, number, pr)
                     if pr.get('state') in ('merged', 'closed'):
                         events = (_initial_events(after, number) if before is None else
                                   [e for e in github.events(before, after) if e.get('pr') == number])
-                        _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                        _receipt(pr_state, caller, number, _initial_events(after, number), record_only=True)
                         return {'pr': number, 'event': pr['state'], 'events': events, **churn}
                     if before is None:
-                        initial = _receipt(c, caller, number, _initial_events(after, number), include_seen)
+                        initial = _receipt(pr_state, caller, number, _initial_events(after, number), include_seen)
                         checks = ([e for e in github.events(
                             {'prs': [baseline]}, after, aggregate_checks=True)
                             if e.get('pr') == number and ':checks:' in e['key']]
@@ -228,7 +270,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
                                    if e.get('pr') == number]
                         changes += _queue_events(before, after, number)
                         if changes:
-                            _receipt(c, caller, number, _initial_events(after, number), record_only=True)
+                            _receipt(pr_state, caller, number, _initial_events(after, number), record_only=True)
                             return {'pr': number, 'events': changes, **churn}
                     # Ignore rolling collection windows and unrelated repository
                     # activity; retain all selected-PR progress, even non-waking updates.
@@ -244,8 +286,8 @@ def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
             remaining = max(0, deadline - time.monotonic())
             if remaining:
                 time.sleep(min(delay, remaining))
-    with state.lock(c, 'watch-pr-owners', wait_seconds=5):
-        if not _owns(c, key, generation):
+    with state.lock(pr_state, 'watch-pr-owners', wait_seconds=5):
+        if not _owns(pr_state, key, generation):
             return superseded
         if waiting_snapshot:
             return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}

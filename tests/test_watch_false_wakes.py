@@ -110,12 +110,13 @@ class WatchFalseWakeTests(unittest.TestCase):
 
     def test_terminal_pr_clears_check_baseline(self):
         from fleet import state
+        shard = watcher._watch_state(self.c, 7)
         for terminal in ('merged', 'closed'):
             with self.subTest(terminal=terminal):
                 self.watch(history(pull()))
-                self.assertTrue(state.read(self.c, 'watch-pr-checks'))
+                self.assertTrue(state.read(shard, 'watch-pr-checks'))
                 self.assertEqual(self.watch(history(pull(state=terminal)))['event'], terminal)
-                self.assertEqual(state.read(self.c, 'watch-pr-checks'), {})
+                self.assertEqual(state.read(shard, 'watch-pr-checks'), {})
 
     def test_rearmed_failure_reports_one_check_transition(self):
         pending = history(pull(checks=[{'name': 'proof', 'status': 'in_progress', 'conclusion': None}]))

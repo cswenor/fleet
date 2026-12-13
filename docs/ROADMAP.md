@@ -145,6 +145,17 @@ instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
 Existing prompt text, review semantics, CI and App enforcement are unchanged.
 Project config updates and consumer resync are Main-owned.
 
+**TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
+retryable outcome, including after a GitHub error. An event committed by the
+owning watch is returned even if another watch holds the lock during cleanup.
+TASK-301 isolates watch ownership and receipts by repository and PR, so another
+PR holding its lock cannot block an active watch from reporting a live change.
+TASK-303 refuses to create a second project state directory if a single existing
+path matches except for casing. A different repository reusing that name needs
+[isolated state](main/installation.md#repository-name-reuse). Config loading is
+unchanged and no state is migrated. TASK-305 tracks watch-key casing on case-insensitive
+volumes and overlapping first use before a state root exists.
+
 ## Remaining work and concrete acceptance
 
 ### TASK-256 — One append-only event log per lane
@@ -230,6 +241,13 @@ used by inbox wake or guarded retirement. Shared rollout is Main-owned.
 TASK-208 extends this to multi-fieldset forms that show answer progress in the
 title, including compact and scrolled views. The current Ask footer is still
 required for progress-titled widgets; they never count as idle.
+
+### TASK-232 — Bound direct GitHub collection in `watch-pr`
+
+Direct PR data requests share the remaining watch deadline. Results not accepted
+by the deadline return `timeout`; local writes for accepted results can finish
+after it. [App bootstrap or renewal](main/github-watch.md#github-read-identity-and-budgets)
+can exceed a short `--timeout`, including between pages (TASK-297).
 
 ### TASK-185 — Advisory PR churn and divergence
 

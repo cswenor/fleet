@@ -49,6 +49,20 @@ resets. Coordinate Project Alpha-only requests through Project Alpha Main, not i
   **Main was not started**. No Orca restart verification was attempted. Runtime
   receipts and the startup handover are also on elsewhere TASK-2694/fleet PLAN-9.
 
+### Repository name reuse
+
+A case-only state directory match is not proof of repository identity. If the
+config refers to the same repository, restore the repo spelling in the error.
+If a different repository reused the name, do not point it at the old state.
+
+Use a separate private `XDG_STATE_HOME` for the new project's CLI invocations
+and supervisor, set consistently before either starts. On Linux, supply it in
+the new supervisor's private `EnvironmentFile` and in the shell that runs its
+Fleet commands. Alternatively, once the old project's supervisor and all
+state-using lanes are quiescent, archive its state directory outside the
+`$XDG_STATE_HOME/fleet` parent (default `~/.local/state/fleet`) before starting
+the new project. Fleet never moves or merges the retired state automatically.
+
 ### Repo moved or renamed
 
 REST follows GitHub repository redirects; completion searches using `repo:` do

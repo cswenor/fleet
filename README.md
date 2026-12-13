@@ -414,11 +414,18 @@ safe restart refusal/manual reconciliation, partial capture and real wait delive
 
 
 One service per project, private state under
-`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Atomic snapshots,
-pending events and successful per-recipient delivery receipts survive process
-restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
-is at-least-once across a crash between Orca accepting a send and the local
-receipt write; no exactly-once guarantee. Read-only runs retain pending
+`$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
+capitalization of `repo`. Before creating a project state directory, Fleet refuses
+a new spelling if it finds exactly one existing directory that matches except
+for case. It does not move or change that state. If a different repository
+reused the name, follow the [state isolation procedure](docs/main/installation.md#repository-name-reuse).
+Config loading and existing
+paths are unaffected. A case alias on a case-insensitive volume still uses the
+existing directory, but changing `repo` casing there can reset PR watch continuity.
+Atomic snapshots, pending events and successful per-recipient delivery receipts
+survive process restarts. Supervisor/launcher locks prevent duplicate local
+instances. Delivery is at-least-once across a crash between Orca accepting a
+send and the local receipt write; no exactly-once guarantee. Read-only runs retain pending
 deliverable events until delivery is enabled. Routine PR status mail is off
 by default. Set `github.relay_status_events: true` to receive it,
 including first sightings of DIRTY, failing checks, merged, and closed PRs in
@@ -606,13 +613,16 @@ Only one watch owns each repo/PR/resolved caller key (anonymous is a key too).
 A replacement registers a new generation; the older process returns
 `event: superseded` at its next interval or after an in-flight collection, without
 signals or kills. Do not re-arm that superseded process.
+Different repository/PR pairs do not contend for ownership or event commits.
+When updating from the project-wide watch lock, let old watches finish and
+re-arm on the updated CLI. Prior watch state is not migrated.
 PR/check/comment/review/merge-group supervisor relays target Main's Run only;
 only the supervisor-specific `pr_stuck` inactivity timer retains a builder copy.
 Supervisor and `watch-pr` check events compare head and overall
 pending/success/failure, not individual job progress. Named callers retain their
 last observed checks across watch invocations, so completion between timeout and
 re-arm emits once. Baselines reset on a new head or merged/closed observation,
-expire after 24 hours, and retain at most 128 caller/repo/PR entries per project.
+expire after 24 hours, and retain at most 128 caller entries per repository/PR.
 Cold-start green remains quiet; anonymous watches have no cross-invocation baseline.
 Check-run failure summaries ignore older
 same-name/head attempts only with matching App/check-suite identity; independent

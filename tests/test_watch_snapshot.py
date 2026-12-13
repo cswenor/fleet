@@ -2,11 +2,13 @@ import copy
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import snapshot, state, watcher
+from fleet import github_api, snapshot, state, watcher
+from fleet.commands import CommandError
 from test_initial_events import history, pull
 
 
@@ -79,6 +81,153 @@ class SharedSnapshotTests(unittest.TestCase):
                     self.watch()
                 collect.assert_called_once_with(self.c, 7)
                 self.assertEqual(json.loads(stderr.getvalue())['snapshot'], reason)
+
+    def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
+        self.c.update(root=self.c['_state'], github={'read_auth': {'configured': True}})
+        pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
+              'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
+              'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
+              'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
+        next_page = 'https://api.github.com/repos/owner/repo/commits/sha/check-runs?page=2'
+        cases = ((next_page, 0.125), (next_page, 1.859375), ('graphql', 0.125),
+                 ('renewal', 0.125), (None, 0.125))
+        for slow, page_time in cases:
+            with self.subTest(slow=slow, page_time=page_time):
+                clock = [1000]
+                calls = []
+                first_bootstrap = True
+
+                def resolve(c):
+                    nonlocal first_bootstrap
+                    if first_bootstrap:
+                        first_bootstrap = False
+                        return None, {'kind': 'stock'}
+                    if clock[0] >= 1000.25 and slow == 'renewal':
+                        clock[0] = 1003
+                    token = 'renewed' if clock[0] >= 1000.25 else 'original'
+                    return {'GH_TOKEN': token}, {'kind': 'app_installation', 'installation_id': 42}
+
+                def run(argv, *, timeout, env, **kwargs):
+                    endpoint = argv[5] if argv[2] == '-i' else argv[2]
+                    calls.append((endpoint, timeout))
+                    # The token used by the first check page expires before the second.
+                    if clock[0] >= 1000.25 and env['GH_TOKEN'] != 'renewed':
+                        return subprocess.CompletedProcess(argv, 1, 'HTTP/2 401\n\n{}', 'gh: Bad credentials')
+                    if endpoint == slow:
+                        self.assertEqual(timeout, 1002 - clock[0])
+                        clock[0] += timeout
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    clock[0] += page_time if 'check-runs?' in endpoint and endpoint != next_page else 0.125
+                    headers = ''
+                    if endpoint.endswith('/pulls/7'):
+                        data = pr
+                    elif 'check-runs?' in endpoint:
+                        data = {'check_runs': []}
+                        if endpoint != next_page:
+                            headers = f'\nLink: <{next_page}>; rel="next"'
+                    elif endpoint == 'graphql':
+                        data = {'data': {'repository': {'pullRequest': {
+                            'headRefOid': 'sha', 'mergeQueueEntry': None}}}}
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(data), '')
+                    elif 'actions/runs?' in endpoint:
+                        data = {'workflow_runs': []}
+                    else:
+                        data = []
+                    return subprocess.CompletedProcess(
+                        argv, 0, f'HTTP/2 200{headers}\n\n{json.dumps(data)}', '')
+
+                with patch('fleet.github_auth.resolve', side_effect=resolve), \
+                        patch('fleet.commands.subprocess.run', side_effect=run), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    result = self.watch(timeout=2)
+                self.assertEqual(calls[0], ('repos/owner/repo/pulls/7', 2))
+                if slow == 'renewal':
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+                    continue
+                self.assertEqual(calls[2], (next_page, 2 - 0.125 - page_time))
+                if slow:
+                    self.assertEqual(calls[-1][0], slow)
+                    self.assertEqual(clock[0], 1002)
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+                else:
+                    self.assertIn('draft', result['events'][0]['subject'])
+
+    def test_late_budget_deferral_returns_timeout_instead(self):
+        for elapsed in (1, 3):
+            with self.subTest(elapsed=elapsed):
+                clock = [1000]
+
+                def collect(*args):
+                    clock[0] += elapsed
+                    raise github_api.BudgetLow(1200)
+
+                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch.object(watcher.github, 'collect', side_effect=collect), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    result = self.watch(timeout=2)
+                if elapsed == 1:
+                    self.assertEqual(result, {'pr': 7, 'event': 'github_budget_deferred', 'until': 1200})
+                else:
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+
+    def test_transport_timeout_is_clean_only_after_watch_deadline(self):
+        self.c['root'] = self.c['_state']
+        for elapsed in (60, 62):
+            with self.subTest(elapsed=elapsed):
+                clock = [1000]
+
+                def run(argv, *, timeout, **kwargs):
+                    self.assertEqual(timeout, 60)
+                    clock[0] += elapsed
+                    raise subprocess.TimeoutExpired(argv, timeout)
+
+                with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch('fleet.commands.subprocess.run', side_effect=run), \
+                        patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                    if elapsed == 60:
+                        with self.assertRaises(CommandError):
+                            self.watch(timeout=61)
+                    else:
+                        self.assertEqual(self.watch(timeout=61), {'pr': 7, 'event': 'timeout', 'seconds': 61})
+
+    def test_late_collection_does_not_consume_initial_event(self):
+        clock = [1000]
+        self.current['prs'][0]['draft'] = True
+
+        def finish_late(*args):
+            clock[0] += 3
+            return self.current
+
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.github, 'collect', side_effect=finish_late):
+            self.assertEqual(watcher.watch(self.c, 7, timeout=2, terminal='same-caller'),
+                             {'pr': 7, 'event': 'timeout', 'seconds': 2})
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.github, 'collect', return_value=self.current):
+            result = watcher.watch(self.c, 7, timeout=2, terminal='same-caller')
+        self.assertIn('draft', result['events'][0]['subject'])
+
+    def test_timely_direct_result_is_delivered_and_recorded_when_local_write_runs_late(self):
+        clock = [1000]
+        self.current['prs'][0]['draft'] = True
+        write = state.write
+
+        def write_slow_baseline(c, name, value):
+            if name == 'watch-pr-checks':
+                clock[0] = 1003
+            write(c, name, value)
+
+        with patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.github, 'collect', return_value=self.current):
+            with patch.object(state, 'write', side_effect=write_slow_baseline):
+                result = watcher.watch(self.c, 7, timeout=2, terminal='same-caller')
+            self.assertIn('draft', result['events'][0]['subject'])
+            # The next watch does not redeliver the event after the slow write.
+            result = watcher.watch(self.c, 7, timeout=0, terminal='same-caller')
+            self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 0})
 
     def follow(self, samples):
         clock = [1000]
