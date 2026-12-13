@@ -22,8 +22,11 @@ cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
-metadata rows per attempt, never bodies; canonical question replies retain the
-decision body for Pad retries. Any ledger write lazily compacts old indexes,
+metadata rows per attempt, never bodies. Legacy compaction separately saves the
+eight newest native reply candidates per pending question without consulting
+coordinator config or settling the question. `thread wait` checks candidates
+against the current coordinator matcher; selected replies retain their decision
+body for Pad retries. Any ledger write lazily compacts old indexes,
 including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder

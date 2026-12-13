@@ -162,34 +162,60 @@ class ThreadTests(unittest.TestCase):
         self.assertNotIn('body', result['messages'][0])
         self.assertTrue(any('Decision: approved' in body for _, body in self.pads))
 
-    def test_migration_preserves_pending_question_and_inbox_only_unrecorded_reply(self):
+    def test_migration_recovers_inbox_only_reply_after_restoring_coordinator(self):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
         ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
         attempt['inbox'] = {str(i): {'id': str(i), 'thread_id': 'unrelated',
                                     'body': 'noise' * 600} for i in range(1001)}
-        attempt['inbox']['msg_other'] = self.answer(q, 'msg_other', from_handle='other')
         attempt['inbox']['msg_reply'] = self.answer(q)
         # Old versions wrote the complete mailbox, including unrelated bodies.
         path = state.directory(self.c) / 'threads-TASK-1.json'
         path.write_text(json.dumps(ledger))
         before = path.stat().st_size
         # A write by check/steering must rescue the reply before native history expires.
-        state.write(self.c, 'threads-TASK-1', json.loads(path.read_text()))
-        pending = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
-        self.assertEqual(pending['questions'][q['thread_id']]['body'], 'approve?')
-        self.assertEqual(pending['questions'][q['thread_id']]['reply']['body'], 'approved')
-        self.assertFalse(pending['questions'][q['thread_id']].get('reply_recorded', False))
-        self.messages = []
+        stale = {**self.c, 'coordinator': {'terminal': 'other', 'run': 'run_other'}}
+        state.write(stale, 'threads-TASK-1', json.loads(path.read_text()))
+        self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         migrated = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
-        self.assertEqual(set(migrated['inbox']), {'msg_reply', 'msg_other'})
+        self.assertEqual(set(migrated['inbox']), {'msg_reply'})
         self.assertTrue(all('body' not in m for m in migrated['inbox'].values()))
         self.assertLess(path.stat().st_size, before // 100)
         self.assertTrue(migrated['questions'][q['thread_id']]['reply_recorded'])
 
-    def test_inbox_bound_preserves_canonical_reply_and_archived_attempts(self):
+    def test_cached_plain_status_does_not_crowd_out_legacy_inbox_reply(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
+        attempt['questions'][q['thread_id']]['reply'] = self.answer(
+            q, 'msg_status', subject='CI running', body='Not a ruling')
+        attempt['inbox'] = {'msg_reply': self.answer(q, body='Record this ruling')}
+        stale = {**self.c, 'coordinator': {'terminal': 'other', 'run': 'run_other'}}
+        state.write(stale, 'threads-TASK-1', ledger)
+        self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
+
+        result = threads.wait(self.c, 'TASK-1', 1)
+        self.assertEqual(result['reply']['id'], 'msg_reply')
+        self.assertIn('Decision: Record this ruling', self.pads[-1][1])
+
+    def test_wait_checks_all_candidates_with_restored_coordinator(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        first = self.answer(q, 'msg_first', from_handle='old_main', created_at='1')
+        actual = self.answer(q, 'msg_actual', created_at='2')
+        self.messages = [first, actual]
+        stale = {**self.c, 'coordinator': {'terminal': 'unrelated', 'run': 'run_other'}}
+        self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
+        self.assertFalse(any('Decision: ' in body for _, body in self.pads))
+        self.messages.clear()
+
+        result = threads.wait(self.c, 'TASK-1', 1)
+        self.assertEqual(result['reply'], actual)
+        self.assertIn('Decision: approved', self.pads[-1][1])
+
+    def test_inbox_bound_keeps_newest_candidates_including_archived_attempts(self):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
         ledger, task, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
@@ -201,12 +227,14 @@ class ThreadTests(unittest.TestCase):
             state.write(self.c, 'threads-TASK-1', ledger)
         saved = state.read(self.c, 'threads-TASK-1')['TASK-1']
         expected = {f'msg_{i}' for i in range(20, threads.INBOX_LIMIT + 20)}
+        newest = set(rows) - {f'msg_{i}' for i in range(threads.INBOX_LIMIT + 12)}
         for bounded in (saved['attempts']['one'], saved['history']['old']):
             self.assertEqual(set(bounded['inbox']), expected)
             self.assertTrue(all('body' not in m for m in bounded['inbox'].values()))
-            self.assertEqual(bounded['questions'][q['thread_id']]['body'], 'approve?')
-            self.assertEqual(bounded['questions'][q['thread_id']]['reply']['id'], 'msg_0')
-            self.assertEqual(bounded['questions'][q['thread_id']]['reply']['body'], 'approved')
+            pending = bounded['questions'][q['thread_id']]
+            self.assertNotIn('reply', pending)
+            self.assertEqual({m['id'] for m in pending['reply_candidates']}, newest)
+            self.assertTrue(all(m['body'] == 'approved' for m in pending['reply_candidates']))
 
     def test_wait_retries_failed_question_pad_write_before_decision(self):
         self.open()
