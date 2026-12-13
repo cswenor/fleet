@@ -7,7 +7,7 @@ import re
 
 from . import dispatcher
 from .commands import CommandError, json_run, run
-from .lanelog import Snapshot
+from .lanelog import Snapshot, _git_commit
 from .restart import _merged_prs, _timestamp
 
 _MARGIN = 60
@@ -48,13 +48,18 @@ def _investigation(c, lane, settlement):
 
 
 def _publications(c, lane):
+    branch_start = lane.request.get('branch_start_oid')
+    if not _git_commit(branch_start):
+        return
     earliest = datetime.fromtimestamp(lane.accepted_at, timezone.utc) - timedelta(days=1)
     pattern = re.compile(r'(?<![\w-])' + re.escape(lane.ref) + r'(?![\w-])')
     repo = c['repo'].casefold()
     for pr in _merged_prs(c, lane.ref, '>=' + earliest.date().isoformat(), with_head=True):
         source = (pr.get('headRepository') or {}).get('nameWithOwner')
+        head = pr.get('headRefOid')
         if (pr.get('headRefName') != lane.request['branch']
                 or not source or source.casefold() != repo
+                or not _git_commit(head) or head == branch_start
                 or not pattern.search(pr['title'] + '\n' + pr['body'])):
             continue
         at = _timestamp(pr['mergedAt']).timestamp()

@@ -83,6 +83,9 @@ class RestartTests(unittest.TestCase):
     def command(self, argv, cwd, **kwargs):
         if argv[:2] == ['git', 'ls-files']:
             return subprocess.run(argv, cwd=cwd, check=True, capture_output=True).stdout
+        if argv == ['git', 'rev-parse', '--verify', 'refs/heads/task-123-test^{commit}']:
+            self.assertEqual(cwd, self.slot)
+            return '0' * 39 + '1\n'
         return ''
 
     def reset_probe(self, *args, **kwargs):
@@ -165,6 +168,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.intent['worktree'], 'tree')
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
+        self.assertEqual(pending.request['branch_start_oid'], '0' * 39 + '1')
         command = shlex.split(args[args.index('--command') + 1])
         session = command[command.index('--session-id') + 1]
         self.assertEqual(session, pending.session_id)

@@ -165,7 +165,7 @@ def _merged_prs(c, finished, date_filter, *, with_head=False):
         pageInfo { hasNextPage endCursor }
         nodes { ... on PullRequest { number title body mergedAt url%s } }
       }
-    }''' % (' headRefName headRepository { nameWithOwner }' if with_head else '')
+    }''' % (' headRefName headRefOid headRepository { nameWithOwner }' if with_head else '')
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
     prs, numbers, cursors = [], set(), set()
     cursor, total = None, None

@@ -370,8 +370,12 @@ workspace to match the one recorded at reservation before reading evidence.
 Older disposable launches without a recorded workspace can still be read and
 retired but cannot supply completion proof. Accepted dispatch is the launch
 boundary. A merge of the exact launch branch in the configured repository
-must carry the task ref and occur at least 60 seconds after dispatch, even if
-the PR opened earlier. Alternatively, the exact settled investigation receipt
+must carry the task ref and occur at least 60 seconds after dispatch. The
+final PR head must differ from the branch tip captured at launch. An older
+open PR can qualify, including on PARK resume, if this launch changes its head.
+If the head is unchanged, it is inherited work: Main handles retirement and
+launch manually rather than using FRESH-READY. A reservation without a recorded
+tip cannot credit a merge. Alternatively, the exact settled investigation receipt
 must name the folded launch, sequence, slot, session, terminal and incarnation,
 contain a standalone `No-PR:` line, and show settlement at least 60 seconds
 after dispatch. A separate handoff boundary cannot predate settlement and Pad

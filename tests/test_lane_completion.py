@@ -12,7 +12,8 @@ class LaneCompletionTests(unittest.TestCase):
         self.config = {'repo': 'owner/project', 'pad_workspace': 'test', 'root': '.'}
         self.lane = lanelog.Snapshot(seq=5, slot='slot', phase='STARTED', launch_id='launch',
                                     session_id='session', terminal='terminal', incarnation='incarnation',
-                                    ref='TASK-12', request={'branch': 'task-12-piece', 'pad_workspace': 'test'},
+                                    ref='TASK-12', request={'branch': 'task-12-piece', 'pad_workspace': 'test',
+                                                            'branch_start_oid': '1' * 40},
                                     origin='import_free', accepted_at=1_800_000_000)
         self.settlement = lane_completion.Settlement(
             self.lane.launch_id, self.lane.slot, self.lane.seq, self.lane.session_id,
@@ -36,6 +37,7 @@ class LaneCompletionTests(unittest.TestCase):
 
     def merge(self, **kwargs):
         return {'title': 'Ship TASK-12', 'body': '', 'headRefName': 'task-12-piece',
+                'headRefOid': '2' * 40,
                 'headRepository': {'nameWithOwner': self.config['repo']},
                 'mergedAt': self.timestamp(self.lane.accepted_at + 60),
                 'url': 'https://example.test/pr', **kwargs}
@@ -56,6 +58,21 @@ class LaneCompletionTests(unittest.TestCase):
                                               headRepository={'nameWithOwner': 'Owner/Project'})]
         self.assertEqual(self.select()['pr'], 'https://example.test/pr')
         self.pad_reads.assert_not_called()
+
+    def test_inherited_unchanged_merge_does_not_count_as_work_from_this_launch(self):
+        same_pr = self.merge(headRefOid=self.lane.request['branch_start_oid'])
+        self.merges.return_value = [same_pr]
+        with self.assertRaisesRegex(ValueError, 'no qualifying'):
+            self.select()
+        self.merges.return_value = [{**same_pr, 'headRefOid': '3' * 40}]
+        self.assertEqual(self.select()['pr'], same_pr['url'])
+        request = dict(self.lane.request)
+        del request['branch_start_oid']
+        self.lane = replace(self.lane, request=request)
+        self.merges.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'no qualifying'):
+            self.select()
+        self.merges.assert_not_called()
 
     def test_pad_done_receipt_requires_exact_fold_scope_and_separate_ordered_boundary(self):
         for field in ('launch_id', 'slot', 'session_id', 'terminal', 'incarnation', 'seq',
