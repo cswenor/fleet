@@ -304,9 +304,13 @@ returning shell. Retire requires a correlated `/exit` receipt and a clean native
 exit witness before it checks for closure and releases. Crashes and missing
 evidence leave the slot occupied. The readiness slice selects exact-launch
 Pad-done investigation and optional handoff evidence without delivery.
-The merge attribution slice checks the journal's repository ID and exact task
-branch against a known GitHub PR, and requires both the merge and final head
-committer timestamps to be at least 60 seconds after accepted dispatch.
+Merge attribution checks the journal's repository ID against both ends of a
+known GitHub PR and requires the merge and final head committer timestamps
+to be at least 60 seconds after accepted dispatch. TASK-386 lets log-mode
+[completion and retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+attribute a replacement branch when the exact settled result names the merge
+and the lane reflog witnesses branch creation after launch and by the merge.
+PARK and resume branch selection are unchanged.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

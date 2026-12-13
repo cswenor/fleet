@@ -357,7 +357,13 @@ fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
 With `--pr`, the known merge must be attributable to this launch and its task
-thread must be settled without a `No-PR:` marker. Omit `--pr` for an investigation
+thread must be settled without a `No-PR:` marker. For a PR from a replacement
+branch, keep that local branch and its creation reflog until retirement. The
+branch must have been created in the lane after launch and by the merge, both
+PR repositories must match the launch repository ID, and the settled result
+must name the merge (for example, `Merged #123` at the start of a line).
+`thread ready` and `thread needs-next` use the same moved-branch proof.
+Omit `--pr` for an investigation
 with an exact settled `No-PR:` result and matching live Pad item marked done,
 a `PARKED` lane with its exact recorded `thread parked` receipt, or a historical
 startup probe. Pending PARK does not qualify. Under the slot lease, `retire`

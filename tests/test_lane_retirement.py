@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import tempfile
 import unittest
@@ -45,7 +45,7 @@ class LaneRetirementTests(unittest.TestCase):
         name, attempt = lane_threads._read_attempt(self.c, lane)
         self.merge = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
                       'merged_at': lane.accepted_at + 60}
-        self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
+        self.select_merge = self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
         self.attempt = attempt | {'result': {
             'recorded': True, 'status': 'sent', 'message_id': 'result',
             'body': 'Verified behavior in PR 42.', 'settled_at': self.merge['merged_at'],
@@ -137,6 +137,33 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+
+    def test_moved_branch_retires_only_for_the_recorded_same_repository_merge(self):
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        state.write(self.c, name, {**attempt, 'result': {**attempt['result'],
+                    'body': 'Merged docs-only #42 (merge SHA); #43 closed without merge.'}})
+        head, branch = 'a' * 40, 'task-1-docs'
+        finished_at = datetime.fromtimestamp(lane.accepted_at + 120, timezone.utc).isoformat()
+        pull = {'number': 42, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+                'head': {'ref': branch, 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
+        commit = {'sha': head, 'committer': {'date': finished_at}}
+        unrelated = {**pull, 'number': 43}
+        fork = {**pull, 'head': {**pull['head'], 'repo': {'id': 42, 'full_name': 'fork/project'}}}
+        created_at = int(lane.accepted_at) + 1
+        reflog = f'refs/heads/{branch}@{{{created_at}}}\tbranch: Created from FETCH_HEAD\n'
+        self.select_merge.side_effect = lane_completion.select_merge
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'run', return_value=reflog),
+              patch.object(lane_completion, 'gh', side_effect=[unrelated, fork, pull, commit])):
+            with self.assertRaisesRegex(ValueError, 'canonical result to name this merge'):
+                self.retire(pr=43)
+            with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
+                self.retire()
+            self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+            self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['source_branch'], branch)
+        self.assertEqual(self.fold().released_completion['branch_created_at'], created_at)
 
     def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
@@ -474,7 +501,8 @@ class LaneRetirementTests(unittest.TestCase):
               patch('fleet.lane_threads.json_run', return_value=[note]),
               patch('fleet.lane_threads.run', side_effect=git),
               patch('fleet.lane_threads._require_pushed')):
-            self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
+            self.assertEqual(lane_completion.select_merge(
+                self.c, lane, self.slot, pr=11, settled_result='Merged #11')['head_sha'], head)
             self.assertEqual(lane_threads._park_evidence(self.c, lane, self.slot, 'note'),
                              ('task', head, b''))
 

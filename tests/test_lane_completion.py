@@ -35,8 +35,8 @@ class LaneMergeProofTests(unittest.TestCase):
             f'https://api.github.com/repos/Owner/Project/git/commits/{self.sha}': self.commit,
         }[endpoint]
 
-    def select(self):
-        return lane_completion.select_merge(self.config, self.lane, pr=42)
+    def select(self, result=''):
+        return lane_completion.select_merge(self.config, self.lane, 'slot', pr=42, settled_result=result)
 
     def test_inherited_head_merged_during_restart_is_not_attributed(self):
         self.commit['committer']['date'] = self.date(-1)
@@ -72,7 +72,7 @@ class LaneMergeProofTests(unittest.TestCase):
             ({'number': 43}, 'exact PR'),
             ({'merged_at': None}, 'PR evidence unavailable'),
             ({'head': {**head, 'repo': {'id': 100, 'full_name': 'fork/project'}}}, 'exact PR'),
-            ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact PR'),
+            ({'head': {**head, 'ref': 'task-12-exact'}}, 'canonical result to name this merge'),
             ({'head': {**head, 'repo': None}}, 'PR evidence unavailable'),
             ({'head': {**head, 'sha': None}}, 'no valid final head SHA'),
         ):
@@ -82,6 +82,27 @@ class LaneMergeProofTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.select()
                 self.github.assert_called_once()
+
+    def test_moved_branch_requires_a_creation_entry_after_launch_and_before_merge(self):
+        self.pull['head']['ref'] = branch = 'task-12-docs'
+        ref = f'refs/heads/{branch}'
+        accepted = int(self.lane.accepted_at)
+        for offset, action, qualifies in (
+            (1, 'branch: Created from FETCH_HEAD', True),
+            (0, 'branch: Created from FETCH_HEAD', False),
+            (121, 'branch: Created from FETCH_HEAD', False),
+            (1, 'commit: oldest surviving entry', False),
+        ):
+            with self.subTest(offset=offset, action=action):
+                self.clock.side_effect = [
+                    'yes', f'{ref}@{{{accepted + 65}}}\tcommit\n{ref}@{{{accepted + offset}}}\t{action}\n',
+                ]
+                if qualifies:
+                    proof = self.select('Merged docs-only #42 (result).\nClosed #41 without merge.')
+                    self.assertEqual((proof['source_branch'], proof['branch_created_at']), (branch, accepted + 1))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'moved PR branch'):
+                        self.select('Published: https://github.com/Owner/Project/pull/42')
 
     def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
         exact, head = self.pull, self.pull['head']

@@ -41,7 +41,24 @@ def _require_clock(c):
         raise ValueError('log-mode completion proof requires an NTP-synchronized host')
 
 
-def select_merge(c, lane: Snapshot, *, pr: int):
+def _moved_branch_creation(slot, branch, *, accepted_at, merged_at):
+    ref = f'refs/heads/{branch}'
+    try:
+        log = run(['git', 'reflog', 'show', '--date=unix', '--format=%gD%x09%gs', ref, '--'], slot)
+    except CommandError as exc:
+        raise ValueError('moved PR branch creation is not witnessed by the lane reflog') from exc
+    # A missing or expired creation entry is not evidence that the branch is new.
+    oldest = log.rstrip('\n').rpartition('\n')[2]
+    creation = re.fullmatch(rf'{re.escape(ref)}@\{{([0-9]+)\}}\tbranch: Created from .+', oldest)
+    if not creation:
+        raise ValueError('moved PR branch creation is not witnessed by the lane reflog')
+    created_at = int(creation[1])
+    if not accepted_at < created_at <= merged_at:
+        raise ValueError('moved PR branch must have been created after launch and by the merge')
+    return created_at
+
+
+def select_merge(c, lane: Snapshot, slot, *, pr: int, settled_result: str):
     """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
     _require_started(lane)
     request = lane.request or {}
@@ -66,13 +83,23 @@ def select_merge(c, lane: Snapshot, *, pr: int):
         merged_at = _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
-    if (number != pr or source_repo != repo.casefold() or source_branch != branch
-            or source_id != repo_id or base_id != repo_id):
-        raise ValueError('merge proof requires the exact PR base and source repository IDs and source branch')
+    if number != pr or source_repo != repo.casefold() or source_id != repo_id or base_id != repo_id:
+        raise ValueError('merge proof requires the exact PR base and source repository IDs')
     if merged_at < cutoff:
         raise ValueError('PR merged less than 60 seconds after launch acceptance')
     if not isinstance(head_sha, str) or not _SHA.fullmatch(head_sha):
         raise ValueError('merged PR has no valid final head SHA')
+
+    moved = {}
+    if source_branch != branch:
+        url = re.escape(f'https://github.com/{repo}/pull/')
+        named = re.findall(rf'^(?:Merged(?: docs-only)?(?: PR)?[ \t]+|Published:[ \t]*)'
+                           rf'(?:#|{url})([1-9][0-9]*)(?=$|[\s.,;)])', settled_result, re.M | re.I)
+        if _NO_PR.search(settled_result) or set(named) != {str(pr)}:
+            raise ValueError('moved PR source branch requires the exact canonical result to name this merge')
+        created_at = _moved_branch_creation(slot, source_branch, accepted_at=lane.accepted_at,
+                                            merged_at=merged_at)
+        moved = {'source_branch': source_branch, 'branch_created_at': created_at}
 
     try:
         commit = gh(c, 'api', f'{root}/git/commits/{head_sha}')
@@ -85,7 +112,7 @@ def select_merge(c, lane: Snapshot, *, pr: int):
     if committed_at < cutoff:
         raise ValueError('final head committed less than 60 seconds after launch acceptance')
     return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
-            'merged_at': merged_at, 'committed_at': committed_at}
+            'merged_at': merged_at, 'committed_at': committed_at, **moved}
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
