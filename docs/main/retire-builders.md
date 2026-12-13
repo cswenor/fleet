@@ -24,10 +24,8 @@ Legacy PARK reports without this receipt still require positive manual exit and
 reconciliation; unknown liveness never permits input. Resume is always fresh
 and Main-confirmed.
 
-For candidate/source drills, run `python3 -m fleet.cli` from the candidate
-checkout (or a neutral directory with its `PYTHONPATH`), never another Fleet
-checkout: Python places the current directory before `PYTHONPATH`. Git/ownership
-checks still use the authoritative launch slot, not the invocation directory.
+For drills, run `python3 -m fleet.cli` in the candidate checkout or neutral cwd
+with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
 
 For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
 done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
@@ -35,9 +33,13 @@ merged into `main` after launch, reachable from fetched `main`, with a concrete
 same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
 highest PR number, not inferred chronology. Multiple candidates require a
 non-partial clone; fallback also requires non-shallow history.
-Lane `origin` must match the configured GitHub.com repo. Before exit and on each
-fresh-piece fetch, Fleet checks the `main` tip and PR repository ID against GitHub.
-If `main` moved, check the retirement receipt before retrying.
+The effective lane `origin` fetch URL and its single push URL must both name
+the configured repo as `https://github.com/OWNER/REPO` or
+`git@github.com:OWNER/REPO`, optionally with `.git`. Only owner and repo casing
+may differ. Fleet checks both URLs before exit and again after checkout.
+Fetched `main` must match GitHub, and fresh admission must match the PR's
+repo ID. During restart, don't rename or transfer the repo, reuse its slug,
+or switch `gh` accounts. Inspect the receipt before retrying.
 Submodules in either tree and populated submodule checkouts block preparation.
 No Git environment overrides or concurrent Git mutations in the lane
 repository, including linked worktrees, during restart. Fleet checks Git's
@@ -46,11 +48,10 @@ grafts. Do not rewrite objects, including via alternates. Reconcile manually
 before retrying. The Pad handoff's first line
 must name the finished ref and a real action, for example
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
-For this path Fleet rejects `TBD`, angle-enclosed placeholders, and values
-without an ASCII letter or digit outside angle spans. Main reads the action
-before restarting; Fleet does not interpret it.
-If Fleet cannot durably record the fresh-branch plan, it sends no `/exit`.
-Inspect the retirement receipt before taking any recovery action.
+Fleet rejects `TBD`, angle-enclosed placeholders, and text without ASCII
+alphanumerics outside angle spans. Main judges the action before restart.
+No durable fresh-branch plan means no `/exit`; inspect the retirement receipt
+before recovery.
 After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
 in the new launch. Fleet lists the non-ignored untracked files from the

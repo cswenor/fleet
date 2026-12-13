@@ -99,7 +99,7 @@ class RetirementTests(unittest.TestCase):
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
                         patch.object(restart.launcher, '_prepare_branch', side_effect=lambda *a, **k: (
-                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None))),
+                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None), None)),
                         patch.object(restart.launcher, 'orca', side_effect=self.orca),
                         patch.object(restart.launcher, 'launch', return_value={'id': 'new'})]
         for p in self.patches:
@@ -544,7 +544,10 @@ class RetirementTests(unittest.TestCase):
                                            'target': {'oid': self.github_main}}}}}
         return []
 
-    def same_ref_repo(self):
+    def same_ref_repo(self, *, check_origin=False):
+        if not check_origin:
+            # Exercise branch/merge behavior against an offline Git remote.
+            self.enterContext(patch.object(restart.launcher, '_check_next_piece_origin'))
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
         git = self.relaunch_repo()
@@ -563,8 +566,52 @@ class RetirementTests(unittest.TestCase):
         return git, git('rev-parse', 'HEAD').strip()
 
     def test_cli_same_ref_restart_and_park_use_fresh_branch(self):
+        self.cli_restart_and_park()
+
+    def test_cli_same_ref_restart_withholds_builder_when_live_repo_id_changes(self):
+        self.cli_restart_and_park(live_repo_id=456)
+
+    def test_cli_same_ref_restart_cannot_use_an_earlier_id_if_final_id_is_missing(self):
+        self.cli_restart_and_park(live_repo_id=None)
+
+    def test_cli_same_ref_restart_rechecks_branch_dependent_push_url_after_checkout(self):
+        self.cli_restart_and_park(branch_push_override=True)
+
+    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False):
         from fleet import cli, parking
-        git, _ = self.same_ref_repo()
+        git, _ = self.same_ref_repo(check_origin=True)
+        origin = str(Path(self.slot) / 'origin.git')
+        fetch, push = ('https://github.com/OWNER/Repo', 'git@github.com:Owner/REPO.git')
+        if live_repo_id != 123:
+            fetch, push = push, fetch
+        git('remote', 'set-url', 'origin', fetch)
+        git('remote', 'set-url', '--push', 'origin', push)
+        if branch_push_override:
+            conditional = Path(self.slot) / '.git' / 'next-piece-config'
+            conditional.write_text('[remote "origin"]\n\tpushurl = git@github.com:someone/fork.git\n')
+            git('config', '--local', 'includeIf.onbranch:task-1-piece-*.path', str(conditional))
+
+        def git_transport(argv, cwd, **kwargs):
+            # Real Git checks the configured URLs; only network operations are local.
+            if argv[:1] == ['git'] and argv[1] in ('fetch', 'ls-remote'):
+                argv = ['git', '-c', f'url.{origin}.insteadOf={fetch}', *argv[1:]]
+            return commands.run(argv, cwd, **kwargs)
+
+        queried = []
+
+        def github(c, *args):
+            self.assertIn('refs/heads/main', args[5])
+            queried.append('main')
+            return self.launch_github(c, *args)
+
+        def snapshot_at_checkout(c):
+            prepared = git('branch', '--show-current').strip() == b'task-1-piece-old'
+            if prepared:
+                self.assertTrue(self.exited)
+            repo_id = live_repo_id if prepared else 123
+            return {'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': {'may_start': True},
+                    'disk': {'low': False}, 'github': {'repo_id': repo_id} if repo_id is not None else {}}
+
         self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
         self.terminal['handle'] = 'target'
         self.c.update(hooks={}, orca='/orca')
@@ -584,6 +631,7 @@ class RetirementTests(unittest.TestCase):
                 return {}
             if args[:2] == ('terminal', 'send'):
                 if args[-2] != '/exit':
+                    self.assertFalse(branch_push_override or live_repo_id != 123, 'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
                     return {'accepted': True}
@@ -593,21 +641,40 @@ class RetirementTests(unittest.TestCase):
                 return reply
             return self.orca(c, *args)
 
-        def invoke(*args):
+        def invoke(*args, expected=0):
             output, errors = io.StringIO(), io.StringIO()
             with patch.object(cli.sys, 'argv', ['fleet', *args]), redirect_stdout(output), redirect_stderr(errors):
-                self.assertEqual(cli.main(), 0, errors.getvalue())
-            return json.loads(output.getvalue())
+                self.assertEqual(cli.main(), expected, errors.getvalue())
+            return errors.getvalue() if expected else json.loads(output.getvalue())
 
         with patch.object(cli, 'load', return_value=self.c), \
+                patch.object(restart.snapshot, 'collect', side_effect=snapshot_at_checkout), \
                 patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
-                patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                patch.object(restart.launcher, 'run', side_effect=git_transport), \
+                patch.object(parking, 'run', side_effect=git_transport), \
+                patch.object(restart.launcher, 'gh', side_effect=github), \
                 patch.object(restart.launcher, 'check_saved_resets'), \
                 patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
                 patch.object(restart.launcher, 'orca', side_effect=native), \
                 patch.object(restart, 'orca', side_effect=native):
             self.launch.side_effect = self.launch_builder
-            result = invoke('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            if branch_push_override or live_repo_id != 123:
+                error = invoke(*args, expected=2)
+                self.assertIn('requires one canonical GitHub push URL' if branch_push_override else
+                              'final admission did not verify the next-piece GitHub repository ID', error)
+                if branch_push_override:
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
+                self.assertIn('old session retired', error)
+                self.assertEqual(queried, ['main', 'main'])
+                self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                self.assertNotEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
+                                    'launch-attempted')
+                return
+            result = invoke(*args)
+            self.assertEqual(queried, ['main', 'main'])
             launch = result['launch']
             self.assertEqual(launch['branch'], 'task-1-piece-old')
             self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'))
@@ -618,7 +685,7 @@ class RetirementTests(unittest.TestCase):
             notice = next(line for line in Path(launch['prompt']).read_text().splitlines()
                           if line.startswith('Pre-existing untracked files'))
             self.assertIn('"private-note"', notice)
-            git('push', 'origin', 'HEAD')
+            git('push', origin, 'HEAD')
             with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'), \
                     patch.object(restart.threads, 'request', return_value={'run': None}), \
                     patch.object(restart.threads, 'orca', side_effect=self.orca), \
@@ -773,7 +840,7 @@ class RetirementTests(unittest.TestCase):
             result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['main_merge'], known)
 
-    def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
+    def test_same_ref_next_piece_refuses_wrong_github_main_before_exit(self):
         git, old_head = self.same_ref_repo()
         git('switch', 'main')
         git('commit', '--allow-empty', '-m', 'fork-only change')
@@ -784,6 +851,50 @@ class RetirementTests(unittest.TestCase):
             self.refused('fetched main does not match.*old session untouched')
         self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
         self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
+    def test_cli_fresh_piece_refuses_noncanonical_effective_origin_before_exit(self):
+        from fleet import cli
+        git, old_head = self.same_ref_repo(check_origin=True)
+        self.assertEqual(git('ls-remote', 'origin', 'main').split()[0], self.github_main.encode())
+        canonical = 'https://github.com/owner/repo'
+        fork = 'https://github.com/fork/repo'
+        git('remote', 'set-url', 'origin', canonical)
+        rewrite = f'url.{fork}.insteadOf'
+
+        def local_transport(argv, cwd, **kwargs):
+            if argv[:1] == ['git'] and argv[1] in ('fetch', 'ls-remote'):
+                raise AssertionError('origin should be rejected before remote Git operations')
+            return commands.run(argv, cwd, **kwargs)
+
+        for key, values, field in (
+                (rewrite, [canonical], 'fetch'),
+                ('remote.origin.pushurl', [fork], 'push'),
+                ('remote.origin.pushurl', [canonical, 'git@github.com:Owner/Repo.git'], 'push'),
+                ('remote.origin.pushurl', ['ssh://git@github.com/owner/repo'], 'push'),
+                ('remote.origin.pushurl', ['git@github.com:Owner/Repo.git\r'], 'push')):
+            with self.subTest(key=key, values=values):
+                for value in values:
+                    if value.endswith('\r'):
+                        with (Path(self.slot) / '.git/config').open('ab') as config:
+                            config.write(f'\n[remote "origin"]\n\tpushurl = "{value}"\n'.encode())
+                    else:
+                        git('config', '--add', key, value)
+                errors = io.StringIO()
+                with patch.object(cli, 'load', return_value=self.c), \
+                        patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                                      '--finished-ref', 'TASK-1']), \
+                        patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                        patch.object(restart.launcher, 'run', side_effect=local_transport), \
+                        patch.object(restart.launcher, 'gh', side_effect=AssertionError('unexpected main lookup')), \
+                        redirect_stderr(errors):
+                    self.assertEqual(cli.main(), 2)
+                self.assertIn(f'canonical GitHub {field} URL', errors.getvalue())
+                self.assertIn('old session untouched', errors.getvalue())
+                git('config', '--unset-all', key)
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
 
     def test_same_ref_next_piece_refuses_changed_repository_id_even_at_equal_tip(self):
         git, old_head = self.same_ref_repo()

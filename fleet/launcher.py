@@ -198,6 +198,18 @@ def _check_next_piece_submodules(slot, destination):
             raise ValueError(reason)
 
 
+def _check_next_piece_origin(c, slot):
+    slug = re.escape(c['repo'].encode('utf-8'))
+    canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
+                           rb'(?i:' + slug + rb')(?:\.git)?')
+    fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
+    if not canonical.fullmatch(fetch):
+        raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
+    push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot, text=False).removesuffix(b'\n')
+    if not canonical.fullmatch(push):
+        raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
+
+
 def _require_github_main(c, repo_id, destination):
     owner, name = c['repo'].split('/', 1)
     query = ('query($owner: String!, $name: String!) {'
@@ -227,6 +239,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     if (type(repo_id) is not int or repo_id < 1
             or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
         raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
+    _check_next_piece_origin(c, slot)
     replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
     grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
     if replacements or os.path.lexists(os.path.join(slot, grafts)):
@@ -299,7 +312,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
-    """Return the branch and user-file inventory, or the selected proof for a fresh-piece dry run."""
+    """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
@@ -328,7 +341,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
-        return next_piece_branch, selected if dry_run else _untracked(slot)
+        return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
     # Ordinary launches retain the inventory from before preparation can hide files.
     inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
@@ -338,7 +351,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
-        return current, inventory
+        return current, inventory, None
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -389,7 +402,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         else:
             run(['git', 'switch', '--track', '-c', branch, 'origin/' + branch], slot)
         break
-    return branch, inventory
+    return branch, inventory, None
 
 
 def _imported_lane(log, path):
@@ -637,11 +650,14 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        branch, (untracked_files, untracked_count) = _prepare_branch(
+        branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
+        if piece_repo_id is not None:
+            # Checkout can activate branch-dependent Git configuration.
+            _check_next_piece_origin(c, w['path'])
         if logged:
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
@@ -657,6 +673,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             if _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
         else:
+            if piece_repo_id is not None and fresh.get('github', {}).get('repo_id') != piece_repo_id:
+                raise ValueError('launch withheld: final admission did not verify the next-piece GitHub repository ID')
             if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
                 raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
             if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
