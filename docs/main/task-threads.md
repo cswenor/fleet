@@ -65,7 +65,11 @@ but not continuation, emergency STOP or supervisor wake. A bound Main uses
 the same native Run `fleet wait`; builders keep a bounded decision wait
 because a native reply may enqueue without waking the pane. For merged work pass
 `--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
-investigation. On NEXT, use
+investigation. `needs-next` also accepts `--pr N` for the launch's closed,
+unmerged PR when the exact settled result has a standalone `No-PR: reason`
+line and Pad is done. A closed PR alone does not qualify; an explicit open PR
+is still refused. In legacy mode, omit `--pr`; the same no-PR result and Pad
+status qualify without a merge. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or the investigation handoff boundary. The proof
 checks prefix and timing only; Main checks the actual action. Unresolved sends

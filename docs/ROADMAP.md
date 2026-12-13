@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-385:** [`thread needs-next`](main/task-threads.md#builder-task-threads)
+can finish a launch whose PR closed without merging, provided its exact settled
+result declares `No-PR: reason` and the Pad task is done. A closed PR alone
+does not qualify.
+
 **TASK-382:** Main-approved [Review Bot work from Fleet log-mode lanes](main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
 uses a private clone, a repository-explicit stock checks watch and no-Fleet-PR
 retirement. Fleet's own PR watch and publication gates remain unchanged.

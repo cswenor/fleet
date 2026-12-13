@@ -202,7 +202,10 @@ def _investigation_completion(c, lane, attempt, *, next_ref=None):
 def _completion(c, lane, attempt, next_ref, pr):
     if pr is None:
         return _investigation_completion(c, lane, attempt, next_ref=next_ref)
-    proof = lane_completion.select_merge(c, lane, pr=pr)
+    proof = lane_completion.select_merge(c, lane, pr=pr, allow_closed=next_ref is None)
+    if proof is None:
+        proof = _investigation_completion(c, lane, attempt)
+        proof['closed_pr'] = pr
     if next_ref is not None:
         proof['handoff'] = lane_completion.select_handoff(c, lane, next_ref=next_ref,
                                                           boundary=proof['merged_at'])
@@ -219,12 +222,17 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
         subject, label = f'{ref}: FRESH-READY {next_ref}', 'Ready report'
     report = attempt.get('next_report')
     if report is not None:
-        if report['next_ref'] != next_ref or report['completion'].get('pr') != pr:
+        proof = report['completion']
+        if report['next_ref'] != next_ref or proof.get('pr', proof.get('closed_pr')) != pr:
             raise ValueError('a different next report already exists; use its native thread')
     else:
         proof = _completion(c, lane, attempt, next_ref, pr)
-        outcome = (f'Published: https://github.com/{c["repo"]}/pull/{pr}' if pr is not None
-                   else f'Investigation complete (no PR): {proof["evidence"]}')
+        if proof['kind'] == 'merge':
+            outcome = f'Published: https://github.com/{c["repo"]}/pull/{pr}'
+        else:
+            outcome = f'Investigation complete (no PR): {proof["evidence"]}'
+            if 'closed_pr' in proof:
+                outcome += f'\nClosed without merge: https://github.com/{c["repo"]}/pull/{pr}'
         report = {'next_ref': next_ref, 'completion': proof}
         if next_ref is None:
             report['body'] = f'Pad-Ref: {ref}\nNEEDS-NEXT-REF\n{ref} complete in {slot}; needs next ref\n{outcome}'

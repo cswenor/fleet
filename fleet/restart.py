@@ -248,7 +248,8 @@ def _finished_completion(c, ref, record):
         if (pattern.search(pr['title'] + '\n' + (pr['body'] or ''))
                 and _timestamp(pr['mergedAt']) > launched):
             return {'finished_ref': ref, 'pr': pr['url']}
-    raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
+    raise ValueError('finished task requires a new merged PR after this launch, a validated park receipt, '
+                     'or a settled No-PR result with Pad done')
 
 
 def _investigation_completion(c, finished, record, evidence=None):
@@ -261,7 +262,7 @@ def _investigation_completion(c, finished, record, evidence=None):
     result = attempt.get('result', '')
     explicit_main = evidence is not None
     if not explicit_main:
-        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)$', result, re.M | re.I)
+        marker = (re.search(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', result, re.M | re.I)
                   if isinstance(result, str) else None)
         receipt = state.read(c, 'retirements', {}).get(record.get('worktree', {}).get('path'), {})
         recorded = receipt.get('completion', {})

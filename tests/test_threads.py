@@ -425,11 +425,10 @@ class ReadyTests(unittest.TestCase):
         self.sent.clear()
         self.pads.clear()
 
-    def investigation(self):
+    def investigation(self, body='No-PR: investigation closed below threshold'):
         self.prs = []
         ledger = state.read(self.c, 'threads-TASK-1')
-        ledger['TASK-1']['attempts']['one'].update(
-            result='No-PR: investigation closed below threshold', settled_at=1767225600)
+        ledger['TASK-1']['attempts']['one'].update(result=body, settled_at=1767225600)
         state.write(self.c, 'threads-TASK-1', ledger)
 
     def test_no_pr_ready_requires_later_concrete_handoff_and_preserves_idempotency(self):
@@ -451,13 +450,19 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn('Investigation complete (no PR)', first['body'])
 
-    def test_no_pr_needs_next_accepts_explicit_result_without_handoff(self):
-        self.investigation()
+    def test_no_pr_needs_next_accepts_closed_without_merge_result_and_no_handoff(self):
+        self.investigation('Closed without merge\r\nNo-PR: closed after investigation\r\n')
         self.comments = []
         first = threads.needs_next(self.c, 'TASK-1')
         self.assertEqual(first['completion']['kind'], 'investigation')
         self.assertEqual(first['message_id'], threads.needs_next(self.c, 'TASK-1')['message_id'])
         self.assertEqual(len(self.sent), 1)
+
+    def test_needs_next_refuses_closed_without_merge_without_standalone_no_pr(self):
+        self.investigation('Closed without merge (No-PR: closed)')
+        with self.assertRaisesRegex(ValueError, 'requires a new merged PR'):
+            threads.needs_next(self.c, 'TASK-1')
+        self.assertEqual(self.sent, [])
 
     def test_no_pr_reports_require_done_and_current_settled_result(self):
         from fleet import restart

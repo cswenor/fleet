@@ -41,7 +41,7 @@ def _require_clock(c):
         raise ValueError('log-mode completion proof requires an NTP-synchronized host')
 
 
-def _merged_pull(c, lane, pr, *, exact_branch):
+def _pull(c, lane, pr, *, exact_branch, allow_closed=False):
     _require_started(lane)
     request = lane.request or {}
     repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
@@ -61,7 +61,8 @@ def _merged_pull(c, lane, pr, *, exact_branch):
         source_id, base_id = source['id'], pull['base']['repo']['id']
         source_branch, head_sha = head['ref'], head['sha']
         number = pull['number']
-        merged_at = _timestamp(pull['merged_at']).timestamp()
+        closed = allow_closed and pull.get('state') == 'closed' and pull['merged_at'] is None
+        merged_at = None if closed else _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
     if (number != pr or source_repo != repo.casefold() or source_id != repo_id or base_id != repo_id
@@ -71,9 +72,11 @@ def _merged_pull(c, lane, pr, *, exact_branch):
     return root, source_branch, head_sha, merged_at
 
 
-def select_merge(c, lane: Snapshot, *, pr: int):
-    """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
-    root, _, head_sha, merged_at = _merged_pull(c, lane, pr, exact_branch=True)
+def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
+    """Prove a merge, or return None for an exact closed unmerged PR when allowed."""
+    root, _, head_sha, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=allow_closed)
+    if merged_at is None:
+        return None
     cutoff = lane.accepted_at + _MARGIN
     if merged_at < cutoff:
         raise ValueError('PR merged less than 60 seconds after launch acceptance')
@@ -96,7 +99,7 @@ def select_merge(c, lane: Snapshot, *, pr: int):
 
 def select_attested_merge(c, lane: Snapshot, *, pr: int):
     """Check independent PR facts; only guarded retirement accepts Main's attribution."""
-    _, source_branch, head_sha, merged_at = _merged_pull(c, lane, pr, exact_branch=False)
+    _, source_branch, head_sha, merged_at = _pull(c, lane, pr, exact_branch=False)
     if merged_at <= lane.accepted_at:
         raise ValueError('attested PR must have merged after launch acceptance')
     if not isinstance(head_sha, str) or not _SHA.fullmatch(head_sha):
