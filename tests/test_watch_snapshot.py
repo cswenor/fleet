@@ -138,8 +138,8 @@ class SharedSnapshotTests(unittest.TestCase):
                       github={'read_auth': {'app_env_file': 'unused', 'installation_id': 42}})
         clock = [1000]
 
-        def app_client(app, role, *, values, request_timeout=None):
-            return GitHub('fixture', request_timeout=request_timeout)
+        def app_client(app, role, *, values, **options):
+            return GitHub('fixture', **options)
 
         def open_request(request, *, timeout):
             self.assertEqual(timeout, 2)
@@ -151,7 +151,8 @@ class SharedSnapshotTests(unittest.TestCase):
                 patch('fleet.github_auth.app_client', side_effect=app_client), \
                 patch('fleet.review_bot_api.build_opener') as opener, \
                 patch('fleet.commands.subprocess.run', side_effect=AssertionError('stock network')), \
-                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]):
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.time, 'sleep', side_effect=AssertionError('snapshot wait')):
             opener.return_value.open.side_effect = open_request
             self.assertEqual(self.watch(timeout=2), {'pr': 7, 'event': 'timeout', 'seconds': 2})
             opener.return_value.open.assert_called_once()
