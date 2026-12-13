@@ -33,9 +33,10 @@ supervisor wake, automatic PARK, or relay delivery.
   reconciliation. Reconcile unmatched dispatch intents by their exact IDs
   after proving they cannot still execute. A `launched` preparation is history;
   it is not a reason to run launch again.
-- Completed retirement and reconciliation receipts stay on disk. A retirement
-  with pending exit, replacement, or Ctrl-U stays blocked; do not retry input
-  or bypass the refusal. Escalate unresolved retirement history to Main.
+- Completed retirement and reconciliation receipts stay on disk. A later
+  legacy reconciliation for the exact slot and launch settles a pending exit
+  for cutover; it does not settle replacement or Ctrl-U input. Unresolved
+  retirement input blocks attestation. Do not retry input or bypass the refusal.
 - Resolve any active governor PARK under legacy authority before the final
   freeze. For historical PARK receipts, verify remaining work is independently
   recoverable via Pad and its pushed branch, or record completion. A cutover

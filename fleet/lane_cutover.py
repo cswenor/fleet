@@ -5,6 +5,21 @@ import time
 from . import dispatcher, health, lane_import, snapshot, state, steering
 
 
+def _retirement_settled(slot, retirement, reconciliations):
+    if (retirement.get('residue_cleanup') or {}).get('stage') == 'input-attempted':
+        return False
+    stage = retirement.get('stage')
+    if stage in ('shell-verified', 'launched'):
+        return True
+    if stage not in ('exit-attempted', 'exit-sent'):
+        return False
+    launch_id = retirement.get('launch_id')
+    receipt = reconciliations.get(launch_id, {})
+    at, reconciled_at = retirement.get('at'), receipt.get('at')
+    return (bool(launch_id) and receipt.get('launch_id') == launch_id and receipt.get('slot') == slot
+            and type(at) in (float, int) and type(reconciled_at) in (float, int) and reconciled_at > at)
+
+
 def attest(c, evidence):
     if c.get('lane_log', 'legacy') != 'legacy':
         raise ValueError('lane-cutover attest requires legacy mode')
@@ -33,8 +48,7 @@ def attest(c, evidence):
         if snapshot.pending_dispatches(c):
             raise ValueError('cutover withheld: unresolved legacy dispatch; use legacy reconcile')
         for slot, retirement in sources['retirements'].items():
-            if retirement and (retirement.get('stage') not in ('shell-verified', 'launched')
-                    or (retirement.get('residue_cleanup') or {}).get('stage') == 'input-attempted'):
+            if retirement and not _retirement_settled(slot, retirement, sources['reconciliations']):
                 raise ValueError(f'cutover withheld: unresolved legacy retirement input at {slot}')
         if dispatcher.unresolved(c, inventory):
             raise ValueError('cutover withheld: unresolved legacy launch; reconcile before closing the shell')

@@ -94,6 +94,33 @@ class LaneCutoverTests(unittest.TestCase):
             self.attest('STOP older is not proof')
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
+    def test_later_exact_exit_reconciliation_settles_only_exit(self):
+        for stage, slot, at, cleanup, accepted in (
+                ('exit-attempted', self.left, 11, None, True),
+                ('exit-sent', self.left, 11, None, True),
+                ('exit-attempted', self.left, 9, None, False),
+                ('exit-attempted', self.slots[1], 11, None, False),
+                ('launch-attempted', self.left, 11, None, False),
+                ('shell-verified-with-residue', self.left, 11, 'input-attempted', False)):
+            with self.subTest(stage=stage, slot=slot, reconciled_at=at, cleanup=cleanup):
+                retirement = {'stage': stage, 'launch_id': 'current', 'at': 10}
+                if cleanup:
+                    retirement['residue_cleanup'] = {'stage': cleanup}
+                state.write(self.c, 'retirements', {self.left: retirement})
+                state.write(self.c, 'reconciliations', {
+                    'current': {**self.reconciliation, 'slot': slot, 'at': at},
+                })
+                scratch = Path(tempfile.mkdtemp(dir=self.root))
+                if accepted:
+                    self.attest()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'unresolved legacy retirement input'):
+                        self.attest()
+                shutil.copytree(self.c['_state'], scratch, dirs_exist_ok=True)
+                result = lane_import.import_legacy(self.c, scratch)
+                self.assertEqual([row['phase'] for row in result.values()],
+                                 ['FREE' if accepted else 'LEGACY_INPUT_PENDING'] * 2)
+
     def test_refuses_unresolved_legacy_claims_even_with_empty_inventory(self):
         for name, value, reason in (
                 ('supervisor', {'governor': {'active': {'path': self.left}}}, 'active legacy PARK'),

@@ -134,8 +134,9 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    sequence. A fresh import is sequence 1. `LEGACY_UNRESOLVED` and
    `LEGACY_INPUT_PENDING` count as occupied and withhold the capacity preview.
    Missing or invalid folds also withhold it. `FREE` proves only that the
-   copied files supplied no claim. Compare with complete stock Orca worktree
-   and terminal inventories in the same runtime; require one exact registered
+   copy has no claims or has a matching legacy attestation. Compare with
+   complete stock Orca worktree and terminal inventories in the same runtime;
+   require one exact registered
    worktree and no panes in each `FREE` slot, including no ready shell.
    Unknown liveness, a conflict, or a retained claim stops the rehearsal
    before switching. Reconcile native outcomes under **legacy** authority if
