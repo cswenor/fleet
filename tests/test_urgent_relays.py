@@ -1446,7 +1446,37 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(len(self.lane_calls()), 1)
 
+    def test_no_pr_lane_free_checks_pad_again_after_completion(self):
+        self.launch['worktree'] = {'path': '/slot'}
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        self.attempt.update(settled_at=self.launch['at'] + 1, result='No-PR: Investigation complete')
+        self.save_attempt()
+
+        def complete_then_reopen(*args):
+            proof = self.finished_completion(*args)
+            self.item['fields']['status'] = 'in-progress'
+            return proof
+
+        self.proof.side_effect = complete_then_reopen
+        _, report = self.cycle(100)
+        self.assertEqual(self.lane_calls(), [])
+        self.assertEqual(report['lane_free_skipped'],
+                         [{'ref': 'TASK-37', 'reason': 'pad_not_done'}])
+        self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+        self.assertEqual(state.read(self.c, 'needs-next', {}), {})
+
+        self.item['fields']['status'] = 'done'
+        self.proof.side_effect = self.finished_completion
+        self.cycle(101)
+        self.assertEqual(len(self.lane_calls()), 1)
+
+    def test_merge_completion_does_not_require_pad_done(self):
+        self.item['fields']['status'] = 'in-progress'
+        self.cycle(100)
+        self.assertEqual(len(self.lane_calls()), 1)
+
     def test_explicit_successful_park_receipt_counts_without_merge(self):
+        self.item['fields']['status'] = 'in-progress'
         self.c['builder'] = {'slots': ['/slot']}
         self.launch['worktree'] = {'path': '/slot'}
         state.write(self.c, 'launches', {'/slot': self.launch})

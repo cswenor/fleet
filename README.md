@@ -1205,9 +1205,12 @@ All exact retirement and admission proofs remain.
 
 The supervisor requests a next task once per launch for a positively idle OMP
 or supported shell with canonical settlement and a verified new merge, explicit
-park or validated no-PR completion. No next-ref handoff is needed. An existing
-ready/needs-next report suppresses the `Lane free: … needs next task` question,
-which replaces generic idle/missing-ready relays for that completed launch.
+park or validated no-PR completion. For legacy no-PR completion, the supervisor
+rechecks that Pad is still done before sending; if the status changed or cannot
+be read, it skips the notice for that cycle and reports why in `lane_free_skipped`.
+No next-ref handoff is needed. An existing ready/needs-next report suppresses
+the `Lane free: … needs next task` question, which replaces generic
+idle/missing-ready relays for that completed launch.
 Blocked, stalled and unproven idle states never qualify; this is not dispatch.
 Supervisor and builder share the same launch-level pre-send journal under the
 launcher lock. A later `needs-next` returns the existing supervisor message ID;
