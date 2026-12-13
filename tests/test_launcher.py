@@ -1516,22 +1516,45 @@ class BranchPreparationTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
 
-    def test_verified_same_ref_retirement_preserves_piece_plan_across_launch_retry(self):
-        old = 'task-123-previous'
-        piece = 'task-123-piece-100'
-        self.git('switch', '-c', old)
+    def plan_piece(self, *, retired=False):
+        self.git('switch', '-c', 'task-123-previous')
         state.write(self.c, 'launches', {str(self.slot): {'id': '100', 'ref': 'TASK-123'}})
-        retirement = {'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece}
-        state.write(self.c, 'retirements', {str(self.slot): retirement})
-        self.assertEqual(self.prepare(), old)
+        piece = 'task-123-piece-100'
+        state.write(self.c, 'retirements', {str(self.slot): {
+            'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
+            'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
+        return piece
 
-        state.write(self.c, 'retirements', {str(self.slot): dict(retirement, retired=True)})
+    def test_reconciled_same_ref_retirement_preserves_piece_plan_across_launch_retry(self):
+        piece = self.plan_piece()
+        state.write(self.c, 'reconciliations', {'100': {'launch_id': '100', 'slot': str(self.slot)}})
         self.assertEqual(self.prepare(), piece)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
         self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
         self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
         self.assertEqual(self.prepare(), piece)
         self.assertIn('local work on prepared branch', self.git('log', '-1', '--format=%s'))
+
+    def test_checked_out_piece_name_without_preparation_receipt_refuses(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', '-c', piece)
+        with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
+            self.prepare()
+
+    def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
+        piece = self.plan_piece(retired=True)
+        self.git('push', 'origin', 'HEAD')
+        self.git('config', 'remote.origin.fetch',
+                 '+refs/heads/task-123-previous:refs/remotes/origin/task-123-previous')
+        self.git('switch', 'main')
+        self.git('commit', '--allow-empty', '-m', 'new remote main')
+        self.git('push', 'origin', 'main')
+        expected = self.git('rev-parse', 'HEAD')
+        stale = self.git('rev-parse', 'origin/main')
+        self.assertNotEqual(stale, expected)
+        self.git('switch', 'task-123-previous')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')

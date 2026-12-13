@@ -192,14 +192,15 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
     if same_ref and not dry_run:
-        # Also honor the plan if Main has to retry with ordinary `fleet launch`
-        # after a verified exit but before replacement dispatch.
+        # Launch admission already proved the old session no longer owns the
+        # slot, including recovery through an exact Main reconciliation.
         retirement = state.read(c, 'retirements', {}).get(slot, {})
-        if (retirement.get('retired') is True and retirement.get('launch_id') == previous.get('id')
-                and retirement.get('next_ref') == ref):
+        if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
             next_piece_branch = retirement.get('next_piece_branch')
         if current == next_piece_branch:
-            return current  # Preparation already switched; preserve that checkout on retry.
+            prepared = state.read(c, 'piece-branches', {}).get(slot, {})
+            if prepared == {'launch_id': previous['id'], 'branch': current}:
+                return current
     if not next_piece_branch and (same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -220,16 +221,22 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if next_piece_branch:
         # The suffix identifies the retiring launch, not the mutable Pad title.
         # An existing local or remote name is not a fresh branch.
-        if run(['git', 'for-each-ref', '--format=%(refname)',
-                'refs/heads/' + next_piece_branch, 'refs/remotes/origin/' + next_piece_branch], slot).strip():
+        piece_ref = 'refs/heads/' + next_piece_branch
+        if (run(['git', 'for-each-ref', '--format=%(refname)', piece_ref], slot).strip()
+                or run(['git', 'ls-remote', '--heads', 'origin', piece_ref], slot).strip()):
             raise ValueError(f'launch withheld: next-piece branch already exists: {next_piece_branch}')
-        destination = 'origin/main'
+        # A reusable lane can have a narrow fetch refspec and a stale origin/main.
+        run(['git', 'fetch', '--no-tags', 'origin', 'refs/heads/main'], slot)
+        destination = run(['git', 'rev-parse', '--verify', 'FETCH_HEAD^{commit}'], slot).strip()
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if c.get('builder', {}).get('rules_file'):
             _rules_after_checkout(c, slot, destination)
         if not dry_run:
-            run(['git', 'switch', '--no-overwrite-ignore', '--no-track',
+            run(['git', 'switch', '--no-overwrite-ignore',
                  '-c', next_piece_branch, destination], slot)
+            prepared = state.read(c, 'piece-branches', {})
+            prepared[slot] = {'launch_id': previous['id'], 'branch': next_piece_branch}
+            state.write(c, 'piece-branches', prepared)
         return next_piece_branch
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
