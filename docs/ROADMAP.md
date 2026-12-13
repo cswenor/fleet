@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-394:** Run the [Fleet manual review recipe](main/independent-review.md#run-the-pinned-recipe)
+in Bash on Linux and macOS, even if the lane uses Zsh. The pinned receipt and
+publication gates are unchanged.
+
 **TASK-391:** The [portable skill recipe](../.omp/skills/fleet/references/review-and-publication.md)
 checks `origin` without Bash-specific match state. Run the full review recipe
 in Bash on Linux and macOS. Consumer re-sync is Main-owned.

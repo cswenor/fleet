@@ -23,15 +23,18 @@ Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
 PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository,
 not a fork. Use `gh pr view --repo "github.com/$REVIEW_REPO"` to identify the
 base, fetch it from `origin`, and set `REVIEW_RECIPE_COMMIT` to its SHA.
-Extract this recipe from that exact revision with `git --no-replace-objects show`,
-set `PR_NUMBER`, and run it asynchronously in the repository. The recipe checks
+Extract the Bash block from that exact revision with `git --no-replace-objects show`.
+Set `PR_NUMBER` and the other inputs in Bash before running the block. On Linux
+and macOS, save the block as a script and run it asynchronously from the
+repository with `bash /path/to/review.sh`. Set shell-local inputs in that
+script before the block; do not paste it into Zsh or `sh`. The recipe checks
 that the runbook at the declared source commit matches the pinned target's
 runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
-```sh
+```bash
 review_git() { command git --no-replace-objects "$@"; }
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 REVIEW_ORIGIN_RE='^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$' &&
