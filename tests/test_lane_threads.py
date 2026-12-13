@@ -405,6 +405,16 @@ class LaneThreadTests(unittest.TestCase):
             self.park()
         self.native.assert_not_called()
 
+    def test_park_refuses_local_origin_path_without_named_remote(self):
+        git, _, _ = self.park_checkout()
+        git('remote', 'remove', 'origin')
+        git('init', '--bare', 'origin')
+        git('push', 'origin', 'task-1')  # Git treats the argument as a local path.
+        with self.assertRaisesRegex(ValueError, 'configured origin remote'):
+            self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
     def test_unknown_park_send_fences_retries_and_other_results(self):
         self.park_checkout()
 

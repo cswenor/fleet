@@ -207,6 +207,12 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError('park requires the journaled task branch')
     head = git('rev-parse', 'HEAD')
     remote_ref = f'refs/heads/{branch}'
+    try:
+        origin = git('remote', 'get-url', 'origin')
+    except CommandError as exc:
+        raise ValueError('park requires a configured origin remote') from exc
+    if not origin:
+        raise ValueError('park requires a configured origin remote')
     remote = git('ls-remote', '--heads', 'origin', remote_ref)
     if remote.split() != [head, remote_ref]:
         raise ValueError('park requires HEAD pushed to the actual origin branch head')
