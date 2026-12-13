@@ -36,7 +36,8 @@ plain files containing their link text; submodule trees are not traversed.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
-REVIEW_PR=$(gh pr view "$PR_NUMBER" --json baseRefName,headRefOid) &&
+REVIEW_PR=$(gh pr view "$PR_NUMBER" --json url,baseRefName,headRefOid) &&
+REVIEW_REPO=$(jq -er '.url | capture("^https://github\\.com/(?<repo>[^/]+/[^/]+)/pull/[0-9]+$").repo' <<< "$REVIEW_PR") &&
 REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(review_git rev-parse HEAD) &&
@@ -56,6 +57,7 @@ REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBO
 REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
+review_git show "$TARGET_COMMIT:scripts/write_review_receipt.py" > "$REVIEW_DIR/write_review_receipt.py" &&
 REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
@@ -66,8 +68,12 @@ REVIEW_POLICY_PATHS=(AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
-  "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+REVIEW_DIFF=(--no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+review_git diff "${REVIEW_DIFF[@]}" --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+REVIEW_FILE_COUNT=$(
+  set -o pipefail
+  review_git diff "${REVIEW_DIFF[@]}" --name-only -z "$REVIEW_BASE..$REVIEW_HEAD" | tr -cd '\000' | wc -c
+) &&
 (
   set -o pipefail -o noclobber
   review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
@@ -102,6 +108,7 @@ review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relati
       fi
     done
   fi
+  reviewer_exit=0
   omp --config "$REVIEW_DIR/review.yml" --model @review --thinking medium \
     --no-prewalk --no-extensions --no-skills --no-context-files \
     --no-tools --tools read,grep,glob --session-dir "$REVIEW_DIR/session" --print \
@@ -115,7 +122,11 @@ Trusted host skill files (none if not listed):$REVIEW_SKILL_FILES
 Read and apply code-review if listed; consult only its listed references. Check cross-boundary agreements, including requested versus effective authority and identity correlation under overlap or reuse. State and cite the target project's declared threat model from pinned policy; do not assume Fleet's model. Evaluate adversarial triggers only for roles the target declares in scope. If no declaration is found, say so and WITHHOLD.
 Within the declared threat model, block any introduced or worsened defect that causes a concrete, material regression, including material failures of new behavior. Apply this bar to the entire diff regardless of the review request. A broken stated invariant is an additional reason to block an introduced or worsened defect; a stated non-goal or missing invariant never excuses such a regression. Label blockers INTRODUCED and give numbered failure steps, the observable consequence, source evidence, and the strongest counterargument checked. Use PRE-EXISTING for defects meeting the same bar apart from introduction; cite baseline evidence that the PR neither introduced nor worsened them. Classify other concerns, including speculative hardening, as non-blocking FOLLOW-UP; put triggers outside the declared model under 'Out of threat model'. Verify claimed prior resolutions against the pinned evidence. If the failure still holds, it was not resolved, even if the earlier evidence is all you need to show it. Reopen a verified resolution only with new evidence.
 When docs, policy, or contracts change, read and apply intended-vs-implemented if listed: compare documented claims with actual enforcement and cite both sides of consequential mismatches. For an unlisted skill, apply its method from this prompt alone. Do not look for other skills.
-Report findings with severity and file:line, separating PRE-EXISTING and FOLLOW-UP. End with exactly one standalone verdict: PASS for complete evidence and no INTRODUCED or PRE-EXISTING findings (FOLLOW-UP is allowed); BASELINE-ONLY for complete evidence and confirmed PRE-EXISTING findings but no INTRODUCED findings; WITHHOLD for an INTRODUCED finding or missing required evidence, including uncertain baseline attribution of a finding that otherwise meets the blocking bar. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish."
+Report findings with severity and file:line, separating PRE-EXISTING and FOLLOW-UP. End with exactly one standalone verdict: PASS for complete evidence and no INTRODUCED or PRE-EXISTING findings (FOLLOW-UP is allowed); BASELINE-ONLY for complete evidence and confirmed PRE-EXISTING findings but no INTRODUCED findings; WITHHOLD for an INTRODUCED finding or missing required evidence, including uncertain baseline attribution of a finding that otherwise meets the blocking bar. Do not edit, delegate, spawn subagents, invoke advisors or other models, or publish." || reviewer_exit=$?
+  python3 -I "$REVIEW_DIR/write_review_receipt.py" "$REVIEW_REPO" "$REVIEW_TARGET" \
+    "$TARGET_COMMIT" "$REVIEW_BASE" "$REVIEW_HEAD" "$REVIEW_FILE_COUNT" "$reviewer_exit" \
+    "${REVIEW_POLICY_PATHS[@]}" || exit $?
+  exit "$reviewer_exit"
 )
 ```
 
@@ -140,10 +151,14 @@ later overlays overriding it. Project adoption copies this overlay unchanged wit
 the [Fleet workflow skill](../../.omp/skills/fleet/SKILL.md); use the README onboarding
 checklist and retain fresh project-local discovery evidence.
 
-Before accepting the verdict, inspect that new directory's session JSONL locally:
+The recipe prints the private `review-receipt.json` path beside `diff.patch`.
+Main checks the receipt's exit code, verdict, session ID and JSONL path,
+artifact paths and SHA-256 hashes, and diff file count. Missing evidence or a
+null verdict cannot pass. Read the recorded model/thinking events:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
-`thinking_level_change` must be `medium`. Verify no subsequent model/effort
-change or advisor/delegation occurred. Match successful `read`/`grep`/`glob`
+`thinking_level_change` must be `medium`. Inspect the cited session JSONL
+locally to verify no subsequent model/effort change or advisor/delegation
+occurred. Match successful `read`/`grep`/`glob`
 results to their calls. Require successful reads covering the whole pinned
 patch and `target-policy.md`, following any truncation. Require inspection of
 relevant pinned head content when needed to resolve the review. A tree listing,
@@ -184,17 +199,17 @@ do not update. Never record `BASELINE-ONLY` as `PASS`; a Fleet manual verdict
 cannot authorize arming. `WITHHOLD` blocks; uncertain baseline attribution of a
 qualifying finding or missing required evidence cannot be treated as FOLLOW-UP.
 
-Before accepting either eligible verdict, confirm the live PR still belongs to
-that base repository, targets `REVIEW_TARGET`, and has the same head. Freshly
-fetch that target from the same repository. Verify that the merge base with
-the PR head is unchanged. Re-resolve the applicable policy paths from the
-fetched target and rerun review if that set differs from `REVIEW_POLICY_PATHS`
-used for the review. Use `review_git` throughout the recheck. Compare
-`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
-freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
-path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept
-the verdict if the recheck fails. A changed PR head also requires fresh CI.
+Before accepting either eligible verdict, match the receipt's repository,
+target branch and head to the live PR. Fetch that target from the same
+repository and verify the merge base equals the receipt's base SHA.
+Re-resolve the applicable policy paths and compare with the receipt's list.
+Use `review_git` throughout. Compare
+`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` at the
+recorded target SHA and the freshly fetched commit for the recorded overlay
+source and each policy path. A successful empty result means absent; addition
+or removal counts as a change. Rerun review if any value or path set changed;
+do not accept the verdict if the recheck fails. A changed PR head also requires
+fresh CI.
 Record session ID, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.

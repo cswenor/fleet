@@ -1,0 +1,80 @@
+"""Write local evidence after the pinned manual review recipe invokes omp."""
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+
+_VERDICTS = {'PASS', 'BASELINE-ONLY', 'WITHHOLD'}
+_EVENT_FIELDS = {
+    'model_change': ('model', 'resolvedModelIsFallback'),
+    'thinking_level_change': ('thinkingLevel',),
+}
+
+
+def _session_evidence(session_dir, exit_code):
+    evidence = dict(session_id=None, session_jsonl=None, observed_events=[], verdict=None)
+    logs = list(session_dir.glob('*.jsonl'))
+    if len(logs) != 1:
+        return evidence
+
+    log = logs[0]
+    evidence['session_jsonl'] = str(log)
+    try:
+        with log.open(encoding='utf-8') as stream:
+            header = json.loads(stream.readline())
+            if header.get('type') != 'session' or not header.get('id'):
+                return evidence
+            events = []
+            last_message = {}
+            for line in stream:
+                event = json.loads(line)
+                kind = event.get('type')
+                if kind in _EVENT_FIELDS:
+                    events.append({key: event[key] for key in ('type', 'timestamp', *_EVENT_FIELDS[kind])
+                                   if key in event})
+                elif kind == 'message':
+                    last_message = event['message']
+    except (OSError, ValueError):
+        return evidence
+
+    evidence.update(session_id=header['id'], observed_events=events)
+    if (exit_code == 0 and last_message.get('role') == 'assistant'
+            and last_message.get('stopReason') == 'stop'):
+        text = ''.join(part['text'] for part in last_message.get('content', [])
+                       if part.get('type') == 'text').rstrip()
+        final_line = text.rsplit('\n', 1)[-1].strip()
+        if final_line in _VERDICTS:
+            evidence['verdict'] = final_line
+    return evidence
+
+
+def _artifact(path):
+    with path.open('rb') as stream:
+        return {'path': str(path), 'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+
+
+def _main():
+    repo, branch, target, base, head, count, status, *policy_paths = sys.argv[1:]
+    directory = Path.cwd()
+    exit_code = int(status)
+    receipt = {
+        'target_repo': repo,
+        'target_branch': branch,
+        'target_sha': target,
+        'base_sha': base,
+        'head_sha': head,
+        'policy': {**_artifact(directory / 'target-policy.md'), 'source_paths': policy_paths},
+        'overlay': {**_artifact(directory / 'review.yml'), 'source_path': '.omp/unadvised-review.yml'},
+        'diff_file_count': int(count),
+        'reviewer_exit_code': exit_code,
+        **_session_evidence(directory / 'session', exit_code),
+    }
+    path = directory / 'review-receipt.json'
+    path.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+    print(f'Review receipt: {path}')
+
+
+if __name__ == '__main__':
+    _main()
