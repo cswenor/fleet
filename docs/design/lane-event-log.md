@@ -360,8 +360,8 @@ With `--pr`, the known merge must be attributable to this launch and its task
 thread must be settled without a `No-PR:` marker. `retire`, `thread ready` and
 `thread needs-next` use the same replacement-branch merge proof below.
 Omit `--pr` for an investigation with an exact settled `No-PR:` result and
-matching live Pad item marked done,
-a `PARKED` lane with its exact recorded `thread parked` receipt, or a historical
+matching live Pad item marked done, a `PARKED` lane with its exact recorded
+`thread parked` receipt, or a historical
 startup probe. Pending PARK does not qualify. Under the slot lease, `retire`
 reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
@@ -457,9 +457,11 @@ For a known PR number, `fleet.lane_completion.select_merge` reads the PR in the
 configured GitHub repository. Its base and source repository IDs must match the
 accepted `STARTED` launch's repository ID; the source name must also match.
 Repository names are case-insensitive; branch names are not. A different
-branch requires a publication declaration naming that PR in the exact settled
-result, without `No-PR:`. Its latest GitHub branch-creation activity must be
-after launch and no later than PR opening. A newly created local tracking
+branch requires the exact canonical attempt to be settled and the PR title to
+contain the launch's full Pad ref as a whole token, for example `(TASK-244)`.
+Select the actual merged PR with `--pr`; Fleet does not extract a PR number
+from the result body. The latest GitHub branch-creation activity must be after
+launch and no later than PR opening. A newly created local tracking
 branch or a remote branch re-created after PR opening is not evidence. Older
 reservations without the repository ID cannot supply merge proof. The PR's merge
 time and the committer time from the GitHub Git commit object for its exact final
@@ -493,14 +495,11 @@ scope. Without NEXT, no handoff is needed.
 
 `thread open REF [--slot SLOT]` records a canonical Pad thread. `thread result
 REF --body TEXT` sends one status and settles after the native ID and Pad
-record are durable. For a replacement branch, start a line with `Merged #123`
-(or `Merged [#123](https://github.com/OWNER/REPO/pull/123)` or
-`Published: https://github.com/OWNER/REPO/pull/123`) before settling. Name only
-the qualifying merge in publication declarations. Then use
-`thread ready NEXT [--pr N] [--body TEXT]` or `thread needs-next REF [--pr N]`
-to send one shared next-ref question. Supply `--pr` for merged work; a `No-PR:`
-marker rules out the replacement-branch proof. Without `--pr`, an exact
-settled Pad-done investigation is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
+record are durable. Then use `thread ready NEXT [--pr N] [--body TEXT]` or
+`thread needs-next REF [--pr N]` to send one shared next-ref question. Supply
+`--pr` for merged work; that selects the known-PR proof only, even when the
+result mentions `No-PR:`. Otherwise an exact settled Pad-done investigation
+is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
 after merge or the investigation handoff boundary. Needs-next needs no handoff.
 For new investigation sends, check the exact Pad item again after capability
 preflight, immediately before committing intent. This is not a Pad transaction.

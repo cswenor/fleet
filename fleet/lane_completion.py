@@ -60,8 +60,8 @@ def _moved_branch_creation(c, root, pull, branch, *, accepted_at, merged_at):
     return created_at
 
 
-def select_merge(c, lane: Snapshot, *, pr: int, settled_result: str):
-    """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
+def select_merge(c, lane: Snapshot, *, pr: int):
+    """Attribute a known merged PR; callers require the exact canonical settlement."""
     _require_started(lane)
     request = lane.request or {}
     repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
@@ -94,12 +94,9 @@ def select_merge(c, lane: Snapshot, *, pr: int, settled_result: str):
 
     moved = {}
     if source_branch != branch:
-        url = re.escape(f'https://github.com/{repo}/pull/')
-        named = re.findall(rf'^(?:Merged(?: docs-only)?(?: PR)?[ \t]+|Published:[ \t]*)'
-                           rf'(?:(?:#|{url})([1-9][0-9]*)|\[#([1-9][0-9]*)\]\({url}\2\))'
-                           rf'(?=$|[\s.,;)])', settled_result, re.M | re.I)
-        if _NO_PR.search(settled_result) or {bare or link for bare, link in named} != {str(pr)}:
-            raise ValueError('moved PR source branch requires the exact canonical result to name this merge')
+        title = pull.get('title')
+        if not isinstance(title, str) or not re.search(rf'(?<![\w-]){re.escape(lane.ref)}(?![\w-])', title):
+            raise ValueError('moved PR title must contain the exact launch Pad ref as a whole token')
         created_at = _moved_branch_creation(c, root, pull, source_branch, accepted_at=lane.accepted_at,
                                             merged_at=merged_at)
         moved = {'source_branch': source_branch, 'branch_created_at': created_at}

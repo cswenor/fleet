@@ -138,23 +138,21 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
-    def test_moved_branch_retires_only_for_the_recorded_same_repository_merge(self):
+    def test_moved_branch_retires_only_for_the_same_repository_and_task_title(self):
         lane = self.fold()
-        name, attempt = lane_threads._read_attempt(self.c, lane)
-        state.write(self.c, name, {**attempt, 'result': {**attempt['result'],
-                    'body': 'Merged docs-only #42 (merge SHA); #43 closed without merge.'}})
         head, branch = 'a' * 40, 'task-1-docs'
         finished_at = datetime.fromtimestamp(lane.accepted_at + 120, timezone.utc).isoformat()
-        pull = {'number': 42, 'created_at': finished_at, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
+        pull = {'number': 42, 'title': 'docs: clarify operation (TASK-1)',
+                'created_at': finished_at, 'merged_at': finished_at, 'base': {'repo': {'id': 9}},
                 'head': {'ref': branch, 'sha': head, 'repo': {'id': 9, 'full_name': self.c['repo']}}}
         commit = {'sha': head, 'committer': {'date': finished_at}}
-        unrelated = {**pull, 'number': 43}
+        unrelated = {**pull, 'number': 43, 'title': 'docs: clarify another operation (TASK-10)'}
         fork = {**pull, 'head': {**pull['head'], 'repo': {'id': 42, 'full_name': 'fork/project'}}}
         activity = [{'ref': f'refs/heads/{branch}', 'activity_type': 'branch_creation', 'timestamp': finished_at}]
         self.select_merge.side_effect = lane_completion.select_merge
         with (patch.object(lane_completion, '_require_clock'),
               patch.object(lane_completion, 'gh', side_effect=[unrelated, fork, pull, activity, commit])):
-            with self.assertRaisesRegex(ValueError, 'canonical result to name this merge'):
+            with self.assertRaisesRegex(ValueError, 'exact launch Pad ref'):
                 self.retire(pr=43)
             with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
                 self.retire()
@@ -499,8 +497,7 @@ class LaneRetirementTests(unittest.TestCase):
               patch('fleet.lane_threads.json_run', return_value=[note]),
               patch('fleet.lane_threads.run', side_effect=git),
               patch('fleet.lane_threads._require_pushed')):
-            self.assertEqual(lane_completion.select_merge(
-                self.c, lane, pr=11, settled_result='Merged #11')['head_sha'], head)
+            self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
             self.assertEqual(lane_threads._park_evidence(self.c, lane, self.slot, 'note'),
                              ('task', head, b''))
 

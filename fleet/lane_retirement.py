@@ -106,7 +106,7 @@ def _completion(c, lane, pr):
         return {**proof, 'launch_id': lane.launch_id}
     if _NO_PR.search(result['body']):
         raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
-    proof = select_merge(c, lane, pr=pr, settled_result=result['body'])
+    proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')

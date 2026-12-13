@@ -38,8 +38,8 @@ class LaneMergeProofTests(unittest.TestCase):
             f'https://api.github.com/repos/Owner/Project/git/commits/{self.sha}': self.commit,
         }[endpoint]
 
-    def select(self, result=''):
-        return lane_completion.select_merge(self.config, self.lane, pr=42, settled_result=result)
+    def select(self):
+        return lane_completion.select_merge(self.config, self.lane, pr=42)
 
     def test_inherited_head_merged_during_restart_is_not_attributed(self):
         self.commit['committer']['date'] = self.date(-1)
@@ -75,7 +75,7 @@ class LaneMergeProofTests(unittest.TestCase):
             ({'number': 43}, 'exact PR'),
             ({'merged_at': None}, 'PR evidence unavailable'),
             ({'head': {**head, 'repo': {'id': 100, 'full_name': 'fork/project'}}}, 'exact PR'),
-            ({'head': {**head, 'ref': 'task-12-exact'}}, 'canonical result to name this merge'),
+            ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact launch Pad ref'),
             ({'head': {**head, 'repo': None}}, 'PR evidence unavailable'),
             ({'head': {**head, 'sha': None}}, 'no valid final head SHA'),
         ):
@@ -89,6 +89,7 @@ class LaneMergeProofTests(unittest.TestCase):
     def test_moved_branch_requires_github_creation_after_launch_and_by_pr_opening(self):
         self.pull['head']['ref'] = branch = 'task-12-docs'
         self.pull['created_at'] = self.date(30)
+        self.pull['title'] = 'docs: document fixes (TASK-12)'
         activity = {'ref': f'refs/heads/{branch}', 'activity_type': 'branch_creation'}
         for activity_rows, reason in (
             ([], 'creation evidence unavailable'),
@@ -98,17 +99,19 @@ class LaneMergeProofTests(unittest.TestCase):
         ):
             with self.subTest(activity=activity_rows), self.assertRaisesRegex(ValueError, reason):
                 self.activity = activity_rows
-                self.select('Merged #42')
+                self.select()
         self.activity = [{**activity, 'timestamp': self.date(30)}]
-        for result in ('Merged docs-only #42 (result).\nClosed #41 without merge.',
-                       'Merged [#42](https://github.com/Owner/Project/pull/42)',
-                       'Published: https://github.com/Owner/Project/pull/42'):
-            with self.subTest(result=result):
-                proof = self.select(result)
-                self.assertEqual((proof['source_branch'], proof['branch_created_at']),
-                                 (branch, self.lane.accepted_at + 30))
-        with self.assertRaisesRegex(ValueError, 'canonical result to name this merge'):
-            self.select('Merged [#42](https://github.com/Owner/Project/pull/43)')
+        proof = self.select()
+        self.assertEqual((proof['source_branch'], proof['branch_created_at']),
+                         (branch, self.lane.accepted_at + 30))
+
+    def test_moved_branch_refuses_unrelated_or_partial_title_refs(self):
+        self.pull['head']['ref'] = 'task-12-docs'
+        for title in ('docs (TASK-120)', 'docs (OTHER-TASK-12)', 'docs (TASK-12-extra)', 'docs (task-12)', None):
+            with self.subTest(title=title):
+                self.pull['title'] = title
+                with self.assertRaisesRegex(ValueError, 'exact launch Pad ref as a whole token'):
+                    self.select()
 
     def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
         exact, head = self.pull, self.pull['head']

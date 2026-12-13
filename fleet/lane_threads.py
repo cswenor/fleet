@@ -202,7 +202,7 @@ def _investigation_completion(c, lane, attempt, *, next_ref=None):
 def _completion(c, lane, attempt, next_ref, pr):
     if pr is None:
         return _investigation_completion(c, lane, attempt, next_ref=next_ref)
-    proof = lane_completion.select_merge(c, lane, pr=pr, settled_result=attempt['result']['body'])
+    proof = lane_completion.select_merge(c, lane, pr=pr)
     if next_ref is not None:
         proof['handoff'] = lane_completion.select_handoff(c, lane, next_ref=next_ref,
                                                           boundary=proof['merged_at'])

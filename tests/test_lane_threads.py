@@ -189,13 +189,13 @@ class LaneThreadTests(unittest.TestCase):
                 self.assertEqual(len(self.delivered), 1)
 
     def test_explicit_merge_needs_next_ignores_no_pr_marker_and_requires_no_handoff(self):
-        result = self.settle()
+        self.settle()
         report = self.thread('needs-next', pr=42)
         self.assertIn('https://github.com/owner/project/pull/42', report['body'])
         self.assertIn('NEEDS-NEXT-REF', report['body'])
         self.handoff.assert_not_called()
         self.investigation.assert_not_called()
-        self.merge.assert_called_once_with(self.c, self.lane, pr=42, settled_result=result['body'])
+        self.merge.assert_called_once_with(self.c, self.lane, pr=42)
         with self.assertRaisesRegex(ValueError, 'different next report'):
             self.thread('needs-next', pr=43)
 
