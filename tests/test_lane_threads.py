@@ -34,7 +34,8 @@ class LaneThreadTests(unittest.TestCase):
                                    'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    'run': 'run_test', 'pad_workspace': 'scratch',
-                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item'}}, expected_seq=1)
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
+                                   'repo': 'owner/project', 'repo_id': 123}}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
                 'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'tree',
             }}, expected_seq=2)
@@ -284,10 +285,10 @@ class LaneThreadTests(unittest.TestCase):
         os.utime(tracked, (1_000_000_000, 1_000_000_000))
         git('add', 'tracked')
         git('commit', '-m', 'Initial')
-        bare = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        git('init', '--bare', str(bare))
-        git('remote', 'add', 'origin', str(bare))
-        git('push', 'origin', 'task-1')
+        self.remote = {'databaseId': 123, 'ref': {'name': 'task-1', 'prefix': 'refs/heads/',
+                                                 'target': {'oid': git('rev-parse', 'HEAD')}}}
+        self.github = self.enterContext(patch.object(lane_threads, 'gh', return_value={
+            'data': {'repository': self.remote}}))
         self.enterContext(patch.object(lane_threads, 'run', side_effect=run))
         note = {'id': 'resume', 'workspace_id': 'workspace', 'item_id': 'item',
                 'created_at': datetime.fromtimestamp(self.lane.accepted_at + 60, timezone.utc).isoformat(),
@@ -351,7 +352,7 @@ class LaneThreadTests(unittest.TestCase):
             self.park()
         git('update-index', '--force-remove', 'submodule')
         git('commit', '--allow-empty', '-m', 'Ahead')
-        with self.assertRaisesRegex(ValueError, 'actual origin branch head'):
+        with self.assertRaisesRegex(ValueError, 'exact GitHub task branch'):
             self.park()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.native.assert_not_called()
@@ -397,7 +398,7 @@ class LaneThreadTests(unittest.TestCase):
         link.symlink_to('tracked')
         git('-c', 'core.symlinks=true', 'add', 'link')
         git('commit', '-m', 'Track a symlink')
-        git('push', 'origin', 'task-1')
+        self.remote['ref']['target']['oid'] = git('rev-parse', 'HEAD')
         link.unlink()
         link.write_text('tracked')
         self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
@@ -405,12 +406,27 @@ class LaneThreadTests(unittest.TestCase):
             self.park()
         self.native.assert_not_called()
 
-    def test_park_refuses_local_origin_path_without_named_remote(self):
+    def test_park_ignores_local_origin_and_requires_exact_github_repository_and_ref(self):
         git, _, _ = self.park_checkout()
-        git('remote', 'remove', 'origin')
-        git('init', '--bare', 'origin')
-        git('push', 'origin', 'task-1')  # Git treats the argument as a local path.
-        with self.assertRaisesRegex(ValueError, 'configured origin remote'):
+        with patch.dict(self.remote, {'databaseId': 456}):
+            with self.assertRaisesRegex(ValueError, 'GitHub repository ID'):
+                self.park()
+        with patch.dict(self.remote, {'ref': None}):
+            with self.assertRaisesRegex(ValueError, 'exact GitHub task branch'):
+                self.park()
+        git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+        self.assertEqual(self.park()['head'], self.remote['ref']['target']['oid'])
+
+    def test_park_refuses_sparse_checkout_even_if_excluded_files_are_present(self):
+        git, _, _ = self.park_checkout()
+        other = Path(self.slot, 'other')
+        other.write_text('also tracked\n')
+        git('add', 'other')
+        git('commit', '-m', 'Track an excluded file')
+        self.remote['ref']['target']['oid'] = git('rev-parse', 'HEAD')
+        git('sparse-checkout', 'set', '--no-cone', '/tracked')
+        other.write_text('also tracked\n')
+        with self.assertRaisesRegex(ValueError, 'does not support sparse checkouts'):
             self.park()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.native.assert_not_called()

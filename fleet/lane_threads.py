@@ -9,7 +9,7 @@ import time
 from uuid import uuid4
 
 from . import lane_completion, lanelog, restart, state, threads
-from .commands import CommandError, json_run, orca, run
+from .commands import CommandError, gh, json_run, orca, run
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request
 
@@ -170,6 +170,26 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     return report
 
 
+def _require_pushed(c, launch, head):
+    repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1):
+        raise ValueError('park requires the GitHub repository and ID recorded at launch')
+    owner, name = repo.split('/', 1)
+    query = ('query($owner: String!, $name: String!, $ref: String!) {'
+             ' repository(owner: $owner, name: $name) {'
+             ' databaseId ref(qualifiedName: $ref) { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'ref=refs/heads/{branch}')
+    remote = result.get('data', {}).get('repository')
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('park requires the GitHub repository ID recorded at launch')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != branch
+            or (ref.get('target') or {}).get('oid') != head):
+        raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
+
+
 def _park_evidence(c, lane, slot, resume_note):
     launch = lane.request
     workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
@@ -206,20 +226,13 @@ def _park_evidence(c, lane, slot, resume_note):
     if git('branch', '--show-current') != branch:
         raise ValueError('park requires the journaled task branch')
     head = git('rev-parse', 'HEAD')
-    remote_ref = f'refs/heads/{branch}'
-    try:
-        origin = git('remote', 'get-url', 'origin')
-    except CommandError as exc:
-        raise ValueError('park requires a configured origin remote') from exc
-    if not origin:
-        raise ValueError('park requires a configured origin remote')
-    remote = git('ls-remote', '--heads', 'origin', remote_ref)
-    if remote.split() != [head, remote_ref]:
-        raise ValueError('park requires HEAD pushed to the actual origin branch head')
+    _require_pushed(c, launch, head)
     # The sole branch writer keeps the checkout quiescent through PARK. The
-    # final inventory follows Pad I/O and the actual origin observation.
+    # final inventory follows Pad I/O and the GitHub branch observation.
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
         raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
+        raise ValueError('log-mode PARK does not support sparse checkouts; leave this lane unparked')
     index = run([*git_cmd, 'ls-files', '-v', '--stage', '-z'], slot, text=False)
     if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
         raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')

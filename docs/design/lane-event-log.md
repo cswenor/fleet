@@ -451,10 +451,12 @@ match the launch. The comment's first line must declare
 `REF resume: Next-Action: <concrete next step>`, at least 60 seconds after dispatch
 acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
-quiescent. After Pad lookup, Fleet requires a configured remote named `origin`
-and checks its branch head, then the local branch, head, index and tracked
-status. A local path named `origin` is not a substitute. Gitlinks are refused without
-entering any submodule. So are assume-unchanged or skip-worktree entries and
+quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
+repository's stable ID and exact task branch head. The ID must match the launch
+and the returned head must match local HEAD. PARK never consults local Git
+remotes. It then verifies the local branch, head, index and tracked status.
+Sparse checkouts and gitlinks are refused without entering any submodule.
+So are assume-unchanged or skip-worktree entries and
 Git environment overrides that can redirect the checkout or index. Fleet also
 compares tracked files with HEAD using a private fresh index, so cached file
 metadata cannot hide content changes. Both checks compare executable bits and

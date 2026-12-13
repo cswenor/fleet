@@ -26,8 +26,10 @@ Use the same `thread parked` command with the exact Pad comment ID. The first
 line must be `TASK-123 resume: Next-Action: rerun the focused checks`, using the
 current ref and a concrete action. Write it at least 60 seconds after accepted
 dispatch. Do not edit the note, change the checkout, or let another writer push
-the task branch during PARK. Untracked files stay in place. Git submodules and
-index flags that hide tracked edits are refused.
+the task branch during PARK. Log mode verifies HEAD against the exact task
+branch in the recorded GitHub.com repository, not a local remote. Untracked
+files stay in place. Submodules, sparse checkouts and index flags that hide
+tracked edits are refused.
 
 A known native message ID can complete the same Pad receipt without a resend.
 If delivery is unknown, reconcile native history with Main; never send again.

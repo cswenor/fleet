@@ -168,8 +168,9 @@ Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.
 Disposable PARK records one exact-attempt status and Pad receipt before the
-fold moves to `PARKED`. It requires pushed, clean tracked WIP, refuses Git
-submodules, and preserves untracked files. Next: reconcile and supervisor
+fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
+branch, requires a clean tracked tree without submodules or sparse checkout,
+and preserves untracked files. Next: reconcile and supervisor
 before any live project flip. Then remove legacy lifecycle records.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
