@@ -427,8 +427,9 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     raise ValueError('finished task is neither Pad done nor handed off after publication on next task')
 
 
-def _target(c, slot):
-    inventory = health.collect(c)
+def _target(c, slot, *, inventory=None):
+    if inventory is None:
+        inventory = health.collect(c)
     if inventory['errors']:
         raise ValueError('terminal health incomplete; retirement withheld')
     trees = [w for w in inventory['worktrees'] if w['path'] == slot]
@@ -648,7 +649,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             c, slot, wait_seconds=15, operation=operation):
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
-        tree, target = _target(c, slot)
+        inventory = health.collect(c)
+        tree, target = _target(c, slot, inventory=inventory)
         record = state.read(c, 'launches', {}).get(slot, {})
         if (not record.get('id') or record.get('ref') != finished_ref or
                 record.get('terminal') != target['terminal'] or
@@ -690,17 +692,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             completion['actor'] = actor
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
-        # Validate next task and gates before retiring, then again inside normal launch.
         try:
-            s = snapshot.collect(c)
             # Only this exact proven old launch is exempt; competing receipts still block.
-            item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
-            s['inventory']['builders'] = [b for b in s['inventory']['builders'] if b['terminal'] != target['terminal']]
-            admission = snapshot.may_start(c, s)
-            if not admission['may_start']:
-                raise ValueError('; '.join(admission['reasons']))
-            launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
-            launcher.orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
+            item = dispatcher.check_launch(c, ref, inventory, slot, retiring=record)
             tracked_files = launcher._tracked(slot) if reason is not None else []
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
@@ -711,6 +705,17 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                                            next_piece_candidates=next_piece_candidates)
             if next_piece_branch:
                 completion = selected
+            launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
+            launcher.orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
+            # Sample admission after potentially slow Git/Pad work, before any exit
+            # intent or input. Normal launch still takes its own fresh snapshots.
+            s = snapshot.collect(c)
+            if current := s.get('inventory'):
+                current['builders'] = [b for b in current['builders']
+                                       if (b['path'], b['terminal']) != (slot, target['terminal'])]
+            admission = launcher._legacy_snapshot_admission(c, s, slot)
+            if not admission['may_start']:
+                raise ValueError('; '.join(admission['reasons']))
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)

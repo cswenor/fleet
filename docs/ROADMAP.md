@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-384:** Legacy [guarded restart](main/retire-builders.md#guarded-retirement)
+checks launch admission after the branch preview and before `/exit`. Quota or
+cache failures leave the old session untouched. Admission is checked again
+after exit; a later refusal still recovers through `fleet launch`.
+
 **TASK-385:** [`thread needs-next`](main/task-threads.md#builder-task-threads)
 can finish a launch whose PR closed without merging, provided its exact settled
 result declares `No-PR: reason` and the Pad task is done. A closed PR alone
@@ -173,9 +178,9 @@ ordinary branch preparation can use stale `origin/main` if the configured
 fetch omits or excludes `main`. Launcher behavior is unchanged.
 
 **TASK-244:** [Main checks live builder health](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
-before starting another lane when `status` flags `wrong_model`. This is a
-manual precaution; automatic admission enforcement is tracked in TASK-388.
-Quota and PARK behavior are unchanged.
+before starting another lane when `status` flags `wrong_model`. TASK-384 adds
+the legacy admission snapshot check; exact provider revalidation at dispatch
+is tracked in TASK-388. Quota and PARK behavior are unchanged.
 
 **TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
 checks the live PR's base branch, base commit and head against the review receipt
