@@ -67,7 +67,7 @@ def main():
     action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
     p = action.add_parser('attest', help='record evidence for an exact, vacant legacy claim set')
     p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
-    p.add_argument('--evidence', required=True, help='non-secret disposition, including each STOP and PARK launch ID')
+    p.add_argument('--evidence', required=True, help='non-secret disposition with the STOP and PARK IDs from claims')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')

@@ -632,9 +632,9 @@ retirement or reconciliation as applicable, and a separate eligible `launch`.
 `carry` has no log-mode equivalent; do not attach a second task to the lease.
 `review-bot` commands remain refused; Fleet publishes manually.
 
-Service installation and live project cutover remain out of scope. Main
-coordinates any future project flip; the owner approves it. Use the
-[disposable migration and rollback rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
+Normal service installation remains legacy-only. Main coordinates an
+owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)
+after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.
 

@@ -16,15 +16,24 @@ def _read_sources(c):
 def _disposition_ids(sources):
     stop_ids = sorted(key for key, row in sources['stops'].items() if row)
     park_ids = {key for key, row in sources['parks'].items() if row}
-    for source, field in (('park-reconciliations', 'launch_id'),
-                          (lane_import._GOVERNOR_HISTORY, 'launch_record_id')):
-        for row in sources[source].values():
-            if row:
-                launch_id = row.get(field)
-                if not lane_import._text(launch_id) or launch_id.split() != [launch_id]:
-                    raise ValueError(f'cutover withheld: {source} lacks an exact PARK launch ID')
-                park_ids.add(launch_id)
-    return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids)}
+    def add(target, value, source):
+        if not lane_import._text(value) or value.split() != [value]:
+            raise ValueError(f'cutover withheld: {source} lacks an exact PARK identity')
+        target.add(value)
+
+    for row in sources['park-reconciliations'].values():
+        if row:
+            add(park_ids, row.get('launch_id'), 'park-reconciliations')
+    request_ids = set()
+    for key, row in sources[lane_import._GOVERNOR_HISTORY].items():
+        launch_id = row.get('launch_record_id')
+        if launch_id is None:
+            # Without a launch receipt, the governor's fallback ID is not a
+            # unique launch identity. Acknowledge the exact request as well.
+            launch_id = row.get('launch_id')
+            add(request_ids, key, lane_import._GOVERNOR_HISTORY)
+        add(park_ids, launch_id, lane_import._GOVERNOR_HISTORY)
+    return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids), 'park_request_ids': sorted(request_ids)}
 
 
 def _authorize(c, action):
@@ -72,10 +81,11 @@ def attest(c, digest, evidence):
         if dispatcher.unresolved(c, inventory):
             raise ValueError('cutover withheld: unresolved legacy launch; reconcile before closing the shell')
         words = set(evidence.split())
-        for name, ids in _disposition_ids(sources).items():
-            if missing := [key for key in ids if key not in words]:
-                label = name.split('_')[0].upper()
-                raise ValueError(f'cutover evidence must name exact {label} launch IDs: ' + ', '.join(missing))
+        dispositions = _disposition_ids(sources)
+        for name, label in (('stop_ids', 'STOP launch'), ('park_ids', 'PARK launch'),
+                            ('park_request_ids', 'PARK request')):
+            if missing := [key for key in dispositions[name] if key not in words]:
+                raise ValueError(f'cutover evidence must name exact {label} IDs: ' + ', '.join(missing))
         receipt = {'version': 1, 'actor': actor, 'at': time.time(), 'evidence': evidence,
                    'claim_digest': claim_digest}
         state.write(c, lane_import.ATTESTATION, receipt)
