@@ -154,6 +154,8 @@ checklist and retain fresh project-local discovery evidence.
 
 The recipe checks the shell's `python3` before starting omp and prints the
 private `review-receipt.json` path beside `diff.patch` when the run returns.
+Don't rebuild or replace the shell's Python environment while the review runs.
+If writing the receipt fails, rerun the review.
 Main checks the receipt's exit code, verdict, session ID and JSONL path,
 artifact paths and SHA-256 hashes, and diff file count. Missing evidence or a
 null verdict cannot pass. The final answer must end in its only standalone
