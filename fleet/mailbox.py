@@ -16,9 +16,10 @@ from .commands import CommandError, orchestration_args
 
 
 class MailboxError(CommandError):
-    def __init__(self, message, *, metadata=None):
+    def __init__(self, message, *, metadata=None, ambiguous_request_id=None):
         super().__init__(message)
         self.metadata = metadata or {}
+        self.ambiguous_request_id = ambiguous_request_id
 
 
 class NativeProcessNotStarted(MailboxError):
@@ -35,6 +36,21 @@ def _metadata(data):
     return {key: data[key] for key in (
         'deliveryId', 'mutation', 'requestId', 'deliveryAcknowledged', 'acknowledged')
         if key in data}
+
+
+def _ambiguous_send_id(error):
+    # Orca includes this structured recovery metadata on an uncertain send.
+    # Do not retain its command lines (which include the message body).
+    details = error.get('data')
+    if not isinstance(details, dict) or details.get('provider') == 'old-host':
+        return None
+    recovery = details.get('recovery')
+    request_id = details.get('orchestrationRequestId')
+    if (isinstance(recovery, dict) and recovery.get('disposition') in ('outcome_unknown', 'in_progress')
+            and isinstance(request_id, str)
+            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', request_id)):
+        return request_id
+    return None
 
 
 def _binding(bound, run, caller):
@@ -153,13 +169,40 @@ def request(c, *args, timeout=60, before_submit=None):
         raise MailboxError('invalid_orca_response')
     if data.get('ok') is False:
         error = data.get('error')
-        code = error.get('code') if isinstance(error, dict) else None
+        error = error if isinstance(error, dict) else {}
+        code = error.get('code')
         raise MailboxError(code if isinstance(code, str) and re.fullmatch('[a-z_]+', code)
                            else 'orca_rejected',
-                           metadata={**_metadata(data), **_metadata(error if isinstance(error, dict) else {})})
+                           metadata={**_metadata(data), **_metadata(error)},
+                           ambiguous_request_id=_ambiguous_send_id(error) if args[0] == 'send' else None)
     if p.returncode or data.get('ok') is not True or not isinstance(data.get('result'), dict):
         raise MailboxError('invalid_orca_response')
     return data['result']
+
+
+def send_with_receipt(submit, c, record, save, *args, **kwargs):
+    """Send once; recover a lost successful reply without another mutation."""
+    try:
+        return submit(c, 'send', *args, **kwargs)
+    except MailboxError as error:
+        request_id = error.ambiguous_request_id
+        if request_id is None:
+            raise
+        record['request_id'] = request_id
+        save()
+        # --retry-request can send again if the receiver has no receipt.
+        try:
+            observed = submit(c, 'request-show', '--request', request_id)
+        except MailboxError as lookup_error:
+            raise error from lookup_error
+        if (observed.get('requestId') == request_id and observed.get('state') == 'completed'
+                and observed.get('method') == 'orchestration.send'):
+            receipt = observed.get('receipt')
+            message = receipt.get('message') if isinstance(receipt, dict) else None
+            message_id = message.get('id') if isinstance(message, dict) else None
+            if isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id):
+                return receipt
+        raise
 
 
 def delivery(result, run):

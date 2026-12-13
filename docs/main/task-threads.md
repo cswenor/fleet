@@ -12,8 +12,12 @@ Use exactly one decision channel: `fleet thread question REF --body
 'proposal/risk/decision'`. It sends the native question itself; no separate direct
 send/ask/question is needed. Success JSON confirms `sent: true` with native
 `message_id`, `thread_id` subthread and a notice. A pending question refuses with
-its ID/subthread; resume `thread wait`, never resend. For ambiguous sends the
-message ID is unknown: reconcile the saved native subthread first.
+its ID/subthread; resume `thread wait`, never resend. If Orca reports a request
+ID for an uncertain question (including a typed report), ready, needs-next, or
+PARK send, Fleet saves it and looks up the receipt once with `request-show`.
+Only a matching, completed send receipt recovers the message ID. Without that
+proof, reconcile with Main/native history. Never use `send --retry-request`:
+Orca can create a new message when it has no receipt.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
@@ -52,9 +56,8 @@ the current primary launch from its unbound caller terminal, completion proof
 and a concrete next-piece handoff after that boundary. Its idempotent receipt
 stores the native question message ID before recording it in a Pad comment.
 Retry the same known-ID receipt to finish a failed Pad comment without resending.
-An ambiguous send lacking an ID refuses duplicates and requires reconciliation
-with Main/native history, never a raw-send workaround. Enqueue proves neither
-wake nor approval.
+An unresolved send refuses duplicates as above, never a raw-send workaround.
+Enqueue proves neither wake nor approval.
 
 [Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
 the primary builder thread, including decisions, typed reports and steering,
@@ -65,9 +68,9 @@ because a native reply may enqueue without waking the pane. For merged work pass
 investigation. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or the investigation handoff boundary. The proof
-checks prefix and timing only; Main checks the actual action. Ambiguous native
-sends stay fenced; retry a known ID only to finish recording. Legacy notes and
-publication rules are unchanged.
+checks prefix and timing only; Main checks the actual action. Unresolved sends
+stay fenced; retry a known message ID only to finish recording. The same receipt
+lookup applies to the four scoped sends. Publication rules are unchanged.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding
