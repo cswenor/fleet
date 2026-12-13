@@ -446,7 +446,8 @@ not shared-head check output. Use `0` or `null` to disable a threshold and
 `enabled: false` to disable churn alerts (watch telemetry stays available).
 Draft and parked PRs do not alert. The default urgent advisory is independent of
 routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
-its GitHub state or alters any publication gate.
+its GitHub state or alters any publication gate. On a reused branch, follow
+[Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches).
 Alerts dedupe unchanged content until recovery; content changes and recurrence
 alert again. Consecutive identical GitHub relay content dedupes per transition
 stream (A→B→A still notifies); failed recipient deliveries remain pending.

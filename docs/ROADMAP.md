@@ -130,6 +130,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
+before escalating size-only advisories on reused branches. Counting is unchanged.
+TASK-399 tracks the code change without affecting admission or snapshot delivery.
+
+**TASK-395:** Both review recipes use the verified GitHub.com URL for the
+target fetch and keep it for the acceptance recheck, even if the local
+`origin` is retargeted. Consumer re-sync is Main-owned.
+
 **TASK-394:** Run the [Fleet manual review recipe](main/independent-review.md#run-the-pinned-recipe)
 in Bash on Linux and macOS, even if the lane uses Zsh. The pinned receipt and
 publication gates are unchanged.
