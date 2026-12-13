@@ -188,6 +188,8 @@ rollout, or prove central ingestion.
 the launch selector, including `@role` if desired; `resolved_model` is the exact
 provider/model expected at runtime. `thinking` is explicit and defaults to medium.
 Slots are absolute checkout paths. The main checkout is not a stray lane.
+Use exactly one private Fleet config per repository. Reconcile unresolved
+launches before removing their slots from that config.
 Only unique normalized PR branch → Orca worktree → connected omp terminal mappings
 have owners. Ambiguous mappings never select the first terminal.
 
@@ -1240,6 +1242,14 @@ disk, cap and incomplete health can withhold all proposals. Exit 0 means a
 proposal, 1 means none, 2 means collection/command failure; `--json` is structured.
 Not-before fields are shown when present; Main applies scheduling/scope/budget
 constraints, including dates expressed only in prose.
+
+In legacy mode, an unresolved dispatch holds its slot even if a ready shell is
+visible. Each unresolved dispatch counts against the cap in addition to observed
+active terminals. Fleet does not assume a visible terminal came from that
+dispatch, so it may temporarily count an attempt twice. If there is no matching
+per-slot launch receipt, Main can use `fleet reconcile --slot PATH --launch
+DISPATCH_ID --evidence TEXT` with the ID shown in the refusal, only after
+verifying the dispatch cannot still take effect.
 
 Task states come from `pad collection list --format json` in `pad_workspace`:
 the tasks collection's status `default` is not-started (`open` or `todo`, for

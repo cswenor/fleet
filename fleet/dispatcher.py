@@ -131,8 +131,11 @@ def unresolved(c, inventory):
 
 
 def receipt_reasons(c, inventory, path, *, retiring=None):
-    return sorted({f"slot has unresolved launch receipt {r.get('id', 'unknown')} ({r['ref']})"
-                   for r in unresolved(c, inventory) if r['worktree']['path'] == path and r != retiring})
+    reasons = sorted({f"slot has unresolved launch receipt {r.get('id', 'unknown')} ({r['ref']})"
+                      for r in unresolved(c, inventory) if r['worktree']['path'] == path and r != retiring})
+    if pending := snapshot.pending_dispatches(c).get(path):
+        reasons.append(snapshot.dispatch_reason(path, pending))
+    return reasons
 
 
 def reconcile(c, slot, launch_id, evidence):
@@ -147,8 +150,10 @@ def reconcile(c, slot, launch_id, evidence):
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')
         receipts = list(state.read(c, 'launches', {}).values()) + [state.read(c, 'last-launch', {})]
-        if not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts):
-            raise ValueError('reconcile requires an exact recorded launch ID and slot')
+        pending = snapshot.pending_dispatches(c).get(slot)
+        if (not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts)
+                and not (pending and snapshot.dispatch_id(slot, pending) == launch_id)):
+            raise ValueError('reconcile requires an exact recorded launch or unresolved dispatch ID and slot')
         receipt = {'slot': slot, 'launch_id': launch_id, 'at': time.time(),
                    'actor': actor, 'evidence': evidence.strip()}
         reconciled = state.read(c, 'reconciliations', {})
@@ -241,6 +246,8 @@ def assignments(c, inventory, *, retiring=None):
         match = _card_ref(card)
         if match:
             claims.append((match[1].upper(), w['path'], 'card (leading ref)'))
+    for path, row in snapshot.pending_dispatches(c).items():
+        claims.append((row['ref'], path, 'unresolved dispatch; reconcile'))
     carries = state.read(c, 'carries', {})
     for receipt in unresolved(c, inventory):
         if receipt != retiring:

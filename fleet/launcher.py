@@ -395,6 +395,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 raise ValueError('requested slot is not in builder.slots')
             if not _locked and not logged:
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+            if pending := snapshot.pending_dispatches(c).get(slot):
+                raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
         folds = _lane_admission(c, ref, slot) if logged else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
@@ -471,9 +473,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                     raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
             # Creation only when an explicitly configured slot path is absent. Name must match.
-            missing = chosen or next((p for p in slots if not Path(p).exists()), None)
+            pending = snapshot.pending_dispatches(c)
+            missing = chosen or next((p for p in slots if p not in pending and not Path(p).exists()), None)
             if not missing:
-                raise ValueError('no free configured slot')
+                reasons = ['no free configured slot']
+                reasons.extend(snapshot.dispatch_reason(path, row) for path, row in sorted(pending.items()))
+                raise ValueError('; '.join(reasons))
             if not _locked and not chosen:
                 lease.enter_context(state.slot_lock(c, missing, wait_seconds=15, operation='launch'))
             preparation.update(slot=missing, stage='preparation-attempted', action='worktree-create')
