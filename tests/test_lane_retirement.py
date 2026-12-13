@@ -37,27 +37,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.show_after_exit = False
         self.pty_exited = True
 
-        with lanelog.locked(self.c, self.slot) as log:
-            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
-                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
-            }}, expected_seq=0)
-            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
-                       'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
-                                   'repo': self.c['repo'], 'repo_id': 9, 'branch': 'task',
-                                   'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
-                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
-                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
-                                   }}, expected_seq=1)
-            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
-                'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'worktree',
-            }}, expected_seq=2)
-            accepted = lanelog._native_launch_acceptance(pending, {'terminal': {
-                'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'worktree',
-            }})
-            log.append('dispatch_accepted', accepted, expected_seq=3)
-            log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
-                                   'observed_session_id': 'uuid', 'proof': {'source': 'journal'}}, expected_seq=4)
-
+        self.start({'repo': self.c['repo'], 'repo_id': 9, 'run': 'run_test',
+                    'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item'})
         self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}))
         self.enterContext(patch.object(lane_completion, '_require_clock'))
         self.pad_item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
@@ -77,6 +58,28 @@ class LaneRetirementTests(unittest.TestCase):
         self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
         self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
         self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
+
+    def start(self, bindings):
+        key = state.slot_key(self.slot)
+        with lanelog.locked(self.c, self.slot) as log:
+            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
+                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
+            }}, expected_seq=0)
+            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
+                       'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
+                                   'branch': 'task', **bindings,
+                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
+                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
+                                   }}, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
+                'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'worktree',
+            }}, expected_seq=2)
+            accepted = lanelog._native_launch_acceptance(pending, {'terminal': {
+                'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'worktree',
+            }})
+            log.append('dispatch_accepted', accepted, expected_seq=3)
+            log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
+                                   'observed_session_id': 'uuid', 'proof': {'source': 'journal'}}, expected_seq=4)
 
     def fold(self):
         with self.journal.open('rb') as lines:
@@ -150,6 +153,29 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire()
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'STARTED')
+
+    def test_pad_reopened_during_native_preflight_blocks_exit(self):
+        def reopen(*args):
+            self.pad_item['fields']['status'] = 'in-progress'
+            return {'process': self.process}
+
+        self.idle.side_effect = reopen
+        with self.assertRaisesRegex(ValueError, 'task to be done'):
+            self.retire()
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.fold().phase, 'STARTED')
+
+    def test_historical_probe_without_run_can_drain_without_task_completion(self):
+        self.journal.unlink()
+        self.start({})
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {'scope': attempt['scope']})
+        with self.assertRaisesRegex(ValueError, 'startup probe does not accept a PR'):
+            self.retire(pr=42)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertIsNone(self.fold().released_completion)
 
     def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
         proof = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42, 'main_merge': 'c' * 40,

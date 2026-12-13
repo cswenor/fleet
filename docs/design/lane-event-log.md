@@ -350,9 +350,10 @@ completed PARK with a matching durable receipt. A merged PR must be attributable
 to this launch and the exact task thread must be settled. An unsettled result
 or in-flight PARK does not qualify. Under the slot lease `retire` also checks
 the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
-live session lease and exact foreground process. The exit intent carries
-completion through reconcile, release, and any canceled reservation. It no
-longer constrains the slot after an accepted successor dispatch.
+live session lease and exact foreground process. It rechecks Pad-done after
+native preflight, before recording exit intent. The intent carries completion
+through reconcile, release, and any canceled reservation. It no longer
+constrains the slot after an accepted successor dispatch.
 
 The second command is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. After a main merge,
@@ -425,9 +426,9 @@ settlement receipt and holding the slot lease across proof and submission.
 The selector checks host NTP synchronization and requires the current Pad
 workspace slug to match the one recorded at reservation before reading evidence.
 The live item must match both the Pad workspace ID and item ID recorded then,
-and a NEXT comment must carry that workspace ID. Older disposable launches
-without these identities can still be read and retired but cannot supply
-completion proof. The exact settled investigation
+and a NEXT comment must carry that workspace ID. A historical startup probe
+(recorded without a Run) may still be retired by Main without `--pr` under
+the same native guards, but it does not supply task completion proof. The exact settled investigation
 receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate

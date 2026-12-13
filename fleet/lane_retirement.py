@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from . import health, lane_threads, lanelog, steering
+from . import health, lane_completion, lane_threads, lanelog, steering
 from .commands import CommandError, orca
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -79,6 +79,12 @@ def _release(c, log, settled, tree, *, previous=None):
 
 
 def _completion(c, lane, pr):
+    # The probe launcher never recorded a Run. Every actual task launch does.
+    if lane.phase == 'STARTED' and 'run' not in lane.request:
+        if pr is not None:
+            raise ValueError('startup probe does not accept a PR')
+        lane_threads.require_no_pending_park(c, lane)
+        return None
     _, attempt = lane_threads._read_attempt(c, lane, parked_replay=lane.phase == 'PARKED')
     if lane.phase == 'PARKED':
         if pr is not None:
@@ -129,9 +135,12 @@ def retire(c, slot, launch_id, *, pr=None):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
         terminal = _terminal(c, lane, tree, active=True)
         process = _idle(c, _process_record(lane), tree, lane.terminal)['process']
-        pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': {
-            **_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process, 'completion': completion,
-        }}, expected_seq=lane.seq)
+        intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
+        if completion is not None:
+            if completion['kind'] == 'investigation':
+                lane_completion.require_investigation_done(c, lane)
+            intent['completion'] = completion
+        pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
         except (CommandError, OSError) as exc:
