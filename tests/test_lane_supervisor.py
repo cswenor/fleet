@@ -255,6 +255,30 @@ class LaneSupervisorTests(unittest.TestCase):
         for row in result['tasks'][:2]:
             self.assertIn('default: usage expired before proposal', row['reasons'])
 
+    def test_log_next_excludes_quota_that_expires_during_candidate_exclusions(self):
+        now = time.time()
+        duplicate_reasons = dispatcher.duplicate_reasons
+
+        def check_claims(ref, claims):
+            nonlocal now
+            if ref == 'TASK-1':
+                now += 2
+            return duplicate_reasons(ref, claims)
+
+        def collect(c, *, with_timestamp):
+            model = c['builder']['resolved_model']
+            return {'may_start': True, 'fetched_at': now - 29 if model == 'default/model' else now}
+
+        self.collect_quota = collect
+        with (patch.object(dispatcher.time, 'time', side_effect=lambda: now),
+              patch.object(dispatcher, 'duplicate_reasons', side_effect=check_claims)):
+            code, out, err = self.proposal_cli([self.queued('TASK-1'),
+                                               self.queued('TASK-2', 'PLAN-2', 'medium')])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result['proposal']['ref'], 'TASK-2')
+        self.assertIn('default: usage expired before proposal', result['tasks'][0]['reasons'])
+
     def test_log_next_observes_dispatch_that_overlaps_quota_collection(self):
         def collect(*_, **__):
             self.dispatch()

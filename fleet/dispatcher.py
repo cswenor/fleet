@@ -348,6 +348,10 @@ def _proposal(rows, admission, slots):
     eligible = next((row for row in rows if not row['reasons']), None)
     free = next((slot for slot in slots if not slot['reasons']), None)
     proposal = {'ref': eligible['ref'], 'slot': free['path']} if eligible and free and admission['may_start'] else None
+    return _proposal_result(rows, admission, slots, proposal)
+
+
+def _proposal_result(rows, admission, slots, proposal=None):
     return {'mode': 'main-confirmed', 'proposal': proposal, 'admission': admission,
             'tasks': rows, 'slots': slots}
 
@@ -380,34 +384,50 @@ def _log_proposal(c):
         providers, pools = _sample_proposal_pools(c, plans)
         folds, slots = log_proposal_lanes(c)
     except (ValueError, CommandError, OSError) as error:
-        return _proposal(rows, {'may_start': False,
-                                'reasons': [str(error).removeprefix('launch withheld: ')]}, [])
+        reason = str(error).removeprefix('launch withheld: ')
+        slots = [{'path': path, 'reasons': [reason]} for path in c['builder']['slots']]
+        return _proposal_result(rows, {'may_start': False, 'reasons': [reason]}, slots)
 
     claims = [(lane.ref, path, 'lane log') for path, lane in folds.items() if lane.phase != 'FREE']
     retired = {(lane.released_completion or {}).get('finished_ref') for lane in folds.values()}
-    now = time.time()
+    free = next((slot['path'] for slot in slots if not slot['reasons']), None)
     max_age = c['quota']['max_age_seconds']
-    pool_reasons = {}
-    for provider, sample in pools.items():
-        if not sample['may_start'] or sample.get('error'):
-            pool_reasons[provider] = sample.get('error') or sample['reason']
-        elif not 0 <= now - sample['fetched_at'] <= max_age:
-            pool_reasons[provider] = 'usage expired before proposal'
+    proposal = None
+    blocked_by_quota = False
+    passing_quota = False
+    selected_at = None
     for row in rows:
         ref = row['ref']
         row['reasons'].extend(duplicate_reasons(ref, claims))
         if ref in retired:
             row['reasons'].append('select a different task after log-mode retirement')
-        provider = providers.get(ref)
-        if provider in pool_reasons:
-            row['reasons'].append(f'{provider}: {pool_reasons[provider]}')
+        if row['reasons']:
+            continue
+
+        provider = providers[ref]
+        sample = pools[provider]
+        reason = sample.get('error')
+        if not sample['may_start']:
+            reason = reason or sample['reason']
+        if not reason:
+            # Decide freshness at selection, not before walking the candidate rows.
+            now = time.time() if selected_at is None else selected_at
+            if 0 <= now - sample['fetched_at'] <= max_age:
+                if free is not None and proposal is None:
+                    proposal = {'ref': ref, 'slot': free}
+                    selected_at = now
+                passing_quota = True
+                continue
+            reason = 'usage expired before proposal'
+        blocked_by_quota = True
+        row['reasons'].append(f'{provider}: {reason}')
 
     reasons = []
-    if not any(not slot['reasons'] for slot in slots):
+    if free is None:
         reasons.append('no verified vacant log-mode slot')
-    if pools and len(pool_reasons) == len(pools):
+    if blocked_by_quota and not passing_quota:
         reasons.append('no eligible task has available provider quota')
-    return _proposal(rows, {'may_start': not reasons, 'reasons': reasons}, slots)
+    return _proposal_result(rows, {'may_start': not reasons, 'reasons': reasons}, slots, proposal)
 
 
 def propose(c):
