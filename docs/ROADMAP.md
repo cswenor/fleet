@@ -279,7 +279,8 @@ Direct PR data requests share the remaining watch deadline. Results not accepted
 by the deadline return `timeout`; local writes for accepted results can finish
 after it. TASK-297 applies the same deadline to
 [App auth reads and token mints](main/github-watch.md#github-read-identity-and-budgets),
-including renewal between pages. Bounded token revocation can finish afterward.
+including renewal between pages. Best-effort token revocation uses a transport
+timeout and can finish after the watch deadline.
 
 ### TASK-185 — Advisory PR churn and divergence
 
