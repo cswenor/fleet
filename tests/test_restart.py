@@ -758,7 +758,9 @@ class RetirementTests(unittest.TestCase):
         self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
         with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
                 patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
-            for key, value in (('remote.origin.promisor', 'true'), ('extensions.partialClone', 'origin')):
+            for key, value in (('remote.origin.promisor', 'true'),
+                               ('extensions.partialClone', 'origin'),
+                               ('remote.origin.partialclonefilter', 'blob:none')):
                 with self.subTest(key=key):
                     git('config', key, value)
                     self.refused('requires a non-partial Git clone.*old session untouched')

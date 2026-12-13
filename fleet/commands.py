@@ -123,6 +123,13 @@ def git_has_promisor_remote(cwd):
         raise CommandError('git could not determine partial clone configuration')
     if legacy.returncode == 0 and legacy.stdout.strip():
         return True
+    # Git registers the remote from the filter even if promisor is unset or false.
+    filters = _execute(['git', 'config', '--name-only', '--get-regexp',
+                        r'^remote\..*\.partialclonefilter$'], cwd)
+    if filters.returncode not in (0, 1) or filters.stderr:
+        raise CommandError('git could not determine partial clone filter configuration')
+    if filters.returncode == 0:
+        return True
     remotes = _execute(['git', 'config', '--null', '--type=bool', '--get-regexp',
                         r'^remote\..*\.promisor$'], cwd)
     if remotes.returncode not in (0, 1) or remotes.stderr:
@@ -132,13 +139,16 @@ def git_has_promisor_remote(cwd):
 
 def git_is_ancestor(commit, tip, cwd):
     """Distinguish a missing or unrelated commit from inconclusive ancestry."""
+    # Only the preceding explicit fetch may use a transport, never these probes.
+    local_env = {**os.environ, 'GIT_ALLOW_PROTOCOL': ''}
     # A merge discarded from main may not be in the fetched objects at all.
-    resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'], cwd)
+    resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'],
+                        cwd, env=local_env)
     if not resolved.stderr:
         if resolved.returncode == 1:
             return False
         if resolved.returncode == 0:
-            result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd)
+            result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd, env=local_env)
             if result.returncode in (0, 1) and not result.stderr:
                 return result.returncode == 0
     raise CommandError('git could not determine merge ancestry')
