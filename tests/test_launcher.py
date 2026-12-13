@@ -102,8 +102,8 @@ class RestartTests(unittest.TestCase):
         with patch.object(service_env, 'run', side_effect=self.reset_probe):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
-    def launch_with_probe(self, snapshots, automatic, preparation, **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value='task-123'):
+    def launch_with_probe(self, snapshots, automatic, preparation, *, current_branch='task-123', **selection):
+        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -167,6 +167,72 @@ class RestartTests(unittest.TestCase):
         self.assertNotEqual(first['session_id'], second['session_id'])
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
 
+    def assert_dispatch_retry_withheld(self):
+        self.prompt = 'user@host:~/slot$ '
+        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+        before = (list(self.calls), list(self.sent), self.created)
+        for automatic in (False, True):
+            with self.assertRaisesRegex(ValueError, 'unresolved dispatch; reconcile'):
+                self.launch(automatic=automatic)
+        self.assertEqual((self.calls, self.sent, self.created), before)
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot], preparation)
+        return preparation['session_id']
+
+    def test_interruption_after_intent_before_native_input_holds_slot_until_reconciled(self):
+        original = self.orca
+
+        def interrupted(c, *args):
+            if args[:2] == ('terminal', 'send'):
+                raise KeyboardInterrupt
+            return original(c, *args)
+
+        with patch.object(self, 'orca', side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.launch()
+        self.assertEqual(state.read(self.c, 'launches', {}), {})
+        self.assertEqual(self.sent, [])
+        session_id = self.assert_dispatch_retry_withheld()
+        with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}), patch.object(
+                health, 'collect', return_value=self.s['inventory']):
+            with self.assertRaisesRegex(ValueError, 'exact recorded'):
+                dispatcher.reconcile(self.c, self.slot, 'old-session', 'no dispatch observed')
+            dispatcher.reconcile(self.c, self.slot, session_id, 'verified dispatch never took effect')
+        fresh = self.launch(automatic=True)
+        self.assertNotEqual(fresh['session_id'], session_id)
+        self.assertEqual(self.sent, ['old-shell'])
+
+    def test_automatic_launch_does_not_recreate_missing_slot_with_unresolved_dispatch(self):
+        missing = str(Path(self.directory.name) / 'removed-slot')
+        self.c['builder']['slots'].append(missing)
+        self.c['builder']['max'] = 10
+        self.s['inventory']['builders'][0]['shell_ready'] = False
+        preparation = {'slot': missing, 'ref': 'TASK-124', 'stage': 'launch-attempted',
+                       'session_id': 'unresolved-session'}
+        state.write(self.c, 'launch-preparations', {missing: preparation})
+        with self.assertRaisesRegex(ValueError, 'unresolved dispatch; reconcile'):
+            self.launch(automatic=True, current_branch='task-125')
+        self.assertNotIn(('worktree', 'create'), [call[:2] for call in self.calls])
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertEqual(state.read(self.c, 'launch-preparations'), {missing: preparation})
+
+    def test_only_exact_per_slot_acceptance_clears_preparation_hold(self):
+        self.c['builder']['max'] = 1
+        self.s['inventory']['builders'] = self.s['inventory']['builders'][:1]
+        accepted = self.launch()
+        preparation = {'slot': self.slot, 'ref': 'TASK-123', 'stage': 'launch-attempted',
+                       'session_id': accepted['session_id']}
+        # Crash with a stale preparation marker after acceptance. An older
+        # receipt for this same ref and slot must not be mistaken for acceptance.
+        state.write(self.c, 'launch-preparations', {self.slot: preparation})
+        stale = dict(accepted, session_id='older-session')
+        state.write(self.c, 'launches', {self.slot: stale})
+        self.assert_dispatch_retry_withheld()
+        state.write(self.c, 'launches', {self.slot: accepted})
+        self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
+        self.assertEqual(dispatcher.receipt_reasons(self.c, self.s['inventory'], self.slot), [])
+        self.launch()
+        self.assertEqual(self.sent, ['old-shell', 'old-shell'])
+
     def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
         original = self.orca
 
@@ -185,6 +251,36 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(preparation['session_id'], argv[argv.index('--session-id') + 1])
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(state.read(self.c, 'launches', {}), {})
+        self.assert_dispatch_retry_withheld()
+
+    def test_missing_create_receipt_counts_in_addition_to_original_bound_pane(self):
+        second = Path(self.directory.name) / 'second'
+        second.mkdir()
+        self.c['builder']['slots'].append(str(second))
+        self.c['builder']['max'] = 2
+        self.s['inventory']['worktrees'].append({'path': str(second), 'id': 'second-tree'})
+        self.s['inventory']['builders'] = [self.s['inventory']['builders'][0]]
+        original_pane = self.s['inventory']['builders'][0]
+        original_pane['binding'] = {'state': 'bound', 'run_id': 'other-run'}
+        original = self.orca
+
+        def lost_create_reply(c, *args):
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'create'):
+                raise CommandError('lost create reply')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_create_reply):
+            with self.assertRaisesRegex(CommandError, 'lost create reply'):
+                self.launch(current_branch='main')
+        self.assertEqual((self.sent, self.created), ([], 1))
+        self.assertTrue(snapshot.may_start(self.c, self.s)['may_start'])
+        # The original shell runs a command; the separately created pane has
+        # not appeared in the inventory yet.
+        original_pane['shell_ready'] = False
+        admission = snapshot.may_start(self.c, self.s)
+        self.assertFalse(admission['may_start'])
+        self.assertIn('builder cap reached', admission['reasons'])
 
     def _log_mode(self, slot=None):
         if sys.platform != 'linux':

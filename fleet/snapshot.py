@@ -1,4 +1,5 @@
 """One snapshot contract for CLI, daemon, and central status."""
+from hashlib import sha256
 import json
 import os
 import re
@@ -155,6 +156,40 @@ def collect(c, *, shared_github=False, github_scheduler=None):
     return result
 
 
+def dispatch_id(slot, row):
+    # Pre-UUID receipts still need an exact operator acknowledgement.
+    return row.get('session_id') or 'dispatch-' + sha256(
+        json.dumps([slot, row], sort_keys=True).encode()).hexdigest()
+
+
+def pending_dispatches(c):
+    """Legacy dispatch intents not settled by exact acceptance or Main reconciliation."""
+    if c.get('lane_log') == 'log':
+        return {}
+    pending = {slot: row for slot, row in state.read(c, 'launch-preparations', {}).items()
+               if row.get('stage') == 'launch-attempted' and slot in c['builder'].get('slots', ())}
+    if not pending:
+        return pending
+    launches = state.read(c, 'launches', {})
+    reconciled = state.read(c, 'reconciliations', {})
+    for slot in c['builder']['slots']:
+        if not (row := pending.get(slot)):
+            continue
+        session_id = row.get('session_id')
+        token = dispatch_id(slot, row)
+        resolution = reconciled.get(token, {})
+        # The per-slot record is durable; the global last-launch pointer can
+        # be overwritten by a launch in a different slot.
+        if ((session_id and launches.get(slot, {}).get('session_id') == session_id) or
+                (resolution.get('slot') == slot and resolution.get('launch_id') == token)):
+            del pending[slot]
+    return pending
+
+
+def dispatch_reason(slot, row):
+    return f"{slot} has unresolved dispatch; reconcile with --launch {dispatch_id(slot, row)} ({row['ref']})"
+
+
 def may_start(c, s):
     reasons = []
     protection = s.get('publication') or {}
@@ -175,9 +210,15 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if (c.get('lane_log') != 'log' and
-            sum(health.active(b) for b in inventory.get('builders', [])) >= c['builder']['max']):
-        reasons.append('builder cap reached')
+    if c.get('lane_log') != 'log':
+        active = sum(health.active(b) for b in inventory.get('builders', []))
+        pending = pending_dispatches(c)
+        # A pane in the same slot may not belong to the unresolved dispatch.
+        capped = active + len(pending) >= c['builder']['max']
+        if capped:
+            reasons.append('builder cap reached')
+        if pending and (capped or pending.keys() == set(c['builder']['slots'])):
+            reasons.extend(dispatch_reason(slot, row) for slot, row in sorted(pending.items()))
     return {'may_start': not reasons, 'reasons': reasons}
 
 
