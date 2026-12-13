@@ -163,7 +163,7 @@ def _merged_prs(c, finished, date_filter):
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url } }
+        nodes { ... on PullRequest { number title body mergedAt url baseRefName mergeCommit { oid } } }
       }
     }'''
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
@@ -356,15 +356,28 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         fields = json.loads(fields)
     if not same_ref and not require_handoff and fields.get('status') == 'done':
         return {'finished_ref': finished, 'pr': prs[0]['url'], 'pad_status': 'done'}
-    handoff = _handoff_after(c, ref, finished, [
-        (_timestamp(pr['mergedAt']), {'finished_ref': finished, 'pr': pr['url']})
-        for pr in prs], concrete=same_ref or require_handoff, allow_brief=same_ref and not require_handoff)
+    fresh_piece = same_ref and not require_handoff
+    boundaries = []
+    for pr in prs:
+        proof = {'finished_ref': finished, 'pr': pr['url']}
+        if fresh_piece:
+            merge = pr.get('mergeCommit') or {}
+            oid = merge.get('oid')
+            if pr.get('baseRefName') != 'main' or not isinstance(oid, str) or not re.fullmatch(r'[0-9a-f]{40}', oid):
+                continue
+            proof['main_merge'] = oid
+        boundaries.append((_timestamp(pr['mergedAt']), proof))
+    if fresh_piece and not boundaries:
+        raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
+    handoff = _handoff_after(c, ref, finished, boundaries,
+                             concrete=same_ref or require_handoff, allow_brief=fresh_piece)
     if handoff:
         return handoff
     if require_handoff:
         raise ValueError(f'ready report requires a concrete handoff on {ref} after the new merge')
     if same_ref:
-        pr = max(prs, key=lambda pr: _timestamp(pr['mergedAt']))
+        _, latest = max(boundaries, key=lambda entry: entry[0])
+        pr = next(pr for pr in prs if pr['url'] == latest['pr'])
         raise ValueError(f"same-task restart needs a concrete next-piece note on {ref} posted after "
                          f"PR #{pr['number']} merged at {pr['mergedAt']} ({pr['url']}); post a Pad comment "
                          f'whose first line is "{ref} handoff: <next piece>" or "{ref} brief: <next piece>", '
@@ -649,7 +662,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                  '; use --keep-uncommitted to preserve it')
             branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
                                               keep_uncommitted=keep_uncommitted,
-                                              next_piece_branch=next_piece_branch)
+                                              next_piece_branch=next_piece_branch,
+                                              next_piece_merge=completion.get('main_merge'))
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)

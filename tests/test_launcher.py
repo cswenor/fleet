@@ -1523,6 +1523,7 @@ class BranchPreparationTests(unittest.TestCase):
         piece = 'task-123-piece-100'
         state.write(self.c, 'retirements', {str(self.slot): {
             'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
+            'completion': {'main_merge': self.base},
             'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
         return piece
 

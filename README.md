@@ -1369,8 +1369,9 @@ NEXT's task branch; no branch switch occurs before `/exit`.
 Other terminals, slots and receipts still block.
 For publication-based completion, different-ref restart requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after launch and a concrete
-handoff on the same ref strictly after the merge. It starts the next piece on a
+restart requires a PR carrying OLD merged into `main` strictly after launch,
+its merge commit reachable from fetched `main`, and a concrete handoff on the
+same ref strictly after the merge. It starts the next piece on a
 fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
 A valid park receipt also qualifies for either restart without a merge;
 same-ref PARK resume keeps its branch.

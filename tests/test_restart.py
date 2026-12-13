@@ -497,6 +497,7 @@ class RetirementTests(unittest.TestCase):
         self.refused('already attempted')
 
     def same_ref(self, launched=1767225599):
+        self.prs[0].update(baseRefName='main', mergeCommit={'oid': 'a' * 40})
         self.record['at'] = launched
         state.write(self.c, 'launches', {self.slot: self.record})
         self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: implement the next CLI piece',
@@ -523,6 +524,7 @@ class RetirementTests(unittest.TestCase):
         else:
             git('switch', '-c', 'main')
         git('commit', '--allow-empty', '-m', 'published next base')
+        self.prs[0]['mergeCommit']['oid'] = git('rev-parse', 'HEAD').decode().strip()
         git('push', 'origin', 'main')
         git('switch', 'task-1-wip')
         git('commit', '--allow-empty', '-m', 'local-only old-branch work')
@@ -589,6 +591,19 @@ class RetirementTests(unittest.TestCase):
             self.assertEqual(parked['branch'], launch['branch'])
             self.assertEqual(parked['head'].encode(), git('rev-parse', 'HEAD').strip())
             self.assertEqual(parking.completion(self.c, 'TASK-1', launch)['park'], parked)
+
+    def test_same_ref_restart_refuses_non_main_publication_before_exit(self):
+        self.same_ref()
+        self.prs[0]['baseRefName'] = 'integration'
+        self.refused('new PR merged into main')
+
+    def test_same_ref_restart_refuses_merge_not_in_main_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        self.prs[0]['mergeCommit']['oid'] = old_head.decode()
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', return_value=[]):
+            self.refused('merge commit is not reachable from fetched main.*old session untouched')
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
 
     def test_same_ref_next_piece_refuses_dirty_or_existing_destination_before_exit(self):
         git, old_head = self.same_ref_repo()

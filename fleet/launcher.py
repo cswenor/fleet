@@ -178,7 +178,7 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, *, dry_run):
+def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
     pins = state.read(c, 'piece-branches', {})
     pin = pins.get(slot, {})
     destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
@@ -199,6 +199,12 @@ def _prepare_next_piece(c, slot, current, previous, branch, *, dry_run):
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
         finally:
             run(['git', 'update-ref', '-d', temporary], slot)
+    if not merge:
+        raise ValueError('launch withheld: next-piece plan is missing its main merge commit')
+    try:
+        run(['git', 'merge-base', '--is-ancestor', merge, destination], slot)
+    except CommandError as exc:
+        raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main') from exc
     if current != branch:
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
@@ -225,7 +231,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, *, dry_run):
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None):
+                    next_piece_branch=None, next_piece_merge=None):
     """Check preparation without switching a live session's branch during preflight."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
@@ -243,8 +249,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         retirement = state.read(c, 'retirements', {}).get(slot, {})
         if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
             next_piece_branch = retirement.get('next_piece_branch')
+            next_piece_merge = retirement.get('completion', {}).get('main_merge')
     if next_piece_branch:
-        return _prepare_next_piece(c, slot, current, previous, next_piece_branch, dry_run=dry_run)
+        return _prepare_next_piece(c, slot, current, previous, next_piece_branch,
+                                   next_piece_merge, dry_run=dry_run)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:

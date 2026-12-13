@@ -31,8 +31,9 @@ checks still use the authoritative launch slot, not the invocation directory.
 
 For publication-based completion, different-ref `restart` requires a merged PR
 carrying OLD plus Pad OLD done or a post-publication handoff on NEXT. Same-ref
-restart requires a PR carrying OLD merged strictly after the retiring launch
-and a concrete handoff on that ref strictly after the merge. For that same-ref
+restart requires a PR carrying OLD merged into `main` strictly after the retiring
+launch, its merge commit reachable from fetched `main`, and a concrete handoff
+on that ref strictly after the merge. For that same-ref
 PR path, a comment starting with `TASK-N brief:` followed by the next piece on
 the same line also qualifies. After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
