@@ -702,6 +702,7 @@ class RetirementTests(unittest.TestCase):
 
     def test_same_ref_new_publication_and_structured_handoff_allow_restart(self):
         self.same_ref()
+        self.comments[0]['body'] = 'TASK-1 handoff: Next-Action: Extend <example>'
         self.item = {'fields': {'status': 'in-progress'}}
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
@@ -717,6 +718,14 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(launched=launched):
                 self.same_ref(launched)
                 self.refused('merged after this launch')
+
+    def test_structured_handoff_placeholders_do_not_authorize_restart(self):
+        for action in ('<<action>>', '...', '---', '... <draft <action>> ---'):
+            with self.subTest(action=action):
+                self.same_ref()
+                self.comments[0]['body'] = f'TASK-1 handoff: Next-Action: {action}'
+                with self.assertRaisesRegex(ValueError, 'needs a concrete next-piece note'):
+                    restart._completion(self.c, 'TASK-1', 'TASK-1', self.record)
 
     def test_same_ref_old_or_marker_only_note_refuses(self):
         for body, created in (

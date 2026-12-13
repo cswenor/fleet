@@ -46,6 +46,9 @@ object substitution, or other object rewriting. Fleet refuses replace refs
 and grafts; reconcile manually before retrying. The Pad handoff's first line
 must name the finished ref and a real action, for example
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
+For this path Fleet rejects `TBD`, angle-enclosed placeholders, and values
+without an ASCII letter or digit outside angle spans. Main reads the action
+before restarting; Fleet does not interpret it.
 If Fleet cannot durably record the fresh-branch plan, it sends no `/exit`.
 Inspect the retirement receipt before taking any recovery action.
 After verified exit, Fleet creates

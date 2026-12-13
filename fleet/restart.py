@@ -291,6 +291,23 @@ def _investigation_completion(c, finished, record, evidence=None):
             'result': result}
 
 
+def _has_handoff_action(action):
+    if action.casefold() == 'tbd' or (action.startswith('<') and action.endswith('>')):
+        return False
+    # Matched angle spans can nest. Only text outside them counts as action.
+    open_spans = []
+    for char in action:
+        if char == '<':
+            open_spans.append(False)
+        elif char == '>' and open_spans:
+            open_spans.pop()
+        elif char.isascii() and char.isalnum():
+            if not open_spans:
+                return True
+            open_spans[-1] = True
+    return any(open_spans)
+
+
 def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
@@ -304,7 +321,7 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, structured=False):
             if not line.startswith(prefix):
                 continue
             action = line[len(prefix):].strip()
-            if not action or action.casefold() == 'tbd' or re.fullmatch(r'<[^<>]*>', action):
+            if not _has_handoff_action(action):
                 continue
         else:
             task_ref = pattern.search(body)
