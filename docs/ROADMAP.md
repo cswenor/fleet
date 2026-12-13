@@ -135,6 +135,8 @@ checks the live PR's base branch, base commit and head against the review receip
 both before Main GO and immediately before the builder's SHA-guarded merge.
 The GO names the reviewed base SHA and session so it cannot authorize a different
 receipt for the same head.
+**TASK-354** reads the live `main` tip through the PR's `baseRef`, so a stale
+`baseRefOid` does not block publication.
 
 **TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
 can be stranded by a coordinator Run handoff. The runbook documents how to
