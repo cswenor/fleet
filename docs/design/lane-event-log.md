@@ -214,9 +214,10 @@ of quiesced legacy state. Under the slot lease it appends exactly one import
 event: `import_free` only for a slot with no legacy claims, `import_pending_input`
 for recorded pending native input, or `import_unresolved` for all other claims.
 Both legacy claim states occupy the slot. There is no automatic adoption,
-release, or PARK verification. Explicit reconcile must classify the whole claim
-set before cutover; import does not consult Orca or infer a result by joining
-legacy files.
+release, or PARK verification. Import does not consult Orca or infer a result
+by joining legacy files. Log-mode reconcile cannot resolve these claims; see
+the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback)
+for the stop conditions before switching authority.
 
 | Legacy source | Import / replacement |
 |---|---|
@@ -580,11 +581,11 @@ Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane
 still having an idle empty composer. Native Run mail and replies are unchanged.
 No legacy automation, event hooks or central push run. Service installation
-and live project cutover remain out of scope. Main owns any future project
-flip: quiesce writers, import and verify under the existing leases, then
-activate with owner approval. Rollback also requires quiescence. Never run
-old writers alongside log authority. Task-thread and delivery receipts are
-separate protocols, not lane authority.
+and live project cutover remain out of scope. Main coordinates any future
+project flip; the owner approves it. Use the
+[disposable migration and rollback rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
+Never run old writers alongside log authority. Task-thread and delivery
+receipts are separate protocols, not lane authority.
 
 ## Regression acceptance by piece
 
