@@ -56,6 +56,7 @@ class BudgetFlowTests(unittest.TestCase):
         session.blocked_until = 1000
         session.auth = {'kind': 'app_installation'}
         with tempfile.TemporaryDirectory() as directory, patch.object(github_api, 'Session', return_value=context), patch.object(
+                watcher, 'gh', return_value={'id': 1234}), patch.object(
                 watcher.github, 'collect', side_effect=github_api.BudgetLow(1000)) as collect, patch.object(
                 watcher.time, 'time', return_value=100), patch.object(watcher.time, 'sleep') as sleep:
             result = watcher.watch({'repo': 'o/r', '_state': directory}, 1, timeout=20, interval=1)
@@ -72,7 +73,7 @@ class BudgetFlowTests(unittest.TestCase):
             known = sample(pr())
             run = {'id': 5, 'conclusion': 'failure', 'prs': [1],
                    'membership_complete': True, 'url': 'https://example/run/5'}
-            known['github']['merge_group_runs'] = [run]
+            known['github'].update(repo_id=1234, merge_group_runs=[run])
             unavailable = copy.deepcopy(known)
             unavailable['github']['merge_group_runs'] = []
             unavailable['github']['merge_group_unknown'] = True
@@ -86,3 +87,8 @@ class BudgetFlowTests(unittest.TestCase):
                     self.assertEqual(state.read(c, 'supervisor')['github']['merge_group_runs'], [run])
             group_reports = [e for e in delivered if e['key'].startswith('group:')]
             self.assertEqual(len(group_reports), 1)
+            replacement = copy.deepcopy(unavailable)
+            replacement['github'].update(repo_id=4321, merge_group_runs=[])
+            with patch.object(supervisor.snapshot, 'collect', return_value=replacement):
+                supervisor.cycle(c, deliver=False)
+            self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [])

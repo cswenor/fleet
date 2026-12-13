@@ -20,6 +20,9 @@ class WatchFalseWakeTests(unittest.TestCase):
         auth = patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'}))
         auth.start()
         self.addCleanup(auth.stop)
+        metadata = patch.object(watcher, 'gh', return_value={'id': 1234})
+        self.metadata = metadata.start()
+        self.addCleanup(metadata.stop)
 
     def watch(self, current, **kwargs):
         with patch.object(github, 'collect', return_value=current):
@@ -44,6 +47,13 @@ class WatchFalseWakeTests(unittest.TestCase):
         with patch.object(github, 'collect', return_value=history(pull(number=8, merge_state='DIRTY'))):
             self.assertIn('events', watcher.watch(self.c, 8, timeout=0))
         self.assertEqual(self.watch(current)['event'], 'timeout')
+
+    def test_reused_slug_does_not_inherit_initial_event_receipt(self):
+        current = history(pull(merge_state='DIRTY'))
+        self.assertIn('events', self.watch(current))
+        self.assertEqual(self.watch(current)['event'], 'timeout')
+        self.metadata.return_value = {'id': 4321}
+        self.assertIn('events', self.watch(current))
 
     def test_fallback_identity_and_anonymous_compatibility(self):
         current = history(pull(merge_state='DIRTY'))
@@ -110,7 +120,7 @@ class WatchFalseWakeTests(unittest.TestCase):
 
     def test_terminal_pr_clears_check_baseline(self):
         from fleet import state
-        shard = watcher._watch_state(self.c, 7)
+        shard = watcher._watch_state(self.c, 7, 1234)
         for terminal in ('merged', 'closed'):
             with self.subTest(terminal=terminal):
                 self.watch(history(pull()))

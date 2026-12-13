@@ -954,8 +954,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
-        if current_g.get('merge_group_unknown'):
-            # Missing permission is not supersession or recovery evidence.
+        if (current_g.get('merge_group_unknown')
+                and current_g.get('repo_id') == ledger['github'].get('repo_id')):
+            # Keep same-repository failures when permissions go away, not history
+            # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
         changes = github.events(ledger['github'], current_g, aggregate_checks=True)
         seen = set(ledger.get('seen_prs', []))

@@ -25,15 +25,24 @@ over the `--terminal` fallback; anonymous calls retain repeated initial delivery
 Terminal `event: merged`/`closed` always returns immediately, even with a prior
 receipt: stop looping. `github_budget_deferred` exits 5 with Unix `until`; wait
 until reset in bounded async segments with steering checkpoints before re-arming.
-Watches reuse matching supervisor snapshots for one measured completion-to-completion
-cycle plus 15 seconds, including collection duration (legacy: publication mtime).
-`--debug` gives age, period, expected next completion, source and request counters.
-No resolved App read identity means no direct stock/user-token polling:
-wait for publication, then `snapshot_unavailable` (exit 6) after three missed
-cycles plus slack or the bounded watch timeout. Diagnose the supervisor before
-re-arming. Only a resolved App identity permits direct fallback; invalid App
-credentials never permit stock reads. `status` reuses fresh shared GitHub data
-while still refreshing local health/quota; admission remains independent.
+`watch-pr` snapshot reuse supports GitHub.com only, not GitHub Enterprise Server.
+Watches look up the GitHub.com repository ID once per invocation. Reuse requires
+the same ID and a fresh supervisor snapshot (one observed cycle plus 15 seconds,
+including collection duration). Legacy snapshots without an ID are not evidence.
+`--debug` gives age, period, expected next completion, source and poll counters.
+Stock credentials are used for the ID lookup only when no App is configured.
+If configured App credentials cannot verify the ID, the watch fails closed.
+Until a project's supervisor restarts onto this version and publishes a new
+snapshot, watches ignore its old snapshots. App-backed watches collect PR data
+directly during that gap, increasing GitHub reads. Main coordinates supervisor
+restarts with the owner. Stock-only watches wait for publication, then return
+`snapshot_unavailable` (exit 6) after three missed cycles plus slack or the
+bounded watch timeout. Diagnose the supervisor before re-arming. Only a resolved
+App permits direct PR reads, and the PR's base repository must have the verified
+ID. Do not rename or transfer the repository or reassign its slug while Fleet
+is watching it. Quiesce Fleet before changing the slug or its owner, then re-arm
+for the intended repository. `status` reuses fresh shared GitHub data while
+still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
 `fleet status` / JSON `github_usage` shows top hourly process consumers (60-second
 buckets, bounded history), including command kind, PR/ref, PID and REST/GraphQL.
@@ -60,18 +69,17 @@ head attempts supersede old check runs only with matching App/check-suite proof;
 workflow-history supersession retains its existing same-workflow/head proof.
 Independent or unknown producers keep their failures, including legacy snapshots.
 
-`watch-pr` is newest-wins per repository, PR and resolved terminal identity
-(`ORCA_TERMINAL_HANDLE`, otherwise `--terminal`, otherwise anonymous). Starting a
-replacement changes a private generation receipt; older watches return
+`watch-pr` claims ownership by slug, PR and resolved terminal
+(`ORCA_TERMINAL_HANDLE`, otherwise `--terminal`, otherwise anonymous) before its
+ID lookup. Receipts and baselines are isolated by verified repository ID.
+Registering a replacement changes the private generation; older watches return
 `{"pr": N, "event": "superseded"}` at their next interval or after an in-flight
 collection. No process is signalled or killed. Do not re-arm a superseded job:
 its newer watch owns the wait.
 
-Ownership and event commits for one repo/PR do not block another. After updating
-from the project-wide lock, let any running old watch finish, then re-arm on the
-updated CLI. The new per-PR state starts fresh; old owner records, receipts, and
-check baselines are ignored. Initial events may be reported again on the first
-new watch.
+Ownership and event commits for one repo/PR do not block another. After updating,
+let any running old watch finish, then re-arm. Old state is not migrated; the
+first new watch can re-report initial events.
 
 TASK-148 retains head-specific check baselines across watch invocations for named
 callers. Completion between timeout and re-arm emits one aggregate checks event;
