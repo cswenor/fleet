@@ -8,6 +8,11 @@ reviewed checkout first. Version 2 needs only ID, private journal directory,
 stock service name and project config paths, with optional timeout/stop-policy
 approval. The [operator runbook](../orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
 defines the schema and service identity/privilege checks.
+Both lane modes use the same native terminal, supervisor and Run-mail
+preservation checks. The conductor does not read or update lane journals.
+If the plan also moves Main to another terminal, complete the
+[decision drain](task-threads.md#before-a-coordinator-run-handoff) before
+the transfer. Native Run-mail preservation alone does not prove it.
 
 After owner approval and notice to each project Main, execute directly from the
 configured Main terminal bound to its Run; it survives the service restart.
@@ -44,7 +49,9 @@ zero-pending sets, and names each undrained/unknown project's Main terminal in
 assume native enqueue woke an idle pre-existing pane.
 
 An empty post-restart screen needs a redraw, not automatic terminal input.
-TASK-81's Main health fallback does not establish shell readiness. Any manually
-exited/stopped lane keeps its launch receipt until Main records positive exit
-proof with `fleet reconcile --slot PATH --launch EXACT_ID --evidence TEXT`.
+TASK-81's Main health fallback does not establish shell readiness. Legacy
+lanes keep their launch receipts until Main records positive exit proof with
+`fleet reconcile --slot PATH --launch EXACT_ID --evidence TEXT`.
+For log-mode lanes, use [witness-based reconcile](retire-builders.md#disposable-log-mode-reconcile)
+only for supported outcomes; a manual exit does not by itself release a lane.
 Report unreconciled receipts rather than resetting them or guessing a lane is free.

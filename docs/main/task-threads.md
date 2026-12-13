@@ -12,11 +12,17 @@ Use exactly one decision channel: `fleet thread question REF --body
 'proposal/risk/decision'`. It sends the native question itself; no separate direct
 send/ask/question is needed. Success JSON confirms `sent: true` with native
 `message_id`, `thread_id` subthread and a notice. A pending question refuses with
-its ID/subthread; resume `thread wait`, never resend. For ambiguous sends the
-message ID is unknown: reconcile the saved native subthread first.
+its ID/subthread; resume `thread wait`, never resend. If Orca reports a request
+ID for an uncertain question (including a typed report), ready, needs-next, or
+PARK send, Fleet saves it and looks up the receipt once with `request-show`.
+Only a matching, completed send receipt recovers the message ID. Without that
+proof, reconcile with Main/native history. Never use `send --retry-request`:
+Orca can create a new message when it has no receipt.
 Follow-ups use reply/status in the same pending native subthread, not a new direct
-question. Main replies to the emitted message ID. Native question subthreads are
-unique per attempt/question, so a late reply cannot authorize another decision/task.
+question. Main replies to the emitted message ID. In legacy mode, a plain status
+remains visible but does not resolve the question or reset the wait deadline.
+Native question subthreads are unique per attempt/question, so a late reply
+cannot authorize another decision/task.
 Builders run `thread wait REF` as an **async background command**; one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
@@ -50,20 +56,21 @@ the current primary launch from its unbound caller terminal, completion proof
 and a concrete next-piece handoff after that boundary. Its idempotent receipt
 stores the native question message ID before recording it in a Pad comment.
 Retry the same known-ID receipt to finish a failed Pad comment without resending.
-An ambiguous send lacking an ID refuses duplicates and requires reconciliation
-with Main/native history, never a raw-send workaround. Enqueue proves neither
-wake nor approval.
+An unresolved send refuses duplicates as above, never a raw-send workaround.
+Enqueue proves neither wake nor approval.
 
 [Disposable log mode](../design/lane-event-log.md#task-thread-delivery) enables
-only `thread open`, `result`, `ready`, `needs-next` and
-[`parked`](../design/lane-event-log.md#disposable-park). For merged work pass
+the primary builder thread, including decisions, typed reports and steering,
+but not continuation, emergency STOP or supervisor wake. A bound Main uses
+the same native Run `fleet wait`; builders keep a bounded decision wait
+because a native reply may enqueue without waking the pane. For merged work pass
 `--pr N` to `ready` or `needs-next`; omit it for a settled Pad-done
 investigation. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or the investigation handoff boundary. The proof
-checks prefix and timing only; Main checks the actual action. Ambiguous native
-sends stay fenced; retry a known ID only to finish recording. Legacy notes and
-publication rules are unchanged.
+checks prefix and timing only; Main checks the actual action. Unresolved sends
+stay fenced; retry a known message ID only to finish recording. The same receipt
+lookup applies to the four scoped sends. Publication rules are unchanged.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding
@@ -72,6 +79,59 @@ the same slot and records the selection reason; live/unconfirmed sessions still
 block. Scratch proofs use separate owned terminals, private config/state and a
 scratch coordinator identity, then close only those terminals. Do not borrow the
 live coordinator sender or inject relay probes into the live Run.
+
+### Before a coordinator Run handoff
+
+Before transferring a Run in legacy mode, have affected builders pause new
+decision requests (including typed reports) and confirm their in-flight sends
+have finished. Drain pending decisions with the old coordinator: wait for
+builders to confirm the replies are recorded on Pad before transferring.
+An empty pending list alone does not prove a send has finished. Legacy reply
+matching uses the current coordinator configuration; changing it before the
+drain can strand the old coordinator's reply.
+
+#### Log-mode decision drain before rebind
+
+1. Pause launches and lane changes. Reconcile the live builder roster against the
+   configured slots, current launch receipts and Orca inventory. Use the same
+   live state location the builders use, not a backup or drill copy. Keep old
+   Main's Run binding and config in place. Have each current builder confirm
+   they paused new `thread question` and `thread report` calls and any in-flight
+   call has returned. Keep builder waits running.
+2. For each launch, get the builder's confirmation that it has no unresolved
+   decision, or the exact pending question and subthread. If old Main already
+   replied, do not reply again. Otherwise answer the original question as old
+   Main. Have the builder finish `thread wait` and confirm the exact reply ID
+   and ruling on Pad. If the Pad write failed, retry the wait, not the send.
+   Reconcile ambiguous sends without resending; do not treat them as clear.
+3. Match these confirmations to every live attempt on the roster. A missing
+   builder confirmation, unknown lane, or missing Pad record for a drained
+   decision blocks the transfer. Empty native inboxes are not drain evidence.
+   Keep the pause until the same Run is bound to the new Main and the configured
+   terminal is updated.
+
+This is a planned handoff procedure, not unplanned-loss recovery. If old Main
+is lost before the drain, hold affected work and escalate the original
+question and any known reply IDs to new Main for reconciliation. Do not send
+a replacement question or ruling as a workaround: a wait may replay an
+earlier cached reply.
+
+### Pending legacy decisions across a Fleet upgrade
+
+Before upgrading Fleet, drain pending legacy decisions and confirm the replies
+are recorded on Pad. Legacy compaction keeps at most one cached reply per
+question. A cached status, competing reply, or stale coordinator config can
+leave the actual reply unrecoverable after Orca history expires. Upgrading
+does not recover discarded reply bodies.
+
+After upgrading, re-ask for any decision still pending from before the upgrade.
+Use the original subthread to ask the configured coordinator for a fresh native
+reply to the original question ID. Note the fresh reply ID, then run
+`thread wait REF`. A Pad retry can record an older cached reply even after the
+fresh one arrives. Before acting or settling, confirm that Pad records the
+fresh reply ID and ruling. If it records a different reply, or if the original
+question or fresh reply is unavailable, reconcile with Main. Do not start a
+second Fleet question to bypass the pending decision.
 
 ### Typed builder action requests
 

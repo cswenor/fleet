@@ -42,9 +42,12 @@ class CollectionTests(unittest.TestCase):
         self.other['quota'] = {**self.c['quota'], 'reserve_percent': 50}
         with patch.object(quota, 'json_run', return_value=data) as usage, \
                 patch.object(quota.time, 'time', return_value=1000) as clock:
-            self.assertTrue(quota.collect(self.c)['may_start'])
+            first = quota.collect(self.c, with_timestamp=True)
+            self.assertTrue(first['may_start'])
+            self.assertEqual(first['fetched_at'], 999)
             clock.return_value = 1179
-            second = quota.collect(self.other)
+            second = quota.collect(self.other, with_timestamp=True)
+            self.assertEqual(second['fetched_at'], 999)
             self.assertTrue(second['known'])
             self.assertFalse(second['may_start'])
             usage.assert_called_once_with(['omp', 'usage', '--json', '--provider', 'p'], '/first')

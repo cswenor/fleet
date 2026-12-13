@@ -85,7 +85,8 @@ def shared(c, *, repo_id=None):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
+            with_quota=True, quota_timestamps=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -115,9 +116,12 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
             return health.collect(c, now, isolate_lane_conflicts=True)
         return health.collect(c, now)
 
-    for key, fn in (('inventory', collect_inventory),
-                    ('github', collect_github),
-                    ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
+    collectors = [('inventory', collect_inventory), ('github', collect_github)]
+    if with_quota:
+        collectors.append(('quota', lambda: quota.collect(c, with_timestamp=True)
+                           if quota_timestamps else quota.collect(c)))
+    collectors.append(('coordinator', lambda: health.coordinator(c)))
+    for key, fn in collectors:
         try:
             result[key] = fn()
             if key == 'github' and result[key].get('repo_move_error'):
@@ -135,16 +139,18 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result.setdefault('error_details', {})[label] = error
     if result.get('inventory') is not None and result.get('github') is not None:
         health.add_pr_stalls(c, result['inventory'], result['github'], now)
-    if c.get('_drill_usage_file'):
+    if with_quota and c.get('_drill_usage_file'):
         result['drill'] = True
         result['real_quota'] = result.get('quota', {})
-        result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()), c['quota'], time.time())
-    builders = (result.get('inventory') or {}).get('builders', [])
+        result['quota'] = quota.evaluate(json.loads(Path(c['_drill_usage_file']).read_text()),
+                                         c['quota'], time.time(), with_timestamp=quota_timestamps)
     # Keep the legacy single-pool snapshot unchanged when no alternate is active.
     providers = set()
-    if c.get('lane_log') != 'log':
-        launches = _lane_quota_mismatches(c, builders)
-        providers = {quota.bound_provider(c, b, launches) for b in builders if health.active(b)}
+    if with_quota and c.get('lane_log') != 'log':
+        launches = state.read(c, 'launches', {})
+        providers = {quota.bound_provider(c, b, launches)
+                     for b in (result.get('inventory') or {}).get('builders', [])
+                     if health.active(b)}
     providers.discard(None)
     default = c['builder']['resolved_model'].split('/')[0] if providers else None
     providers.discard(default)
@@ -165,6 +171,11 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         label = 'disk collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
+    if lane_projection:
+        from . import lane_preview
+        lanes = lane_preview.supervise(c, result.get('inventory'))
+        result['lane_log'] = lanes
+        result['errors'].extend(lanes['errors'])
     return result
 
 
@@ -233,7 +244,7 @@ def dispatch_reason(slot, row):
     return f"{slot} has unresolved dispatch; reconcile with --launch {dispatch_id(slot, row)} ({row['ref']})"
 
 
-def may_start(c, s):
+def may_start(c, s, *, with_quota=True):
     reasons = []
     protection = s.get('publication') or {}
     if (c.get('publication', {}).get('mode') == 'auto_merge'
@@ -244,10 +255,11 @@ def may_start(c, s):
         reasons.extend(s['errors'])
     if s.get('github_budget', {}).get('blocked'):
         reasons.append('github budget low; visibility deferred until reset')
-    if not s.get('quota', {}).get('may_start'):
-        reasons.append(s.get('quota', {}).get('reason', 'quota unavailable'))
-    if c.get('_drill_usage_file') and not s.get('real_quota', {}).get('may_start'):
-        reasons.append('real quota: ' + s.get('real_quota', {}).get('reason', 'quota unavailable'))
+    if with_quota:
+        if not s.get('quota', {}).get('may_start'):
+            reasons.append(s.get('quota', {}).get('reason', 'quota unavailable'))
+        if c.get('_drill_usage_file') and not s.get('real_quota', {}).get('may_start'):
+            reasons.append('real quota: ' + s.get('real_quota', {}).get('reason', 'quota unavailable'))
     if s.get('disk', {}).get('low', True):
         reasons.append('disk reserve reached or unavailable')
     inventory = s.get('inventory', {})
@@ -300,10 +312,14 @@ def render(s):
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out'):
             lines.append(f"  group {r['id']} {r['conclusion']} {r['url']}")
-    for b in s.get('inventory', {}).get('builders', []):
-        lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
-        if lane_quota := b.get('quota'):
-            lines.append(f"    {lane_quota['reason']}")
+    if lanes := s.get('lane_log'):
+        lines.append(f"Lane log: {lanes['occupied']}/{lanes['capacity']} occupied (known)")
+        for lane in lanes['lanes']:
+            assignment = f" {lane['ref']} (launch {lane['launch_id']})" if lane.get('launch_id') else ''
+            lines.append(f"  {lane['slot']}: {lane['phase']}{assignment}")
+    else:
+        for b in s.get('inventory', {}).get('builders', []):
+            lines.append(f"  {b['task'] or '-'} {b['terminal']} {b['model'] or 'UNKNOWN MODEL'} {','.join(b['flags']) or b['state']}")
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         label = 'Expected scratch worktree: ' if path in s['inventory'].get('expected_worktrees', []) else 'Stray worktree: '
         lines.append(label + path)

@@ -3,9 +3,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+import time
 from unittest.mock import patch
 
-from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, state
+from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
 from fleet.commands import CommandError
 
 
@@ -15,8 +16,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.slot = str(Path(temp.name).resolve())
         self.c = {'_state': self.slot, 'lane_log': 'log', 'builder': {'slots': [self.slot]},
-                  'coordinator': {'terminal': 'main'}, 'repo': 'test/project',
-                  'pad_workspace': 'test', 'root': self.slot}
+                  'coordinator': {'terminal': 'main', 'run': 'run_test'}, 'repo': 'test/project',
+                  'pad_workspace': 'test', 'root': self.slot, 'quota': {'max_age_seconds': 900}}
         key = state.slot_key(self.slot)
         self.journal = Path(self.slot) / (key + '.jsonl')
         self.session_dir = Path(self.slot) / 'sessions'
@@ -37,14 +38,35 @@ class LaneRetirementTests(unittest.TestCase):
         self.show_after_exit = False
         self.pty_exited = True
 
+        self.start({'repo': self.c['repo'], 'repo_id': 9, 'run': 'run_test',
+                    'pad_workspace': 'test', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item'})
+        self.enterContext(patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}))
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        self.merge = {'kind': 'merge', 'finished_ref': 'TASK-1', 'pr': 42,
+                      'merged_at': lane.accepted_at + 60}
+        self.enterContext(patch.object(lane_retirement, 'select_merge', return_value=self.merge))
+        self.attempt = attempt | {'result': {
+            'recorded': True, 'status': 'sent', 'message_id': 'result',
+            'body': 'Verified behavior in PR 42.', 'settled_at': self.merge['merged_at'],
+        }}
+        state.write(self.c, name, self.attempt)
+        self.process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
+        self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
+        self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
+        self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
+        self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
+        self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
+
+    def start(self, bindings):
+        key = state.slot_key(self.slot)
         with lanelog.locked(self.c, self.slot) as log:
             log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
                 'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
             }}, expected_seq=0)
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
                        'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
-                                   'repo': self.c['repo'], 'repo_id': 9, 'branch': 'task',
-                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
+                                   'branch': 'task', **bindings,
                                    'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
@@ -57,13 +79,6 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('dispatch_accepted', accepted, expected_seq=3)
             log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
                                    'observed_session_id': 'uuid', 'proof': {'source': 'journal'}}, expected_seq=4)
-
-        self.process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
-        self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
-        self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
-        self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
-        self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
-        self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
 
     def fold(self):
         with self.journal.open('rb') as lines:
@@ -105,8 +120,8 @@ class LaneRetirementTests(unittest.TestCase):
             case _:
                 self.fail(f'unexpected Orca action: {args}')
 
-    def retire(self):
-        return lane_retirement.retire(self.c, self.slot, 'launch')
+    def retire(self, *, pr=42):
+        return lane_retirement.retire(self.c, self.slot, 'launch', pr=pr)
 
     def assert_no_replay(self, phase, actions, *, diagnostic=None):
         self.assertEqual(self.fold().phase, phase)
@@ -120,8 +135,178 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().shell['state'], 'WITNESSED-CLOSED')
         self.assertTrue(self.show_after_exit)
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
-        self.assertEqual({p.name for p in Path(self.slot).iterdir()},
-                         {self.journal.name, self.journal.with_suffix('.lock').name, self.session_dir.name})
+        self.assertEqual(self.fold().released_completion['kind'], 'merge')
+        self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+
+    def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+            with self.assertRaisesRegex(ValueError, 'configured Main'):
+                self.retire()
+        name, _ = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
+        for pr in (42, None):
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.retire(pr=pr)
+        state.write(self.c, name, {**self.attempt, 'result': {
+            **self.attempt['result'], 'body': 'No-PR: verified behavior',
+        }})
+        with self.assertRaisesRegex(ValueError, 'No-PR result does not qualify'):
+            self.retire(pr=42)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.fold().phase, 'STARTED')
+
+    def record_investigation(self, body):
+        name, _ = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**self.attempt, 'result': {
+            **self.attempt['result'], 'body': body,
+            'handoff_boundary': self.attempt['result']['settled_at'],
+        }})
+
+    def test_investigation_reads_pad_before_idle_proof_and_fences_same_ref(self):
+        self.record_investigation('Verified behavior.\nNo-PR: no defect found')
+        timeline = []
+
+        def observe_pad(argv, _cwd):
+            self.assertEqual(argv, ['pad', '--workspace', 'test', 'item', 'show', 'TASK-1', '--format', 'json'])
+            timeline.append('pad')
+            return {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+
+        def prove_idle(*args):
+            timeline.append('idle')
+            return {'process': self.process}
+
+        def native(c, *args):
+            if args[1] == 'send':
+                timeline.append('exit')
+            return self.native(c, *args)
+
+        self.idle.side_effect = prove_idle
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', side_effect=observe_pad),
+              patch.object(lane_retirement, 'orca', side_effect=native)):
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(timeline, ['pad', 'idle', 'exit'])
+        self.assertEqual(self.fold().released_completion, {
+            'kind': 'investigation', 'finished_ref': 'TASK-1', 'launch_id': 'launch',
+            'evidence': 'no defect found', 'settled_at': self.attempt['result']['settled_at'],
+        })
+        self.assert_successor_rejects_other_slots()
+
+    def test_investigation_refuses_missing_standalone_marker_or_open_pad_before_idle(self):
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item) as pad):
+            self.record_investigation('Inline No-PR: does not count')
+            with self.assertRaisesRegex(ValueError, 'standalone No-PR marker'):
+                self.retire(pr=None)
+            pad.assert_not_called()
+            self.record_investigation('No-PR: no defect found')
+            with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
+                self.retire(pr=None)
+        self.idle.assert_not_called()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def test_historical_probe_without_run_can_drain_without_task_completion(self):
+        self.journal.unlink()
+        self.start({})
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {'scope': attempt['scope']})
+        with self.assertRaisesRegex(ValueError, 'startup probe does not accept a PR'):
+            self.retire(pr=42)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertIsNone(self.fold().released_completion)
+
+    def assert_successor_rejects_other_slots(self):
+        other = str(Path(self.slot) / 'other')
+        Path(other).mkdir()
+        with lanelog.locked(self.c, other) as log:
+            log.append('import_free', {'observed_slot': state.slot_key(other), 'observed_seq': 0,
+                       'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
+                                    'proof': {'source': 'fixture'}}}, expected_seq=0)
+        self.c['builder'].update(slots=[other, self.slot], max=2)
+        for selected in (self.slot, other, None):
+            with (self.subTest(slot=selected), patch.object(launcher, 'require_descriptor_exec'),
+                  patch.object(launcher, 'resolve_model') as model):
+                model.side_effect = AssertionError('unsafe successor reached model selection')
+                with self.assertRaisesRegex(ValueError, 'different task after log-mode retirement'):
+                    launcher.launch(self.c, 'TASK-1', selected)
+        launcher._lane_admission(self.c, 'TASK-2', self.slot)
+        self.assertEqual(lanelog.read_snapshot(self.c, other).phase, 'FREE')
+        self.assertEqual(self.fold().phase, 'FREE')
+
+    def test_merge_completion_survives_lost_exit_reply_reconcile_and_reservation_cancel(self):
+        self.sent = CommandError('lost exit reply')
+        with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
+            self.retire()
+        self.assertEqual(self.reconcile(6)['phase'], 'SETTLED')
+        self.assertEqual(self.reconcile(7)['phase'], 'FREE')
+        release = self.fold().released_completion
+        self.assertEqual(release['kind'], 'merge')
+        self.assertEqual(release['launch_id'], 'launch')
+        self.assertEqual(release['pr'], 42)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            log.append('reserve', {'launch_id': 'new', 'ref': 'TASK-2', 'session_id': 'new-uuid',
+                                   'request': {'journal_dir': self.slot, 'authority': {'executable': '/bin/omp'},
+                                               'worktree': 'worktree', 'pty_process': 'exec-omp',
+                                               'argv': ['/bin/omp', '--session-id', 'new-uuid']}}, expected_seq=8)
+        self.assertEqual(self.reconcile(9, launch='new')['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion, release)
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assert_successor_rejects_other_slots()
+
+    def record_park(self, note='note'):
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True, 'park': {
+            'recorded': True, 'resume_note': note, 'message_id': 'park-message',
+        }})
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
+                       expected_seq=lane.seq)
+
+    def test_park_retire_refuses_mismatched_receipt(self):
+        self.record_park(note='different-note')
+        with self.assertRaisesRegex(ValueError, 'exact recorded PARK receipt'):
+            self.retire(pr=None)
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.fold().phase, 'PARKED')
+
+    def test_park_retirement_fences_old_ref_until_replacement_is_accepted(self):
+        self.record_park()
+        with self.assertRaisesRegex(ValueError, 'does not accept --pr'):
+            self.retire()
+        self.assertEqual(self.actions, [])
+        self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.fold().released_completion, {
+            'kind': 'park', 'finished_ref': 'TASK-1', 'launch_id': 'launch', 'resume_note': 'note',
+        })
+        self.assert_successor_rejects_other_slots()
+
+        new_tree = {**self.tree, 'branch': 'task-2'}
+        new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': new_tree['id']}
+
+        def create(*args):
+            self.assertEqual(self.fold().phase, 'DISPATCHING')
+            self.assertEqual(self.fold().released_completion['finished_ref'], 'TASK-1')
+            return {'terminal': new_pane}
+
+        with (lanelog.locked(self.c, self.slot, existing=True) as log,
+              patch.object(launcher, 'orca', side_effect=create),
+              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+              ))):
+            launched = launcher._dispatch_logged(
+                self.c, log, new_tree, self.inventory, 'TASK-2', 'new', 'new-uuid',
+                ['/bin/omp', '--session-id', 'new-uuid'], self.session_dir,
+                [1, 2, 3, 4], 'exec omp',
+                {'workspace_id': 'workspace', 'id': 'new-item'}, 9,
+                quota_snapshot={'quota': {'provider': 'test', 'fetched_at': time.time()}},
+            )
+        self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
+        launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):

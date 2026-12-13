@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import copy
 import hashlib
 import json
@@ -9,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config
+from fleet import cli, config
 from fleet.commands import CommandError
 from fleet import orca_restart_preflight as preflight
 
@@ -122,6 +124,29 @@ class PreflightTests(unittest.TestCase):
                      '--run', 'run', '--peek', '--json'],
         }])
         self.assertIn('without another notification', action['description'])
+
+    def test_log_mode_cli_dry_run_retains_native_preservation_preflight(self):
+        self.config_path.write_text(yaml.safe_dump({**self.config_data, 'lane_log': 'log'}))
+        lane = {**self.terminal, 'handle': 'builder', 'incarnationId': 'builder-incarnation',
+                'worktreePath': self.config_data['builder']['slots'][0], 'binding': None}
+        self.snapshot['terminals'].append(lane)
+        argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
+                '--plan', str(self.plan_path), '--dry-run']
+
+        with patch('sys.argv', argv), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertEqual(cli.main(), 0, err.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['event'], 'dry-run')
+        self.assertEqual(result['blockers'], [])
+        self.assertIn(lane, result['before']['terminals'])
+        self.assertEqual(result['before']['mailboxes']['run']['messages'], [{'id': 'pending'}])
+        self.assertFalse((self.root / 'journal').exists())
+
+        self.snapshot['mailboxes']['run']['complete'] = False
+        with patch('sys.argv', argv), redirect_stdout(StringIO()) as out:
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(json.loads(out.getvalue())['blockers'], ['fleet_pending_mail_incomplete'])
+        self.assertFalse((self.root / 'journal').exists())
 
     def test_duplicate_resolved_runs_block_and_plan_only_the_initiating_notice(self):
         other = self.private('fleet-copy.yml', yaml.safe_dump(self.config_data))

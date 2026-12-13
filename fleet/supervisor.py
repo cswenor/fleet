@@ -726,45 +726,74 @@ def wake_main(c, ledger, now, deliver):
     coordinator = c['coordinator']
     if not coordinator.get('wake', True) or not coordinator.get('terminal'):
         return []
-    from .orca_capture import _mailbox
-    try:
-        mailbox = _mailbox(lambda label, *args: orca(c, *args), coordinator['run'])
-        if not mailbox['valid']:
-            return []
-        # fleet wait classifies native question/escalation as decisions or urgent;
-        # ordinary status relays must not affect age, cooldown or relay dedupe.
-        messages = [m for m in mailbox['messages'] if m.get('type') in ('question', 'escalation')]
-        if not messages:
-            return []
+    from .orca_capture import _mailbox, _peek_run
+
+    def query(label, *args):
+        return orca(c, *args)
+
+    def aged_questions(messages):
+        # Status-only relays do not affect age, cooldown or relay dedupe.
         dated = []
         for message in messages:
+            if message.get('type') not in ('question', 'escalation'):
+                continue
             created = datetime.fromisoformat(message['created_at'].replace('Z', '+00:00'))
             if created.tzinfo is None:
-                return []
+                return None
             dated.append((created.timestamp(), message))
-        oldest_at, oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
-        if not math.isfinite(oldest_at) or now - oldest_at < coordinator.get('wake_after_seconds', 120):
+        if not dated:
+            return None
+        oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
+        if now - oldest[0] < coordinator.get('wake_after_seconds', 120):
+            return None
+        return dated, oldest
+
+    try:
+        mailbox = _mailbox(query, coordinator['run'])
+        if not mailbox['valid'] or not aged_questions(mailbox['messages']):
             return []
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
-    signature = digest([coordinator['run'], sorted(m['id'] for m in messages)])
-    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    terminal = mailbox['run'].get('coordinator_handle')
+
+    def pane():
+        try:
+            if terminal != coordinator['terminal']:
+                raise ValueError('Main Run binding unproven')
+            return health.main_wake_proof(c), None
+        except ValueError as exc:
+            # Only our fixed proof diagnostics can enter the relay, not native output.
+            reason = str(exc)
+            if reason in (
+                'Main terminal identity unproven', 'Main Run binding unproven',
+                'Main pane inventory incomplete', 'Main exact pane is not idle',
+                'Main screen unavailable', 'Main terminal identity changed',
+                *(f'Main composer state: {ui}' for ui in
+                  ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
+            ):
+                return None, reason
+        except (RuntimeError, KeyError, TypeError, AttributeError):
+            pass
+        return None, 'Main observation unavailable'
+
+    proof, reason = pane()
+
+    # Ack can expose older mail beyond the first capped prefix. Use the new
+    # prefix itself, not its intersection with the initial candidates.
     try:
-        if mailbox['run'].get('coordinator_handle') != coordinator['terminal']:
-            raise ValueError('Main Run binding unproven')
-        proof = health.main_wake_proof(c)
-    except ValueError as exc:
-        # Only our fixed proof diagnostics can enter the relay, not native output.
-        reason = str(exc) if str(exc) in (
-            'Main terminal identity unproven', 'Main Run binding unproven',
-            'Main pane inventory incomplete', 'Main exact pane is not idle',
-            'Main screen unavailable', 'Main terminal identity changed',
-            *(f'Main composer state: {ui}' for ui in
-              ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
-        ) else 'Main observation unavailable'
-    except (RuntimeError, KeyError, TypeError, AttributeError):
-        reason = 'Main observation unavailable'
-    else:
+        valid, rows = _peek_run(query, coordinator['run'], terminal)
+        refreshed = aged_questions(rows) if valid else None
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+        return []
+    if refreshed is None:
+        return []
+    dated, (oldest_at, oldest) = refreshed
+    signature = digest([coordinator['run'], sorted(message['id'] for _, message in dated)])
+    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    if proof is not None:
+        # A draft can start during the peek. Use the latest proof for both paths.
+        proof, reason = pane()
+    if proof is not None:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
@@ -928,7 +957,30 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def cycle(c, deliver=True, *, github_scheduler=None):
+def _push_logged(c, s):
+    # Central renders inventory.builders, not lane_log. Include unreadable lanes
+    # so contention is not shown as zero builders. Omit branch: Central's
+    # branch-only join cannot identify the head repository of a same-name PR.
+    builders = []
+    for lane in s['lane_log']['lanes']:
+        if lane['phase'] == 'FREE':
+            continue
+        row = {'state': lane['phase']}
+        if ref := lane.get('ref'):
+            row['task'] = ref
+        else:
+            row['title'] = lane['slot']
+        if 'reason' in lane:
+            row['flags'] = [lane['reason']]
+        builders.append(row)
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
+
+
+def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -936,16 +988,18 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     collection_started = time.time()
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
-        # of this observation-only slice, even if old supervisor state exists.
-        from . import lane_preview
-        lanes = lane_preview.supervise(c, s.get('inventory'))
-        s['lane_log'] = lanes
-        s['errors'].extend(lanes['errors'])
+        # Never read or advance the legacy delivery ledger in log mode.
+        lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
+        if push_status:
+            try:
+                _push_logged(c, s)
+            except Exception:
+                # As in legacy mode, preserve the local snapshot and redact push errors.
+                report['delivery_failures'].append('snapshot push unavailable')
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
@@ -1259,7 +1313,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     return s, report
 
 
-def serve(c, deliver=True, once=False):
+def serve(c, deliver=True, once=False, *, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1269,7 +1323,7 @@ def serve(c, deliver=True, once=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break

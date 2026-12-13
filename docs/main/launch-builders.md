@@ -5,9 +5,10 @@
 Run `fleet --config ~/.config/fleet/fleet.yml next --json` for a read-only
 Main-confirmed proposal. Owner decided **no automatic starts** on TASK-12.
 The query uses workspace-schema not-started tasks under their nearest active PLAN,
-incoming blockers in schema terminal states, Pad priority then oldest creation,
-and verified free shells; it lists exclusions for task status, dependencies,
-lane/receipt claims, occupancy and admission.
+incoming blockers in schema terminal states, then Pad priority and oldest
+creation time. [Slot eligibility](../../README.md#main-confirmed-ready-queue)
+uses verified free shells in legacy mode and vacant imported lanes in log mode.
+The query lists task, dependency, lane and admission exclusions.
 Pad `project ready` currently returns in-progress work instead of the open queue.
 Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
@@ -42,6 +43,17 @@ without fetch or switch, except for a [published next piece](retire-builders.md#
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
+Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
+URL (`git remote get-url origin`) must name the configured GitHub.com
+repository. Do not define a fetch group named `origin` (`remotes.origin`):
+Git can select that group instead of the remote when Fleet fetches.
+Before ordinary different-ref preparation, check `git config --get-all remote.origin.fetch`.
+The refspecs must map `refs/heads/main` to `refs/remotes/origin/main`, with no
+negative refspec excluding `main`. The default clone mapping
+`+refs/heads/*:refs/remotes/origin/*` covers it. Otherwise a successful fetch
+can leave `origin/main` stale and Fleet can create a task branch from it.
+Correct the lane's mapping before launch, when no Fleet command is running.
+These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
 `task-<n>-<title-slug>` from `origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
@@ -50,6 +62,9 @@ agree before builder input. Keep OLD's branch intact until restart verifies exit
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,
 `fleet restart`, or `fleet retire` runs. Violations are out of contract and
 classified as FOLLOW-UP in review.
+
+During those commands, keep the lane's remotes and other shared Git
+configuration unchanged from every checkout.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog

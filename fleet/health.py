@@ -184,7 +184,7 @@ def _wake_proof(c, handle, run_id=None, *, launch=None, slot=None):
                 '\n'.join(screen.get('tail', [])).encode()).hexdigest()}
 
 
-def coordinator(c):
+def coordinator(c, *, require_current_agent=False):
     """Read only the configured Main; missing metadata never proves a live agent."""
     handle = c['coordinator']['terminal']
     result = {'terminal': handle, 'incarnation_id': None, 'state': 'unknown',
@@ -231,6 +231,8 @@ def coordinator(c):
                     for key in ('tabId', 'leafId', 'worktreeId'))):
             return {**result, 'state': 'up', 'reason': 'screen unavailable; omp agent present'}
         ui = omp_ui(text)
+        if require_current_agent and ui != 'unknown' and current.get('agentIdentity') != 'omp':
+            return {**result, 'reason': 'terminal no longer identifies an omp agent'}
         if ui == 'ask':
             return {**result, 'state': 'up', 'reason': 'awaiting owner input (ask prompt)'}
         if ui != 'unknown':

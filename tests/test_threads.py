@@ -47,9 +47,10 @@ class ThreadTests(unittest.TestCase):
     def open(self, ref='TASK-1'):
         return threads.open_thread(self.c, ref, self.temp.name)
 
-    def answer(self, q, ident='reply', **changes):
+    def answer(self, q, ident='msg_reply', **changes):
         return {'id': ident, 'thread_id': q['thread_id'], 'from_handle': 'term_main',
-                'to_handle': 'term_builder', 'type': 'status', 'body': 'approved', **changes}
+                'to_handle': 'term_builder', 'type': 'status', 'body': 'approved',
+                'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject'], **changes}
 
     def test_open_refuses_branch_changed_since_prepared_launch(self):
         launches = state.read(self.c, 'launches')
@@ -112,12 +113,40 @@ class ThreadTests(unittest.TestCase):
         second = self.open('TASK-2')
         new = threads.question(self.c, 'TASK-2', 'new question')
         self.assertNotEqual(first['thread_id'], second['thread_id'])
-        self.messages = [self.answer(old), self.answer(new, 'new-reply')]
+        self.messages = [self.answer(old), self.answer(new, 'msg_new_reply')]
         result = threads.wait(self.c, 'TASK-2', 1)
-        self.assertEqual(result['reply']['id'], 'new-reply')
-        self.assertEqual({m['id'] for m in result['messages']}, {'reply', 'new-reply'})
+        self.assertEqual(result['reply']['id'], 'msg_new_reply')
+        self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply', 'msg_new_reply'})
         with self.assertRaisesRegex(ValueError, 'no unique current'):
             threads.wait(self.c, 'TASK-1', 1)
+
+    def test_wait_ignores_same_subthread_status_until_native_reply(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        status = self.answer(q, 'msg_status', subject='CI still running', body='Not a ruling')
+        self.messages = [status]
+        reply = self.answer(q)
+
+        with patch.object(threads.time, 'sleep', side_effect=lambda _: self.messages.append(reply)):
+            result = threads.wait(self.c, 'TASK-1', 1)
+
+        self.assertEqual(result['reply'], reply)
+        self.assertEqual(result['messages'], [status, reply])
+        self.assertEqual([body.split('Decision: ')[1] for _, body in self.pads
+                          if 'Decision: ' in body], ['approved'])
+
+    def test_wait_does_not_record_an_old_cached_status(self):
+        self.open()
+        q = threads.question(self.c, 'TASK-1', 'approve?')
+        ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
+        attempt['questions'][q['thread_id']]['reply'] = self.answer(q, 'msg_status', subject='Progress')
+        state.write(self.c, 'threads-TASK-1', ledger)
+        self.messages = [self.answer(q, body='Actual ruling')]
+
+        result = threads.wait(self.c, 'TASK-1', 1)
+
+        self.assertEqual(result['reply']['body'], 'Actual ruling')
+        self.assertIn('Decision: Actual ruling', self.pads[-1][1])
 
     def test_reply_is_durable_before_pad_retry_and_never_consumed(self):
         self.open()
@@ -129,7 +158,7 @@ class ThreadTests(unittest.TestCase):
         self.messages = []  # Native terminal history is no longer needed for this reply.
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
-        self.assertEqual({m['id'] for m in result['messages']}, {'reply'})
+        self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply'})
         self.assertNotIn('body', result['messages'][0])
         self.assertTrue(any('Decision: approved' in body for _, body in self.pads))
 
@@ -139,8 +168,8 @@ class ThreadTests(unittest.TestCase):
         ledger, _, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
         attempt['inbox'] = {str(i): {'id': str(i), 'thread_id': 'unrelated',
                                     'body': 'noise' * 600} for i in range(1001)}
-        attempt['inbox']['reply'] = self.answer(q)
-        attempt['inbox']['spoof'] = self.answer(q, 'spoof', from_handle='other')
+        attempt['inbox']['msg_other'] = self.answer(q, 'msg_other', from_handle='other')
+        attempt['inbox']['msg_reply'] = self.answer(q)
         # Old versions wrote the complete mailbox, including unrelated bodies.
         path = state.directory(self.c) / 'threads-TASK-1.json'
         path.write_text(json.dumps(ledger))
@@ -155,7 +184,7 @@ class ThreadTests(unittest.TestCase):
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         migrated = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
-        self.assertEqual(set(migrated['inbox']), {'reply', 'spoof'})
+        self.assertEqual(set(migrated['inbox']), {'msg_reply', 'msg_other'})
         self.assertTrue(all('body' not in m for m in migrated['inbox'].values()))
         self.assertLess(path.stat().st_size, before // 100)
         self.assertTrue(migrated['questions'][q['thread_id']]['reply_recorded'])
@@ -164,19 +193,19 @@ class ThreadTests(unittest.TestCase):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
         ledger, task, _, attempt = threads.current(self.c, 'TASK-1', 'term_builder')
-        rows = {str(i): self.answer(q, str(i), created_at=f'{i:05}')
+        rows = {f'msg_{i}': self.answer(q, f'msg_{i}', created_at=f'{i:05}')
                 for i in range(threads.INBOX_LIMIT + 20)}
         attempt['inbox'] = rows
         task['history'] = {'old': json.loads(json.dumps(attempt))}
         for _ in range(2):
             state.write(self.c, 'threads-TASK-1', ledger)
         saved = state.read(self.c, 'threads-TASK-1')['TASK-1']
-        expected = {str(i) for i in range(20, threads.INBOX_LIMIT + 20)}
+        expected = {f'msg_{i}' for i in range(20, threads.INBOX_LIMIT + 20)}
         for bounded in (saved['attempts']['one'], saved['history']['old']):
             self.assertEqual(set(bounded['inbox']), expected)
             self.assertTrue(all('body' not in m for m in bounded['inbox'].values()))
             self.assertEqual(bounded['questions'][q['thread_id']]['body'], 'approve?')
-            self.assertEqual(bounded['questions'][q['thread_id']]['reply']['id'], '0')
+            self.assertEqual(bounded['questions'][q['thread_id']]['reply']['id'], 'msg_0')
             self.assertEqual(bounded['questions'][q['thread_id']]['reply']['body'], 'approved')
 
     def test_wait_retries_failed_question_pad_write_before_decision(self):
@@ -200,9 +229,9 @@ class ThreadTests(unittest.TestCase):
         self.messages = [self.answer(old)]
         threads.wait(self.c, 'TASK-1', 1)
         new = threads.question(self.c, 'TASK-1', 'second?')
-        self.messages = [self.answer(old, 'late'), self.answer(new, 'spoof', from_handle='other'),
-                         self.answer(new, 'real')]
-        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply']['id'], 'real')
+        self.messages = [self.answer(old, 'msg_late'), self.answer(new, 'msg_other', from_handle='other'),
+                         self.answer(new, 'msg_real')]
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply']['id'], 'msg_real')
 
     def test_two_lane_waits_do_not_abort_each_other_during_network_io(self):
         second_slot = os.path.join(self.temp.name, 'second-slot')
@@ -219,8 +248,8 @@ class ThreadTests(unittest.TestCase):
             caller.value = 'term_second'
             threads.open_thread(self.c, 'TASK-2', second_slot)
             second = threads.question(self.c, 'TASK-2', 'second lane decision')
-            messages = [self.answer(first, 'first-answer'),
-                        self.answer(second, 'second-answer', to_handle='term_second')]
+            messages = [self.answer(first, 'msg_first_answer'),
+                        self.answer(second, 'msg_second_answer', to_handle='term_second')]
             in_flight = threading.Barrier(2)
             def native(c, verb, *args, **kwargs):
                 self.assertEqual(verb, 'inbox')
@@ -232,8 +261,8 @@ class ThreadTests(unittest.TestCase):
             with patch.object(threads, 'request', side_effect=native), ThreadPoolExecutor(2) as pool:
                 one = pool.submit(lane, 'TASK-1', 'term_builder')
                 two = pool.submit(lane, 'TASK-2', 'term_second')
-                self.assertEqual(one.result(timeout=10)['reply']['id'], 'first-answer')
-                self.assertEqual(two.result(timeout=10)['reply']['id'], 'second-answer')
+                self.assertEqual(one.result(timeout=10)['reply']['id'], 'msg_first_answer')
+                self.assertEqual(two.result(timeout=10)['reply']['id'], 'msg_second_answer')
 
     def test_settled_attempt_cannot_accept_old_reply_or_reopen(self):
         opened = self.open()
@@ -277,6 +306,32 @@ class ThreadTests(unittest.TestCase):
             threads.wait(self.c, 'TASK-1', 1)
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             threads.result(self.c, 'TASK-1', 'not actually done')
+
+    def test_question_recovers_original_id_before_pad_and_stays_pending(self):
+        self.open()
+        calls = []
+
+        def lost_reply(c, verb, *args):
+            if verb == 'run-current':
+                return {'run': None}
+            calls.append(verb)
+            if verb == 'send':
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='original-request')
+            self.assertEqual(args, ('--request', 'original-request'))
+            questions = state.read(c, 'threads-TASK-1')['TASK-1']['attempts']['one']['questions']
+            q, = questions.values()
+            self.assertEqual(q['request_id'], 'original-request')
+            self.assertNotIn('message_id', q)
+            return {'requestId': 'original-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'msg_original_question'}}}
+
+        with patch.object(threads, 'request', side_effect=lost_reply):
+            q = threads.question(self.c, 'TASK-1', 'approve?')
+            with self.assertRaisesRegex(ValueError, 'pending question msg_original_question'):
+                threads.question(self.c, 'TASK-1', 'approve?')
+        self.assertEqual(q['message_id'], 'msg_original_question')
+        self.assertIn('Question: msg_original_question', self.pads[-1][1])
+        self.assertEqual(calls, ['send', 'request-show'])
 
     def test_rebinding_builder_refuses_thread_access(self):
         self.open()

@@ -211,12 +211,16 @@ if its startup or hook fails. The supervisor need not see that successor first.
 
 The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
 of quiesced legacy state. Under the slot lease it appends exactly one import
-event: `import_free` only for a slot with no legacy claims, `import_pending_input`
-for recorded pending native input, or `import_unresolved` for all other claims.
-Both legacy claim states occupy the slot. There is no automatic adoption,
-release, or PARK verification. Explicit reconcile must classify the whole claim
-set before cutover; import does not consult Orca or infer a result by joining
-legacy files.
+event: `import_free` for no legacy claims or a matching Main cutover
+attestation, `import_pending_input` for recorded pending native input, or
+`import_unresolved` for all other claims. Both claim states occupy the slot.
+Import does not consult Orca or infer a result by joining legacy files.
+Log-mode reconcile cannot resolve legacy claims. Main attests the exact
+project, slots and claim digest under legacy authority, after complete native
+vacancy checks. A missing, invalid or mismatched attestation cannot lift a
+hold. The fold records the matching digest and workspace-qualified Pad task without
+copying operator prose.
+See the [Main-only cutover runbook](../main/lane-cutover.md).
 
 | Legacy source | Import / replacement |
 |---|---|
@@ -247,9 +251,9 @@ per-slot phase, last committed event and sequence, and the known non-free count
 (add `--json` for structured output). Unresolved imports, pending native intents
 (`DISPATCHING`, `RETIRING`), and busy, missing or corrupt logs withhold the
 partial capacity result. The preview does not contact Orca,
-check quota or protection, update caches, or repair logs. Live comparison belongs
-to reconcile. Default status/admission and the existing lifecycle writers still
-use legacy state.
+check quota or protection, update caches, or repair logs. Plain status uses
+legacy state in legacy mode and the [inventory-checked
+projection](#disposable-supervisor-projection) in disposable log mode.
 
 ### Launch journal evidence
 
@@ -290,8 +294,14 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
-Launch requires Linux descriptor-based execution; it sends a probe prompt, not
-a task assignment. `retire` releases finished STARTED probes. The disposable
+Launch requires Linux descriptor-based execution, manual publication policy,
+and the configured Main terminal, even for an initially free slot. Fleet checks
+`ORCA_TERMINAL_HANDLE` before branch preparation or dispatch. Run log-mode
+launch scripts from that terminal; detached scripts without its identity are
+refused. Legacy launch is unchanged.
+It assigns the actual Pad task using the shared builder prompt with log-mode
+instructions for waits, handoff and PARK. `retire` checks real-task completion
+in disposable lanes only. The disposable
 [task-thread commands](#task-thread-delivery) do not fall back to legacy.
 Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
@@ -306,8 +316,11 @@ Fleet checks membership after taking the slot lease, before preparing the
 checkout or running hooks, and rechecks before reservation. Incomplete native
 inventory, including omitted hosts or inconsistent pane worktree ID and path,
 withholds admission.
-The project admission lock ends at reservation. Under the same exact slot lease,
-Fleet commits a create intent with the selected worktree, then creates a new pane.
+A launch holds a per-ref lock from before admission through startup. An
+overlapping launch of that ref exits 4 before hooks or checkout, even in a
+different slot. Different refs do not share this lock; normal admission still
+applies. The project admission lock ends at reservation. Under the same exact
+slot lease, Fleet commits a create intent and creates a new pane.
 Log-mode launch never sends input to existing panes. Reuse requires a native
 conditional-delivery primitive that verifies the recipient at delivery.
 Quiescent operator precondition: during lease-held log-mode lifecycle commands,
@@ -334,18 +347,48 @@ and then OMP. The launch request records this process model. Retirement also
 verifies via Linux `/proc` that OMP leads the foreground controlling PTY
 session, not a foreground job under a returning shell.
 
-For a finished disposable probe, run `fleet retire --slot SLOT --launch EXACT_ID`
-from outside the lane. The command verifies the recorded worktree, pane,
+### Disposable log-mode retire and launch
+
+Run from the configured Main terminal after the builder settles and stops:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --pr N
+fleet --config CONFIG launch NEXT --slot SLOT
+```
+
+With `--pr`, the known merge must be attributable to this launch and its task
+thread must be settled without a `No-PR:` marker. Omit `--pr` for an investigation
+with an exact settled `No-PR:` result and matching live Pad item marked done,
+a `PARKED` lane with its exact recorded `thread parked` receipt, or a historical
+startup probe. Pending PARK does not qualify. Under the slot lease, `retire`
+reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
-foreground process under the slot lease. An explicit retire request is the
-operator's confirmation that the probe is finished; there is no replacement
-admission, Pad completion or legacy restart in this mode.
+foreground process. No remote completion read intervenes between that proof
+and the single `/exit` submission. Keep the pane quiescent during retirement.
+Main coordinates with task editors: do not change the Pad status while `retire` runs.
+The intent carries completion through reconcile, release, and any canceled reservation. It no longer
+constrains the slot after an accepted successor dispatch.
+
+The second command is a separate Main decision with full launch admission.
+Do not launch until retirement or reconcile reports `FREE`. Choose a different
+eligible task: a released completion blocks a same-ref continuation across
+configured slots until a different ref is accepted into the released slot.
+The parked ref then returns to ordinary eligibility and branch preparation;
+there is no special PARK resume or guarantee of the recorded WIP head.
+If launch refuses
+before input, correct the refusal and use `launch` again; after a dispatch
+intent use reconcile, not replay. No `restart` wrapper or live flip.
+A refusal after preparation can still leave the checkout changed. If the lane
+is `FREE`, inspect the checkout before reuse; `fleet reconcile` applies only
+to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|
+| Completion evidence refused or unavailable | Unchanged; no retirement intent or input | Fix the evidence before trying again |
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
 | Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
-| Same pane witnessed disconnected and worktree empty | `FREE` | A new create-only launch needs no manual cleanup |
+| Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
+| Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
 
 The stock send reply names the pane handle and process incarnation, not an
 OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
@@ -385,8 +428,8 @@ A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
 command appends nothing. There is no operator override. A pending PARK receipt
 cannot be bypassed; known native IDs are recovered with
-the same `thread parked` invocation, not this command. PARKED and legacy import
-claims are not resolved here.
+the same `thread parked` invocation, not this command. `PARKED` and legacy
+import claims are not resolved here.
 
 ### Readiness proof selection
 
@@ -399,9 +442,9 @@ settlement receipt and holding the slot lease across proof and submission.
 The selector checks host NTP synchronization and requires the current Pad
 workspace slug to match the one recorded at reservation before reading evidence.
 The live item must match both the Pad workspace ID and item ID recorded then,
-and a NEXT comment must carry that workspace ID. Older disposable launches
-without these identities can still be read and retired but cannot supply
-completion proof. The exact settled investigation
+and a NEXT comment must carry that workspace ID. A historical startup probe
+(recorded without a Run) may still be retired by Main without `--pr` under
+the same native guards, but it does not supply task completion proof. The exact settled investigation
 receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate
@@ -453,8 +496,22 @@ after merge or the investigation handoff boundary. Needs-next needs no handoff.
 For new investigation sends, check the exact Pad item again after capability
 preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
-Apart from [disposable PARK](#disposable-park), other `thread` commands remain
-unavailable. Legacy does not accept `--pr`.
+`thread question` and typed `thread report` send one native question on a unique
+subthread. An unresolved decision blocks another question, `result` and PARK.
+Run `thread wait` from the builder terminal. Its timeout budgets native reads,
+slot lease acquisition, live checks and Pad recording. It reads native history
+without consuming it or holding the lease, then rechecks the exact attempt and
+question before recording a matching native Main reply (including the Run
+and `Re:` subject of the original question). An in-thread status is not a
+decision. Another wait can finish recording after a timeout or Pad failure
+without sending again. Native replies may wake the builder, but enqueue does
+not prove wake. Keep a bounded asynchronous decision wait armed.
+Main can use `thread send` for normal steering. `thread check` lists exact-attempt
+steering receipts in send order as JSON lines; acknowledge only after processing.
+Neither command types into the pane. `thread reopen`, `stop` and `pending`
+remain unavailable. Before planned Main rebinds, use the
+[per-builder decision drain](../main/task-threads.md#log-mode-decision-drain-before-rebind).
+Legacy does not accept `--pr`.
 
 The exact slot lease spans proof and delivery. A current accepted `STARTED`
 launch must identify the caller's unbound pane, incarnation, worktree and live
@@ -502,8 +559,9 @@ record are durable, append `parked` under the same slot lease. Interruption
 before the append allows completing the same receipt without another send.
 Disposable `retire` refuses while a PARK receipt is pending on the exact
 launch, even if the fold still says `STARTED`. After the append the same
-PARK command returns the recorded receipt. `PARKED`
-remains occupied and does not qualify for log-mode ready or needs-next.
+PARK command returns the recorded receipt. `PARKED` remains occupied until
+[guarded retirement](#disposable-log-mode-retire-and-launch). It does not
+qualify for log-mode ready or needs-next.
 The native message alone is not proof of completion; Main checks the fold.
 Legacy restart and reconcile instructions do not apply.
 
@@ -511,8 +569,16 @@ Legacy restart and reconcile instructions do not apply.
 
 Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
 or omit `--once` for repeated observations. The command reports `lane_log`
-and publishes it in the local snapshot. Each configured slot is folded under
-its existing lease; logs are not created, repaired or appended by the reader.
+and publishes it in the local snapshot. Before briefing disposable PR work, Main
+verifies the builder's `watch-pr` prerequisites:
+- If `github.read_auth` is configured, its App must resolve and successfully
+  look up the repository ID. Even a fresh snapshot cannot substitute for this.
+- If no App is configured, stock credentials must successfully look up the
+  repository ID and the supervisor must continuously refresh matching snapshots.
+  A one-shot observation is not enough.
+If neither case holds, brief investigation only; do not open a PR.
+Each configured slot is folded under its existing lease; logs are not created,
+repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
 or invalid folds and conflicts with Orca inventory withhold the partial capacity
 result; `UNAVAILABLE` is never vacant. A conflict attributable to specific
@@ -521,14 +587,71 @@ including omitted hosts, withhold every lane. Compare the reported sequences
 for diagnosis only: the slots and Orca inventory are not one atomic observation.
 `lane_capacity_available` does not authorize launch or replace its checks.
 
-Delivery is refused. This mode does not run legacy lifecycle readers or
-automation (wake, PARK, completion, queued reports), run event hooks, or push
-to central. Explicit file-only previews are unchanged. Service installation
-and live project cutover remain out of scope. Main owns any future project
-flip: quiesce writers, import and verify under the existing leases, then
-activate with owner approval. Rollback also requires quiescence. Never run
-old writers alongside log authority. Task-thread and delivery receipts are
-separate protocols, not lane authority.
+Plain `status` and the supervisor use the same inventory-checked projection.
+Plain `may-start` uses the same read-only preflight as disposable log launch:
+manual publication, descriptor-based execution support, positive Main liveness
+and exact Main Run binding, fresh GitHub repository identity, quota, disk,
+committed lane imports, capacity, and complete native inventory with a vacant
+selected slot. Observed unjournaled or ambiguous panes and unresolved native
+input withhold admission. A missing pane in another occupied lane still counts
+toward the cap and is visible in `status`, but does not veto a separately proven
+vacant lane. The final fold read holds the admission lock, so it sees an
+overlapping launch that reserved capacity but has not created a pane.
+It checks the default builder's quota and the worktree chosen by default slot
+selection. A positive result does not reserve a lane or prove a particular task, model
+override, branch or OMP executable is ready. The observation point brackets
+the exact Run-owner read with live evidence for the same Main incarnation,
+then reads fresh lane inventory and the locked folds. Exact `launch` repeats
+the Main proof and inventory after preparation, before reserving. These reads
+are not an Orca transaction or lease: under the single-coordinator contract,
+Main does not exit or rebind during `may-start` or `launch`. An authority can
+change after it is sampled. The probe may refresh observation caches but does
+not write lane events or dispatch. The explicit `may-start --lane-log` preview
+is unchanged: it checks history, not launch eligibility.
+
+The configured Main can run `next` to propose a not-started Pad task and a
+vacant lane. After Pad collection it checks the shared project preflight,
+samples each eligible task's effective provider at most once, then folds the
+lanes. A provider whose oldest usage report has expired cannot support a
+proposal. Occupied refs and refs barred by a retirement receipt are excluded.
+`next` is advisory: a concurrent launch can consume a slot after the locked
+fold read. Explicit `launch` rechecks admission; `next` reserves nothing.
+
+The configured Main uses the ordinary native Run `wait` after
+Orca confirms its binding. After rebinding Main, update the configured
+terminal before resuming the wait; stale log-mode config cannot check or
+acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
+
+Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
+PTY input in log mode: stock Orca cannot condition input on the exact pane
+still having an idle empty composer. Native Run mail and replies are unchanged.
+Only `serve --no-deliver --push-status` enables configured Central pushes in
+log mode. Leave `--push-status` off for disposable observations, even if they
+inherit the live Central URL and token. The builder table shows lane tasks and
+states, including unreadable lanes. It does not link log-mode builder rows to
+PRs: branch names alone do not identify the PR source repository.
+A push failure does not stop local snapshots. No legacy automation, hooks or PR
+relays run. Builders keep
+[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
+checks the snapshot and GitHub directly for unattended PRs, inactivity and
+urgent failures. `watch-pr` does not replace the PR-stuck timer.
+
+`relays clear-stale --dry-run` uses the current journal pane and dispatch intent
+time, not legacy launch receipts. `orca-restart` still checks native terminal
+and Run preservation; it does not use either lane authority. `critical-path`
+can manage the local list against a fresh GitHub snapshot, but designations do
+not trigger alerts in log mode.
+
+Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
+retirement or reconciliation as applicable, and a separate eligible `launch`.
+`carry` has no log-mode equivalent; do not attach a second task to the lease.
+`review-bot` commands remain refused; Fleet publishes manually.
+
+Normal service installation remains legacy-only. Main coordinates an
+owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)
+after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
+Never run old writers alongside log authority. Task-thread and delivery
+receipts are separate protocols, not lane authority.
 
 ## Regression acceptance by piece
 

@@ -159,6 +159,8 @@ def read_slot_lock(c, slot):
 
 
 def _busy(c, name, display_name=None, *, track_holder=True):
+    if name.startswith('launch-ref-'):
+        return LauncherBusy(f'launch withheld: a log-mode launch for {name.removeprefix("launch-ref-")} is already in progress')
     if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
         return ValueError(f'fleet {name} already running')
     holder = (read(c, name + '-holder', {}) or {}) if track_holder else {}

@@ -137,6 +137,8 @@ observe the exact clean prompt before guarded launch. Any mismatch/failure withh
 at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
+For disposable log mode, use [guarded retire and separate launch](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
+
 ### Disposable log-mode reconcile
 
 From the configured Main terminal, inspect the disposable lane log and use the
@@ -152,10 +154,10 @@ observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
 There is no override for an inconclusive native outcome. If the lane is stuck,
-retain its log and escalate to Main. The fallback is an **owner-approved
-per-project rollback to `lane_log: legacy`**, only after quiescing writers and
-reconciling native state before enabling legacy admission. Flipping the switch
-alone does not settle a pending action or make the legacy files current.
+retain its log and escalate to Main. Any **owner-approved per-project rollback**
+must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
+before legacy admission resumes. The switch alone does not settle a pending
+action or make legacy files current.
 Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
 `thread parked` invocation; an unknown PARK send keeps the attempt fenced.
 

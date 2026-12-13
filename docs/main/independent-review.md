@@ -221,6 +221,8 @@ source and each policy path. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value or path set changed;
 do not accept the verdict if the recheck fails. A changed PR head also requires
 fresh CI.
+For Fleet's manual GO, finish with the [live base and head guard](auto-merge.md#fleet-manual-publication).
+It matches the live `main` tip, the PR's target branch and its head to the receipt.
 Record session ID, target branch and commit, review base and head,
 findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
 or credential metadata.

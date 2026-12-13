@@ -30,9 +30,15 @@ cd /home/dev/dev/cswenor/fleet && omp --model anthropic/claude-opus-5-5 --thinki
 Before entering the command, Project Alpha Main should read the reserved terminal's
 current screen and confirm it is still a ready shell; accepted input alone does
 not prove a started turn. Do not start another Main if submission is ambiguous.
-If another terminal is intentionally chosen, use `run-use --from` there, update
-`coordinator.terminal` in private config (and committed host binding via PR), and
-reinstall only fleet's service. Do not use a stale handle or dual-send.
+If another terminal is intentionally chosen, first follow the
+[decision drain for your lane mode](main/task-threads.md#before-a-coordinator-run-handoff).
+Then use `run-use --from` there and update `coordinator.terminal` in private config
+(and committed host binding via PR). For legacy mode, reinstall only Fleet's
+project service. For log mode, do not run `install-service`: follow the
+[log-mode unit configuration](main/lane-cutover.md#import-verify-then-switch), preserve
+its `serve --no-deliver` drop-in, and use the approved restart of only the
+existing project unit. Confirm its fresh snapshot observes the new Main.
+Do not use a stale handle or dual-send.
 
 ## First read and inspect
 
@@ -69,7 +75,7 @@ Keep repository decisions and phase status in the [roadmap](ROADMAP.md).
 
 | When you are… | The rule that applies | Open |
 |---|---|---|
-| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
+| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. Drain decisions before transferring the Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
 | Choosing, briefing, launching, relaunching, or changing the next builder model | Post the confirmed Pad brief first; a proposal reserves nothing. Verify the actual model/thinking. | [Launch and hand off builders](main/launch-builders.md#brief-and-launch-builders) and [quota admission](main/supervisor-health.md#quota-and-park) |
 | Reading risk alerts, diagnosing a wake, or resolving quota/PARK | Unknown evidence is not permission; never stop a builder on quota evidence alone. | [Supervisor health, quota and wakes](main/supervisor-health.md) |
 | Receiving or recovering inbox deliveries, changing wake filters, or inspecting stale mail | A bound terminal and its Run share one native Delivery; ack only after processing all rows, never replay a lost consuming request. | [Inbox waits and read-only stale mail](main/inbox-wait.md) |
@@ -77,7 +83,7 @@ Keep repository decisions and phase status in the [roadmap](ROADMAP.md).
 | Steering busy work, acknowledging a token, or requesting an emergency stop | Ordinary steering never sends terminal input; only the journaled stop can interrupt, with exact proof. | [Steering, launch lock order and STOP](main/steer-builders.md) |
 | Opening a PR, waiting for CI, or diagnosing missing snapshots, GitHub budget or PR relays | Keep `watch-pr` armed asynchronously through merge/closure. A CI-only watch is not a substitute. | [PR watch and GitHub collection](main/github-watch.md) |
 | Running or accepting independent review | The fetched target supplies policy and overlay. Require observed Sol medium and successful coverage of the pinned head. | [Independent review recipe and receipt](main/independent-review.md#independent-review) |
-| Publishing a Fleet PR or releasing an opt-in auto-merge PR | Fleet manual merge needs independent review, green CI, and exact-head Main GO. Opt-in projects follow their release mode, never borrow Fleet's manual path. | [Publication modes and native queue](main/auto-merge.md) |
+| Publishing a Fleet PR or releasing an opt-in auto-merge PR | Fleet Main GO and builder merge both recheck the reviewed live base and head. Opt-in projects follow their own release mode. | [Fleet manual publication](main/auto-merge.md#fleet-manual-publication) or [opt-in publication](main/auto-merge.md#opt-in-native-auto-merge-publication) |
 | Installing or deploying Review Bot Apps or changing their rulesets | Verify the actual App/check producer, exact-head approval and live protection; no bypass. | [Review Bot App setup, deployment and status](main/review-bot.md) |
 | Completing a builder, resolving a no-PR boundary, or retiring/reusing a lane | Match the current launch and prove positive idle/empty composer; only then use guarded retirement. | [Handoff and FRESH-READY](main/launch-builders.md), [task result](main/task-threads.md), and [guarded retirement and recovery](main/retire-builders.md) |
 | Installing or rolling out Fleet, reporting to the owner, or migrating a renamed repo | Merge is not rollout approval; verify active service and live snapshot, not unit existence. | [Installation, deployment, migration and receipts](main/installation.md) |

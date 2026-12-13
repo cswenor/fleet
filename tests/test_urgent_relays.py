@@ -792,15 +792,26 @@ class UrgentRelayTests(unittest.TestCase):
                 raise OSError('snapshot write failed')
             return write(c, key, value)
 
-        mailbox = {'valid': True, 'run': {'coordinator_handle': 'main'}, 'messages': [
-            {'id': 'q', 'type': 'question', 'created_at': '1970-01-01T00:00:00Z'}]}
+        question = {'id': 'q', 'type': 'question', 'created_at': '1970-01-01T00:00:00Z',
+                    'run_id': 'r', 'to_handle': 'run:r', 'delivery_contract': 'current_delivery'}
+        mailbox = {'valid': True, 'run': {'coordinator_handle': 'main'}, 'messages': [question]}
+        pending = {'messages': [question], 'count': 1, 'runId': 'r'}
+
+        def native(_, group, verb, *args):
+            if (group, verb) == ('orchestration', 'check') and '--peek' in args:
+                return pending
+            if (group, verb) == ('terminal', 'send'):
+                return {'accepted': True}
+            self.fail((group, verb, args))
+
         with (patch('fleet.orca_capture._mailbox', return_value=mailbox),
               patch.object(health, 'main_wake_proof', return_value={}),
-              patch.object(supervisor, 'orca', return_value={}) as orca,
+              patch.object(supervisor, 'orca', side_effect=native),
               patch.object(state, 'write', side_effect=fail_snapshot),
               self.assertRaisesRegex(OSError, 'snapshot write failed')):
             self.cycle(2701)
-        orca.assert_called_once()
+        attempt, = state.read(self.c, 'supervisor')['main_wakes']['attempts']
+        self.assertEqual(attempt['status'], 'sent')
 
         self.c['coordinator']['wake'] = False
         del self.s['github']

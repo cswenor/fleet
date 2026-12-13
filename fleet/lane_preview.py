@@ -71,9 +71,12 @@ def _collect(c, *, conflict=None):
             if conflict is not None:
                 if lane.launch_id is not None:
                     row.update(launch_id=lane.launch_id, ref=lane.ref)
-                if discrepancy := conflict(path, lane):
-                    row.update(phase='UNAVAILABLE', folded_phase=lane.phase)
-                    reason = discrepancy
+            discrepancy = lanelog._cutover_workspace_error(c, lane) if c.get('lane_log') == 'log' else None
+            if not discrepancy and conflict is not None:
+                discrepancy = conflict(path, lane)
+            if discrepancy:
+                row.update(phase='UNAVAILABLE', folded_phase=lane.phase)
+                reason = discrepancy
             if row['phase'] == 'FREE':
                 free += 1
             if reason:

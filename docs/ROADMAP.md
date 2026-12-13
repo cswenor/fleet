@@ -130,10 +130,59 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-244:** A live lane's observed provider mismatch [blocks legacy
-admission](main/supervisor-health.md#quota-and-park) without querying the
-unexpected provider. TASK-336 tracks PARK handling.
-Shared rollout is Main-owned.
+**TASK-351:** The [log-mode decision drain](main/task-threads.md#log-mode-decision-drain-before-rebind)
+uses per-builder confirmation against the live roster. Main keeps the old
+binding until pending replies have been recorded on Pad; native reply matching
+is unchanged.
+
+**TASK-371:** [Lane cutover](main/lane-cutover.md#dispose-of-legacy-claims)
+binds the reviewed claim digest to a Pad workspace and task. Log status
+and admission refuse a workspace mismatch against an attested import.
+Receipts made before task-bound digests need re-attestation only if not yet imported.
+
+**TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
+with builder rows from lane folds. Scratch observations remain local by default;
+Orca delivery and lane mutation remain disabled.
+
+**TASK-369:** Disposable log-mode launch refuses before reserving a lane or
+creating a pane if final Pad eligibility finds a different nearest plan than
+model selection did. Retry to pick up the new plan's model and quota provider.
+Legacy launch and guarded relaunch are unchanged.
+
+**TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
+recover a lost reply from a completed Orca request receipt without reissuing
+the send. Missing or inconclusive receipts stay fenced. Launch, wake and
+other terminal sends are unchanged.
+
+**TASK-358** documents the [lane origin contract](main/launch-builders.md#brief-and-launch-builders):
+use a full, nonsparse clone, point `origin` at the configured GitHub.com
+repository, and do not define a same-named fetch group. TASK-363 tracks
+launcher enforcement.
+
+**TASK-360** documents the [lane fetch refspec requirement](main/launch-builders.md#brief-and-launch-builders):
+ordinary branch preparation can use stale `origin/main` if the configured
+fetch omits or excludes `main`. Launcher behavior is unchanged.
+
+**TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
+checks the live PR's base branch, base commit and head against the review receipt
+both before Main GO and immediately before the builder's SHA-guarded merge.
+The GO names the reviewed base SHA and session so it cannot authorize a different
+receipt for the same head.
+**TASK-354** reads the live `main` tip through the PR's `baseRef`, so a stale
+`baseRefOid` does not block publication.
+
+**TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
+can be stranded by a coordinator Run handoff. The runbook documents how to
+pause, drain and transfer safely; reply matching is unchanged. TASK-346
+tracks a code fix.
+
+**TASK-340:** Legacy [`thread wait`](main/task-threads.md#builder-task-threads)
+keeps a decision pending on plain in-thread status and records only native
+replies to the original question.
+
+**TASK-342:** [Legacy upgrade guidance](main/task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade)
+documents how to drain pending decisions and request a fresh reply on the
+original question after an upgrade. Compaction and reply matching are unchanged.
 
 **TASK-255:** Legacy [builder wake](main/supervisor-health.md#health-signals-and-wake-delivery)
 withholds a reminder while a replacement dispatch is unresolved, even if the
@@ -257,13 +306,45 @@ fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
 branch, requires a clean tracked tree without submodules or sparse checkout,
 and preserves untracked files. Disposable reconcile recovers lost launch
 and retirement outcomes from exact Orca and OMP witnesses without replay.
-The disposable supervisor publishes a read-only projection of the locked
-folds and withholds capacity when a fold or its Orca inventory is unavailable
-or conflicts. Run `serve --no-deliver`; no legacy lane automation or central
-push runs in this mode.
-Next: last-resort operator vacancy with verified host process visibility
-(Main ruling `msg_4c06d9deb87b`). No live flip yet.
-Then remove legacy lifecycle records.
+The disposable supervisor and `status` project the same locked folds,
+withholding capacity when a fold or its Orca inventory is unavailable or
+conflicts. TASK-352 adds plain [log-mode admission](design/lane-event-log.md#disposable-supervisor-projection)
+using the same project preflight as launch, distinct from capacity preview.
+Slice 3 enables bound Main `wait` with stock Orca delivery.
+[Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
+remains observation-only. Fleet adds no unattended PTY input; builders keep a
+bounded decision wait because native enqueue does not prove wake.
+TASK-334 starts the live cutover in disposable mode: the shared task prompt,
+exact-attempt decisions, typed reports, waits and steering are now available.
+Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+for settled merges, still in disposable mode. Historical startup probes can drain.
+A separate launch can only pick a different eligible task while the completion
+receipt is outstanding. TASK-348 extends this to durable PARK: once a different
+ref is accepted into the released slot, the former ref can use ordinary admission.
+There is no special PARK resume or same-task branch preparation. TASK-347 adds
+retirement for exact settled Pad-done investigations, reading completion
+evidence before the idle proof and retaining the different-ref launch fence.
+TASK-344 requires the configured Main caller for all disposable log-mode
+launches before branch preparation or dispatch. TASK-345 refuses overlapping
+launches of one ref before hooks or checkout. Legacy launch is unchanged.
+Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
+quiesce, import a fixed legacy copy, compare folds with native inventory, and
+switch back before any lifecycle write. Retained claims block cutover; there
+is no reverse importer. Last-resort vacancy (TASK-296) is deferred.
+TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervisor-projection)
+`orca-restart`, `relays clear-stale --dry-run`, and `critical-path` in log mode
+without consulting legacy lane state. TASK-365 enables the read-only
+[ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
+ranks tasks by Pad priority and requires fresh quota for the effective provider
+and an imported vacant lane. Main owns cutover and legacy retirement. The
+log-mode supervisor remains observation-only.
+TASK-370 rechecks quota report age after the last external observation and before
+the log-mode reservation and dispatch intent. If a report is stale at that check,
+Fleet leaves the lane journal unchanged. A passing check does not guarantee
+freshness at journal commit. Legacy launch is unchanged.
+TASK-367 adds a legacy Main attestation for the complete claim set after
+guarded retirement and verified vacant slots, and the
+[live cutover and rollback runbook](main/lane-cutover.md). No live flip yet.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
@@ -1929,6 +2010,13 @@ lists retain 200 entries. A validated 100-row oldest-first unread prefix still
 wakes/escalates; restart capture continues to report incomplete at that cap.
 Regressions cover the reported restored-pane shape, capped backlogs, unsafe
 surfaces, cooldown, consumption and journal bounds; all 470 tests pass.
+
+TASK-211 refreshes the Run's unread mail after initial pane inspection. A failed
+refresh skips the wake decision and queues no new relay that cycle; previously
+queued retries are unchanged (TASK-357). The refreshed prefix can include mail
+exposed when an acknowledgment frees space. Fleet rechecks the pane before
+input, so acknowledgment during the final proof remains possible, as before.
+Fleet never acknowledges mail for Main. Rollout remains Main-owned.
 
 Scratch Run `run_897600d0861f`, session
 `01a1c597-189b-70f7-b8e6-a5fb126ab27a`: two read-only peeks retained

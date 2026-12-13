@@ -19,6 +19,8 @@ def main():
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
     p.add_argument('--no-deliver', action='store_true')
+    p.add_argument('--push-status', action='store_true',
+                   help='opt in to configured Central pushes in log mode (requires --no-deliver)')
     p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
     p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts per cycle')
     p = sub.add_parser('next', help='propose a ready task and verified slot; never launches')
@@ -34,9 +36,11 @@ def main():
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
     p.add_argument('--plan', required=True, help='absolute path to private version-2 restart plan')
     p.add_argument('--dry-run', action='store_true', help='read-only preflight, exact actions and BEFORE capture')
-    p = sub.add_parser('retire', help='retire one finished disposable log-mode launch')
+    p = sub.add_parser('retire', help='Main retires one completed disposable log-mode launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
+    p.add_argument('--pr', type=int,
+                   help='known merged PR; omit for a Pad-done investigation, completed PARK or historical startup probe')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -60,6 +64,15 @@ def main():
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon the exact stale fresh-piece plan when a PARK record exists')
+    p = sub.add_parser('lane-cutover', help='Main records final legacy lane dispositions before migration')
+    action = p.add_subparsers(dest='cutover_command', required=True)
+    claims = action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
+    p = action.add_parser('attest', help='record evidence for an exact, vacant legacy claim set')
+    for command in (claims, p):
+        command.add_argument('--pad-ref', required=True, metavar='TASK-N',
+                             help='Pad task with the recorded claims and dispositions')
+    p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
+    p.add_argument('--evidence', required=True, help='one-line disposition with the exact STOP and PARK IDs')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -198,24 +211,37 @@ def main():
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
-                print(json.dumps(lane_threads.execute(c, args)))
-                return 0
+                result = lane_threads.execute(c, args)
+                if args.thread_command == 'check':
+                    for message in result['messages']:
+                        print(json.dumps(message))
+                else:
+                    print(json.dumps(result))
+                return 3 if result.get('event') == 'timeout' else 0
             if args.command == 'serve' and not args.no_deliver:
                 raise ValueError('disposable log-mode serve requires --no-deliver')
-            if args.command not in ('launch', 'retire', 'reconcile', 'serve'):
+            if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
+                                    'status', 'wait', 'may-start', 'next', 'orca-restart',
+                                    'relays', 'critical-path'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
-        if args.command == 'retire':
-            from .lane_retirement import retire
-            print(json.dumps(retire(c, args.slot, args.launch_id), indent=2))
-            return 0
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)
         usage_token = github_usage.configure(
             c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None),
             ref=getattr(args, 'ref', None))
+        if args.command == 'lane-cutover':
+            from . import lane_cutover
+            result = (lane_cutover.claims(c, pad_ref=args.pad_ref) if args.cutover_command == 'claims'
+                      else lane_cutover.attest(c, args.digest, args.evidence, pad_ref=args.pad_ref))
+            print(json.dumps(result, indent=2))
+            return 0
+        if args.command == 'retire':
+            from .lane_retirement import retire
+            print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr), indent=2))
+            return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
                 from .review_bot_apps import initialize
@@ -296,8 +322,10 @@ def main():
             from .mailbox import run_wait
             return run_wait(c, args)
         if args.command == 'serve':
+            if args.push_status and c.get('lane_log') != 'log':
+                raise ValueError('--push-status is only needed in log mode')
             from .supervisor import serve
-            serve(c, not args.no_deliver, args.once)
+            serve(c, not args.no_deliver, args.once, push_status=args.push_status)
             return 0
         if args.command == 'next':
             from .dispatcher import propose, render
@@ -359,7 +387,17 @@ def main():
             from .service import install
             print(json.dumps(install(c, args.deliver, args.environment_file)))
             return 0
-        s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
+        if c.get('lane_log') == 'log':
+            if args.command == 'may-start':
+                from .launcher import log_may_start
+                result, requests = log_may_start(c)
+                if c.get('_github_debug'):
+                    print(json.dumps({'github_requests': requests}), file=sys.stderr)
+                print(json.dumps(result))
+                return 0 if result['may_start'] else 1
+            s = snapshot.collect(c, shared_github=True, lane_projection=True)
+        else:
+            s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
         if c.get('_github_debug'):

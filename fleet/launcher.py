@@ -15,7 +15,7 @@ from . import dispatcher, health, lanelog, publication as publication_guard, sna
 from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
-                          require_session_id_support)
+                          require_descriptor_exec, require_session_id_support)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -478,10 +478,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch, inventory, None
 
 
-def _imported_lane(log, path):
+def _imported_lane(c, log, path):
     folded = log.snapshot()
     if not folded.imported:
         raise ValueError(f'launch withheld: slot {path} has no committed lane import')
+    if reason := lanelog._cutover_workspace_error(c, folded):
+        raise ValueError(f'launch withheld: {path}: {reason}')
     return folded
 
 
@@ -493,10 +495,10 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
             raise ValueError(f'launch withheld: slot path is no longer canonical: {path}')
         try:
             if path == selected:
-                folds[path] = _imported_lane(writer, path)
+                folds[path] = _imported_lane(c, writer, path)
             else:
                 with lanelog.locked(c, path, existing=True) as other:
-                    folds[path] = _imported_lane(other, path)
+                    folds[path] = _imported_lane(c, other, path)
         except FileNotFoundError:
             raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
     if requested is not None and folds[requested].phase != 'FREE':
@@ -504,22 +506,27 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
     if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
            for f in folds.values()):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
-    if any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
+    if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
+                               for lane in folds.values()):
+        raise ValueError('launch withheld: select a different task after log-mode retirement')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
     return folds
 
 
 def _veto_unowned_panes(inventory, folds):
+    seen = set()
     for pane in inventory.get('panes', []):
         path = pane['path']
         if path not in folds:
             continue
         lane = folds[path]
-        if (lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
+        if (path in seen or lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
                 pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
-            raise ValueError(f'launch withheld: unjournaled pane in slot {path}')
+            raise ValueError(f'launch withheld: unjournaled or ambiguous pane in slot {path}')
+        seen.add(path)
 
 
 def _exact_tree(inventory, path):
@@ -529,6 +536,120 @@ def _exact_tree(inventory, path):
             sum(w['id'] == matches[0]['id'] for w in trees) != 1):
         raise ValueError('slot must map to exactly one Orca worktree')
     return matches[0]
+
+
+def _require_log_launch_mode(c):
+    if c.get('publication', {}).get('mode', 'manual') != 'manual':
+        raise ValueError('auto-merge launch is unavailable in disposable log mode')
+    require_descriptor_exec()
+
+
+def _log_main_refusal(main):
+    status = main.get('state')
+    return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
+
+
+def _log_snapshot_admission(c, s, *, with_quota=True):
+    reasons = snapshot.may_start(c, s, with_quota=with_quota)['reasons']
+    if not s.get('inventory'):
+        reasons.append('Orca inventory unavailable')
+    if reason := _log_main_refusal(s.get('coordinator', {})):
+        reasons.append(reason)
+    return {'may_start': not reasons, 'reasons': reasons}
+
+
+def _require_log_main(c):
+    from .mailbox import _binding
+
+    before = health.coordinator(c, require_current_agent=True)
+    if reason := _log_main_refusal(before):
+        raise ValueError('launch withheld: ' + reason)
+    main = c['coordinator']
+    try:
+        bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
+        _binding(bound.get('run'), main['run'], main['terminal'])
+    except CommandError as error:
+        raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+    after = health.coordinator(c, require_current_agent=True)
+    if reason := _log_main_refusal(after):
+        raise ValueError('launch withheld: ' + reason)
+    if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
+        raise ValueError('launch withheld: configured Main incarnation changed or unproven')
+
+
+def _log_project_admission(c, s, *, with_quota=True):
+    """Apply shared project gates; next checks the candidate quota separately."""
+    admission = _log_snapshot_admission(c, s, with_quota=with_quota)
+    if not admission['may_start']:
+        raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+    repo_id = s.get('github', {}).get('repo_id')
+    if type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: GitHub repository ID unavailable')
+    _require_log_main(c)
+    return repo_id
+
+
+def _log_slot_admission(c, inventory, folds, requested):
+    _veto_unowned_panes(inventory, folds)
+    chosen = requested or next((path for path, lane in folds.items()
+                                if lane.phase == 'FREE' and Path(path).is_dir()), None)
+    if not chosen or not Path(chosen).is_dir():
+        raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+    _exact_tree(inventory, chosen)
+    if folds[chosen].released_completion is not None:
+        from .steering import _main_terminal
+        _main_terminal(c, operation='launch into a retired slot')
+    return chosen
+
+
+def log_proposal_preflight(c):
+    """Verify Main liveness and the non-quota gates before sampling providers."""
+    _require_log_launch_mode(c)
+    s = snapshot.collect(c, with_quota=False)
+    _log_project_admission(c, s, with_quota=False)
+
+
+def log_proposal_lanes(c):
+    inventory = health.collect(c)
+    if inventory.get('errors'):
+        raise ValueError('terminal health incomplete')
+    with state.lock(c, 'lane-admission', track_holder=False):
+        folds = _lane_admission(c, None, None)
+        _veto_unowned_panes(inventory, folds)
+    slots = []
+    for path, lane in folds.items():
+        reasons = []
+        if lane.phase != 'FREE':
+            reasons.append('slot is ' + lane.phase)
+        elif not Path(path).is_dir():
+            reasons.append('slot directory is missing')
+        else:
+            try:
+                _exact_tree(inventory, path)
+            except ValueError as error:
+                reasons.append(str(error))
+        slots.append({'path': path, 'reasons': reasons})
+    return folds, slots
+
+
+def log_may_start(c):
+    """Check current project admission without a task, branch prep or reservation."""
+    s = {}
+    try:
+        _require_log_launch_mode(c)
+        s = snapshot.collect(c)
+        _log_project_admission(c, s)
+        inventory = health.collect(c)
+        # Match the reservation boundary: observe folds after the slow native
+        # and network reads, and don't wait on slot leases under this lock.
+        with state.lock(c, 'lane-admission', track_holder=False):
+            folds = _lane_admission(c, None, None)
+            _log_slot_admission(c, inventory, folds, None)
+    except (ValueError, CommandError, OSError) as error:
+        result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
+    else:
+        result = {'may_start': True, 'reasons': []}
+    return result, s.get('github_requests', {})
 
 
 def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
@@ -560,7 +681,7 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id):
+                     command, item, repo_id, *, quota_snapshot):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -575,6 +696,14 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
         _veto_unowned_panes(inventory, folds)
+        # Recheck the already-admitted reports before the first journal write.
+        # Nothing external runs between this check and the dispatch intent.
+        now = time.time()
+        for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
+            report = quota_snapshot[key]
+            if not 0 <= now - report['fetched_at'] <= c['quota']['max_age_seconds']:
+                prefix = 'real quota: ' if key == 'real_quota' else ''
+                raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
@@ -603,14 +732,21 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
-    if c.get('publication', {}).get('mode') == 'auto_merge':
+    logged = c.get('lane_log') == 'log'
+    if logged:
+        _require_log_launch_mode(c)
+    elif c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    logged = c.get('lane_log') == 'log'
-    if logged and _locked:
-        raise ValueError('guarded replacement is not available in log mode')
-    lock = nullcontext() if _locked or logged else state.lock(c, 'launcher', operation='launch')
+    if logged:
+        if _locked:
+            raise ValueError('guarded replacement is not available in log mode')
+        from .steering import _main_terminal
+        _main_terminal(c, operation='log-mode launch')
+        lock = state.lock(c, f'launch-ref-{ref}', track_holder=False)
+    else:
+        lock = nullcontext() if _locked else state.lock(c, 'launcher', operation='launch')
     prepare = nullcontext({}) if logged else _preparation_receipt(c, ref)
     with lock, ExitStack() as lease, prepare as preparation:
         preparation_started_at = time.time()
@@ -629,37 +765,32 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
-        if logged:
-            _veto_unowned_panes(inventory, folds)
-        occupied = (set() if logged else
-                    {b['path'] for b in inventory.get('builders', []) if health.active(b)})
         slots = c['builder']['slots']
-        chosen = (slot if logged else str(Path(slot).expanduser().resolve())) if slot else next(
-            (p for p in slots if p not in occupied and Path(p).is_dir()
-             and (folds[p].phase == 'FREE' if logged else
-                  not dispatcher.receipt_reasons(c, inventory, p))), None)
-        if chosen and chosen not in slots:
-            raise ValueError('requested slot is not in builder.slots')
-        admission = snapshot.may_start(c, s)
-        if not logged and s.get('inventory') and not s['inventory'].get('errors'):
-            requested = chosen
-            admission['reasons'].extend(dispatcher.duplicate_reasons(
-                ref, dispatcher.assignments(c, s['inventory']), requested))
-            if requested in c['builder']['slots']:
-                if any(b['path'] == requested and health.active(b) for b in s['inventory']['builders']):
-                    admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
-                admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, requested))
-            admission['may_start'] = not admission['reasons']
-        if not admission['may_start']:
-            raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
         if logged:
-            repo_id = s.get('github', {}).get('repo_id')
-            if type(repo_id) is not int or repo_id < 1:
-                raise ValueError('launch withheld: GitHub repository ID unavailable')
-        orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
-        orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-        if chosen in occupied:
-            raise ValueError('slot has a live or unconfirmed omp session; finish it first')
+            repo_id = _log_project_admission(c, s)
+            chosen = _log_slot_admission(c, inventory, folds, slot)
+        else:
+            occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
+            chosen = str(Path(slot).expanduser().resolve()) if slot else next(
+                (p for p in slots if p not in occupied and Path(p).is_dir()
+                 and not dispatcher.receipt_reasons(c, inventory, p)), None)
+            if chosen and chosen not in slots:
+                raise ValueError('requested slot is not in builder.slots')
+            admission = snapshot.may_start(c, s)
+            if s.get('inventory') and not s['inventory'].get('errors'):
+                admission['reasons'].extend(dispatcher.duplicate_reasons(
+                    ref, dispatcher.assignments(c, s['inventory']), chosen))
+                if chosen in slots:
+                    if any(b['path'] == chosen and health.active(b) for b in s['inventory']['builders']):
+                        admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
+                    admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, chosen))
+                admission['may_start'] = not admission['reasons']
+            if not admission['may_start']:
+                raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+            orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
+            orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
+            if chosen in occupied:
+                raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = chosen is not None and Path(chosen).is_dir()
         if logged:
@@ -668,9 +799,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
             if Path(chosen).resolve() != Path(chosen):
                 raise ValueError('slot path changed before preparation; launch withheld')
-            current = _imported_lane(log, chosen)
+            current = _imported_lane(c, log, chosen)
             if current.phase != 'FREE':
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
+            if current.seq != folds[chosen].seq:
+                raise ValueError('launch withheld: slot sequence changed during admission')
         elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
@@ -735,8 +868,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        fresh = snapshot.collect(c)
-        admission = snapshot.may_start(c, fresh)
+        fresh = snapshot.collect(c, quota_timestamps=True) if logged else snapshot.collect(c)
+        admission = _log_snapshot_admission(c, fresh) if logged else snapshot.may_start(c, fresh)
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
@@ -756,7 +889,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
             if before != after:
                 raise ValueError('slot terminal identity changed during preparation; launch withheld')
-        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
+        # The nearest PLAN is the only mutable input to the pinned model and
+        # quota provider. Compare it using the eligibility walk, not another read.
+        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
+                                       expected_plan=c['_model_selection']['plan_ref'] if logged else None)
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():
@@ -792,9 +928,30 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         publish_instruction = (
             'Publish through the auto-merge release policy below, not project self-merge rules.'
             if auto_merge else 'Self-publish according to project rules.')
-        prompt = ('This is a disposable startup probe, not a task assignment. Do not use tools, '
-                  'open a Fleet thread, change files or send messages. Reply only: startup probe ready.'
-                  if logged else f'''Pad-Ref: {ref}
+        decision_wait = (
+            f'Supervisor wake is unavailable in disposable log mode. A native Orca reply may wake you, but enqueue is not proof of wake. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions.'
+            if logged else
+            f'After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.')
+        continuation = (
+            'Log-mode thread reopen is unavailable; consult Main before settling if more decisions are needed.'
+            if logged else
+            f'If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same --config as thread open; never fall back to direct Run questions.')
+        stop_instruction = (
+            'Emergency STOP and automatic replacement are unavailable in disposable log mode; do not inject terminal input.'
+            if logged else
+            f'If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.')
+        pr_option = ' [--pr N]' if logged else ''
+        log_instructions = (
+            'Disposable log mode: if thread open reports a busy slot, retry at the next bounded checkpoint; do not work until open succeeds. '
+            'Main verifies watch-pr prerequisites before assigning disposable PR work. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
+            'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. Otherwise do investigation only; do not open a PR. '
+            'For merged work pass --pr N with ready or needs-next; omit it only for Pad-done investigation completion. '
+            f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
+            f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
+            'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
+            if logged else '')
+        no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
+        prompt = f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.
 {c['_model_selection']['model_description']}
 Prepared task branch: {branch}. Publish this task from this branch.
@@ -802,19 +959,19 @@ Prepared task branch: {branch}. Publish this task from this branch.
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
 Open the durable task thread before working: {thread_command}
-Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
+{log_instructions}Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
 Use the following durable command only for ordinary progress/PARK reports, not decisions or FRESH-READY; never use terminal input:
 {shlex.quote(c['orca'])} orchestration send --to run:{c['coordinator']['run']} --type status --subject "{ref}: report" --body "<evidence and outcome>"
 Decision requests use EXACTLY ONE channel: fleet thread question {ref}, with the same --config as thread open. It sends the native type question to run:{c['coordinator']['run']} itself; NEVER also send a direct orca send/ask/question for the same decision. Follow-ups use reply/status in the same pending native subthread, not a new direct question. Use fleet thread wait {ref} --timeout 600 for replies and fleet thread result {ref} for the final outcome, with the same --config. Ordinary direct reports use --type status only.
-After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.
+{decision_wait}
 For release-ready, review, CI-failure or result reports that need Main action, use fleet --config CONFIG thread report {ref} --kind release_ready|review_request|ci_failed|result --pr N --head FULL_SHA "text" (choose one kind; same config as thread open). This sends one typed question, not an ordinary status; await its reply with thread wait. Do not also send thread question or a direct question for the same ask. Typed result asks do not settle the task; thread result remains the final settlement.
-If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same config as thread open; never fall back to direct Run questions.
-After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
-Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref). Main-recorded exact-launch no-PR retirement evidence also qualifies. Never claim a PR was published; all publication and idle/session/ownership guards remain.
-FRESH-READY sends a native question requesting Main's launch ruling and wakes its decision-filtered wait. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
-If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command} as your last lane action and end your turn. It verifies a new merged PR after launch or an explicit pushed-WIP park completion, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
+{continuation}
+After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command}{pr_option} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
+Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref).{no_pr_retirement} Never claim a PR was published; all publication and idle/session/ownership guards remain.
+FRESH-READY sends a native question requesting Main's launch ruling{' (enqueue only, no automatic wake)' if logged else ' and wakes its decision-filtered wait'}. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
+If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command}{pr_option} as your last lane action and end your turn. It verifies {'an exact new merge or settled investigation' if logged else 'a new merged PR after launch or an explicit pushed-WIP park completion'}, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
 After a successful ready report, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path.
-An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 540 armed as a background job with a separate Bash tool `timeout` of 600 seconds and the same --config as thread open. On omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`. If the effective Bash tool cap is below 600 seconds, round it down to a whole-second deadline and set the watch's `--timeout` to that deadline minus 60 if the result is at least 30, otherwise half the deadline rounded down (minimum 1); if the deadline is below 2 seconds, resolve the tool limit before starting. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility. Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
+An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 540 armed as a background job with a separate Bash tool `timeout` of 600 seconds and the same --config as thread open. On omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`. If the effective Bash tool cap is below 600 seconds, round it down to a whole-second deadline and set the watch's `--timeout` to that deadline minus 60 if the result is at least 30, otherwise half the deadline rounded down (minimum 1); if the deadline is below 2 seconds, resolve the tool limit before starting. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. {'Automatic PR relays are disabled in disposable log mode; use watch-pr for builder visibility.' if logged else 'PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility.'} Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
 Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. After the one-time GitHub repository ID lookup, matching fresh supervisor snapshots need no PR requests; --debug shows source/fallback reason and poll counters.
 Run anything that can exceed a few minutes (test suites, evals, profilers) as a background job (in the Bash tool on omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`) with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. The long job itself may run longer than 600 seconds; EVERY foreground/background inbox or CI wait segment, including wait-tool calls and watch-pr timeouts, MUST be at most 600 seconds (10 minutes). Bound each wait, not total job runtime. On a background job timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit job timeout is the hang detector.
 Between EVERY wait segment and at natural work checkpoints, run: {check_command}
@@ -823,13 +980,13 @@ On exit 4 / "launcher busy", retry later (about 60s); never loop tightly. Normal
 If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lock was busy for 5s; retry later, never tightly. Read-only check never takes that lock.
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
-If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
+{stop_instruction}
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'Main may retire the idle lane and launch a different eligible ref into it; there is no special PARK resume.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
-''')
+'''
         verdicts = c.get('review', {}).get('accepted_verdicts')
         baseline_allowed = verdicts is not None and 'BASELINE-ONLY' in verdicts
-        if verdicts is not None and not logged:
+        if verdicts is not None:
             prompt += f'''
 INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
 This list is set at launch. Honor any narrower verdict policy communicated by Main.
@@ -840,7 +997,7 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
 '''
             prompt += '''Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
 '''
-        if auto_merge and not logged:
+        if auto_merge:
             verdict = 'accepted verdict' if baseline_allowed else 'PASS'
             accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')
@@ -912,11 +1069,15 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
         if logged:
+            # Finish the slower Main proof before sampling native lane
+            # membership for the local reservation.
+            _require_log_main(c)
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
-                                       session_dir, executable_id, command, item, repo_id)
+                                       session_dir, executable_id, command, item, repo_id,
+                                       quota_snapshot=fresh)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

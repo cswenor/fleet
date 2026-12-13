@@ -37,7 +37,7 @@ def _in_range(value, low, high):
     return type(value) in (int, float) and low <= value <= high
 
 
-def _result(config, sample=None, *, unavailable=None, command_failed=False):
+def _result(config, sample=None, *, unavailable=None, command_failed=False, with_timestamp=False):
     provider, reserve = config['provider'], config['reserve_percent']
     windows = sample['windows'] if sample else []
     allowed = bool(windows) and all(w['remaining_percent'] > reserve for w in windows)
@@ -47,10 +47,12 @@ def _result(config, sample=None, *, unavailable=None, command_failed=False):
               'known': bool(windows), 'may_start': allowed, 'reason': reason}
     if command_failed:
         result['error'] = 'OMP usage command failed'
+    if with_timestamp and sample is not None:
+        result['fetched_at'] = sample['fetched_at']
     return result
 
 
-def collect(c):
+def collect(c, *, with_timestamp=False):
     """Share observations, not the project's reserve/admission decision."""
     config = {**c['quota'], 'provider': c['builder']['resolved_model'].split('/')[0]}
     provider = config['provider']
@@ -61,7 +63,7 @@ def collect(c):
             shared['_state'] = state.directory(shared) / ('pool-' + scope.lower())
         # A concurrent reader must not admit on capacity being refreshed.
         with state.lock(shared, name, track_holder=False):
-            return _collect_locked(c['root'], config, shared, name)
+            return _collect_locked(c['root'], config, shared, name, with_timestamp=with_timestamp)
     except (OSError, ValueError, RecursionError):
         return _result(config, unavailable='cache unavailable (busy or invalid)')
 
@@ -130,14 +132,14 @@ def _cache_state(record, now, max_age, refresh):
     return None, 0, stale_retry, _backed_off(stale_retry, now)
 
 
-def _collect_locked(root, config, shared, name):
+def _collect_locked(root, config, shared, name, *, with_timestamp):
     max_age = config['max_age_seconds']
     refresh = min(config.get('refresh_seconds', 180), max_age)
     record = _read_cache(shared, name)
     now = time.time()
     cached, failures, stale_retry, backed_off = _cache_state(record, now, max_age, refresh)
     if cached:
-        return _result(config, cached)
+        return _result(config, cached, with_timestamp=with_timestamp)
     if backed_off:
         return _result(config, unavailable='refresh backed off',
                        command_failed=record.get('command_failed', False))
@@ -181,7 +183,7 @@ def _collect_locked(root, config, shared, name):
             # stricter caller's retry deadline.
             sample['stale_retry'] = stale_retry
         state.write(shared, name, sample)
-        return _result(config, None if stale else sample)
+        return _result(config, None if stale else sample, with_timestamp=with_timestamp)
     failure['checked_at'] = now
     state.write(shared, name, failure)
     return _result(config, command_failed=failure.get('command_failed', False))
@@ -251,8 +253,8 @@ def _sample(data, provider, now):
     return {'checked_at': now, 'fetched_at': oldest, 'windows': windows}
 
 
-def evaluate(data, config, now):
+def evaluate(data, config, now, *, with_timestamp=False):
     sample = _sample(data, config['provider'], now)
     if sample and now - sample['fetched_at'] > config['max_age_seconds']:
         sample = None
-    return _result(config, sample)
+    return _result(config, sample, with_timestamp=with_timestamp)
