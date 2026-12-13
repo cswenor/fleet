@@ -397,8 +397,11 @@ synchronized, and operators must not override committer timestamps or let
 another operator write the task branch during the attempt. The host NTP check
 does not verify those prerequisites. Launch takes the repository ID from existing
 admission metadata and refuses if it changes during branch preparation. It adds
-no GitHub request or starting-head capture for this proof. The
-selector does not discover PRs, select a handoff, or authorize delivery.
+no GitHub request or starting-head capture for this proof. Use a project hosted
+on public GitHub.com for both launch and completion. Both selector reads target
+`https://api.github.com` explicitly; GitHub Enterprise Server and restored or
+cloned same-name instances are non-goals. The selector does not discover PRs,
+select a handoff, or authorize delivery.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example

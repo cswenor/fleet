@@ -53,7 +53,7 @@ def select_merge(c, lane: Snapshot, *, pr: int):
         raise ValueError('merge proof requires a positive PR number')
     _require_clock(c)
 
-    root = f'repos/{c["repo"]}'
+    root = f'https://api.github.com/repos/{c["repo"]}'
     cutoff = lane.accepted_at + _MARGIN
     try:
         pull = gh(c, 'api', f'{root}/pulls/{pr}')

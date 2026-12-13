@@ -31,8 +31,8 @@ class LaneMergeProofTests(unittest.TestCase):
 
     def api(self, config, command, endpoint):
         return {
-            'repos/Owner/Project/pulls/42': self.pull,
-            f'repos/Owner/Project/git/commits/{self.sha}': self.commit,
+            'https://api.github.com/repos/Owner/Project/pulls/42': self.pull,
+            f'https://api.github.com/repos/Owner/Project/git/commits/{self.sha}': self.commit,
         }[endpoint]
 
     def select(self):
