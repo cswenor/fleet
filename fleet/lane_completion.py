@@ -106,6 +106,17 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
     raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
 
 
+def require_investigation_done(c, lane: Snapshot):
+    """Observe the live, exact finished Pad item; never accept cached done."""
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                     lane.ref, '--format', 'json'], c['root'])
+    if (item.get('workspace_id') != lane.request['pad_workspace_id']
+            or item.get('id') != lane.request['pad_item_id']):
+        raise ValueError('finished Pad item does not match the recorded launch identity')
+    if dispatcher.fields(item).get('status') != 'done':
+        raise ValueError('investigation proof requires the finished Pad task to be done')
+
+
 def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = None):
     """Select proof for the supplied fold; caller owns its freshness and delivery."""
     _require_started(lane)
@@ -124,14 +135,9 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
     if (marker is None or boundary is None or not isfinite(at) or not isfinite(boundary)
             or at < lane.accepted_at + _MARGIN or boundary < at):
         raise ValueError('investigation proof requires a standalone No-PR marker and ordered settlement boundaries')
-    pad_item = ['pad', '--workspace', c['pad_workspace'], 'item']
     proof = {'kind': 'investigation', 'finished_ref': lane.ref, 'evidence': marker[1], 'settled_at': at}
     if next_ref is not None:
         proof['handoff'] = select_handoff(c, lane, next_ref=next_ref, boundary=boundary)
     # Read done after the handoff so previously observed status can't mask a reopen.
-    item = json_run([*pad_item, 'show', lane.ref, '--format', 'json'], c['root'])
-    if item.get('workspace_id') != workspace_id or item.get('id') != item_id:
-        raise ValueError('finished Pad item does not match the recorded launch identity')
-    if dispatcher.fields(item).get('status') != 'done':
-        raise ValueError('investigation proof requires the finished Pad task to be done')
+    require_investigation_done(c, lane)
     return proof

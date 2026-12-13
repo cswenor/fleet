@@ -423,6 +423,8 @@ record are durable. Then use `thread ready NEXT [--pr N] [--body TEXT]` or
 result mentions `No-PR:`. Otherwise an exact settled Pad-done investigation
 is required. Ready requires a same-workspace NEXT handoff at least 60 seconds
 after merge or the investigation handoff boundary. Needs-next needs no handoff.
+For new investigation sends, check the exact Pad item again after capability
+preflight, immediately before committing intent. This is not a Pad transaction.
 These commands prove enqueue, not wake, launch approval or retirement.
 Other `thread` commands remain unavailable; legacy does not accept `--pr`.
 

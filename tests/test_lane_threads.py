@@ -53,6 +53,8 @@ class LaneThreadTests(unittest.TestCase):
         self.branch = self.enterContext(patch.object(lane_threads, 'run', return_value='task-1\n'))
         self.pad = self.enterContext(patch.object(lane_threads.threads, 'pad'))
         self.enterContext(patch.object(lane_completion, 'run', return_value='yes\n'))
+        self.pad_item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+        self.enterContext(patch.object(lane_completion, 'json_run', return_value=self.pad_item))
         self.enterContext(patch.object(lane_threads, 'resolve_model', return_value={
             '_model_selection': {'model_description': 'Sol medium (default)'}}))
         self.enterContext(patch.object(lane_threads.time, 'time', return_value=self.lane.accepted_at + 70))
@@ -158,6 +160,21 @@ class LaneThreadTests(unittest.TestCase):
             self.thread('needs-next')
         for name in ('threads-TASK-1', 'launches', 'needs-next'):
             self.assertEqual((Path(self.c['_state']) / (name + '.json')).read_text(), 'legacy')
+
+    def test_pad_reopen_during_native_preflight_refuses_before_sending(self):
+        self.settle()
+        def reopen_during_preflight(*args, before_submit):
+            self.pad_item['fields']['status'] = 'in-progress'
+            return self.send(*args, before_submit=before_submit)
+
+        self.native.side_effect = reopen_during_preflight
+        for command, ref in (('ready', 'TASK-2'), ('needs-next', 'TASK-1')):
+            with self.subTest(command=command):
+                self.pad_item['fields']['status'] = 'done'
+                with self.assertRaisesRegex(ValueError, 'requires the finished Pad task to be done'):
+                    self.thread(command, ref)
+                self.assertNotIn('next_report', self.receipt())
+                self.assertEqual(len(self.delivered), 1)
 
     def test_explicit_merge_needs_next_ignores_no_pr_marker_and_requires_no_handoff(self):
         self.settle()

@@ -63,6 +63,10 @@ def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label)
     _live(c, lane, slot)
     if key not in attempt:
         def intent():
+            if report.get('completion', {}).get('kind') == 'investigation':
+                # Pad may have reopened during model, liveness or capability
+                # checks. Keep this final read before SENDING, not on replay.
+                lane_completion.require_investigation_done(c, lane)
             report['status'] = 'sending'
             attempt[key] = report
             save()
