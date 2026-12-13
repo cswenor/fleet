@@ -31,6 +31,8 @@ class ConfigStateTests(unittest.TestCase):
     def test_refuses_case_only_change_without_touching_state(self):
         original = self.state / 'Mixed-Owner--Mixed--Repo'
         original.mkdir(parents=True)
+        if (self.state / 'mixed-owner--mixed--repo').exists():
+            self.skipTest('requires case-sensitive state storage')
         receipt = original / 'watch-receipt.json'
         receipt.write_text('existing watch receipt')
 
@@ -47,6 +49,36 @@ class ConfigStateTests(unittest.TestCase):
         loaded = self.load('Mixed-Owner/Mixed-Repo')
         self.assertEqual(loaded['_state'], str(original))
         self.assertEqual(loaded['repo'], 'Mixed-Owner/Mixed-Repo')
+
+    def test_case_insensitive_alias_retains_configured_spelling(self):
+        original = self.state / 'Mixed-Owner--Mixed-Repo'
+        original.mkdir(parents=True)
+        alias = self.state / 'mixed-owner--mixed-repo'
+        if not alias.exists():
+            self.skipTest('requires case-insensitive state storage')
+
+        loaded = self.load('mixed-owner/mixed-repo')
+        self.assertEqual(loaded['_state'], str(alias))
+        self.assertEqual(loaded['repo'], 'mixed-owner/mixed-repo')
+
+    def test_ignores_migration_symlink(self):
+        migrated = self.state / 'Owner--New-Repo'
+        migrated.mkdir(parents=True)
+        symlink = self.state / 'Owner--Old-Repo'
+        symlink.symlink_to(migrated, target_is_directory=True)
+        expected = self.state / 'owner--old-repo'
+        self.assertEqual(self.load('owner/old-repo')['_state'], str(expected))
+        self.assertEqual(symlink.readlink(), migrated)
+
+    def test_unlistable_parent_preserves_configured_state_path(self):
+        self.state.mkdir(parents=True)
+        self.addCleanup(self.state.chmod, 0o700)
+        self.state.chmod(0o300)
+        if os.access(self.state, os.R_OK):
+            self.skipTest('requires a user without permission to list the state parent')
+
+        expected = self.state / 'New-Owner--New-Repo'
+        self.assertEqual(self.load('New-Owner/New-Repo')['_state'], str(expected))
 
     def test_new_repo_preserves_spelling_without_creating_state(self):
         expected = self.state / 'New-Owner--New-Repo'

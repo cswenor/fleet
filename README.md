@@ -415,11 +415,14 @@ safe restart refusal/manual reconciliation, partial capture and real wait delive
 
 One service per project, private state under
 `$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
-capitalization of `repo`: if exactly one existing state directory matches except
-for case, Fleet refuses the new spelling without moving or changing state.
+capitalization of `repo`. If the configured state path does not exist and Fleet
+can see exactly one real state directory that matches except for case, it refuses
+the new spelling without changing state. An existing path, including a case alias
+on a case-insensitive volume, still loads as configured. Changing `repo` casing
+can still reset PR watch continuity on such volumes.
 Atomic snapshots, pending events and successful per-recipient delivery receipts
-survive process restarts. Supervisor/launcher locks prevent duplicate local instances. Delivery
-is at-least-once across a crash between Orca accepting a send and the local
+survive process restarts. Supervisor/launcher locks prevent duplicate local
+instances. Delivery is at-least-once across a crash between Orca accepting a send and the local
 receipt write; no exactly-once guarantee. Read-only runs retain pending
 deliverable events until delivery is enabled. Routine PR status mail is off
 by default. Set `github.relay_status_events: true` to receive it,
