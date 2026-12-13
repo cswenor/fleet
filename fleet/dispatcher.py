@@ -118,15 +118,7 @@ def unresolved(c, inventory):
             b['path'] == path and b['terminal'] == receipt['terminal']
             and b.get('incarnation_id') == incarnation and not health.active(b)
             for b in inventory.get('builders', []))
-        retirement = retirements.get(path, {})
-        retired = (bool(receipt.get('id')) and retirement.get('launch_id') == receipt['id']
-                   and retirement.get('terminal') == receipt['terminal']
-                   and bool(incarnation) and retirement.get('terminal_incarnation_id') == incarnation
-                   and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched'))
-        reconciliation = reconciled.get(receipt.get('id'), {})
-        acknowledged = (bool(receipt.get('id')) and reconciliation.get('slot') == path
-                        and reconciliation.get('launch_id') == receipt['id'])
-        if not (exited or retired or acknowledged):
+        if not (exited or state.launch_exit_recorded(receipt, path, retirements, reconciled)):
             pending[(path, receipt.get('id'))] = receipt
     return list(pending.values())
 

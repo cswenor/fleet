@@ -187,8 +187,12 @@ def _lane_quota_mismatches(c, builders):
         if launches is None:
             pending = pending_dispatches(c)
             launches = state.read(c, 'launches', {})
-        # A replacement may be live on the same pane before its receipt exists.
-        if slot not in pending and progress['launch_id'] == launches.get(slot, {}).get('id'):
+            retirements = state.read(c, 'retirements', {})
+            reconciliations = state.read(c, 'reconciliations', {})
+        receipt = launches.get(slot, {})
+        # Pane occupancy can outlive the session or belong to an unresolved replacement.
+        if (slot not in pending and progress['launch_id'] == receipt.get('id')
+                and not state.launch_exit_recorded(receipt, slot, retirements, reconciliations)):
             b['quota'] = {'provider': expected, 'windows': [], 'known': False, 'may_start': False,
                           'reason': (f"{slot}: wrong_model; quota unknown "
                                      f"(observed provider {observed}, expected {expected})")}

@@ -4,9 +4,10 @@
 
 In legacy mode, if a live lane's session reports a provider different from its
 launch pin, status shows `wrong_model` and unknown quota for that lane, and Fleet
-withholds new starts. A replaced or unresolved launch cannot supply that quota
-evidence. Unobserved providers and same-provider model or thinking mismatches
-do not change admission. Disposable log mode and PARK are unchanged.
+withholds new starts. Replaced, unresolved, retired or reconciled launches
+cannot supply that quota evidence. Unobserved providers and same-provider model
+or thinking mismatches do not change admission. Disposable log mode and PARK
+are unchanged.
 
 Settled canonical attempts are not PARK candidates. A verified retirement plus
 newer guarded slot launch supersedes an obsolete park; unknown incarnation alone

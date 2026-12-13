@@ -94,6 +94,22 @@ def write(c, name, value):
             os.unlink(temp)
 
 
+def launch_exit_recorded(receipt, path, retirements, reconciliations):
+    """Match durable exit evidence to this launch, not merely its slot."""
+    launch_id = receipt.get('id')
+    if not launch_id:
+        return False
+    retirement = retirements.get(path, {})
+    incarnation = receipt.get('terminal_incarnation_id')
+    if (retirement.get('launch_id') == launch_id
+            and retirement.get('terminal') == receipt['terminal']
+            and incarnation and retirement.get('terminal_incarnation_id') == incarnation
+            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')):
+        return True
+    reconciliation = reconciliations.get(launch_id, {})
+    return reconciliation.get('slot') == path and reconciliation.get('launch_id') == launch_id
+
+
 class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 

@@ -78,14 +78,26 @@ class ProviderQuotaTests(unittest.TestCase):
             for pin in ('default/model', None):
                 self.receipt['resolved_model'] = pin
                 state.write(self.c, 'launches', {path: self.receipt})
-                for observed, pending, blocked in (
-                        ('prospective/model', False, True), ('default/model', False, False),
-                        ('default/different-model', False, False), (None, False, False),
-                        ('prospective/model', True, False)):
-                    with self.subTest(pin=pin, observed=observed, pending=pending):
+                for observed, lane_state, blocked in (
+                        ('prospective/model', 'live', True), ('default/model', 'live', False),
+                        ('default/different-model', 'live', False), (None, 'live', False),
+                        ('prospective/model', 'pending', False),
+                        ('prospective/model', 'reconciled', False),
+                        ('prospective/model', 'other-reconciliation', True),
+                        ('prospective/model', 'retired', False),
+                        ('prospective/model', 'other-retirement', True)):
+                    with self.subTest(pin=pin, observed=observed, lane_state=lane_state):
                         state.write(self.c, 'launch-preparations', {path: {
                             'stage': 'launch-attempted', 'session_id': 'replacement',
-                            'ref': 'TASK-2'}} if pending else {})
+                            'ref': 'TASK-2'}} if lane_state == 'pending' else {})
+                        state.write(self.c, 'reconciliations', {'launch': {
+                            'slot': path if lane_state == 'reconciled' else path + '/other-lane',
+                            'launch_id': 'launch',
+                        }} if lane_state in ('reconciled', 'other-reconciliation') else {})
+                        state.write(self.c, 'retirements', {path: {
+                            'launch_id': 'launch', 'stage': 'shell-verified', 'terminal': 'builder',
+                            'terminal_incarnation_id': 'one' if lane_state == 'retired' else 'other',
+                        }} if lane_state in ('retired', 'other-retirement') else {})
                         events = [header, dict(event, model=observed)] if observed else [header]
                         Path(path, 'session.jsonl').write_text(
                             ''.join(json.dumps(row) + '\n' for row in events))
