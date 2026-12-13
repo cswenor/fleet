@@ -1195,11 +1195,7 @@ and local HEAD equal to the actual origin branch head (not a tracking cache).
 Non-ignored untracked files are preserved regardless of age. Receipts/report
 bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.
-The exact Pad comment must exist on REF and be newer than the launch. To park
-on a replacement branch created during the attempt, push it at HEAD and include
-`Resume branch: BRANCH` on its own line in the comment. After legacy
-`thread reopen`, PARK requires the original launch branch. Reconcile historical
-legacy PARK WIP explicitly when the receipt has no recorded Pad workspace.
+The exact Pad comment must exist on REF and be newer than the launch.
 The command reports PARKED, records the park receipt and settles the attempt;
 no merged PR or fake done status is required. Main can use guarded different-ref
 restart to reassign the slot, or same-ref restart to confirm a fresh resume on
@@ -1303,9 +1299,7 @@ and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
 launch ref matches, or its current branch starts with the exact task ref) keeps
 the existing branch and committed/unpushed WIP without fetching or switching,
 even if the Pad title changed. The exception is recovery of a published
-same-ref next piece planned by `restart`. Otherwise, a recorded PARK branch
-takes precedence once the ref is eligible, even in a different slot. Fleet
-refuses if origin no longer has that branch. Tracked modifications and staged
+same-ref next piece planned by `restart`. Tracked modifications and staged
 changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,

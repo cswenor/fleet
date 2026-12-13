@@ -16,7 +16,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import config, dispatcher, health, lane_threads, lanelog, launcher, snapshot, state
+from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -1607,56 +1607,6 @@ class BranchPreparationTests(unittest.TestCase):
         (self.slot / 'file').write_text('changed')
         self.git('add', '.')
         self.git('commit', '-m', 'change')
-
-    def test_admitted_launch_uses_latest_park_branch_from_another_lane(self):
-        self.c.update(lane_log='log', pad_workspace='scratch')
-        other = self.root / 'other'
-        self.git('switch', '-c', 'replacement/wip')
-        self.commit()
-        self.git('push', 'origin', 'HEAD')
-        self.git('switch', 'main')
-        self.git('branch', '-D', 'replacement/wip')
-        old_key, new_key = state.slot_key(str(self.slot)), state.slot_key(str(other))
-        older = lanelog.Snapshot(slot=old_key, park_history={('scratch', 'TASK-123'): (1, 'earlier', 5, 'old', 123)})
-        newer = lanelog.Snapshot(slot=new_key, park_history={('scratch', 'TASK-123'): (2, 'parked', 10, 'new', 123)})
-        state.write(self.c, lane_threads._attempt_name(new_key, 'parked'), {
-            'scope': {'slot': new_key, 'launch_id': 'parked', 'seq': 10},
-            # A pre-upgrade receipt still identifies the original PARK branch.
-            'park': {'recorded': True, 'resume_note': 'new', 'branch': 'replacement/wip'},
-        })
-        folds = {str(self.slot): older, str(other): newer}
-        with self.assertRaisesRegex(ValueError, 'recorded PARK repository ID'):
-            self.prepare(log_folds=folds, repo_id=456)
-        with self.assertRaisesRegex(ValueError, 'canonical GitHub fetch URL'):
-            self.prepare(log_folds=folds, repo_id=123)
-        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)))
-        self.git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
-        self.assertEqual(self.prepare(log_folds=folds, repo_id=123), 'replacement/wip')
-        self.assertEqual((self.slot / 'file').read_text(), 'changed')
-        self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
-
-        self.git('push', 'origin', '--delete', 'replacement/wip')
-        self.git('update-ref', 'refs/remotes/origin/replacement/wip', 'HEAD')
-        with self.assertRaisesRegex(ValueError, 'recorded PARK resume branch.*from origin'):
-            self.prepare(log_folds=folds, repo_id=123)
-        self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
-
-    def test_park_preview_refuses_branch_checked_out_in_another_slot(self):
-        self.git('branch', 'replacement/wip')
-        self.git('push', 'origin', 'replacement/wip')
-        real_run = launcher.run
-
-        def command(argv, *args, **kwargs):
-            if '%(worktreepath)' in ' '.join(argv):
-                return f'refs/heads/replacement/wip\t{self.root / "other"}\n'
-            return real_run(argv, *args, **kwargs)
-
-        with (patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)),
-              patch.object(launcher, 'run', side_effect=command),
-              self.assertRaisesRegex(ValueError, 'checked out in another worktree')):
-            launcher._prepare_park_resume(self.c, str(self.slot), 'main', 'replacement/wip',
-                                          dry_run=True, same_ref=False)
-        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'

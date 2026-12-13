@@ -239,11 +239,6 @@ reports ignored or untracked paths that conflict with the pinned tree before
 exit. It rechecks the final checkout tree before the protected switch.
 Shared rollout is Main-owned.
 
-**TASK-386 (slice 2):** [PARK](../.omp/skills/fleet/references/quota-and-park.md)
-can record pushed WIP on a replacement branch created during the attempt. A later
-admitted launch takes the latest recorded PARK branch for the ref and refuses
-if origin no longer has it. Log-mode retirement and admission are unchanged.
-
 | Phase | Status | PR / evidence |
 |---|---|---|
 | 0 live checks | Partial: a–c recorded; d restart open | elsewhere TASK-2686 / PLAN-2685 full findings; GO/NO-GO above. |
@@ -341,6 +336,8 @@ committer timestamps to be at least 60 seconds after accepted dispatch.
 TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 for an exact settled attempt whose replacement PR merged after launch in the
 same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
+For work moved to a replacement branch, use the [manual PARK workaround](main/launch-builders.md#brief-and-launch-builders).
+Automatic resume-branch selection is tracked in fleet Pad TASK-398.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

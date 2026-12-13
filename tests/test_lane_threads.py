@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, parking, state
+from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, mailbox, state
 from fleet.commands import run
 
 
@@ -421,7 +421,6 @@ class LaneThreadTests(unittest.TestCase):
         inventory.assert_not_called()
         result = self.park()
         self.assertEqual(result['head'], git('rev-parse', 'HEAD'))
-        self.assertEqual(result['resume_branch'], 'task-1')
         self.assertEqual(result['untracked_count'], 52)
         self.assertEqual(result['untracked_files'], [f'local-{n:02d}' for n in range(50)])
         self.assertEqual(Path(self.slot, 'local-51').read_text(), 'keep me')
@@ -433,54 +432,6 @@ class LaneThreadTests(unittest.TestCase):
         for command in ('ready', 'needs-next', 'result'):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'current primary'):
                 self.thread(command, body='cannot replace park')
-
-    def test_moved_branch_requires_post_launch_creation_and_pushed_head(self):
-        git, _, note = self.park_checkout()
-        branch = 'replacement/wip'
-        with patch.dict(os.environ, {'GIT_COMMITTER_DATE': f'@{int(self.lane.accepted_at) - 1} +0000'}):
-            git('branch', 'older-wip')
-        git('switch', 'older-wip')
-        with self.assertRaisesRegex(ValueError, 'created after this launch'):
-            self.park()
-        with patch.dict(os.environ, {'GIT_COMMITTER_DATE': f'@{int(self.lane.accepted_at) + 1} +0000'}):
-            git('switch', '-c', branch)
-        with self.assertRaisesRegex(ValueError, 'Resume branch: replacement/wip'):
-            self.park()
-        note['body'] += f'\nResume branch: {branch}'
-        with self.assertRaisesRegex(ValueError, 'exact GitHub task branch'):
-            self.park()
-        self.native.assert_not_called()
-        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        origin = scratch / 'origin.git'
-        resumed = scratch / 'resumed'
-        run(['git', 'init', '--bare', str(origin)])
-        git('remote', 'add', 'origin', str(origin))
-        git('push', 'origin', 'task-1', 'HEAD')
-        run(['git', 'clone', '--branch', 'task-1', str(origin), str(resumed)])
-        self.remote['ref']['name'] = branch
-        creation = {'activity_type': 'branch_creation', 'ref': 'refs/heads/' + branch,
-                    'timestamp': datetime.fromtimestamp(self.lane.accepted_at - 1, timezone.utc).isoformat()}
-        self.enterContext(patch.object(parking, 'gh', return_value=[creation]))
-        with self.assertRaisesRegex(ValueError, 'GitHub evidence'):
-            self.park()
-        self.native.assert_not_called()
-        creation['timestamp'] = datetime.fromtimestamp(self.lane.accepted_at + 1, timezone.utc).isoformat()
-        out, err = StringIO(), StringIO()
-        with (patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', [
-                'fleet', 'thread', 'parked', 'TASK-1', '--resume-note', 'resume']),
-              redirect_stdout(out), redirect_stderr(err)):
-            self.assertEqual(cli.main(), 0, err.getvalue())
-        self.assertEqual(json.loads(out.getvalue())['resume_branch'], branch)
-        self.assertIn(f'Resume branch: {branch}', self.pad.call_args.args[-1])
-        lane = lanelog.read_snapshot(self.c, self.slot)
-        self.assertEqual(lane.phase, 'PARKED')
-        # The original lane remains PARKED; exercise branch preparation only,
-        # as it would run after ordinary admission has cleared the fence.
-        with patch.object(launcher, '_canonical_origin_fetch', return_value=str(origin)):
-            prepared, _, _ = launcher._prepare_branch(
-                self.c, 'TASK-1', {'title': 'Original'}, str(resumed), log_folds={self.slot: lane}, repo_id=123)
-        self.assertEqual(prepared, branch)
-        self.assertEqual(run(['git', 'branch', '--show-current'], resumed).strip(), branch)
 
     def test_park_withholds_when_git_inspection_reports_an_error_with_exit_zero(self):
         self.park_checkout()

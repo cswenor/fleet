@@ -7,12 +7,12 @@ commit/push WIP, write a concrete Pad resume comment, then make
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
 action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.
-To park on a replacement branch, create it locally and on the configured GitHub
-repository during the attempt, push it at HEAD, and put `Resume branch: BRANCH`
-on its own line in the Pad note. After legacy `thread reopen`, PARK requires
-the original launch branch. Historical legacy PARK receipts without a recorded
-Pad workspace do not select a branch automatically; reconcile that WIP
-explicitly before launch.
+If you moved to a replacement branch, preserve its pushed commit, then switch
+back to the original launch branch and make sure it contains the WIP and is
+pushed before PARK. If you cannot do this without losing or overwriting work,
+ask Main through the task thread before parking. Include the branch and full
+pushed SHA in the Pad resume note. A note naming another branch does not change
+Fleet's checkout; Main confirms the intended checkout in the next handoff.
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
@@ -29,9 +29,8 @@ Use the same `thread parked` command with the exact Pad comment ID. The first
 line must be `TASK-123 resume: Next-Action: rerun the focused checks`, using the
 current ref and a concrete action. Write it at least 60 seconds after accepted
 dispatch. Do not edit the note, change the checkout, or let another writer push
-the task branch during PARK. The replacement-branch note rule above also
-applies here. Log mode verifies HEAD against the exact checked-out branch in
-the recorded GitHub.com repository, not a local remote. Untracked
+the task branch during PARK. Log mode verifies HEAD against the exact task
+branch in the recorded GitHub.com repository, not a local remote. Untracked
 files stay in place. The receipt gives the total and lists up to 50 paths,
 with fewer when long or escaped names exceed the report budget. Submodules,
 sparse checkouts and index flags that hide tracked edits are refused.
@@ -42,10 +41,9 @@ Main checks the fold; the native status alone is not proof of completion.
 A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
 After `FREE`, Main can separately launch a different eligible ref into that
-slot. Once it is accepted, the former ref returns to ordinary admission. An
-admitted launch uses the latest recorded PARK branch for that ref even in a
-different slot; it refuses if that branch is missing on origin. Do not use
-legacy restart or reconcile, log-mode ready, or log-mode needs-next to release it.
+slot. Once it is accepted, the former ref returns to ordinary admission, not
+special PARK resume. Do not use legacy restart or reconcile, log-mode ready,
+or log-mode needs-next to release it.
 
 ## Reserve and reset approvals
 Timeout is escalation, not stop permission. Saved resets are never auto-spent;

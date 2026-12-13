@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import launcher, mailbox, parking, restart, state, threads
+from fleet import mailbox, parking, restart, state, threads
 
 
 class ParkingTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class ParkingTests(unittest.TestCase):
         self.slot = os.path.realpath(self.temp.name)
         self.c = {'_state': self.slot, 'root': self.slot, 'pad_workspace': 'scratch',
                   'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'}}
-        self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder', 'branch': 'task-1-wip',
+        self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder',
                        'at': 1767225600, 'terminal_incarnation_id': 'incarnation',
                        'worktree': {'id': 'tree', 'path': self.slot}}
         self.attempt = {'attempt_id': 'launch', 'terminal': 'builder', 'slot': self.slot,
@@ -67,9 +67,7 @@ class ParkingTests(unittest.TestCase):
             return self.branch
         if argv[1:] == ['rev-parse', 'HEAD']:
             return self.head
-        if argv[1] == 'reflog':
-            return f'{self.branch}@{{{self.created}}}\tbranch: Created from HEAD\n'
-        if argv[1:4] == ['ls-remote', '--exit-code', '--heads']:
+        if argv[1:5] == ['ls-remote', '--exit-code', '--heads', 'origin']:
             return self.remote_head + '\trefs/heads/' + self.branch + '\n'
         self.fail('unexpected git command: ' + repr(argv))
 
@@ -101,49 +99,14 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(state.read(self.c, 'parks', {}), {})
 
-    def test_detached_and_pre_launch_branches_refuse(self):
-        self.created = self.launch['at'] - 1
-        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value='origin'))
+    def test_changed_and_detached_branches_refuse(self):
         for branch in ('', 'main', 'task-10-other'):
             self.branch = branch
             with self.assertRaisesRegex(ValueError, 'task branch'):
                 self.park()
 
-    def test_moved_branch_uses_latest_completed_park_after_lane_reuse(self):
-        self.branch = 'replacement/wip'
-        self.created = self.launch['at'] + 1
-        self.comments[0]['body'] += '\nResume branch: replacement/wip'
-        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value='origin'))
-        self.enterContext(patch.object(parking, '_require_remote_creation'))
-        receipt = self.park()
-        self.assertEqual(receipt['resume_branch'], self.branch)
-        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
-        state.write(self.c, 'launches', {self.slot: {'id': 'successor', 'ref': 'TASK-2'}})
-        state.write(self.c, 'parks', {'launch': receipt, 'incomplete': {
-            **receipt, 'at': receipt['at'] + 1, 'launch_id': 'incomplete', 'resume_branch': 'wrong',
-        }})
-        self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
-
-    def test_pre_upgrade_park_without_workspace_does_not_authorize_resume(self):
-        receipt = self.park()
-        del receipt['pad_workspace'], receipt['resume_branch']
-        state.write(self.c, 'parks', {'launch': receipt})
-        state.write(self.c, 'launches', {self.slot: {'id': 'successor', 'ref': 'TASK-2'}})
-        self.assertIsNone(parking._resume_branch(self.c, 'TASK-1'))
-        self.assertIsNone(parking._resume_branch(self.c | {'pad_workspace': 'other'}, 'TASK-1'))
-
-    def test_reopened_attempt_cannot_park_on_branch_other_than_launch(self):
-        self.branch = 'pre-existing/other'
-        self.attempt.update(branch=self.branch, authorized_by='main-reply', open_message_id='reopened')
-        self.save_attempt()
-        with self.assertRaisesRegex(ValueError, 'after thread reopen requires the authoritative launch branch'):
-            self.park()
-        self.assertEqual(self.sent, [])
-
     def test_opened_task_branch_need_not_embed_the_task_ref(self):
         self.branch = 'scratch/task-83-proof'
-        self.launch['branch'] = self.branch
-        state.write(self.c, 'launches', {self.slot: self.launch})
         self.attempt['branch'] = self.branch
         self.save_attempt()
         receipt = self.park()

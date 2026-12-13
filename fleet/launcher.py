@@ -271,23 +271,15 @@ def _check_next_piece_worktree(slot, destination, *, check_collisions):
                          '; move conflicting paths aside and retry')
 
 
-def _canonical_origin(c):
-    slug = re.escape(c['repo'].encode('utf-8'))
-    return re.compile(rb'(?:https://github\.com/|git@github\.com:)'
-                      rb'(?i:' + slug + rb')(?:\.git)?')
-
-
-def _canonical_origin_fetch(c, slot, *, operation):
-    fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
-    if not _canonical_origin(c).fullmatch(fetch):
-        raise ValueError(f'{operation} requires a canonical GitHub fetch URL for lane origin')
-    return os.fsdecode(fetch)
-
-
 def _check_next_piece_origin(c, slot):
-    _canonical_origin_fetch(c, slot, operation='next-piece preparation')
+    slug = re.escape(c['repo'].encode('utf-8'))
+    canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
+                           rb'(?i:' + slug + rb')(?:\.git)?')
+    fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
+    if not canonical.fullmatch(fetch):
+        raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
     push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot, text=False).removesuffix(b'\n')
-    if not _canonical_origin(c).fullmatch(push):
+    if not canonical.fullmatch(push):
         raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
 
 
@@ -391,54 +383,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
-def _require_published_head(c, slot, current):
-    if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
-        # Squash/rebase publication may outlive the deleted origin task ref.
-        head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
-        published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
-                       '--head', current, '--limit', '1', '--json', 'headRefOid')
-        if not published or published[0].get('headRefOid') != head:
-            raise ValueError('launch withheld: current branch has unpushed work')
-
-
-def _prepare_park_resume(c, slot, current, branch, *, dry_run, same_ref):
-    local = 'refs/heads/' + branch
-    remote = 'refs/remotes/origin/' + branch
-    run(['git', 'check-ref-format', local], slot)
-    origin = _canonical_origin_fetch(c, slot, operation='PARK resume')
-    if current != branch:
-        run(['git', 'fetch', '--prune', 'origin'], slot)
-    try:
-        run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
-             '--refmap=', origin, f'+{local}:{remote}'], slot)
-    except CommandError as exc:
-        raise ValueError(f'launch withheld: cannot fetch recorded PARK resume branch {branch!r} from origin') from exc
-    if current != branch:
-        _require_published_head(c, slot, current)
-    rows = run(['git', 'for-each-ref', '--format=%(refname)%09%(worktreepath)', local], slot).splitlines()
-    prefix = local + '\t'
-    owner = next((row[len(prefix):] for row in rows if row.startswith(prefix)), None)
-    if owner is not None:
-        if owner and Path(owner).resolve() != Path(slot).resolve():
-            raise ValueError('launch withheld: PARK resume branch is checked out in another worktree')
-        local_head = run(['git', 'rev-parse', '--verify', local], slot).strip()
-        remote_head = run(['git', 'rev-parse', '--verify', remote], slot).strip()
-        if local_head != remote_head and not (
-                same_ref and current == branch and git_is_ancestor(remote_head, local_head, slot)):
-            raise ValueError('launch withheld: local PARK resume branch differs from origin; reconcile the branch')
-    if current != branch:
-        run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', remote], slot)
-    if dry_run:
-        if c.get('builder', {}).get('rules_file'):
-            _rules_after_checkout(c, slot, local if owner is not None else remote)
-    elif current != branch:
-        args = [branch] if owner is not None else ['--no-track', '-c', branch, remote]
-        run(['git', 'switch', '--no-overwrite-ignore', *args], slot)
-
-
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_candidates=(), log_folds=None,
-                    repo_id=None, resume_park=True):
+                    next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
@@ -455,7 +401,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         # slot, including recovery through an exact Main reconciliation.
         retirement = state.read(c, 'retirements', {}).get(slot, {})
         if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
-            resume_park = resume_park and 'relaunch' not in retirement
             next_piece_branch = retirement.get('next_piece_branch')
             next_piece_candidates = (retirement.get('completion', {}),)
             if next_piece_branch:
@@ -472,16 +417,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
     # Ordinary launches retain the inventory from before preparation can hide files.
     inventory = None if dry_run else _untracked(slot)
-    if resume_park and not keep_uncommitted:
-        if log_folds is None:
-            from .parking import _resume_branch
-            resume_branch = _resume_branch(c, ref)
-        else:
-            from .lane_threads import _resume_branch
-            resume_branch = _resume_branch(c, ref, log_folds, repo_id)
-        if resume_branch:
-            _prepare_park_resume(c, slot, current, resume_branch, dry_run=dry_run, same_ref=same_ref)
-            return resume_branch, inventory, None
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -492,7 +427,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return current, inventory, None
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
-    _require_published_head(c, slot, current)
+    if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
+        # Squash/rebase publication may outlive the deleted origin task ref.
+        head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
+        published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
+                       '--head', current, '--limit', '1', '--json', 'headRefOid')
+        if not published or published[0].get('headRefOid') != head:
+            raise ValueError('launch withheld: current branch has unpushed work')
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
     refs = set(run(['git', 'for-each-ref', '--format=%(refname)',
@@ -925,8 +866,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted, log_folds=folds,
-            repo_id=repo_id if logged else None)
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1049,7 +989,7 @@ If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lo
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
 {stop_instruction}
-On a durable PARK request: finish your current step, commit and push WIP, and write a concrete Pad resume-note comment on {ref}. If you moved to a branch created during this attempt, include "Resume branch: BRANCH" on its own line. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies clean pushed WIP, records the resume branch and reports PARKED to Main. {'Main may retire the idle lane and launch a different eligible ref into it; the parked ref can use its recorded branch once ordinarily eligible.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'Main may retire the idle lane and launch a different eligible ref into it; there is no special PARK resume.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 '''
         verdicts = c.get('review', {}).get('accepted_verdicts')

@@ -33,7 +33,6 @@ class Snapshot:
     input_resolution: dict | None = None
     shell: dict | None = None
     park: dict | None = None
-    park_history: dict | None = None
     released_completion: dict | None = None
     last_event: str | None = None
     origin: str | None = None
@@ -361,14 +360,6 @@ def _apply(current, event):
         park = None  # A newly reserved successor has been accepted.
     if 'resume_note' in payload:
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
-    park_history = current.park_history
-    if kind == 'parked':
-        # The committed event proves completion. The exact branch lives in the
-        # task receipt, which was recorded before this event.
-        key = (current.request.get('pad_workspace'), current.ref)
-        entry = (stamp.timestamp(), current.launch_id, current.seq, payload['resume_note'],
-                 current.request.get('repo_id'))
-        park_history = {**(park_history or {}), key: entry}
     origin = current.origin or kind
     released_completion = current.released_completion
     if kind == 'release':
@@ -378,19 +369,17 @@ def _apply(current, event):
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
-                        shell=payload.get('shell'), park=park, park_history=park_history,
-                        released_completion=released_completion,
+                        shell=payload.get('shell'), park=park, released_completion=released_completion,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
-        return Snapshot(seq, slot=slot, phase=destination, park=park, park_history=park_history,
-                        released_completion=released_completion,
+        return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(
         seq=seq, slot=slot, phase=destination or current.retiring_from, park=park, last_event=kind, origin=origin,
-        park_history=park_history, released_completion=released_completion,
+        released_completion=released_completion,
         intent=payload.get('intent'), retiring_from=current.phase if destination == 'RETIRING' else None,
     )
     if kind == 'dispatch_intent':

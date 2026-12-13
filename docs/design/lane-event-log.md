@@ -390,9 +390,8 @@ ordinary merge attribution.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different
 eligible task: a released completion blocks a same-ref continuation across
 configured slots until a different ref is accepted into the released slot.
-The parked ref then returns to ordinary eligibility. Its next admitted launch
-uses the latest recorded PARK branch for that ref across configured lanes.
-Fleet refuses if origin no longer has that branch; admission is unchanged.
+The parked ref then returns to ordinary eligibility and branch preparation;
+there is no special PARK resume or guarantee of the recorded WIP head.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
@@ -556,11 +555,8 @@ match the launch. The comment's first line must declare
 `REF resume: Next-Action: <concrete next step>`, at least 60 seconds after dispatch
 acceptance under the same clock contract. Do not edit or delete the note during
 proof. The builder is the only branch writer through PARK and keeps the checkout
-quiescent. To park on a replacement branch, the local reflog and GitHub
-repository activity must both show branch creation after dispatch acceptance.
-The note must include `Resume branch: BRANCH` on its own line. After Pad lookup,
-a GitHub.com GraphQL query reads the configured repository's stable ID and exact
-checked-out branch head, without following renames.
+quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
+repository's stable ID and exact task branch head, without following renames.
 The ID must match the launch, and the returned head must match local HEAD.
 PARK never consults local Git remotes. It then verifies the local branch,
 head, index and tracked status. Git inspection diagnostics on stderr withhold
