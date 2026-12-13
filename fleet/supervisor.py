@@ -543,6 +543,38 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     return result
 
 
+def _stuck_builder(c, inventory, branch):
+    terminal = health.owner(inventory, branch) if inventory and branch else None
+    if terminal is None:
+        return None
+    builder = next(b for b in inventory['builders'] if b['terminal'] == terminal)
+    target = {'terminal': terminal, 'slot': builder['path'],
+              'incarnation': builder.get('incarnation_id'), 'launch': builder.get('launch_id')}
+    if target['launch']:
+        launch = state.read(c, 'launches', {}).get(target['slot'], {})
+        if launch.get('id') == target['launch']:
+            target['ref'] = launch['ref']
+    return target
+
+
+def _stuck_builder_released(c, target):
+    """Only exact durable lane evidence can waive an undelivered builder copy."""
+    slot, launch_id, terminal = target['slot'], target['launch'], target['terminal']
+    if not launch_id:
+        return False
+    retirement = state.read(c, 'retirements', {}).get(slot, {})
+    if (retirement.get('launch_id') == launch_id and retirement.get('terminal') == terminal
+            and target['incarnation'] and retirement.get('terminal_incarnation_id') == target['incarnation']
+            and retirement.get('stage') in ('shell-verified', 'launch-attempted', 'launched')):
+        return True
+    if ref := target.get('ref'):
+        task = state.read(c, 'threads-' + ref, {}).get(ref, {})
+        attempt = task.get('attempts', {}).get(launch_id, {})
+        return bool(task.get('id') and attempt.get('settled') is True and attempt.get('result')
+                    and attempt.get('slot') == slot and attempt.get('terminal') == terminal)
+    return False
+
+
 def enqueue(c, event, recipient):
     # PARK is task-addressed mail: prevent retirement/reuse between proof and
     # delivery just as for builder wake, without acquiring the global launcher.
@@ -1184,13 +1216,20 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
         recipients = list(event.get('recipients', ['run:' + c['coordinator']['run']]))
+        stuck = event['key'].startswith('pr_stuck:')
+        builder = owner = None
         # watch-pr already exposes PR/group transitions to builders. Only the
         # supervisor's inactivity timer has no watch-pr equivalent.
-        if event['key'].startswith('pr_stuck:'):
-            owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
-            if owning_terminal:
-                recipients.append(owning_terminal)
-        if (event['key'].startswith('pr_stuck:') and current_g is not None
+        if stuck:
+            owner = _stuck_builder(c, inventory, event.get('branch'))
+            builder = event.get('stuck_builder')
+            if builder is None and owner is not None:
+                # Bind the copy before sending either recipient's notice.
+                event['stuck_builder'] = builder = owner
+                state.write(c, 'supervisor', ledger)
+            if builder is not None:
+                recipients.append(builder['terminal'])
+        if (stuck and current_g is not None
                 and _stuck_progress_unknown(current_g, event.get('pr'))):
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
@@ -1199,6 +1238,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             key = digest([event['key'], recipient])
             if key in ledger['sent']:
                 continue
+            if builder is not None and recipient == builder['terminal']:
+                if _stuck_builder_released(c, builder):
+                    ledger['sent'][key] = {'at': time.time(), 'suppressed': 'builder settled or retired'}
+                    continue
+                if owner is None or any(builder[field] != owner[field] for field in
+                                        ('terminal', 'slot', 'incarnation', 'launch')):
+                    continue
             if event.get('park') and recipient == event['recipients'][0]:
                 if not governor.deliverable(c, event, s, ledger):
                     # Durable Run/Pad copies retry even after exit/recovery/replacement.
@@ -1221,8 +1267,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
                                  'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
-        # Only supervisor-only inactivity alerts need branch ownership discovery.
-        resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
+        # Inventory availability is not proof that a builder copy was resolved.
+        resolved = not stuck or builder is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
             remaining.append(event)

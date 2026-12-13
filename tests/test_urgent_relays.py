@@ -706,6 +706,106 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(stuck[0][0]['key'], stuck[-1][0]['key'])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def queue_stuck_builder_retry(self):
+        self.cycle(0)
+
+        def fail_builder(c, event, recipient):
+            if recipient == 'builder':
+                raise CommandError('offline')
+            return self.enqueue(c, event, recipient)
+
+        with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
+            _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+
+    def test_stuck_builder_copy_survives_disconnect_and_receipt_retention(self):
+        self.queue_stuck_builder_retry()
+        owner = self.s['inventory']['builders'][0]
+        owner['connected'] = False
+        for now in (2701, 8 * 86400):
+            _, report = self.cycle(now)
+            self.assertEqual(report['pending'], 1)
+        owner['connected'] = True
+        _, report = self.cycle(8 * 86400 + 1)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+        self.assertEqual(self.calls[0][0]['key'], self.calls[1][0]['key'])
+
+    def test_stuck_builder_copy_waits_for_first_known_owner(self):
+        self.cycle(0)
+        owner = self.s['inventory']['builders'][0]
+        owner['connected'] = False
+        _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+        owner['connected'] = True
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['run:r', 'builder'])
+
+    def test_stuck_main_retry_uses_builder_receipt_without_owner(self):
+        self.cycle(0)
+
+        def fail_main(c, event, recipient):
+            if recipient == 'run:r':
+                raise CommandError('offline')
+            return self.enqueue(c, event, recipient)
+
+        with patch.object(supervisor, 'enqueue', side_effect=fail_main):
+            _, report = self.cycle(2700)
+        self.assertEqual(report['pending'], 1)
+        self.s['inventory']['builders'][0]['connected'] = False
+        _, report = self.cycle(2701)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([recipient for _, recipient in self.calls], ['builder', 'run:r'])
+
+    def test_stuck_builder_copy_waits_for_exact_settlement_or_retirement(self):
+        for proof in ('settled', 'retired'):
+            with self.subTest(proof=proof):
+                self.s = snapshot()
+                self.calls.clear()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                owner = self.s['inventory']['builders'][0]
+                owner.update(launch_id='launch', incarnation_id='pane')
+                state.write(self.c, 'launches', {'/slot': {
+                    'id': 'launch', 'ref': 'TASK-37', 'terminal': 'builder',
+                    'terminal_incarnation_id': 'pane', 'worktree': {'path': '/slot'}}})
+                state.write(self.c, 'threads-TASK-37', {})
+                state.write(self.c, 'retirements', {})
+                self.queue_stuck_builder_retry()
+
+                # Reuse of the same pane is not proof of settlement and must not
+                # redirect the pending notice to the replacement attempt.
+                owner['launch_id'] = 'other'
+                retirement = {'launch_id': 'other', 'terminal': 'builder',
+                              'terminal_incarnation_id': 'pane', 'stage': 'shell-verified'}
+                state.write(self.c, 'retirements', {'/slot': retirement})
+                _, report = self.cycle(2701)
+                self.assertEqual(report['pending'], 1)
+                self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+                if proof == 'settled':
+                    state.write(self.c, 'threads-TASK-37', {'TASK-37': {
+                        'id': 'thread', 'attempts': {'launch': {
+                            'settled': True, 'result': 'finished', 'slot': '/slot',
+                            'terminal': 'builder'}}}})
+                else:
+                    retirement['launch_id'] = 'launch'
+                    state.write(self.c, 'retirements', {'/slot': retirement})
+                _, report = self.cycle(2702)
+                self.assertEqual(report['pending'], 0)
+                self.assertEqual([recipient for _, recipient in self.calls], ['run:r'])
+
+    def test_single_recipient_does_not_wait_for_inventory_or_builder(self):
+        self.s = {'errors': [], 'quota': {'known': True}, 'disk': {'low': False}}
+        state.write(self.c, 'supervisor', {'github': {}, 'sent': {}, 'active_alerts': {},
+                                           'pending': [{'key': 'single', 'subject': 'single',
+                                                        'body': 'single', 'branch': 'feature'}]})
+        _, report = self.cycle(0)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual([r for e, r in self.calls if e['key'] == 'single'], ['run:r'])
+
     def test_stuck_retry_drops_only_on_known_repository_mismatch(self):
         for case in ('replacement', 'legacy', 'github_unavailable'):
             with self.subTest(case=case):
