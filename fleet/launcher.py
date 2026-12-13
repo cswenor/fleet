@@ -337,7 +337,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
-               'branch': w['branch'], 'pty_process': 'exec-omp',
+               'branch': w['branch'], 'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.

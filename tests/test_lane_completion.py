@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import lane_completion, lanelog
+from fleet.commands import CommandError
 
 
 class LaneCompletionTests(unittest.TestCase):
@@ -11,7 +12,7 @@ class LaneCompletionTests(unittest.TestCase):
         self.config = {'repo': 'owner/project', 'pad_workspace': 'test', 'root': '.'}
         self.lane = lanelog.Snapshot(seq=5, slot='slot', phase='STARTED', launch_id='launch',
                                     session_id='session', terminal='terminal', incarnation='incarnation',
-                                    ref='TASK-12', request={'branch': 'task-12-piece'},
+                                    ref='TASK-12', request={'branch': 'task-12-piece', 'pad_workspace': 'test'},
                                     origin='import_free', accepted_at=1_800_000_000)
         self.settlement = lane_completion.Settlement(
             self.lane.launch_id, self.lane.slot, self.lane.seq, self.lane.session_id,
@@ -115,11 +116,33 @@ class LaneCompletionTests(unittest.TestCase):
         self.pad_reads.assert_not_called()
         self.merges.assert_not_called()
 
-    def test_unavailable_source_cannot_establish_proof(self):
-        self.pad_reads.side_effect = OSError('Pad offline')
-        with self.assertRaisesRegex(OSError, 'Pad offline'):
+    def test_wrong_or_missing_workspace_refuses_before_reading_sources(self):
+        for request in ({'branch': 'task-12-piece', 'pad_workspace': 'other'},
+                        {'branch': 'task-12-piece'}):
+            with self.subTest(request=request), self.assertRaisesRegex(ValueError, 'recorded at launch'):
+                self.lane = replace(self.lane, request=request)
+                self.select(settlement=self.settlement, next_ref='TASK-13')
+        self.clock.assert_not_called()
+        self.pad_reads.assert_not_called()
+        self.merges.assert_not_called()
+
+    def test_failed_investigation_lookup_still_allows_independent_merge(self):
+        def pad_read(argv, cwd):
+            if argv[4] == 'show':
+                raise CommandError('Pad item lookup unavailable')
+            return self.comments
+
+        self.pad_reads.side_effect = pad_read
+        with self.assertRaisesRegex(CommandError, 'Pad item lookup unavailable'):
             self.select(settlement=self.settlement)
-        self.pad_reads.side_effect = self.pad_read
+        self.merges.return_value = [self.merge()]
+        self.assertEqual(self.select(settlement=self.settlement)['pr'], 'https://example.test/pr')
+        with self.assertRaisesRegex(CommandError, 'Pad item lookup unavailable'):
+            self.select(settlement=self.settlement, next_ref='TASK-13')
+        self.comments = [self.handoff('TASK-12 handoff: Next-Action: verify the disposable boundary')]
+        self.assertEqual(self.select(settlement=self.settlement, next_ref='TASK-13')['handoff'], 'comment')
+
+    def test_unavailable_merge_source_cannot_establish_proof(self):
         self.merges.side_effect = ValueError('incomplete PR search')
         with self.assertRaisesRegex(ValueError, 'incomplete PR search'):
             self.select()

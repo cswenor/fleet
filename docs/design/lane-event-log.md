@@ -365,15 +365,19 @@ creating settlement receipts, and holding the lane lease across proof and
 submission. Log-mode `thread open`, `result`, `ready` and `needs-next` remain
 disabled.
 
-The selector checks host NTP synchronization. Accepted dispatch is the launch
+The selector checks host NTP synchronization and requires the current Pad
+workspace to match the one recorded at reservation before reading evidence.
+Older disposable launches without a recorded workspace can still be read and
+retired but cannot supply completion proof. Accepted dispatch is the launch
 boundary. A merge of the exact launch branch in the configured repository
 must carry the task ref and occur at least 60 seconds after dispatch, even if
 the PR opened earlier. Alternatively, the exact settled investigation receipt
 must name the folded launch, sequence, slot, session, terminal and incarnation,
 contain a standalone `No-PR:` line, and show settlement at least 60 seconds
 after dispatch. A separate handoff boundary cannot predate settlement and Pad
-must report the task done. Ineligible investigation proof does not veto an
-independently qualifying merge. Unavailable source reads do not count as proof.
+must report the task done. An ineligible investigation or a failed Pad item
+lookup does not veto an independently qualifying merge. Unavailable source
+reads cannot supply proof; a failed handoff read still prevents READY proof.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example

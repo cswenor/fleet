@@ -164,6 +164,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.phase, 'DISPATCHING')
         self.assertEqual(pending.intent['worktree'], 'tree')
         self.assertEqual(pending.intent['mode'], 'create')
+        self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
         command = shlex.split(args[args.index('--command') + 1])
         session = command[command.index('--session-id') + 1]
         self.assertEqual(session, pending.session_id)

@@ -6,7 +6,7 @@ from math import isfinite
 import re
 
 from . import dispatcher
-from .commands import json_run, run
+from .commands import CommandError, json_run, run
 from .lanelog import Snapshot
 from .restart import _merged_prs, _timestamp
 
@@ -76,15 +76,24 @@ def select(c, lane: Snapshot, *, settlement: Settlement | None = None, next_ref:
     if (not lane.imported or lane.phase != 'STARTED' or lane.accepted_at is None
             or not (lane.request or {}).get('branch') or not lane.ref or not _REF.fullmatch(lane.ref)):
         raise ValueError('completion requires an accepted STARTED journal launch')
+    if lane.request.get('pad_workspace') != c['pad_workspace']:
+        raise ValueError('completion requires the Pad workspace recorded at launch')
     if next_ref is not None and not _REF.fullmatch(next_ref):
         raise ValueError('expected an uppercase next Pad reference')
     if run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], c['root']).strip() != 'yes':
         raise ValueError('log-mode completion proof requires an NTP-synchronized host')
 
+    investigation_error = None
+
     def candidates():
-        investigation = _investigation(c, lane, settlement)
-        if investigation is not None:
-            yield investigation
+        nonlocal investigation_error
+        try:
+            investigation = _investigation(c, lane, settlement)
+        except CommandError as exc:
+            investigation_error = exc
+        else:
+            if investigation is not None:
+                yield investigation
         yield from _publications(c, lane)
 
     comments = None
@@ -97,6 +106,8 @@ def select(c, lane: Snapshot, *, settlement: Settlement | None = None, next_ref:
         handoff = _handoff_after(comments, lane.ref, boundary)
         if handoff is not None:
             return {**proof, 'handoff': handoff}
+    if investigation_error is not None:
+        raise investigation_error
     if comments is not None:
         raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
     raise ValueError('no qualifying exact-branch merge or Pad-done investigation')
