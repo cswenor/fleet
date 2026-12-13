@@ -579,7 +579,9 @@ overlapping launch that has reserved capacity but not created a pane is visible.
 It checks the default builder's quota and the worktree chosen by default slot
 selection. A positive result does not reserve a lane or prove a particular task, model
 override, branch or OMP executable is ready. `launch` checks those separately
-and revalidates before dispatch. The explicit `may-start --lane-log` preview
+and observes Main liveness and binding again before reservation. These are
+observations, not a lease on the native Main process. The probe may refresh
+observation caches but does not write lane events or dispatch. The explicit `may-start --lane-log` preview
 is unchanged: it checks history, not launch eligibility.
 The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured

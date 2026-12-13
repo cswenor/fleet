@@ -48,6 +48,7 @@ class RestartTests(unittest.TestCase):
         self.prompt = 'user@host:~/slot$ '
         self.binding = {'run': None}
         self.main_binding = {'run': {'id': 'run', 'coordinator_handle': 'main'}}
+        self.main_liveness = {'state': 'up'}
         self.calls = []
         self.incarnation = 'inc'
         self.collect_native = lambda _c: self.s['inventory']
@@ -116,7 +117,7 @@ class RestartTests(unittest.TestCase):
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
             return branch, inventory, None
 
-        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(health, 'coordinator', side_effect=lambda _: self.main_liveness), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -507,6 +508,25 @@ class RestartTests(unittest.TestCase):
         with patch.object(self, 'orca', side_effect=self._native_logged_start):
             with self.assertRaisesRegex(ValueError, 'configured Main Run binding unproven'):
                 self.launch(preparation=rebind)
+        self.assertEqual(path.read_bytes(), seed)
+        self.assertEqual(self.created, 0)
+        self.assertEqual(self.sent, [])
+
+    def test_log_launch_rechecks_main_process_after_executable_probe(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        reset_probe = self.reset_probe
+
+        def probe(*args, **kwargs):
+            result = reset_probe(*args, **kwargs)
+            if args[0][1:] != ['--version']:
+                self.main_liveness = {'state': 'suspect'}
+            return result
+
+        with (patch.object(self, 'orca', side_effect=self._native_logged_start),
+              patch.object(self, 'reset_probe', side_effect=probe)):
+            with self.assertRaisesRegex(ValueError, 'Main not proven up \\(suspect\\)'):
+                self.launch()
         self.assertEqual(path.read_bytes(), seed)
         self.assertEqual(self.created, 0)
         self.assertEqual(self.sent, [])

@@ -542,13 +542,17 @@ def _require_log_launch_mode(c):
     require_descriptor_exec()
 
 
+def _log_main_refusal(main):
+    status = main.get('state')
+    return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
+
+
 def _log_snapshot_admission(c, s):
     reasons = snapshot.may_start(c, s)['reasons']
     if not s.get('inventory'):
         reasons.append('Orca inventory unavailable')
-    main = s.get('coordinator', {}).get('state')
-    if main != 'up':
-        reasons.append(f"configured Main not proven up ({main or 'unknown'})")
+    if reason := _log_main_refusal(s.get('coordinator', {})):
+        reasons.append(reason)
     return {'may_start': not reasons, 'reasons': reasons}
 
 
@@ -646,8 +650,11 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'run': c['coordinator']['run'],
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
-    # Branch preparation and executable probes can outlast the initial binding.
+    # A binding can survive when Main's omp exits. Observe both after the
+    # preparation subprocesses, just before the local reservation.
     _require_log_main_binding(c)
+    if reason := _log_main_refusal(health.coordinator(c)):
+        raise ValueError('launch withheld: ' + reason)
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
