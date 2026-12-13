@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 from uuid import uuid4
@@ -178,24 +179,96 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _check_next_piece_submodules(slot, destination):
+def _file_id(info):
+    return info.st_dev, info.st_ino
+
+
+def _next_piece_target_conflicts(slot, entries, tracked):
+    """Resolve target spellings on the lane filesystem, one component at a time."""
+    parents = {b'': _file_id(os.lstat(slot))}
+    leaves, collapsed = set(), set()
+    # ls-tree lists each tree before its children. Only descend on disk
+    # through actual directories, never a symlink in place of a target tree.
+    for entry in entries.split(b'\0'):
+        if not entry:
+            continue
+        metadata, path = entry.split(b'\t', 1)
+        if path in tracked:
+            continue  # Clean tracked leaves are not user-path collisions.
+        parent = path.rpartition(b'/')[0]
+        if parent not in parents:
+            continue
+        try:
+            info = os.lstat(os.path.join(slot, path))
+        except FileNotFoundError:
+            continue
+        identity = _file_id(info)
+        if not stat.S_ISDIR(info.st_mode):
+            # A different spelling may name this same entry. Same-directory
+            # hard links can conservatively cause a refusal, never a pass.
+            leaves.add((parents[parent], identity))
+        elif metadata.startswith(b'040000 '):
+            parents[path] = identity
+        else:
+            collapsed.add(identity)
+    return leaves, collapsed
+
+
+def _check_next_piece_worktree(slot, destination, *, check_collisions):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
+    tracked = set()
     for tree in ('HEAD', destination):
-        entries = run(['git', 'ls-tree', '-r', '-z', tree], slot, text=False)
+        args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
+        entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
         if re.search(rb'(?:^|\x00)160000 ', entries):
             raise ValueError(reason)
+        if check_collisions and tree == 'HEAD':
+            tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
+    slot = os.fsencode(slot)
+    leaves, collapsed = _next_piece_target_conflicts(slot, entries, tracked) if check_collisions else (set(), set())
 
     # A previous checkout can leave a populated submodule behind even when
     # neither tree has its gitlink. In the worktree it is a nested repository.
     def unreadable(exc):
         raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
 
+    collisions, blocked_dirs = [], set()
     for root, directories, files in os.walk(slot, onerror=unreadable):
         if root == slot:
-            if '.git' in directories:
-                directories.remove('.git')
-        elif '.git' in directories or '.git' in files:
+            if b'.git' in directories:
+                directories.remove(b'.git')
+        elif b'.git' in directories or b'.git' in files:
             raise ValueError(reason)
+        if not (leaves or collapsed) or len(collisions) == 50:
+            continue
+
+        root_id = _file_id(os.lstat(root))
+        blocked = os.path.dirname(root) in blocked_dirs or root_id in collapsed
+        relative = root[len(slot) + 1:]
+        if blocked:
+            if not directories and not files:
+                # A switch can erase an empty directory and its metadata too.
+                collisions.append(repr(os.fsdecode(relative)))
+                continue
+            blocked_dirs.add(root)
+        elif not leaves:
+            continue
+        # Include ignored and special files (which ls-files can omit), and
+        # symlinks to directories (which os.walk puts in the directory list).
+        files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
+        prefix = relative + b'/' if relative else b''
+        for name in files:
+            path = prefix + name
+            if path in tracked:
+                continue
+            if blocked or (root_id, _file_id(os.lstat(os.path.join(root, name)))) in leaves:
+                collisions.append(repr(os.fsdecode(path)))
+                if len(collisions) == 50:
+                    break
+    if collisions:
+        raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
+                         '(up to 50 shown): ' + ', '.join(collisions) +
+                         '; move conflicting paths aside and retry')
 
 
 def _check_next_piece_origin(c, slot):
@@ -285,7 +358,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
                 slot, require_silent_stderr=True)
         except CommandError as exc:
             raise ValueError(unreachable) from exc
-    _check_next_piece_submodules(slot, destination)
+    _check_next_piece_worktree(slot, destination, check_collisions=current != branch)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):

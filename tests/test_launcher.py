@@ -1651,6 +1651,59 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('config', 'core.worktree', str(other))
         self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
 
+    def test_next_piece_rechecks_collisions_if_main_advances_after_preflight(self):
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        (self.slot / 'cache').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'replace cache directory')
+        latest = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'task-123-previous')
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        fifo = cache / 'local-pipe'
+        os.mkfifo(fifo)
+        pinned = ({'main_merge': self.base, 'main_repo_id': 123},)
+        self.assertEqual(self.prepare(
+            dry_run=True, next_piece_branch=piece, next_piece_candidates=pinned), piece)
+
+        self.git('push', 'origin', 'main')
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'cache/local-pipe'"):
+            self.prepare()
+        self.assertTrue(fifo.is_fifo())
+        self.assertEqual(self.git('branch', '--list', piece), '')
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+
+        fifo.rename(self.root / 'preserved-pipe')
+        empty = cache / 'local/nested'
+        empty.mkdir(parents=True)
+        self.assert_piece_refuses(piece, "would overwrite.*'cache/local/nested'")
+        self.assertTrue(empty.is_dir())
+
+        cache.rename(self.root / 'preserved-cache')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), latest)
+        self.assertTrue((self.root / 'preserved-pipe').is_fifo())
+        self.assertTrue((self.root / 'preserved-cache/local/nested').is_dir())
+
+    def test_next_piece_checks_alias_on_case_insensitive_worktree(self):
+        alias = self.slot / 'Build.env'
+        alias.write_text('local bytes')
+        if not (self.slot / 'build.env').exists():
+            self.skipTest('scratch worktree filesystem is case-sensitive')
+        alias.rename(self.root / 'saved-env')
+        piece = self.plan_piece(retired=True)
+        self.git('switch', 'main')
+        (self.slot / 'build.env').write_text('published')
+        self.git('add', 'build.env')
+        self.git('commit', '-m', 'track build environment')
+        self.git('push', 'origin', 'main')
+        self.git('switch', 'task-123-previous')
+        (self.slot / '.git/info/exclude').write_text('*.env\n')
+        (self.root / 'saved-env').rename(alias)
+        self.assert_piece_refuses(piece, "would overwrite.*'Build.env'")
+        self.assertEqual(alias.read_text(), 'local bytes')
+
     def test_next_piece_refuses_changes_made_by_successful_checkout_hook(self):
         piece = self.plan_piece(retired=True)
         hook = self.slot / '.git/hooks/post-checkout'
