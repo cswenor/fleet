@@ -44,7 +44,9 @@ If Fleet cannot durably record the fresh-branch plan, it sends no `/exit`.
 Inspect the retirement receipt before taking any recovery action.
 After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
-in the new launch. Local commits stay on the old branch. A retry accepts an
+in the new launch. Fleet lists the non-ignored untracked files from the
+prepared branch, including files its ignore rules have made visible.
+Local commits stay on the old branch. A retry accepts an
 existing piece branch only at the pinned base; extra commits are preserved and
 require Main reconciliation. PARK uses the branch opened by that attempt. A
 valid park receipt qualifies for either restart without a merge; a same-ref

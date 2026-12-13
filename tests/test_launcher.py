@@ -106,7 +106,14 @@ class RestartTests(unittest.TestCase):
             return self.launch_with_probe(snapshots, automatic, preparation, **selection)
 
     def launch_with_probe(self, snapshots, automatic, preparation, *, current_branch='task-123', **selection):
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test', side_effect=preparation), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        def prepare(c, ref, item, slot, **kwargs):
+            if isinstance(preparation, Exception):
+                raise preparation
+            inventory = launcher._untracked(slot)
+            branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
+            return branch, inventory
+
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -974,17 +981,6 @@ class RestartTests(unittest.TestCase):
         self.assertIn(json.dumps(user.name), prompt)
         self.assertEqual(user.read_bytes(), b'user\x00content')
 
-    def test_user_file_notice_survives_checkout_ignore_changes(self):
-        user = Path(self.slot) / 'user-file'
-        user.write_text('user content')
-        def prepare(*args):
-            (Path(self.slot) / '.git/info/exclude').write_text('user-file\n')
-            return 'task-123-test'
-        receipt = self.launch(preparation=prepare)
-        self.assertIn(user.name, receipt['untracked_files'])
-        self.assertIn(json.dumps(user.name), Path(receipt['prompt']).read_text())
-        self.assertEqual(user.read_text(), 'user content')
-
     def test_launch_recovers_after_retirement_then_withheld_launch(self):
         old = {'id': 'old', 'ref': 'TASK-122', 'terminal': 'old-shell',
                'terminal_incarnation_id': 'inc', 'worktree': {'path': self.slot}}
@@ -1219,7 +1215,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value='task-123-test'), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0))), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -1331,8 +1327,9 @@ class BranchPreparationTests(unittest.TestCase):
         return subprocess.run(['git', *args], cwd=self.slot, check=True,
                               capture_output=True, text=True).stdout
 
-    def prepare(self):
-        return launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+    def prepare(self, **kwargs):
+        branch, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
+        return branch
 
     def commit(self):
         (self.slot / 'file').write_text('changed')
@@ -1343,12 +1340,26 @@ class BranchPreparationTests(unittest.TestCase):
         user = self.slot / 'user notes'
         user.write_bytes(b'private\x00bytes')
         before = self.git('rev-parse', 'HEAD')
-        branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                          str(self.slot), dry_run=True)
+        branch = self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.prepare(), branch)
         self.assertEqual(user.read_bytes(), b'private\x00bytes')
+
+    def test_ordinary_branch_preparation_inventories_files_newly_ignored_by_target(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        (self.slot / '.gitignore').write_text('user-file\n')
+        self.git('add', '.gitignore')
+        self.git('commit', '-m', 'ignore local file')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        user = self.slot / 'user-file'
+        user.write_text('user content')
+        branch, (names, count) = launcher._prepare_branch(
+            self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot))
+        self.assertEqual(branch, 'task-123-fix-branch')
+        self.assertEqual((names, count), ([user.name], 1))
+        self.assertEqual(user.read_text(), 'user content')
 
     def test_conflicting_untracked_file_refuses_without_switching(self):
         self.git('switch', '-c', 'task-123-fix-branch')
@@ -1372,8 +1383,7 @@ class BranchPreparationTests(unittest.TestCase):
         for path in paths:
             path.write_text('user instructions')
             self.c['builder'] = {'rules_file': str(path) if path.parent == self.root else path.name}
-            branch = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                              str(self.slot), dry_run=True)
+            branch = self.prepare(dry_run=True)
             self.assertEqual(branch, 'task-123-fix-branch')
             self.assertEqual(path.read_text(), 'user instructions')
             self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
@@ -1387,8 +1397,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'new-rules'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertFalse((self.slot / 'new-rules').exists())
         self.c['builder']['rules_file'] = 'file'
         with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -1407,8 +1416,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('push', 'origin', 'HEAD')
         self.git('switch', 'main')
         self.c['builder'] = {'rules_file': 'rules-link'}
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         for name in ('bad-link', 'loop-link'):
             self.c['builder']['rules_file'] = name
             with self.assertRaisesRegex(ValueError, 'rules_file would be absent'):
@@ -1449,8 +1457,7 @@ class BranchPreparationTests(unittest.TestCase):
             launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
                                      str(self.slot), dry_run=True)
         self.c['builder']['rules_file'] = 'good-rules'
-        self.assertEqual(launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                                 str(self.slot), dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_same_ref_dirty_unpushed_recovery_preserves_everything(self):

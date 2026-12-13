@@ -257,7 +257,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_merge=None):
-    """Check preparation without switching a live session's branch during preflight."""
+    """Return the branch and user-file inventory; a dry run neither switches nor inventories."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
@@ -283,8 +283,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if next_piece_branch:
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
-        return _prepare_next_piece(c, slot, current, previous, next_piece_branch,
-                                   next_piece_merge, dry_run=dry_run)
+        branch = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
+                                     next_piece_merge, dry_run=dry_run)
+        # Published ignore rules determine what the fresh builder can see.
+        return branch, None if dry_run else _untracked(slot)
+    # Ordinary launches retain the inventory from before preparation can hide files.
+    inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -292,7 +296,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
-        return current
+        return current, inventory
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -343,7 +347,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         else:
             run(['git', 'switch', '--track', '-c', branch, 'origin/' + branch], slot)
         break
-    return branch
+    return branch, inventory
 
 
 def _imported_lane(log, path):
@@ -591,9 +595,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        untracked_files, untracked_count = _untracked(w['path'])
-        branch = _prepare_branch(c, ref, item, w['path'], **(
-            {'keep_uncommitted': True} if _keep_uncommitted else {}))
+        branch, (untracked_files, untracked_count) = _prepare_branch(
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')

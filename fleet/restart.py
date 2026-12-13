@@ -662,10 +662,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
-                                              keep_uncommitted=keep_uncommitted,
-                                              next_piece_branch=next_piece_branch,
-                                              next_piece_merge=completion.get('main_merge'))
+            branch, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                                 keep_uncommitted=keep_uncommitted,
+                                                 next_piece_branch=next_piece_branch,
+                                                 next_piece_merge=completion.get('main_merge'))
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)

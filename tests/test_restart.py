@@ -98,7 +98,7 @@ class RetirementTests(unittest.TestCase):
                             'publication': {'verified': True}, 'disk': {'low': False}}),
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
-                        patch.object(restart.launcher, '_prepare_branch', return_value='task-2'),
+                        patch.object(restart.launcher, '_prepare_branch', return_value=('task-2', None)),
                         patch.object(restart.launcher, 'orca', side_effect=self.orca),
                         patch.object(restart.launcher, 'launch', return_value={'id': 'new'})]
         for p in self.patches:
@@ -555,13 +555,18 @@ class RetirementTests(unittest.TestCase):
 
     def test_cli_same_ref_restart_and_park_use_fresh_branch(self):
         from fleet import cli, parking
-        git, old_head = self.same_ref_repo()
+        git, _ = self.same_ref_repo()
         self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
         self.terminal['handle'] = 'target'
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10
         self.c['builder']['footer'] = ''
         self.c['builder']['idle_seconds'] = 2700
+        (Path(self.slot) / '.git/info/exclude').write_text('*\n!private-note\n')
+        (Path(self.slot) / '.gitignore').write_text('private-note\n')
+        git('add', '.gitignore')
+        git('commit', '-m', 'old branch ignores private note')
+        old_head = git('rev-parse', 'HEAD').strip()
         user_file = Path(self.slot) / 'private-note'
         user_file.write_text('leave intact')
 
@@ -599,6 +604,11 @@ class RetirementTests(unittest.TestCase):
             self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'))
             self.assertEqual(git('rev-parse', 'task-1-wip').strip(), old_head)
             self.assertEqual(user_file.read_text(), 'leave intact')
+            self.assertEqual(launch['untracked_files'], ['private-note'])
+            self.assertEqual(launch['untracked_count'], 1)
+            notice = next(line for line in Path(launch['prompt']).read_text().splitlines()
+                          if line.startswith('Pre-existing untracked files'))
+            self.assertIn('"private-note"', notice)
             git('push', 'origin', 'HEAD')
             with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'), \
                     patch.object(restart.threads, 'request', return_value={'run': None}), \
