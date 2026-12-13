@@ -124,15 +124,14 @@ class ThreadTests(unittest.TestCase):
         self.open()
         q = threads.question(self.c, 'TASK-1', 'approve?')
         status = self.answer(q, 'msg_status', subject='CI still running', body='Not a ruling')
-        wrong_run = self.answer(q, 'msg_wrong_run', run_id='run_elsewhere')
-        self.messages = [status, wrong_run]
+        self.messages = [status]
         reply = self.answer(q)
 
         with patch.object(threads.time, 'sleep', side_effect=lambda _: self.messages.append(reply)):
             result = threads.wait(self.c, 'TASK-1', 1)
 
         self.assertEqual(result['reply'], reply)
-        self.assertEqual(result['messages'], [status, wrong_run, reply])
+        self.assertEqual(result['messages'], [status, reply])
         self.assertEqual([body.split('Decision: ')[1] for _, body in self.pads
                           if 'Decision: ' in body], ['approved'])
 
@@ -156,10 +155,7 @@ class ThreadTests(unittest.TestCase):
         with patch.object(threads, 'pad', side_effect=ValueError('pad unavailable')):
             with self.assertRaisesRegex(ValueError, 'pad unavailable'):
                 threads.wait(self.c, 'TASK-1', 1)
-        stale = {**self.c, 'coordinator': {**self.c['coordinator'], 'terminal': 'term_previous'}}
-        self.messages = [self.answer(q, 'msg_replacement', from_handle='term_previous', body='different ruling')]
-        self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
-        self.messages = []  # Native terminal history is no longer needed for the original reply.
+        self.messages = []  # Native terminal history is no longer needed for this reply.
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply'})

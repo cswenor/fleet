@@ -312,26 +312,21 @@ def wait(c, ref, timeout=900):
                 messages = list(attempt.get('inbox', {}).values())
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
-                cached = q.get('reply')
-                # A recorded decision or native reply candidate cannot be replaced by a retry.
-                if not cached or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, cached)):
+                if not q.get('reply') or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, q['reply'])):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
                         raise MailboxError('invalid_terminal_inbox')
-                    # Return the observation intact; only a verified reply retains its body.
-                    attempt.setdefault('inbox', {}).update({
-                        m['id']: {field: m[field] for field in _INBOX_FIELDS if field in m}
-                        for m in messages
-                    })
-                    reply = next((m for m in messages if _matches_native_reply(c, attempt, q, m)), None)
+                    # Return this observation intact; retain only a bounded task index.
+                    attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
+                    reply = next((m for m in messages if _matches_reply(c, attempt, q, m)
+                                  and _has_native_reply_envelope(q, m)), None)
                     if reply is not None:
                         q['reply'] = reply
                 state.write(c, name, ledger)
                 _record_question(c, ref, task, key, q)
                 state.write(c, name, ledger)
-                # A nonmatching cache is not authority, but a stale config must not erase it.
-                if (m := q.get('reply')) and (q.get('reply_recorded') or _matches_native_reply(c, attempt, q, m)):
+                if (m := q.get('reply')) and (q.get('reply_recorded') or _has_native_reply_envelope(q, m)):
                     if not q.get('reply_recorded'):
                         pad(c, ref, f"Fleet task thread: {task['id']}\nAttempt: {key}\nQuestion: {q['message_id']}\nReply: {m['id']}\nNative subthread: {q['thread_id']}\nDecision: {m['body']}")
                         q['reply_recorded'] = True
