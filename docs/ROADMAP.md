@@ -131,8 +131,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-387:** [Churn telemetry](../README.md#supervisor-and-launch) on a replacement
-PR uses the range after the prior closed PR's head when it is an ancestor,
-capped at the current PR's totals. Review signals and publication gates are unchanged.
+PR uses the range after the previous closed PR's head when it was already
+closed at replacement creation and its head is an ancestor. Counts are capped
+at PR-wide totals. App direct fallback keeps PR-wide totals without extra reads;
+review signals and publication gates are unchanged.
 
 **TASK-395:** Both review recipes use the verified GitHub.com URL for the
 target fetch and keep it for the acceptance recheck, even if the local

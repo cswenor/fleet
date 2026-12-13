@@ -116,7 +116,7 @@ class PermissionTests(unittest.TestCase):
                           'divergence': divergence})
         self.assertEqual(later['prs'][0]['churn']['divergence'], {'rounds': 6})
 
-    def test_replacement_pr_only_alerts_for_new_churn_in_both_collections(self):
+    def test_supervisor_narrows_churn_while_direct_watch_keeps_pr_totals(self):
         self.pr.update(deletions=0)
         self.pr['head']['repo'] = {'node_id': 'source'}
         self.pr['base']['ref'] = 'main'
@@ -127,8 +127,11 @@ class PermissionTests(unittest.TestCase):
              'headRepository': {'id': 'source'}},
             {'number': 4, 'closedAt': '2026-11-06T00:00:00Z', 'headRefOid': 'fork',
              'headRepository': {'id': 'different-source'}},
+            {'number': 3, 'closedAt': '2026-11-06T00:01:00Z', 'headRefOid': 'sha',
+             'headRepository': {'id': 'source'}},
         ]}
         compares = []
+        direct = False
         compare_cases = {
             'prior...sha': (2, 10, 'prior', 1),
             'prior...next': (10, 75, 'prior', 1),
@@ -147,12 +150,16 @@ class PermissionTests(unittest.TestCase):
             if args[1] == 'graphql':
                 query = args[3]
                 if 'pullRequests(states:[CLOSED]' in query:
+                    self.assertFalse(direct, 'optional history delayed direct watch')
                     self.assertIn('branch=feature', args)
                     self.assertIn('target=main', args)
                     return {'data': {'repository': {
                         'pullRequest': {'mergeQueueEntry': None}, 'closed': closed}}}
-                return {'data': {'repository': {'mergeQueue': None}}}
+                if 'mergeQueue(branch:' in query:
+                    return {'data': {'repository': {'mergeQueue': None}}}
+                return self.response(c, *args)
             if '/compare/' in endpoint:
+                self.assertFalse(direct, 'optional compare delayed direct watch')
                 pair = endpoint.split('/compare/')[1].split('?')[0]
                 compares.append(pair)
                 if compare_cases[pair] is None:
@@ -194,15 +201,19 @@ class PermissionTests(unittest.TestCase):
             ]:
                 self.pr['head']['sha'] = head
                 self.pr.update(commits=raw[0], additions=raw[1])
-                with self.subTest(head=head):
-                    for number in (None, 7):
-                        data = github.collect(c, number, expected_repo_id=1234)
-                        churn = data['prs'][0]['churn']
-                        self.assertEqual((churn['commits'], churn['diff_lines']), expected)
-                        alerts = supervisor.alerts({'github': data, 'quota': {'may_start': True}}, c)
-                        self.assertEqual(bool(alerts), bool(signals))
-                        if signals:
-                            self.assertIn(f'signals={signals}.', alerts[0]['body'])
+                direct = True
+                with self.subTest(head=head, mode='direct'):
+                    pull = github.collect(c, 7, expected_repo_id=1234)['prs'][0]
+                    self.assertEqual((pull['churn']['commits'], pull['churn']['diff_lines']), raw)
+                direct = False
+                with self.subTest(head=head, mode='supervisor'):
+                    data = github.collect(c, expected_repo_id=1234)
+                    churn = data['prs'][0]['churn']
+                    self.assertEqual((churn['commits'], churn['diff_lines']), expected)
+                    alerts = supervisor.alerts({'github': data, 'quota': {'may_start': True}}, c)
+                    self.assertEqual(bool(alerts), bool(signals))
+                    if signals:
+                        self.assertIn(f'signals={signals}.', alerts[0]['body'])
         self.assertEqual(compares, list(compare_cases))
 
     def test_history_only_graphql_error_preserves_queue_exit_wake(self):
@@ -219,30 +230,41 @@ class PermissionTests(unittest.TestCase):
             return CompletedProcess(argv, int(failed), json.dumps(payload), 'gh: field error' if failed else '')
 
         def response(c, *args, **kwargs):
+            endpoint = args[-1]
             if args[1] == 'graphql':
+                if 'mergeQueue(branch:' in args[3]:
+                    return {'data': {'repository': {'mergeQueue': None}}}
                 return commands.gh(c, *args, **kwargs)
-            if '/actions/runs?event=merge_group' in args[-1]:
+            if endpoint == 'repos/owner/repo':
+                return {'full_name': 'owner/repo', 'default_branch': 'main'}
+            if '/pulls?state=all' in endpoint:
+                return [self.pr]
+            if '/pulls?state=open' in endpoint:
+                return [[self.pr]]
+            if '/actions/runs?event=merge_group' in endpoint:
                 return [{'workflow_runs': []}]
-            if '/check-runs?' in args[-1]:
+            if '/check-runs?' in endpoint:
                 return [{'check_runs': []}]
+            if '/commits?sha=main' in endpoint:
+                return [[]]
             return self.response(c, *args)
 
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(commands, '_execute', side_effect=execute), \
                 patch.object(github, 'gh', side_effect=response):
             c = {'repo': 'owner/repo', 'root': '.', '_state': directory}
-            before = github.collect(c, 7)
+            before = github.collect(c)
             payload['data']['repository']['pullRequest']['mergeQueueEntry'] = None
             payload['data']['repository']['closed'] = None
             payload['errors'] = [{'path': ['repository', 'closed'], 'message': 'field error'}]
-            after = github.collect(c, 7)
+            after = github.collect(c)
             self.assertIn('PR #7 merge_queue exited',
                           [event['subject'] for event in github.events(before, after)])
             self.assertEqual(after['prs'][0]['churn']['commits'], 23)
 
             payload['errors'].append({'path': ['repository', 'pullRequest', 'mergeQueueEntry'],
                                       'message': 'queue error'})
-            unknown = github.collect(c, 7)
+            unknown = github.collect(c)
             self.assertTrue(unknown['prs'][0]['merge_queue_unknown'])
             self.assertNotIn('PR #7 merge_queue exited',
                              [event['subject'] for event in github.events(before, unknown)])

@@ -413,6 +413,7 @@ def _closed_pr_head(p, source_id, history):
         return None
     prior = max((row for row in history['nodes']
                  if row['number'] < p['number'] and row['closedAt']
+                 and row['closedAt'] <= p['created_at']
                  and (row['headRepository'] or {}).get('id') == source_id),
                 key=lambda row: (row['closedAt'], row['number']), default=None)
     return prior['headRefOid'] if prior else None
@@ -614,7 +615,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
             prior_head = None
-            source_id = (p['head'].get('repo') or {}).get('node_id')
+            # A direct watch can fall back to PR-wide churn, but an optional
+            # history/compare read must not consume its event deadline.
+            source_id = (p['head'].get('repo') or {}).get('node_id') if pr_number is None else None
             try:
                 data = _pr_queue_data(c, number, branch=p['head']['ref'] if source_id else None,
                                       target=(p.get('base') or {}).get('ref'))
