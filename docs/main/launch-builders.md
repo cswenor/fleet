@@ -15,10 +15,12 @@ The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock; `restart` retains its separate retirement requirements.
 Unresolved receipts withhold the entire slot, including different-task launches.
 Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-Only for positively observed manual retirement, Main may run
+For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
-from its configured terminal; live/unknown/incomplete health refuses. This
-records evidence, never infers exit from missing terminals or stops processes.
+from its configured terminal; live/unknown/incomplete health refuses. For an
+[unresolved legacy dispatch](../../README.md#quota-and-park), use the reported
+OMP session ID only after verifying the dispatch cannot take effect. Reconcile
+records evidence; it never infers exit from missing terminals or stops processes.
 
 ```text
 Pad-Ref: TASK-N

@@ -211,6 +211,25 @@ class DispatcherTests(unittest.TestCase):
         state.write(self.c, 'retirements', {self.path: retirement})
         self.assertIsNone(self.propose()['proposal'])
 
+    def test_pending_dispatch_occupies_capacity_without_hiding_other_free_slot(self):
+        with tempfile.TemporaryDirectory() as second:
+            self.c['builder']['slots'].append(second)
+            self.inventory['worktrees'].append({'path': second, 'id': 'other'})
+            self.inventory['builders'].append(dict(self.builder, path=second, terminal='other'))
+            state.write(self.c, 'launch-preparations', {self.path: {
+                'stage': 'launch-attempted', 'ref': 'TASK-2', 'session_id': 'pending-session'}})
+            result = self.propose()
+            self.assertEqual(result['proposal'], {'ref': 'TASK-3', 'slot': second})
+            self.assertIn('unresolved dispatch; reconcile', result['slots'][0]['reasons'][0])
+            self.c['builder']['max'] = 1
+            result = self.propose()
+            self.assertFalse(result['admission']['may_start'])
+            self.assertIn('builder cap reached', result['admission']['reasons'])
+            self.assertIsNone(result['proposal'])
+            self.builder['shell_ready'] = False
+            self.c['builder']['max'] = 2
+            self.assertTrue(self.propose()['admission']['may_start'])
+
     def test_main_reconciliation_refuses_live_unknown_wrong_id_or_actor(self):
         self.c['coordinator'] = {'terminal': 'main'}
         receipt = {'id': 'launch', 'ref': 'TASK-2', 'worktree': {'path': self.path},

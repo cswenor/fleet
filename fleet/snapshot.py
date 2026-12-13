@@ -155,6 +155,34 @@ def collect(c, *, shared_github=False, github_scheduler=None):
     return result
 
 
+def pending_dispatches(c):
+    """Legacy dispatch intents not settled by exact acceptance or Main reconciliation."""
+    if c.get('lane_log') == 'log':
+        return {}
+    pending = {slot: row for slot, row in state.read(c, 'launch-preparations', {}).items()
+               if row.get('stage') == 'launch-attempted' and slot in c['builder'].get('slots', ())}
+    if not pending:
+        return pending
+    launches = state.read(c, 'launches', {})
+    reconciled = state.read(c, 'reconciliations', {})
+    for slot in c['builder']['slots']:
+        session_id = pending.get(slot, {}).get('session_id')
+        if not session_id:
+            continue
+        resolution = reconciled.get(session_id, {})
+        # The per-slot record is durable; the global last-launch pointer can
+        # be overwritten by a launch in a different slot.
+        if (launches.get(slot, {}).get('session_id') == session_id or
+                (resolution.get('slot') == slot and resolution.get('launch_id') == session_id)):
+            del pending[slot]
+    return pending
+
+
+def dispatch_reason(slot, row):
+    return (f"{slot} has unresolved dispatch; reconcile OMP session "
+            f"{row.get('session_id') or 'unknown'} ({row['ref']})")
+
+
 def may_start(c, s):
     reasons = []
     protection = s.get('publication') or {}
@@ -175,9 +203,15 @@ def may_start(c, s):
     inventory = s.get('inventory', {})
     if inventory.get('errors'):
         reasons.append('terminal health incomplete')
-    if (c.get('lane_log') != 'log' and
-            sum(health.active(b) for b in inventory.get('builders', [])) >= c['builder']['max']):
-        reasons.append('builder cap reached')
+    if c.get('lane_log') != 'log':
+        active = [b.get('path') for b in inventory.get('builders', []) if health.active(b)]
+        pending = pending_dispatches(c)
+        occupied = len(active) + (len(pending.keys() - active) if pending else 0)
+        capped = occupied >= c['builder']['max']
+        if capped:
+            reasons.append('builder cap reached')
+        if pending and (capped or pending.keys() == set(c['builder']['slots'])):
+            reasons.extend(dispatch_reason(slot, row) for slot, row in sorted(pending.items()))
     return {'may_start': not reasons, 'reasons': reasons}
 
 

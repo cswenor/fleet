@@ -178,6 +178,13 @@ Legacy commands are unchanged.
 Main ruling `msg_fec157694ee7`: commit the exact settled outcome before observing
 the shell; observed residue requires a new observation before release.
 
+### TASK-262 — Hold legacy slots after unresolved dispatch
+
+A legacy dispatch without matching per-slot acceptance holds its slot and
+counts against the builder cap. A ready shell does not release it. Main
+[reconciles by the reported session ID](../README.md#quota-and-park) after
+verifying the dispatch cannot still take effect. Log-mode admission is unchanged.
+
 ### TASK-226 — Mint a session ID for every builder launch
 
 New launches pass and record a fresh OMP session ID. Guarded STOP and retirement
