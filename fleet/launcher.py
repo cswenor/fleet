@@ -332,12 +332,13 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item):
+                     command, item, repo_id):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
     request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
-               'branch': w['branch'], 'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
+               'branch': w['branch'], 'repo': c['repo'], 'repo_id': repo_id,
+               'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
     # Only the admission scan and reservation need the project lock. The exact
@@ -420,6 +421,10 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             admission['may_start'] = not admission['reasons']
         if not admission['may_start']:
             raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+        if logged:
+            repo_id = s.get('github', {}).get('repo_id')
+            if type(repo_id) is not int or repo_id < 1:
+                raise ValueError('launch withheld: GitHub repository ID unavailable')
         orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
         orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
         if chosen in occupied:
@@ -500,6 +505,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
         if logged:
+            if fresh.get('github', {}).get('repo_id') != repo_id:
+                raise ValueError('launch withheld: GitHub repository identity changed during preparation')
             if _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
         else:
@@ -671,7 +678,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
-                                       session_dir, executable_id, command, item)
+                                       session_dir, executable_id, command, item, repo_id)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

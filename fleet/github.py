@@ -594,6 +594,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             'merge_queue_unknown': queue_unknown,
             'merge_group_runs': runs, 'merge_group_unknown': merge_group_unknown,
             'default_branch': default_branch, 'unavailable': unavailable,
+            **({'repo_id': repo_metadata.get('id')} if c.get('lane_log') == 'log' else {}),
             'repo_move_error': repo_move_error(c, repo_metadata),
             'commits': [{'sha': x['sha'], 'url': x['html_url'], 'date': x['commit']['committer']['date']} for x in commits], 'since': since,
             **({'idle': quiet and not unavailable and _idle_groups(runs)

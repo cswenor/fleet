@@ -380,7 +380,28 @@ receipt must name the folded launch, sequence, slot, session, terminal and
 incarnation, contain a standalone `No-PR:` line, and show settlement at least
 60 seconds after accepted dispatch. A separate handoff boundary cannot predate
 settlement and Pad must report the task done. Unavailable Pad reads cannot
-supply proof. This slice does not select merge evidence.
+supply proof.
+
+For a known PR number, `fleet.lane_completion.select_merge` reads the PR in the
+configured GitHub repository. Its base and source repository IDs must match the
+accepted `STARTED` launch's repository ID; the source name and branch must also
+match. Repository names are case-insensitive; branch names are not. Older
+reservations without the repository ID cannot supply merge proof. The PR's merge
+time and the committer time from the GitHub Git commit object for its exact final
+head must each be at least 60 seconds after accepted dispatch. The squash/merge
+commit and author date are not evidence.
+An unchanged inherited head does not qualify just because it merges during the
+launch. A new or rebased head can qualify. This attributes work by time under
+the documented honest-clock contract: the committing host must also stay
+synchronized, and operators must not override committer timestamps or let
+another operator write the task branch during the attempt. The host NTP check
+does not verify those prerequisites. Launch takes the repository ID from existing
+admission metadata and refuses if it changes during branch preparation. It adds
+no GitHub request or starting-head capture for this proof. Use a project hosted
+on public GitHub.com for both launch and completion. Both selector reads target
+`https://api.github.com` explicitly; GitHub Enterprise Server and restored or
+cloned same-name instances are non-goals. The selector does not discover PRs,
+select a handoff, or authorize delivery.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example

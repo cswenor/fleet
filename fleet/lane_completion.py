@@ -1,16 +1,17 @@
-"""Read-only investigation proof for a disposable journal-backed launch."""
+"""Read-only completion proof for a disposable journal-backed launch."""
 
 from dataclasses import dataclass
 from math import isfinite
 import re
 
 from . import dispatcher
-from .commands import json_run, run
+from .commands import CommandError, gh, json_run, run
 from .lanelog import Snapshot
 from .restart import _timestamp
 
 _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
+_SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
 
 
@@ -29,11 +30,67 @@ class Settlement:
     handoff_boundary: float | None
 
 
-def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = None):
-    """Select proof for the supplied fold; caller owns its freshness and delivery."""
+def _require_started(lane):
     if (not lane.imported or lane.phase != 'STARTED' or lane.accepted_at is None
             or not lane.ref or not _REF.fullmatch(lane.ref)):
         raise ValueError('completion requires an accepted STARTED journal launch')
+
+
+def _require_clock(c):
+    if run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], c['root']).strip() != 'yes':
+        raise ValueError('log-mode completion proof requires an NTP-synchronized host')
+
+
+def select_merge(c, lane: Snapshot, *, pr: int):
+    """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
+    _require_started(lane)
+    request = lane.request or {}
+    repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1 or not isinstance(branch, str) or not branch):
+        raise ValueError('merge proof requires the configured repository and exact branch recorded at launch')
+    if type(pr) is not int or pr < 1:
+        raise ValueError('merge proof requires a positive PR number')
+    _require_clock(c)
+
+    root = f'https://api.github.com/repos/{c["repo"]}'
+    cutoff = lane.accepted_at + _MARGIN
+    try:
+        pull = gh(c, 'api', f'{root}/pulls/{pr}')
+        head = pull['head']
+        source = head['repo']
+        source_repo = source['full_name'].casefold()
+        source_id, base_id = source['id'], pull['base']['repo']['id']
+        source_branch, head_sha = head['ref'], head['sha']
+        number = pull['number']
+        merged_at = _timestamp(pull['merged_at']).timestamp()
+    except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError('merged GitHub PR evidence unavailable') from exc
+    if (number != pr or source_repo != repo.casefold() or source_branch != branch
+            or source_id != repo_id or base_id != repo_id):
+        raise ValueError('merge proof requires the exact PR base and source repository IDs and source branch')
+    if merged_at < cutoff:
+        raise ValueError('PR merged less than 60 seconds after launch acceptance')
+    if not isinstance(head_sha, str) or not _SHA.fullmatch(head_sha):
+        raise ValueError('merged PR has no valid final head SHA')
+
+    try:
+        commit = gh(c, 'api', f'{root}/git/commits/{head_sha}')
+        commit_sha = commit['sha']
+        committed_at = _timestamp(commit['committer']['date']).timestamp()
+    except (CommandError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('GitHub final head commit evidence unavailable') from exc
+    if commit_sha != head_sha:
+        raise ValueError('GitHub commit does not match the final PR head')
+    if committed_at < cutoff:
+        raise ValueError('final head committed less than 60 seconds after launch acceptance')
+    return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
+            'merged_at': merged_at, 'committed_at': committed_at}
+
+
+def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = None):
+    """Select proof for the supplied fold; caller owns its freshness and delivery."""
+    _require_started(lane)
     request = lane.request or {}
     if request.get('pad_workspace') != c['pad_workspace']:
         raise ValueError('completion requires the Pad workspace recorded at launch')
@@ -42,8 +99,7 @@ def select(c, lane: Snapshot, *, settlement: Settlement, next_ref: str | None = 
         raise ValueError('completion requires the Pad workspace and item IDs recorded at launch')
     if next_ref is not None and not _REF.fullmatch(next_ref):
         raise ValueError('expected an uppercase next Pad reference')
-    if run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'], c['root']).strip() != 'yes':
-        raise ValueError('log-mode completion proof requires an NTP-synchronized host')
+    _require_clock(c)
     if any(getattr(settlement, field) != getattr(lane, field) for field in (
             'launch_id', 'slot', 'seq', 'session_id', 'terminal', 'incarnation')):
         raise ValueError('investigation proof requires the exact launch settlement')

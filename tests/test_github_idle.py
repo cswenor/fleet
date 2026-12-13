@@ -36,7 +36,7 @@ class IdleCollectionTests(unittest.TestCase):
             return {'data': {'repository': {'mergeQueue': {'entries': {
                 'nodes': copy.deepcopy(self.entries), 'pageInfo': {'hasNextPage': False}}}}}}
         if path == 'repos/owner/repo':
-            return {'full_name': 'owner/repo', 'default_branch': 'main'}
+            return {'full_name': 'owner/repo', 'default_branch': 'main', 'id': 1234}
         if '/git/ref/heads/' in path:
             return {'object': {'sha': self.tip}}
         if '/pulls?state=all' in path:
@@ -63,6 +63,14 @@ class IdleCollectionTests(unittest.TestCase):
     def collect(self, previous):
         self.paths.clear()
         return github.collect(self.c, idle_previous=previous)
+
+    def test_log_admission_collects_repository_id_without_another_request(self):
+        self.assertNotIn('repo_id', github.collect(self.c))
+        legacy_paths = self.paths[:]
+        self.paths.clear()
+        self.c['lane_log'] = 'log'
+        self.assertEqual(github.collect(self.c)['repo_id'], 1234)
+        self.assertEqual(self.paths, legacy_paths)
 
     def test_unchanged_idle_skips_commit_scan_and_group_enrichment(self):
         first = self.collect({})
