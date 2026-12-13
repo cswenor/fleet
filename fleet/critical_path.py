@@ -42,7 +42,8 @@ def manage(c, action, pr):
         raise ValueError('critical-path PR number must be positive')
     with github_api.Session(c) as session:
         session.require_app = bool(c.get('github', {}).get('read_auth'))
-        repo_id = github.github_com_repo_id(gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}'))
+        # Resolve the same effective repository as the supervisor, then check its host.
+        repo_id = github.github_com_repo_id(gh(c, 'api', f'repos/{c["repo"]}'))
     if repo_id is None:
         raise CommandError('GitHub.com repository ID unavailable')
     if action == 'list':

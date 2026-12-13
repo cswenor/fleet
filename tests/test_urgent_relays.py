@@ -358,6 +358,21 @@ class UrgentRelayTests(unittest.TestCase):
                     critical_path.manage(self.c, 'remove', 1)
             self.assertEqual(critical_path.manage(self.c, 'list', None), [1])
 
+    def test_enterprise_project_cannot_designate_a_github_com_namesake(self):
+        def metadata(c, command, endpoint):
+            host = 'api.github.com' if endpoint.startswith('https://api.github.com/') else 'git.example'
+            return {'id': 123, 'url': f'https://{host}/repos/{c["repo"]}'}
+
+        saved = {'repo_id': 123, 'prs': [2]}
+        state.write(self.c, 'critical-path', saved)
+        with (patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main', 'GH_HOST': 'git.example'}),
+              patch.object(critical_path, 'gh', side_effect=metadata)):
+            for action, pr in (('add', 1), ('remove', 2), ('list', None)):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(CommandError, 'GitHub.com repository ID unavailable'):
+                        critical_path.manage(self.c, action, pr)
+                    self.assertEqual(state.read(self.c, 'critical-path', None), saved)
+
     def test_existing_stall_can_upgrade_to_urgent_without_progress(self):
         self.c['urgent'] = {'events': []}
         self.cycle(0)
