@@ -94,11 +94,14 @@ question. A cached status, competing reply, or stale coordinator config can
 leave the actual reply unrecoverable after Orca history expires. Upgrading
 does not recover discarded reply bodies.
 
-After upgrading, re-ask for any decision still pending from before the upgrade:
-use the original subthread to ask the configured coordinator for a fresh native
-reply to the original question ID, then run `thread wait REF` to record it.
-Do not start a second Fleet question. If the original question is unavailable,
-reconcile the pending attempt with Main instead of assuming approval or settling it.
+After upgrading, re-ask for any decision still pending from before the upgrade.
+Use the original subthread to ask the configured coordinator for a fresh native
+reply to the original question ID. Note the fresh reply ID, then run
+`thread wait REF`. A Pad retry can record an older cached reply even after the
+fresh one arrives. Before acting or settling, confirm that Pad records the
+fresh reply ID and ruling. If it records a different reply, or if the original
+question or fresh reply is unavailable, reconcile with Main. Do not start a
+second Fleet question to bypass the pending decision.
 
 ### Typed builder action requests
 

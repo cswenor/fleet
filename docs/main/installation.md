@@ -8,6 +8,9 @@
 Never print that file or systemd's full Environment. Reinstall applies changed
 service arguments. Check active status and fresh snapshot push, not unit existence.
 
+Before upgrading Fleet, [drain pending legacy decisions](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
+Use the same procedure after upgrade if a decision remained pending.
+
 the central host page: https://central.example.ts.net:8443/ ; fleet drill-down:
 https://central.example.ts.net:8443/project/cswenor%2Ffleet . the PaaS app
 `yktqfo8prpciui09gm2i4763` owns central; supervisors remain systemd on their hosts.
