@@ -34,6 +34,7 @@ class LaneSupervisorTests(unittest.TestCase):
                       for tree, path in (('left', self.a), ('right', self.b))]
         self.terminals = []
         self.inventory_omitted = []
+        self.main_health = {'state': 'up', 'reason': 'omp present'}
 
     def run_cli(self, *args):
         def native(_, group, verb, *rest):
@@ -48,7 +49,7 @@ class LaneSupervisorTests(unittest.TestCase):
         with (patch('sys.argv', ['fleet', *args]),
               patch.object(cli, 'load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
-              patch.object(health, 'coordinator', return_value={}),
+              patch.object(health, 'coordinator', return_value=self.main_health),
               patch.object(snapshot, '_github', return_value={'repo_id': 123}),
               patch.object(snapshot.quota, 'collect', return_value={'may_start': True}),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
@@ -169,6 +170,15 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertEqual(result['may_start'], not in_flight)
                 if in_flight:
                     self.assertTrue(any('dispatch input is unresolved' in r for r in result['reasons']))
+
+    def test_missing_main_withholds_admission_without_hiding_free_lanes(self):
+        self.main_health = {'state': 'down', 'reason': 'terminal missing'}
+        code, output, err = self.run_cli('may-start', '--json')
+        result = json.loads(output)
+        self.assertEqual(code, 1, err)
+        self.assertFalse(result['may_start'])
+        self.assertIn('Main: terminal missing', result['reasons'])
+        self.assertTrue(result['lane_log']['lane_capacity_available'])
 
     def test_main_wait_preserves_native_batch_even_during_unresolved_dispatch(self):
         self.dispatch()
