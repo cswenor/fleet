@@ -1617,22 +1617,45 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         self.git('branch', '-D', 'replacement/wip')
         old_key, new_key = state.slot_key(str(self.slot)), state.slot_key(str(other))
-        older = lanelog.Snapshot(slot=old_key, park_history={('scratch', 'TASK-123'): (1, 'earlier', 5, 'old')})
-        newer = lanelog.Snapshot(slot=new_key, park_history={('scratch', 'TASK-123'): (2, 'parked', 10, 'new')})
+        older = lanelog.Snapshot(slot=old_key, park_history={('scratch', 'TASK-123'): (1, 'earlier', 5, 'old', 123)})
+        newer = lanelog.Snapshot(slot=new_key, park_history={('scratch', 'TASK-123'): (2, 'parked', 10, 'new', 123)})
         state.write(self.c, lane_threads._attempt_name(new_key, 'parked'), {
             'scope': {'slot': new_key, 'launch_id': 'parked', 'seq': 10},
-            'park': {'recorded': True, 'resume_note': 'new', 'resume_branch': 'replacement/wip'},
+            # A pre-upgrade receipt still identifies the original PARK branch.
+            'park': {'recorded': True, 'resume_note': 'new', 'branch': 'replacement/wip'},
         })
         folds = {str(self.slot): older, str(other): newer}
-        self.assertEqual(self.prepare(log_folds=folds), 'replacement/wip')
+        with self.assertRaisesRegex(ValueError, 'recorded PARK repository ID'):
+            self.prepare(log_folds=folds, repo_id=456)
+        with self.assertRaisesRegex(ValueError, 'canonical GitHub fetch URL'):
+            self.prepare(log_folds=folds, repo_id=123)
+        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)))
+        self.assertEqual(self.prepare(log_folds=folds, repo_id=123), 'replacement/wip')
         self.assertEqual((self.slot / 'file').read_text(), 'changed')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
 
         self.git('push', 'origin', '--delete', 'replacement/wip')
         self.git('update-ref', 'refs/remotes/origin/replacement/wip', 'HEAD')
         with self.assertRaisesRegex(ValueError, 'recorded PARK resume branch.*from origin'):
-            self.prepare(log_folds=folds)
+            self.prepare(log_folds=folds, repo_id=123)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'replacement/wip')
+
+    def test_park_preview_refuses_branch_checked_out_in_another_slot(self):
+        self.git('branch', 'replacement/wip')
+        self.git('push', 'origin', 'replacement/wip')
+        real_run = launcher.run
+
+        def command(argv, *args, **kwargs):
+            if '%(worktreepath)' in ' '.join(argv):
+                return f'refs/heads/replacement/wip\t{self.root / "other"}\n'
+            return real_run(argv, *args, **kwargs)
+
+        with (patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)),
+              patch.object(launcher, 'run', side_effect=command),
+              self.assertRaisesRegex(ValueError, 'checked out in another worktree')):
+            launcher._prepare_park_resume(self.c, str(self.slot), 'main', 'replacement/wip',
+                                          dry_run=True, same_ref=False)
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
     def test_untracked_file_survives_preflight_and_switch(self):
         user = self.slot / 'user notes'
@@ -1866,6 +1889,8 @@ class BranchPreparationTests(unittest.TestCase):
                 self.assertEqual(self.git('branch', '--show-current').strip(), branch)
                 self.assertEqual(self.git('branch', '--list', piece), '')
         retirements = state.read(self.c, 'retirements')
+        self.git('push', 'origin', branch)
+        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value=str(self.remote)))
         args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
                 '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
         with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
+from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, parking, state
 from fleet.commands import run
 
 
@@ -458,6 +458,13 @@ class LaneThreadTests(unittest.TestCase):
         git('push', 'origin', 'task-1', 'HEAD')
         run(['git', 'clone', '--branch', 'task-1', str(origin), str(resumed)])
         self.remote['ref']['name'] = branch
+        creation = {'activity_type': 'branch_creation', 'ref': 'refs/heads/' + branch,
+                    'timestamp': datetime.fromtimestamp(self.lane.accepted_at - 1, timezone.utc).isoformat()}
+        self.enterContext(patch.object(parking, 'gh', return_value=[creation]))
+        with self.assertRaisesRegex(ValueError, 'GitHub evidence'):
+            self.park()
+        self.native.assert_not_called()
+        creation['timestamp'] = datetime.fromtimestamp(self.lane.accepted_at + 1, timezone.utc).isoformat()
         out, err = StringIO(), StringIO()
         with (patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', [
                 'fleet', 'thread', 'parked', 'TASK-1', '--resume-note', 'resume']),
@@ -469,8 +476,9 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(lane.phase, 'PARKED')
         # The original lane remains PARKED; exercise branch preparation only,
         # as it would run after ordinary admission has cleared the fence.
-        prepared, _, _ = launcher._prepare_branch(
-            self.c, 'TASK-1', {'title': 'Original'}, str(resumed), log_folds={self.slot: lane})
+        with patch.object(launcher, '_canonical_origin_fetch', return_value=str(origin)):
+            prepared, _, _ = launcher._prepare_branch(
+                self.c, 'TASK-1', {'title': 'Original'}, str(resumed), log_folds={self.slot: lane}, repo_id=123)
         self.assertEqual(prepared, branch)
         self.assertEqual(run(['git', 'branch', '--show-current'], resumed).strip(), branch)
 

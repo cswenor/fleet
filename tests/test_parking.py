@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import mailbox, parking, restart, state, threads
+from fleet import launcher, mailbox, parking, restart, state, threads
 
 
 class ParkingTests(unittest.TestCase):
@@ -69,7 +69,7 @@ class ParkingTests(unittest.TestCase):
             return self.head
         if argv[1] == 'reflog':
             return f'{self.branch}@{{{self.created}}}\tbranch: Created from HEAD\n'
-        if argv[1:5] == ['ls-remote', '--exit-code', '--heads', 'origin']:
+        if argv[1:4] == ['ls-remote', '--exit-code', '--heads']:
             return self.remote_head + '\trefs/heads/' + self.branch + '\n'
         self.fail('unexpected git command: ' + repr(argv))
 
@@ -103,6 +103,7 @@ class ParkingTests(unittest.TestCase):
 
     def test_detached_and_pre_launch_branches_refuse(self):
         self.created = self.launch['at'] - 1
+        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value='origin'))
         for branch in ('', 'main', 'task-10-other'):
             self.branch = branch
             with self.assertRaisesRegex(ValueError, 'task branch'):
@@ -112,6 +113,8 @@ class ParkingTests(unittest.TestCase):
         self.branch = 'replacement/wip'
         self.created = self.launch['at'] + 1
         self.comments[0]['body'] += '\nResume branch: replacement/wip'
+        self.enterContext(patch.object(launcher, '_canonical_origin_fetch', return_value='origin'))
+        self.enterContext(patch.object(parking, '_require_remote_creation'))
         receipt = self.park()
         self.assertEqual(receipt['resume_branch'], self.branch)
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
@@ -119,6 +122,13 @@ class ParkingTests(unittest.TestCase):
         state.write(self.c, 'parks', {'launch': receipt, 'incomplete': {
             **receipt, 'at': receipt['at'] + 1, 'launch_id': 'incomplete', 'resume_branch': 'wrong',
         }})
+        self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
+
+    def test_pre_upgrade_completed_park_keeps_its_branch_after_reassignment(self):
+        receipt = self.park()
+        del receipt['pad_workspace'], receipt['resume_branch']
+        state.write(self.c, 'parks', {'launch': receipt})
+        state.write(self.c, 'launches', {self.slot: {'id': 'successor', 'ref': 'TASK-2'}})
         self.assertEqual(parking._resume_branch(self.c, 'TASK-1'), self.branch)
 
     def test_opened_task_branch_need_not_embed_the_task_ref(self):

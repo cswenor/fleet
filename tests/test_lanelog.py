@@ -709,7 +709,7 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                     self.assertEqual(settled.phase, 'SETTLED')  # Still occupies capacity.
                     key = (IDENTITY['request'].get('pad_workspace'), IDENTITY['ref'])
                     self.assertEqual(settled.park_history[key][1:], (
-                        PARK['launch_id'], 4, PARK['resume_note']))
+                        PARK['launch_id'], 4, PARK['resume_note'], IDENTITY['request'].get('repo_id')))
                     result = append_fixture(lane, 'release', CLEAN, expected_seq=7)
                     self.assertEqual((result.phase, result.park), ('FREE', PARK))
                     self.assertEqual((result.evidence, result.shell),

@@ -305,12 +305,14 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
         raise ValueError('park requires the exact launched Git worktree')
-    from .parking import _require_resume_branch
+    from .parking import _require_remote_creation, _require_resume_branch
 
     branch = git('branch', '--show-current')
     _require_resume_branch(git, branch, launch['branch'], lane.accepted_at, note['body'])
     head = git('rev-parse', 'HEAD')
     _require_pushed(c, launch, branch, head)
+    if branch != launch['branch']:
+        _require_remote_creation(c, branch, lane.accepted_at)
     # The sole branch writer keeps the checkout quiescent through PARK. The
     # final inventory follows Pad I/O and the GitHub branch observation.
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
@@ -392,20 +394,22 @@ def _attempt_name(slot_key, launch_id):
     return f'{slot_key}-thread-{sha256(launch_id.encode()).hexdigest()}'
 
 
-def _resume_branch(c, ref, folds):
+def _resume_branch(c, ref, folds, repo_id):
     key = (c.get('pad_workspace'), ref)
     completed = ((entry, lane.slot) for lane in folds.values()
                  if (entry := (lane.park_history or {}).get(key)) is not None)
     latest = max(completed, default=None)
     if latest is None:
         return None
-    (_, launch_id, seq, note), slot_key = latest
+    (_, launch_id, seq, note, parked_repo_id), slot_key = latest
+    if parked_repo_id != repo_id:
+        raise ValueError('launch withheld: current GitHub repository does not match the recorded PARK repository ID')
     attempt = state.read(c, _attempt_name(slot_key, launch_id), {})
     scope, receipt = attempt.get('scope', {}), attempt.get('park', {})
     if (scope.get('slot') != slot_key or scope.get('launch_id') != launch_id or scope.get('seq') != seq
             or receipt.get('recorded') is not True or receipt.get('resume_note') != note):
         raise ValueError('launch withheld: latest completed PARK is missing its exact receipt')
-    return receipt.get('resume_branch')
+    return receipt.get('resume_branch', receipt['branch'])
 
 
 def _read_attempt(c, lane, *, parked_replay=False):

@@ -271,15 +271,23 @@ def _check_next_piece_worktree(slot, destination, *, check_collisions):
                          '; move conflicting paths aside and retry')
 
 
-def _check_next_piece_origin(c, slot):
+def _canonical_origin(c):
     slug = re.escape(c['repo'].encode('utf-8'))
-    canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
-                           rb'(?i:' + slug + rb')(?:\.git)?')
+    return re.compile(rb'(?:https://github\.com/|git@github\.com:)'
+                      rb'(?i:' + slug + rb')(?:\.git)?')
+
+
+def _canonical_origin_fetch(c, slot, *, operation):
     fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
-    if not canonical.fullmatch(fetch):
-        raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
+    if not _canonical_origin(c).fullmatch(fetch):
+        raise ValueError(f'{operation} requires a canonical GitHub fetch URL for lane origin')
+    return os.fsdecode(fetch)
+
+
+def _check_next_piece_origin(c, slot):
+    _canonical_origin_fetch(c, slot, operation='next-piece preparation')
     push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot, text=False).removesuffix(b'\n')
-    if not canonical.fullmatch(push):
+    if not _canonical_origin(c).fullmatch(push):
         raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
 
 
@@ -397,17 +405,22 @@ def _prepare_park_resume(c, slot, current, branch, *, dry_run, same_ref):
     local = 'refs/heads/' + branch
     remote = 'refs/remotes/origin/' + branch
     run(['git', 'check-ref-format', local], slot)
+    origin = _canonical_origin_fetch(c, slot, operation='PARK resume')
     if current != branch:
         run(['git', 'fetch', '--prune', 'origin'], slot)
     try:
         run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
-             '--refmap=', 'origin', f'+{local}:{remote}'], slot)
+             '--refmap=', origin, f'+{local}:{remote}'], slot)
     except CommandError as exc:
         raise ValueError(f'launch withheld: cannot fetch recorded PARK resume branch {branch!r} from origin') from exc
     if current != branch:
         _require_published_head(c, slot, current)
-    exists = bool(run(['git', 'for-each-ref', '--format=%(refname)', local], slot).strip())
-    if exists:
+    rows = run(['git', 'for-each-ref', '--format=%(refname)%09%(worktreepath)', local], slot).splitlines()
+    prefix = local + '\t'
+    owner = next((row[len(prefix):] for row in rows if row.startswith(prefix)), None)
+    if owner is not None:
+        if owner and Path(owner).resolve() != Path(slot).resolve():
+            raise ValueError('launch withheld: PARK resume branch is checked out in another worktree')
         local_head = run(['git', 'rev-parse', '--verify', local], slot).strip()
         remote_head = run(['git', 'rev-parse', '--verify', remote], slot).strip()
         if local_head != remote_head and not (
@@ -417,15 +430,15 @@ def _prepare_park_resume(c, slot, current, branch, *, dry_run, same_ref):
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', remote], slot)
     if dry_run:
         if c.get('builder', {}).get('rules_file'):
-            _rules_after_checkout(c, slot, local if exists else remote)
+            _rules_after_checkout(c, slot, local if owner is not None else remote)
     elif current != branch:
-        args = [branch] if exists else ['--track', '-c', branch, remote]
+        args = [branch] if owner is not None else ['--track', '-c', branch, remote]
         run(['git', 'switch', '--no-overwrite-ignore', *args], slot)
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), log_folds=None,
-                    resume_park=True):
+                    repo_id=None, resume_park=True):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
@@ -465,7 +478,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             resume_branch = _resume_branch(c, ref)
         else:
             from .lane_threads import _resume_branch
-            resume_branch = _resume_branch(c, ref, log_folds)
+            resume_branch = _resume_branch(c, ref, log_folds, repo_id)
         if resume_branch:
             _prepare_park_resume(c, slot, current, resume_branch, dry_run=dry_run, same_ref=same_ref)
             return resume_branch, inventory, None
@@ -912,7 +925,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted, log_folds=folds)
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted, log_folds=folds,
+            repo_id=repo_id if logged else None)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')

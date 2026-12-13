@@ -366,7 +366,8 @@ def _apply(current, event):
         # The committed event proves completion. The exact branch lives in the
         # task receipt, which was recorded before this event.
         key = (current.request.get('pad_workspace'), current.ref)
-        entry = (stamp.timestamp(), current.launch_id, current.seq, payload['resume_note'])
+        entry = (stamp.timestamp(), current.launch_id, current.seq, payload['resume_note'],
+                 current.request.get('repo_id'))
         park_history = {**(park_history or {}), key: entry}
     origin = current.origin or kind
     released_completion = current.released_completion

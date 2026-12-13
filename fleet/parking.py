@@ -4,8 +4,9 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 from . import state, threads
-from .commands import json_run, run
+from .commands import gh, json_run, run
 from .mailbox import request, send_with_receipt
 
 
@@ -18,12 +19,21 @@ def _require_resume_branch(git, branch, original, launched, note):
     entries = git('reflog', 'show', '--date=unix', '--format=%gd%x09%gs', 'refs/heads/' + branch)
     oldest = entries.rsplit('\n', 1)[-1]
     creation = re.search(r'@\{(\d+)\}\tbranch: Created from ', oldest)
-    if (not creation or int(creation[1]) <= launched
-            or oldest.endswith(('Created from refs/remotes/origin/' + branch,
-                                'Created from origin/' + branch))):
+    if not creation or int(creation[1]) <= launched:
         raise ValueError('park requires a moved task branch created after this launch')
     if f'Resume branch: {branch}' not in note.splitlines():
         raise ValueError(f'park resume note must include "Resume branch: {branch}"')
+
+
+def _require_remote_creation(c, branch, launched):
+    from .restart import _timestamp
+
+    ref = 'refs/heads/' + branch
+    query = urlencode({'ref': ref, 'activity_type': 'branch_creation', 'direction': 'desc', 'per_page': 1})
+    activity = gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}/activity?{query}')
+    if (not activity or activity[0].get('activity_type') != 'branch_creation'
+            or activity[0].get('ref') != ref or _timestamp(activity[0]['timestamp']).timestamp() <= launched):
+        raise ValueError('park requires GitHub evidence that the moved branch was created after this launch')
 
 
 def _settled_park(receipt, attempt):
@@ -40,10 +50,11 @@ def _resume_branch(c, ref):
     if not parks:
         return None
     attempts = state.read(c, threads._name(ref), {}).get(ref, {}).get('attempts', {})
-    completed = ((r['at'], launch_id, r['resume_branch'])
+    workspace = c.get('pad_workspace')
+    completed = ((r['at'], launch_id, r.get('resume_branch', r['branch']))
                  for launch_id, r in parks.items()
-                 if r.get('ref') == ref and r.get('pad_workspace') == c.get('pad_workspace')
-                 and r.get('resume_branch') and _settled_park(r, attempts.get(launch_id, {})))
+                 if r.get('ref') == ref and r.get('pad_workspace', workspace) == workspace
+                 and r.get('branch') and _settled_park(r, attempts.get(launch_id, {})))
     return max(completed, default=(0, '', None))[2]
 
 
@@ -100,9 +111,13 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     branch = run(['git', 'branch', '--show-current'], slot).strip()
     if not branch:
         raise ValueError('park requires a checked-out task branch')
+    origin = 'origin'
+    if branch != attempt.get('branch'):
+        from .launcher import _canonical_origin_fetch
+        origin = _canonical_origin_fetch(c, slot, operation='moved-branch PARK')
     head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
     remote_ref = 'refs/heads/' + branch
-    remote = run(['git', 'ls-remote', '--exit-code', '--heads', 'origin', remote_ref], slot).splitlines()
+    remote = run(['git', 'ls-remote', '--exit-code', '--heads', origin, remote_ref], slot).splitlines()
     if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
             or remote[0].split() != [head, remote_ref]):
         raise ValueError('park requires HEAD pushed to the actual origin branch head')
@@ -115,6 +130,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
     _require_resume_branch(lambda *args: run(['git', *args], slot).strip(), branch,
                            attempt.get('branch'), launched.timestamp(), notes[0]['body'])
+    if branch != attempt.get('branch'):
+        _require_remote_creation(c, branch, launched.timestamp())
     return branch, head, tolerated, untracked_count
 
 
