@@ -171,8 +171,8 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-Cross-repo bot work that must pause: stop, record a Pad resume note with the
-bot branch and head, and ask Main via `thread question`; Main coordinates
+To pause bot work, record branch and head on Pad. Ask Main in the pending
+subthread, or use `thread question` if none is pending. Main coordinates
 preservation and retirement case by case.
 
 
