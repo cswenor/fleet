@@ -980,7 +980,7 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def cycle(c, deliver=True, *, github_scheduler=None):
+def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -994,11 +994,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
-        try:
-            _push_logged(c, s)
-        except Exception:
-            # As in legacy mode, preserve the local snapshot and redact push errors.
-            report['delivery_failures'].append('snapshot push unavailable')
+        if push_status:
+            try:
+                _push_logged(c, s)
+            except Exception:
+                # As in legacy mode, preserve the local snapshot and redact push errors.
+                report['delivery_failures'].append('snapshot push unavailable')
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
@@ -1312,7 +1313,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     return s, report
 
 
-def serve(c, deliver=True, once=False):
+def serve(c, deliver=True, once=False, *, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1322,7 +1323,7 @@ def serve(c, deliver=True, once=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break

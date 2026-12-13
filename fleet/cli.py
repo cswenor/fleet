@@ -19,6 +19,8 @@ def main():
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
     p.add_argument('--no-deliver', action='store_true')
+    p.add_argument('--push-status', action='store_true',
+                   help='opt in to configured Central pushes in log mode (requires --no-deliver)')
     p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
     p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts per cycle')
     p = sub.add_parser('next', help='propose a ready task and verified slot; never launches')
@@ -318,8 +320,10 @@ def main():
             from .mailbox import run_wait
             return run_wait(c, args)
         if args.command == 'serve':
+            if args.push_status and c.get('lane_log') != 'log':
+                raise ValueError('--push-status is only needed in log mode')
             from .supervisor import serve
-            serve(c, not args.no_deliver, args.once)
+            serve(c, not args.no_deliver, args.once, push_status=args.push_status)
             return 0
         if args.command == 'next':
             from .dispatcher import propose, render

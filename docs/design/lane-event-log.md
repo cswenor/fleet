@@ -623,9 +623,11 @@ acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
 PTY input in log mode: stock Orca cannot condition input on the exact pane
 still having an idle empty composer. Native Run mail and replies are unchanged.
-Configured Central pushes use the existing endpoint. The builder table shows
-lane tasks and states, including leases that cannot be read. Log-mode builder
-rows do not link PRs: branch names alone do not identify their source repository.
+Only `serve --no-deliver --push-status` enables configured Central pushes in
+log mode. Leave `--push-status` off for disposable observations, even if they
+inherit the live Central URL and token. The builder table shows lane tasks and
+states, including unreadable lanes. It does not link log-mode builder rows to
+PRs: branch names alone do not identify the PR source repository.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
 relays run. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
