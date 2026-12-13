@@ -403,12 +403,15 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
-def _github_com_repo_id(metadata):
+def github_com_repo_id(metadata):
     # Stock gh can also collect from an Enterprise host; its numeric IDs
     # are not comparable with github.com's.
+    if not isinstance(metadata, dict):
+        return None
     repo_id = metadata.get('id')
-    if (type(repo_id) is int and repo_id > 0
-            and (metadata.get('url') or '').startswith('https://api.github.com/')):
+    url = metadata.get('url')
+    if (type(repo_id) is int and repo_id > 0 and isinstance(url, str)
+            and url.startswith('https://api.github.com/')):
         return repo_id
     return None
 
@@ -435,7 +438,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
     else:
         # Bind the collection before gathering PR evidence from the slug.
         metadata = gh(c, 'api', f'repos/{repo}')
-        repo_id = _github_com_repo_id(metadata)
+        repo_id = github_com_repo_id(metadata)
         try:
             prs = []
             page = 1

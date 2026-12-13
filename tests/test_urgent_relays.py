@@ -8,14 +8,15 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config, health, state, supervisor
+from fleet import config, critical_path, health, state, supervisor
 from fleet.commands import CommandError
 
 
 def snapshot():
     return {'errors': [], 'github': {'prs': [
         {'number': 1, 'url': 'https://example/pr/1', 'branch': 'feature', 'head': 'sha',
-         'state': 'open', 'checks': [], 'comments': [], 'reviews': []}], 'merge_group_runs': []},
+         'state': 'open', 'checks': [], 'comments': [], 'reviews': []}],
+        'merge_group_runs': [], 'repo_id': 123},
         'inventory': {'errors': [], 'stray_worktrees': [],
                       'worktrees': [{'id': 'w', 'branch': 'feature'}],
                       'builders': [{'terminal': 'builder', 'worktree': 'w', 'path': '/slot',
@@ -31,10 +32,16 @@ class UrgentRelayTests(unittest.TestCase):
         self.c = {'_state': directory.name, 'coordinator': {'run': 'r', 'terminal': 'main'},
                   'repo': 'owner/project', 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = snapshot()
+        self.now = 0
         self.calls = []
-        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s))
+        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: {
+            **copy.deepcopy(self.s), 'repo': c['repo'], 'generated_at': self.now})
         collect.start()
         self.addCleanup(collect.stop)
+        metadata = patch.object(critical_path, 'gh', side_effect=lambda *args: {
+            'id': self.s['github']['repo_id'], 'url': 'https://api.github.com/repos/owner/project'})
+        metadata.start()
+        self.addCleanup(metadata.stop)
         enqueue = patch.object(supervisor, 'enqueue', side_effect=self.enqueue)
         enqueue.start()
         self.addCleanup(enqueue.stop)
@@ -44,8 +51,13 @@ class UrgentRelayTests(unittest.TestCase):
         return {'accepted': True}
 
     def cycle(self, now):
+        self.now = now
         with patch.object(supervisor.time, 'time', return_value=now):
             return supervisor.cycle(self.c)
+
+    def manage_critical(self, action, pr):
+        with patch.object(supervisor.time, 'time', return_value=self.now):
+            return critical_path.manage(self.c, action, pr)
 
     def urgent_calls(self):
         return [(event, recipient) for event, recipient in self.calls if event.get('type') == 'question']
@@ -258,13 +270,33 @@ class UrgentRelayTests(unittest.TestCase):
         self.cycle(5200)
         self.assertEqual(len(self.urgent_calls()), 2)
 
+    def test_reused_state_and_legacy_timers_restart_the_stall_interval(self):
+        for old_id in (456, None):
+            with self.subTest(old_id=old_id):
+                self.calls.clear()
+                current = self.s['github']
+                ledger = {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}}
+                supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
+                timer = ledger['pr_progress']['1']
+                if old_id is None:
+                    timer.pop('repo_id', None)
+                else:
+                    timer['repo_id'] = old_id
+                state.write(self.c, 'supervisor', ledger)
+
+                self.cycle(2700)
+                self.cycle(5399)
+                self.assertEqual(self.urgent_calls(), [])
+                self.cycle(5400)
+                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                                 ['[urgent] PR #1 stuck'] * 2)
+
     def test_critical_path_replaces_ordinary_alert_until_progress(self):
-        from fleet import critical_path
         pr = self.s['github']['prs'][0]
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
-            self.assertEqual(critical_path.manage(self.c, 'list', None), [1])
             self.cycle(0)
+            self.assertEqual(self.manage_critical('add', 1), [1])
+            self.assertEqual(self.manage_critical('list', None), [1])
             for now, pause in ((3600, {'draft': True}), (7201, {'labels': ['Parked']})):
                 pr.update(**pause)
                 self.cycle(now)
@@ -276,14 +308,14 @@ class UrgentRelayTests(unittest.TestCase):
             self.assertEqual(self.urgent_calls(), [])
             self.cycle(10802)
             self.cycle(10902)
-            self.assertEqual(critical_path.manage(self.c, 'remove', 1), [])
-            self.assertEqual(critical_path.manage(self.c, 'list', None), [])
+            self.assertEqual(self.manage_critical('remove', 1), [])
+            self.assertEqual(self.manage_critical('list', None), [])
             self.cycle(11002)
             self.assertEqual(
                 [(e['subject'], e['body'], r) for e, r in self.urgent_calls()],
                 [('[urgent] Critical path stalled: PR #1, 60m since last activity', pr['url'], r)
                  for r in ('run:r', 'builder')])
-            critical_path.manage(self.c, 'add', 1)
+            self.manage_critical('add', 1)
         pr['head'] = 'newsha'
         self.cycle(12000)
         self.cycle(15599)
@@ -291,6 +323,79 @@ class UrgentRelayTests(unittest.TestCase):
         self.cycle(15660)
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()[2:]],
                          ['[urgent] Critical path stalled: PR #1, 61m since last activity'] * 2)
+
+    def test_replacement_repo_does_not_inherit_the_critical_threshold(self):
+        self.c['urgent'] = {'critical_path_stall_minutes': 5}
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.cycle(0)
+            self.assertEqual(self.manage_critical('add', 1), [1])
+            self.cycle(300)
+            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                             ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
+
+            self.calls.clear()
+            self.s['github']['repo_id'] = 456
+            self.cycle(301)
+            self.cycle(601)
+            self.cycle(3000)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(self.manage_critical('list', None), [])
+            self.cycle(3001)
+            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                             ['[urgent] PR #1 stuck'] * 2)
+
+    def test_legacy_designations_are_inert_until_readded(self):
+        self.c['urgent'] = {'critical_path_stall_minutes': 5}
+        state.write(self.c, 'critical-path', [1, 2])
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.cycle(0)
+            self.cycle(300)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(self.manage_critical('list', None), [])
+            self.assertEqual(self.manage_critical('add', 1), [1])
+        self.cycle(301)
+        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                         ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
+
+    def test_failed_identity_lookup_leaves_designations_unchanged(self):
+        self.cycle(0)
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.assertEqual(self.manage_critical('add', 1), [1])
+            with patch.object(critical_path, 'gh', side_effect=CommandError('offline')):
+                with self.assertRaisesRegex(CommandError, 'offline'):
+                    self.manage_critical('remove', 1)
+            self.assertEqual(self.manage_critical('list', None), [1])
+
+    def test_designations_require_fresh_matching_supervisor_authority(self):
+        self.cycle(60)
+        saved = {'repo_id': 123, 'prs': [2]}
+        state.write(self.c, 'critical-path', saved)
+        observation = state.read(self.c, 'snapshot', {})
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            for github_data, now in (({'repo_id': None}, 60), ({'repo_id': 456}, 60),
+                                     (None, 60), ({'repo_id': 123}, 10000)):
+                self.now = now
+                state.write(self.c, 'snapshot', {**observation, 'github': github_data})
+                for action, pr in (('add', 1), ('remove', 2), ('list', None)):
+                    with self.subTest(github_data=github_data, now=now, action=action):
+                        with self.assertRaisesRegex(CommandError, 'restart or repair the project supervisor'):
+                            self.manage_critical(action, pr)
+                        self.assertEqual(state.read(self.c, 'critical-path', None), saved)
+
+    def test_enterprise_project_cannot_designate_a_github_com_namesake(self):
+        def metadata(c, command, endpoint):
+            host = 'api.github.com' if endpoint.startswith('https://api.github.com/') else 'git.example'
+            return {'id': 123, 'url': f'https://{host}/repos/{c["repo"]}'}
+
+        saved = {'repo_id': 123, 'prs': [2]}
+        state.write(self.c, 'critical-path', saved)
+        with (patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main', 'GH_HOST': 'git.example'}),
+              patch.object(critical_path, 'gh', side_effect=metadata)):
+            for action, pr in (('add', 1), ('remove', 2), ('list', None)):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(CommandError, 'GitHub.com repository ID unavailable'):
+                        self.manage_critical(action, pr)
+                    self.assertEqual(state.read(self.c, 'critical-path', None), saved)
 
     def test_existing_stall_can_upgrade_to_urgent_without_progress(self):
         self.c['urgent'] = {'events': []}
@@ -307,11 +412,11 @@ class UrgentRelayTests(unittest.TestCase):
                          ['PR #1 stuck'] * 2 + ['[urgent] PR #1 stuck'] * 2)
 
     def test_legacy_ordinary_stall_preserves_urgency_across_upgrade(self):
-        from fleet import critical_path
         for already_urgent in (False, True):
             with self.subTest(already_urgent=already_urgent):
                 self.calls.clear()
                 self.c['urgent'] = {'events': []}
+                self.cycle(0)
                 ledger = {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}}
                 current = self.s['github']
                 supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
@@ -321,7 +426,7 @@ class UrgentRelayTests(unittest.TestCase):
                 ledger['active_alerts'][alert['key']] = supervisor.event_signature(alert)
                 state.write(self.c, 'supervisor', ledger)
                 with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-                    critical_path.manage(self.c, 'add', 1)
+                    self.manage_critical('add', 1)
                 self.cycle(3600)
                 self.c['urgent']['events'] = ['pr_stuck']
                 self.cycle(3601)
@@ -338,11 +443,10 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                          ['[urgent] Builder wrong_model: TASK-37', '[urgent] PR #1 stuck',
                           '[urgent] PR #1 stuck'])
-        from fleet import critical_path
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
-                critical_path.manage(self.c, 'list', None)
-            self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
+                self.manage_critical('list', None)
+            self.assertEqual(self.manage_critical('add', 1), [1])
         self.cycle(3600)
         self.assertEqual(len(self.urgent_calls()), 3)
 

@@ -475,7 +475,16 @@ never authority or permission to restart, stop, merge or deploy.
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
 `remove PR`, or `list` (all return the current sorted JSON list). This changes
 only private project state, not GitHub labels or CI, and takes effect on the
-next supervisor cycle without a restart. Listed open PRs use
+next supervisor cycle without a restart. Critical-path designations are
+GitHub.com-only; GitHub Enterprise Server is not supported for this feature.
+The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
+Each command requires a live GitHub.com ID that matches a fresh supervisor
+snapshot. A failed check leaves state untouched.
+Designations from another repository or a legacy unbound list are ignored.
+For this upgrade, back up `critical-path.json` and restart the project's
+supervisor with owner approval before using `critical-path add` or `remove`.
+On downgrade, restore the backup before starting the older supervisor.
+Re-add any still-relevant legacy PRs after upgrading. Listed open PRs use
 `urgent.critical_path_stall_minutes` (positive finite, default 60) instead of
 `urgent.pr_stuck_minutes` and report `Critical path stalled: PR #N, Xm since last activity`
 with the PR URL. Both use the `pr_stuck` urgency setting, progress timer, and

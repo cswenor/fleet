@@ -155,7 +155,21 @@ invoke it. Leave `github.relay_status_events` enabled if your hook requires thos
 events.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
-terminal. The local list takes effect on the next supervisor cycle without
-touching GitHub or restarting CI. Listed open PRs replace the ordinary stuck
-alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
+terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
+Server pagination is tested separately and does not provide designation support.
+The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
+Each command verifies the live GitHub.com ID using the supervisor's auth policy,
+including stock `gh` fallback, and requires a fresh supervisor snapshot with the
+same ID. If the snapshot is stale, unavailable, or mismatched, restart or repair
+the project supervisor; the command does not change designations. There are no
+added periodic reads. Another repository's list and legacy lists without an ID
+are ignored; re-add still-relevant legacy PRs. Local changes take effect on the
+next cycle without changing GitHub labels or CI. Listed open PRs replace
+the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
 (default 60), with the same `pr_stuck` urgency and draft/parked exclusions.
+
+When upgrading to repository-bound designations, back up `critical-path.json`.
+Restart the project's supervisor with owner approval before using the upgraded
+`critical-path add` or `remove`; using those commands with an older running
+supervisor is unsupported. On downgrade, restore the designation backup before
+starting the older supervisor.

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from fleet import commands, github_api, github_auth, github_usage, snapshot
+from fleet import commands, critical_path, github_api, github_auth, github_usage, snapshot, state
 
 
 class ReadAuthTests(unittest.TestCase):
@@ -159,6 +159,19 @@ if os.environ.get('GH_DEBUG') == 'api':
                     {'token': 'ghs_too_old', 'expires_at': expires})
                 self.assertIsNone(github_auth.resolve(self.c)[0])
                 self.assertFalse(github_auth._TOKENS)
+
+    def test_critical_path_can_remove_with_stock_auth_when_app_loses_access(self):
+        self.c['coordinator'] = {'terminal': 'main'}
+        del self.installation['permissions']['statuses']
+        state.write(self.c, 'snapshot', {
+            'repo': self.c['repo'], 'generated_at': 1000, 'github': {'repo_id': 123},
+            'collection': {'started_at': 1000, 'finished_at': 1000, 'period_seconds': 60}})
+        state.write(self.c, 'critical-path', {'repo_id': 123, 'prs': [1, 2]})
+        stdout = 'HTTP/2 200 OK\r\n\r\n{"id":123,"url":"https://api.github.com/repos/owner/repo"}'
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(commands, '_execute', return_value=subprocess.CompletedProcess([], 0, stdout, ''))):
+            self.assertEqual(critical_path.manage(self.c, 'remove', 1), [2])
+        self.assertEqual(state.read(self.c, 'critical-path', None), {'repo_id': 123, 'prs': [2]})
 
     def test_missing_required_grants_name_permissions_and_fall_back_before_collection(self):
         del self.installation['permissions']['statuses']

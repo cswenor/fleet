@@ -166,7 +166,12 @@ Urgent supervisor relays use native type `question` and subject prefix
 idle, wrong-model, stray-worktree, merge-group failure and PR-stuck conditions;
 `[]` disables upgrades. `urgent.pr_stuck_minutes` defaults to 45; the persisted
 timer starts at first observation and resets on state/head/merge-state/check/
-review progress, not comments or `updated_at`. Routine relays remain `status`.
+review progress, not comments or `updated_at`. On GitHub.com a different
+repository ID or a legacy timer without an ID starts a fresh interval. On
+upgrade, an ID-less legacy timer can start one new inactivity episode for the
+same stalled PR. It cannot notify before the full interval; normal urgency
+upgrades apply afterward. Retry behavior for notices already queued is
+unchanged. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 

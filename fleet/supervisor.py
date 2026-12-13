@@ -499,6 +499,7 @@ def _stuck_progress_unknown(current, number):
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
+    repo_id = current.get('repo_id')
     active = {}
     result = []
     urgent = c.get('urgent', {})
@@ -506,9 +507,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
         if p['state'] != 'open' or _stuck_pr_paused(c, p):
             continue
         key = str(p['number'])
+        prior = timers.get(key)
+        if prior is not None and prior.get('repo_id') != repo_id:
+            prior = None
         if _stuck_progress_unknown(current, p['number']):
-            if key in timers:
-                active[key] = timers[key]
+            if prior is not None:
+                active[key] = prior
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
         for field in ('checks', 'reviews'):
@@ -518,11 +522,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
             for entry in queue]
         signature = digest(progress)
-        prior = timers.get(key)
-        timer = prior if prior and prior['signature'] == signature else {'signature': signature, 'since': now}
-        if any(run.get('status') in ('queued', 'in_progress')
-               for entry in queue[:-1] for run in entry.get('runs', [])):
-            timer = {'signature': signature, 'since': now}
+        if (prior is None or prior['signature'] != signature
+                or any(run.get('status') in ('queued', 'in_progress')
+                       for entry in queue[:-1] for run in entry.get('runs', []))):
+            timer = {'repo_id': repo_id, 'signature': signature, 'since': now}
+        else:
+            timer = prior
         active[key] = timer
         critical = p['number'] in critical_prs
         minutes = (urgent.get('critical_path_stall_minutes', 60) if critical
@@ -969,7 +974,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         changes = _group_alerts(changes + initial, current_g)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
-            critical_prs = critical_path.listed_prs(c)
+            critical_prs = critical_path.listed_prs(c, current_g.get('repo_id'))
         except (ValueError, OSError):
             s['errors'].append('critical-path.json unavailable; inspect with critical-path list, '
                                'repair with critical-path add/remove or delete the file')
