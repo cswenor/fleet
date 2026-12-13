@@ -1914,6 +1914,42 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(len(self.sent), 1)
 
+    def test_card_claim_appearing_during_branch_preview_refuses_before_exit(self):
+        other = str(Path(self.slot) / 'other')
+        self.c['builder']['slots'].append(other)
+        self.inventory['worktrees'].append({'path': other, 'id': 'other-tree'})
+        preview = restart.launcher._prepare_branch.side_effect
+
+        def claim(*args, **kwargs):
+            result = preview(*args, **kwargs)
+            self.inventory['worktrees'][-1]['comment'] = 'TASK-2: picked up in another slot'
+            return result
+
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=claim):
+            self.refused(f'TASK-2 already assigned to {other}')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_reparented_next_task_refuses_before_exit(self):
+        self.c['builder'].update(
+            plan_models={'PLAN-2': {'model': 'other/model', 'thinking': 'high'}},
+            allowed_models={'other/model': ['high']})
+        original = self.dispatcher_pad
+        task_reads = 0
+
+        def reparent(c, *args):
+            nonlocal task_reads
+            if args == ('item', 'show', 'TASK-2'):
+                task_reads += 1
+                item = original(c, *args)
+                return {**item, 'parent_ref': 'PLAN-2'} if task_reads > 1 else item
+            if args == ('item', 'show', 'PLAN-2'):
+                return {'ref': 'PLAN-2', 'fields': {'status': 'active'}}
+            return original(c, *args)
+
+        with patch.object(restart.dispatcher, 'pad', side_effect=reparent):
+            self.refused('task reparented during launch; retry')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_competing_next_builder_still_refuses(self):
         self.builder.update(task='TASK-2', worktree='tree', incarnation_id='incarnation')
         self.inventory['builders'].append(dict(self.builder, path='/other', worktree='other', terminal='other'))

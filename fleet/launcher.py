@@ -792,10 +792,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 raise ValueError('requested slot is not in builder.slots')
             admission = _legacy_snapshot_admission(c, s, chosen)
             if inventory and not inventory.get('errors'):
-                admission['reasons'].extend(dispatcher.duplicate_reasons(
-                    ref, dispatcher.assignments(c, inventory), chosen))
-                if chosen in slots:
-                    admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, chosen))
+                admission['reasons'].extend(dispatcher._launch_claim_reasons(c, ref, inventory, chosen))
             if admission['reasons']:
                 raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
             orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])

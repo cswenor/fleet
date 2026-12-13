@@ -427,9 +427,8 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
     raise ValueError('finished task is neither Pad done nor handed off after publication on next task')
 
 
-def _target(c, slot, *, inventory=None):
-    if inventory is None:
-        inventory = health.collect(c)
+def _target(c, slot):
+    inventory = health.collect(c)
     if inventory['errors']:
         raise ValueError('terminal health incomplete; retirement withheld')
     trees = [w for w in inventory['worktrees'] if w['path'] == slot]
@@ -649,8 +648,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             c, slot, wait_seconds=15, operation=operation):
         launch_config = c
         c = launcher.resolve_model(c, ref, model=model, thinking=thinking)
-        inventory = health.collect(c)
-        tree, target = _target(c, slot, inventory=inventory)
+        tree, target = _target(c, slot)
         record = state.read(c, 'launches', {}).get(slot, {})
         if (not record.get('id') or record.get('ref') != finished_ref or
                 record.get('terminal') != target['terminal'] or
@@ -693,8 +691,9 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
         try:
-            # Only this exact proven old launch is exempt; competing receipts still block.
-            item = dispatcher.check_launch(c, ref, inventory, slot, retiring=record)
+            item, reasons = dispatcher._launch_task(c, ref, expected_plan=c['_model_selection']['plan_ref'])
+            if reasons:
+                raise ValueError('; '.join(reasons))
             tracked_files = launcher._tracked(slot) if reason is not None else []
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
@@ -711,6 +710,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             # intent or input. Normal launch still takes its own fresh snapshots.
             s = snapshot.collect(c)
             if current := s.get('inventory'):
+                # Check all claims against the fresh inventory before removing
+                # OLD from the health and capacity view of the replacement.
+                if not current.get('errors'):
+                    reasons = dispatcher._launch_claim_reasons(c, ref, current, slot, retiring=record)
+                    if reasons:
+                        raise ValueError('; '.join(reasons))
                 current['builders'] = [b for b in current['builders']
                                        if (b['path'], b['terminal']) != (slot, target['terminal'])]
             admission = launcher._legacy_snapshot_admission(c, s, slot)

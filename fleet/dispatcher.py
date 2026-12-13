@@ -312,16 +312,25 @@ def duplicate_reasons(ref, claims, slot=None):
                    and (path != slot or source not in ('branch', 'card (leading ref)'))})
 
 
-def check_launch(c, ref, inventory, slot, *, retiring=None, expected_plan=None):
+def _launch_task(c, ref, *, expected_plan=None):
     item = pad(c, 'item', 'show', ref)
     statuses = status_policy(c)
     plan, reasons = _task_eligibility(c, item, statuses, continuing=True)
     if expected_plan is not None and plan is not None and plan != expected_plan:
         raise ValueError(f'launch withheld: task reparented during launch; retry ({expected_plan} → {plan})')
     reasons.extend(dependencies(c, ref, statuses))
+    return item, reasons
+
+
+def _launch_claim_reasons(c, ref, inventory, slot, *, retiring=None):
+    return (duplicate_reasons(ref, assignments(c, inventory, retiring=retiring), slot)
+            + receipt_reasons(c, inventory, slot, retiring=retiring))
+
+
+def check_launch(c, ref, inventory, slot, *, retiring=None, expected_plan=None):
+    item, reasons = _launch_task(c, ref, expected_plan=expected_plan)
     if c.get('lane_log') != 'log':
-        reasons.extend(duplicate_reasons(ref, assignments(c, inventory, retiring=retiring), slot))
-        reasons.extend(receipt_reasons(c, inventory, slot, retiring=retiring))
+        reasons.extend(_launch_claim_reasons(c, ref, inventory, slot, retiring=retiring))
     if reasons:
         raise ValueError('launch withheld: ' + '; '.join(reasons))
     return item
