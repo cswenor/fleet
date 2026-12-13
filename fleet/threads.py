@@ -16,19 +16,20 @@ _INBOX_FIELDS = ('id', 'type', 'from_handle', 'to_handle', 'run_id', 'thread_id'
                  'created_at', 'read', 'read_at', 'acknowledged', 'acknowledged_at')
 
 
-def compact_ledger(c, ledger):
+def compact_ledger(ledger):
     """Bound disposable mailbox indexes; canonical decisions/receipts remain intact."""
     for task in ledger.values():
         for group in ('attempts', 'history'):
             for attempt in task.get(group, {}).values():
                 if 'inbox' not in attempt:
                     continue
-                # Rescue only native replies before stripping bodies or capping.
+                # Preserve native reply evidence before stripping bodies.
+                # Only wait can authorize it under the current coordinator config.
                 for q in attempt.get('questions', {}).values():
                     if q.get('status') != 'pending' or q.get('reply') or q.get('reply_recorded'):
                         continue
                     reply = next((m for m in attempt['inbox'].values()
-                                  if _matches_native_reply(c, attempt, q, m) and 'body' in m), None)
+                                  if _has_native_reply_shape(attempt, q, m) and 'body' in m), None)
                     if reply is not None:
                         q['reply'] = reply
                 tokens = {task.get('id'), attempt.get('thread_id')}
@@ -49,11 +50,13 @@ def compact_ledger(c, ledger):
                     for m in relevant[-INBOX_LIMIT:]}
 
 
-def _matches_reply(c, attempt, question, message):
+def _has_native_reply_shape(attempt, question, message):
     return (message.get('thread_id') == question['thread_id']
-            and message.get('from_handle') == c['coordinator']['terminal']
             and message.get('to_handle') == attempt['terminal']
-            and message.get('type') == 'status')
+            and message.get('type') == 'status'
+            and message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
 
 
 def _name(ref):
@@ -375,11 +378,9 @@ def pending_questions(c, slot, launch):
 
 
 def _matches_native_reply(c, attempt, question, message):
-    return (_matches_reply(c, attempt, question, message)
+    return (message.get('from_handle') == c['coordinator']['terminal']
             and message.get('run_id') == c['coordinator']['run']
-            and message.get('subject') == 'Re: ' + question['subject']
-            and isinstance(message.get('id'), str)
-            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+            and _has_native_reply_shape(attempt, question, message))
 
 
 def decision_reply(c, launch, question):

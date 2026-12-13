@@ -178,15 +178,19 @@ class ThreadTests(unittest.TestCase):
         path = state.directory(self.c) / 'threads-TASK-1.json'
         path.write_text(json.dumps(ledger))
         before = path.stat().st_size
-        # A write by check/steering must rescue the reply before native history expires.
-        state.write(self.c, 'threads-TASK-1', json.loads(path.read_text()))
+        # A write by check/steering must preserve inbox-only evidence even with stale config.
+        stale = {**self.c, 'coordinator': {'run': 'run_previous', 'terminal': 'term_previous'}}
+        state.write(stale, 'threads-TASK-1', json.loads(path.read_text()))
         pending = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
         self.assertEqual(pending['questions'][q['thread_id']]['body'], 'approve?')
         self.assertEqual(pending['questions'][q['thread_id']]['reply']['body'], 'approved')
         self.assertFalse(pending['questions'][q['thread_id']].get('reply_recorded', False))
         self.messages = []
+        self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
+        self.assertEqual(threads.wait(self.c, 'TASK-1', 1)['reply']['id'], 'msg_reply')
+        self.assertEqual(sum('Decision: approved' in body for _, body in self.pads), 1)
         migrated = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
         self.assertEqual(set(migrated['inbox']), {'msg_reply', 'msg_other', 'msg_status'})
         self.assertTrue(all('body' not in m for m in migrated['inbox'].values()))
