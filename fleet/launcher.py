@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, orca, run
+from .commands import CommandError, gh, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
                           require_session_id_support)
@@ -253,11 +253,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
             run(['git', 'update-ref', '-d', temporary], slot)
         _require_github_main(c, repo_id, destination)
     for proof in candidates:
-        try:
-            run(['git', 'merge-base', '--is-ancestor', proof['main_merge'], destination], slot)
-        except CommandError:
-            continue
-        break
+        if git_is_ancestor(proof['main_merge'], destination, slot):
+            break
     else:
         raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main')
     _check_next_piece_submodules(slot, destination)

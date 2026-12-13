@@ -10,7 +10,7 @@ import stat
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, service_env, state
+from fleet import commands, restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -657,7 +657,8 @@ class RetirementTests(unittest.TestCase):
         self.add_same_ref_pr(2, '2026-01-01T00:00:00.100Z', earliest_reachable)
         self.add_same_ref_pr(3, '2026-01-01T00:00:00.200Z', selected_merge)
         self.add_same_ref_pr(4, '2026-01-01T00:00:00.300Z', old_head.decode())
-        self.add_same_ref_pr(5, '2026-01-01T00:00:00.600Z', self.github_main)
+        self.add_same_ref_pr(5, '2026-01-01T00:00:00.400Z', 'b' * 40)
+        self.add_same_ref_pr(6, '2026-01-01T00:00:00.600Z', self.github_main)
         with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
                 patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
             result = self.run_restart()
@@ -676,6 +677,32 @@ class RetirementTests(unittest.TestCase):
             self.refused('merge commit is not reachable from fetched main.*old session untouched')
         self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
         self.assertEqual(self.sent, [])
+
+    def test_same_ref_restart_refuses_inconclusive_ancestry_before_exit(self):
+        git, _ = self.same_ref_repo()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newest reachable merge')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', self.github_main)
+        execute = commands._execute
+
+        for mode, error in (('timeout', 'timed out'), ('fatal', 'could not determine merge ancestry')):
+            with self.subTest(mode=mode):
+                def ancestry_error(argv, *args, **kwargs):
+                    if argv[1:4] == ['merge-base', '--is-ancestor', self.github_main]:
+                        if mode == 'timeout':
+                            raise CommandError('git unavailable or timed out')
+                        return subprocess.CompletedProcess(argv, 128, '', 'fatal: bad object')
+                    return execute(argv, *args, **kwargs)
+
+                with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                        patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                        patch.object(commands, '_execute', side_effect=ancestry_error):
+                    self.refused(f'{error}.*old session untouched')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
 
     def test_same_ref_next_piece_refuses_wrong_github_origin_before_exit(self):
         git, old_head = self.same_ref_repo()
