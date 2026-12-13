@@ -1956,11 +1956,12 @@ wakes/escalates; restart capture continues to report incomplete at that cap.
 Regressions cover the reported restored-pane shape, capped backlogs, unsafe
 surfaces, cooldown, consumption and journal bounds; all 470 tests pass.
 
-TASK-211 refreshes the Run's unread mail after pane inspection. A failed
-refresh suppresses wake and relay for that cycle. The refreshed prefix replaces
-the initial one, including mail exposed when an acknowledgment frees space.
-Fleet rechecks the pane before sending input; pane and unread evidence are not
-atomic. Fleet never acknowledges mail for Main. Rollout remains Main-owned.
+TASK-211 refreshes the Run's unread mail after initial pane inspection. A failed
+refresh skips the wake decision and queues no new relay that cycle; previously
+queued retries are unchanged (TASK-357). The refreshed prefix can include mail
+exposed when an acknowledgment frees space. Fleet rechecks the pane before
+input, so acknowledgment during the final proof remains possible, as before.
+Fleet never acknowledges mail for Main. Rollout remains Main-owned.
 
 Scratch Run `run_897600d0861f`, session
 `01a1c597-189b-70f7-b8e6-a5fb126ab27a`: two read-only peeks retained
