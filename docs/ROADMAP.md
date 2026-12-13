@@ -139,6 +139,10 @@ instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
 Existing prompt text, review semantics, CI and App enforcement are unchanged.
 Project config updates and consumer resync are Main-owned.
 
+**TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
+retryable outcome, including after a GitHub error. An event committed by the
+owning watch is returned even if another watch holds the lock during cleanup.
+
 ## Remaining work and concrete acceptance
 
 ### TASK-256 — One append-only event log per lane

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import github, state, watcher
+from fleet.commands import GhError
 from test_initial_events import history, pull
 
 
@@ -109,16 +110,47 @@ class WatchOwnershipTests(unittest.TestCase):
         result = watcher.watch(self.c, 7, timeout=1, interval=60)
         self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
 
+    def test_github_error_after_replacement_returns_superseded(self):
+        error = GhError('repos/owner/repo/pulls/7', 502)
+
+        def collect(*args):
+            self.collect.side_effect = lambda *args: self.current
+            self.replace(terminal='lane-a')
+            raise error
+
+        self.collect.side_effect = collect
+        result = watcher.watch(self.c, 7, timeout=2, terminal='lane-a')
+        self.assertEqual(result, {'pr': 7, 'event': 'superseded'})
+
     def test_old_cleanup_does_not_remove_active_replacement(self):
-        with ExitStack() as old:
-            old_key, old_generation = old.enter_context(watcher._ownership(self.c, None, 7))
-            with watcher._ownership(self.c, None, 7) as (new_key, new_generation):
-                self.assertEqual(old_key, new_key)
-                self.assertNotEqual(old_generation, new_generation)
-                old.close()
-                self.assertEqual(state.read(self.c, 'watch-pr-owners'),
-                                 {json.dumps(['owner/repo', 7, None]): new_generation})
+        old_key, old_generation = watcher._claim(self.c, None, 7)
+        new_key, new_generation = watcher._claim(self.c, None, 7)
+        self.assertFalse(watcher._release(self.c, old_key, old_generation))
+        self.assertEqual(state.read(self.c, 'watch-pr-owners'),
+                         {json.dumps(['owner/repo', 7, None]): new_generation})
+        self.assertTrue(watcher._release(self.c, new_key, new_generation))
         self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
+
+    def test_committed_event_survives_competing_pr_cleanup_contention(self):
+        self.current = history(pull(merge_state='DIRTY'))
+        competing_key = json.dumps(['owner/repo', 8, 'lane-a'])
+        state.write(self.c, 'watch-pr-owners', {competing_key: 'competing-pr'})
+        run_watch = watcher._watch
+
+        with ExitStack() as competing:
+            def watch_then_contend(*args):
+                result = run_watch(*args)
+                # The other PR starts its lock-held local writes immediately
+                # after this watch has committed the event receipt.
+                competing.enter_context(state.lock(self.c, 'watch-pr-owners'))
+                return result
+
+            with patch.object(watcher, '_watch', side_effect=watch_then_contend):
+                result = watcher.watch(self.c, 7, timeout=2, terminal='lane-a')
+            self.assertIn('DIRTY', result['events'][0]['body'])
+            self.assertEqual(state.read(self.c, 'watch-pr-owners')[competing_key], 'competing-pr')
+
+        self.assertEqual(self.replace(terminal='lane-a')['event'], 'timeout')
 
     def test_ordinary_timeout_preserves_unknown_diagnostics(self):
         self.current = {**self.current, 'unavailable': ['checks unavailable']}
@@ -139,8 +171,10 @@ class WatchOwnershipTests(unittest.TestCase):
         self.assertIn('DIRTY', result['events'][0]['body'])
         self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})
 
-    def test_exception_releases_ownership(self):
-        self.collect.side_effect = RuntimeError('collect failed')
-        with self.assertRaisesRegex(RuntimeError, 'collect failed'):
-            watcher.watch(self.c, 7, timeout=0)
+    def test_owner_preserves_github_error_and_releases_ownership(self):
+        error = GhError('repos/owner/repo/pulls/7', 502)
+        self.collect.side_effect = error
+        with self.assertRaises(GhError) as raised:
+            watcher.watch(self.c, 7, timeout=2)
+        self.assertIs(raised.exception, error)
         self.assertEqual(state.read(self.c, 'watch-pr-owners'), {})

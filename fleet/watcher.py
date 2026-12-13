@@ -1,5 +1,4 @@
 """Blocking process for async shell completion; no model-turn polling."""
-from contextlib import contextmanager
 import json
 import os
 import sys
@@ -65,22 +64,31 @@ def _check_baseline(c, caller, number, pr):
     return {**pr, 'checks': previous['checks']}
 
 
-@contextmanager
-def _ownership(c, caller, number):
+def _claim(c, caller, number):
     key = json.dumps([c['repo'], number, caller])
     generation = uuid.uuid4().hex
     with state.lock(c, 'watch-pr-owners', wait_seconds=5):
         owners = state.read(c, 'watch-pr-owners', {})
         owners[key] = generation
         state.write(c, 'watch-pr-owners', owners)
+    return key, generation
+
+
+def _release(c, key, generation):
     try:
-        yield key, generation
-    finally:
-        with state.lock(c, 'watch-pr-owners', wait_seconds=5):
+        with state.lock(c, 'watch-pr-owners', wait_seconds=0):
             owners = state.read(c, 'watch-pr-owners', {})
-            if owners.get(key) == generation:
-                del owners[key]
-                state.write(c, 'watch-pr-owners', owners)
+            if owners.get(key) != generation:
+                return False
+            del owners[key]
+            state.write(c, 'watch-pr-owners', owners)
+            return True
+    except ValueError as error:
+        if not isinstance(error.__cause__, BlockingIOError):
+            raise
+        # The receipt is atomically replaced. Check it without waiting; the next
+        # claim replaces any generation we couldn't clean up.
+        return _owns(c, key, generation)
 
 
 def _owns(c, key, generation):
@@ -137,8 +145,22 @@ def _queue_events(before, after, number):
 
 def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False):
     caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
-    with _ownership(c, caller, number) as (key, generation):
-        return _watch(c, number, timeout, interval, caller, include_seen, key, generation)
+    key, generation = _claim(c, caller, number)
+    error = None
+    try:
+        result = _watch(c, number, timeout, interval, caller, include_seen, key, generation)
+    except (ValueError, OSError, CommandError) as exc:
+        # These are the errors the CLI reports as re-armable watch outcomes.
+        error = exc
+    finally:
+        owned = _release(c, key, generation)
+    if error is not None:
+        if owned:
+            raise error
+    elif owned or 'events' in result:
+        # Event results were committed while holding the ownership lock.
+        return result
+    return {'pr': number, 'event': 'superseded'}
 
 
 def _watch(c, number, timeout, interval, caller, include_seen, key, generation):
