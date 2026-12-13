@@ -161,6 +161,29 @@ def _queue_events(before, after, number):
 def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=False):
     deadline = time.monotonic() + timeout
     github_usage.record()
+    caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
+    # Claim the slug/PR before GitHub I/O so a slow lookup cannot reclaim a replaced watch.
+    owners = _watch_state(c, number, None)
+    key, generation = _claim(owners, caller, number)
+    error = None
+    try:
+        result = _watch_repo(c, number, timeout, interval, caller, include_seen, owners,
+                             key, generation, deadline)
+    except (ValueError, OSError, CommandError) as exc:
+        # These are the errors the CLI reports as re-armable watch outcomes.
+        error = exc
+    finally:
+        owned = _release(owners, key, generation)
+    if error is not None:
+        if owned:
+            raise error
+    elif owned or 'events' in result:
+        # Event results were committed while holding the ownership lock.
+        return result
+    return {'pr': number, 'event': 'superseded'}
+
+
+def _watch_repo(c, number, timeout, interval, caller, include_seen, owners, key, generation, deadline):
     expired = {'pr': number, 'event': 'timeout', 'seconds': timeout}
     with github_api.Session(c, deadline=deadline if timeout else None) as session:
         # Metadata is a one-time read even in stock mode. Configured App
@@ -181,32 +204,12 @@ def watch(c, number, timeout=14400, interval=60, terminal=None, include_seen=Fal
         if timeout and time.monotonic() >= deadline:
             return expired
         session.require_app = True
-        caller = os.environ.get('ORCA_TERMINAL_HANDLE') or terminal
-        return _owned_watch(c, number, timeout, interval, caller, include_seen, deadline, session, repo_id)
+        pr_state = _watch_state(c, number, repo_id)
+        return _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
+                      key, generation, deadline, session, repo_id)
 
 
-def _owned_watch(c, number, timeout, interval, caller, include_seen, deadline, session, repo_id):
-    pr_state = _watch_state(c, number, repo_id)
-    key, generation = _claim(pr_state, caller, number)
-    error = None
-    try:
-        result = _watch(c, number, timeout, interval, caller, include_seen, pr_state, key,
-                        generation, deadline, session, repo_id)
-    except (ValueError, OSError, CommandError) as exc:
-        # These are the errors the CLI reports as re-armable watch outcomes.
-        error = exc
-    finally:
-        owned = _release(pr_state, key, generation)
-    if error is not None:
-        if owned:
-            raise error
-    elif owned or 'events' in result:
-        # Event results were committed while holding the ownership lock.
-        return result
-    return {'pr': number, 'event': 'superseded'}
-
-
-def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, generation,
+def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners, key, generation,
            deadline, session, repo_id):
     before = None
     previous_progress = None
@@ -219,7 +222,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, ge
     waiting_snapshot = False
     while first or time.monotonic() < deadline:
         first = False
-        if not _owns(pr_state, key, generation):
+        if not _owns(owners, key, generation):
             return superseded
         started = dict(session.stats)
         after, source, budget = _shared_snapshot(c, number, repo_id)
@@ -264,8 +267,8 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, ge
                               'blocked_until': deferred or session.blocked_until}), file=sys.stderr, flush=True)
         # Serialize the ownership check and event/receipt commit with registration.
         # A replacement may have started while collect was in flight.
-        with state.lock(pr_state, 'watch-pr-owners', wait_seconds=5):
-            if not _owns(pr_state, key, generation):
+        with state.lock(owners, 'watch-pr-owners', wait_seconds=5):
+            if not _owns(owners, key, generation):
                 return superseded
             if unavailable:
                 return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}
@@ -318,8 +321,8 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, ge
         remaining = max(0, deadline - time.monotonic())
         if remaining:
             time.sleep(min(delay, remaining))
-    with state.lock(pr_state, 'watch-pr-owners', wait_seconds=5):
-        if not _owns(pr_state, key, generation):
+    with state.lock(owners, 'watch-pr-owners', wait_seconds=5):
+        if not _owns(owners, key, generation):
             return superseded
         if waiting_snapshot:
             return {'pr': number, 'event': 'snapshot_unavailable', 'reason': source}

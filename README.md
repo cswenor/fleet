@@ -721,7 +721,9 @@ describe enrichment backoff. Full reuse does not reset its last-completed time.
 `watch-pr` looks up the repository ID on GitHub.com once per invocation. It uses
 the supervisor snapshot only when the slug and ID match, the PR is present, and
 publication age is at most one observed cycle plus 15 seconds. A snapshot with
-no ID or a different ID is ignored. Supervisors record collection start/finish, cycle period and
+no ID or a different ID is ignored. Quiesce Fleet before renaming or transferring
+its repository or reassigning the slug; re-arm after the change. Supervisors
+record collection start/finish, cycle period and
 expected next completion. The period includes collection time and the sleep
 interval; legacy snapshots infer collection duration from their publication mtime.
 `--debug` reports source, publication age, period, expected next completion,
