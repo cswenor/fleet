@@ -62,6 +62,13 @@ def main():
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon the exact stale fresh-piece plan when a PARK record exists')
+    p = sub.add_parser('lane-cutover', help='Main records final legacy lane dispositions before migration')
+    action = p.add_subparsers(dest='cutover_command', required=True)
+    action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
+    p = action.add_parser('attest', help='record evidence for an exact, vacant legacy claim set')
+    p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
+    p.add_argument('--pad-ref', required=True, metavar='TASK-N', help='Pad task with the recorded claims and dispositions')
+    p.add_argument('--evidence', required=True, help='non-secret disposition with the STOP and PARK IDs from claims')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
@@ -221,6 +228,12 @@ def main():
         usage_token = github_usage.configure(
             c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None),
             ref=getattr(args, 'ref', None))
+        if args.command == 'lane-cutover':
+            from . import lane_cutover
+            result = (lane_cutover.claims(c) if args.cutover_command == 'claims'
+                      else lane_cutover.attest(c, args.digest, args.evidence, pad_ref=args.pad_ref))
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command == 'retire':
             from .lane_retirement import retire
             print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr), indent=2))
