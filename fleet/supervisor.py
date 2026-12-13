@@ -496,12 +496,6 @@ def _stuck_progress_unknown(current, number):
         for entry in _stuck_queue_entries(current, number))
 
 
-def _stuck_repo_matches(record, repo_id):
-    # An explicit null preserves the unscoped behavior for non-GitHub.com
-    # snapshots; an absent field is legacy state, not identity evidence.
-    return 'repo_id' in record and record['repo_id'] == repo_id
-
-
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.get('pr_progress', {})
@@ -514,7 +508,7 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
             continue
         key = str(p['number'])
         prior = timers.get(key)
-        if prior is not None and not _stuck_repo_matches(prior, repo_id):
+        if prior is not None and prior.get('repo_id') != repo_id:
             prior = None
         if _stuck_progress_unknown(current, p['number']):
             if prior is not None:
@@ -958,7 +952,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending[:] = [event for event in pending
                   if not event['key'].startswith('pr_churn:')
                   and not (current_g is not None and event['key'].startswith('pr_stuck:')
-                           and not _stuck_repo_matches(event, repo_id))]
+                           and event.get('repo_id') != repo_id)]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -1210,6 +1204,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key]['churn_pr'] = event['pr']
+                if event['key'].startswith('pr_stuck:'):
+                    ledger['sent'][key]['stuck_event'] = event['key']
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
@@ -1223,11 +1219,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
-    # Pending events retain successful-recipient receipts through arbitrarily long outages.
+    # A pending stall retains its successful receipts even while its owner is unknown.
+    pending_stalls = {event['key'] for event in remaining if event['key'].startswith('pr_stuck:')}
     cutoff = time.time() - 7 * 86400
     # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if 'churn_pr' in v or k in protected or v['at'] > cutoff}
+                      if ('churn_pr' in v or k in protected or v.get('stuck_event') in pending_stalls
+                          or v['at'] > cutoff)}
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:
