@@ -572,10 +572,12 @@ for diagnosis only: the slots and Orca inventory are not one atomic observation.
 Plain `status` and the supervisor use the same inventory-checked projection.
 Plain `may-start` uses the same read-only preflight as disposable log launch:
 manual publication, descriptor-based execution support, positive Main liveness
-and Run visibility, fresh GitHub repository identity, quota, disk, committed lane
-imports, capacity and complete conflict-free launch inventory. It checks the
-default builder's quota and the worktree chosen by default slot selection. A
-positive result does not reserve a lane or prove a particular task, model
+and exact Main Run binding, fresh GitHub repository identity, quota, disk,
+committed lane imports, capacity and complete conflict-free launch inventory.
+It reads the folds under the admission lock after the live observations so an
+overlapping launch that has reserved capacity but not created a pane is visible.
+It checks the default builder's quota and the worktree chosen by default slot
+selection. A positive result does not reserve a lane or prove a particular task, model
 override, branch or OMP executable is ready. `launch` checks those separately
 and revalidates before dispatch. The explicit `may-start --lane-log` preview
 is unchanged: it checks history, not launch eligibility.

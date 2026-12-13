@@ -37,6 +37,8 @@ class LaneSupervisorTests(unittest.TestCase):
         self.inventory_omitted = []
         self.main = {'state': 'up'}
         self.run_id = 'run-scratch'
+        self.run_owner = 'main'
+        self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
 
@@ -47,10 +49,12 @@ class LaneSupervisorTests(unittest.TestCase):
             if (group, verb) == ('terminal', 'list'):
                 return {'terminals': self.terminals,
                         'hostScope': {'omittedHostIds': self.inventory_omitted}}
-            if (group, verb) == ('orchestration', 'run-show'):
+            if group == 'orchestration' and verb in ('run-show', 'run-current'):
+                if self.on_run_read:
+                    self.on_run_read()
                 if self.run_id is None:
                     raise CommandError('run_not_found')
-                return {'run': {'id': self.run_id}}
+                return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
             raise AssertionError(f'unexpected Orca command: {group} {verb}')
 
         out, err = StringIO(), StringIO()
@@ -184,20 +188,30 @@ class LaneSupervisorTests(unittest.TestCase):
         else:
             self.assertEqual(result['reasons'], [])
 
-    def test_plain_admission_requires_positive_main_and_visible_run(self):
-        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+    def test_plain_admission_requires_positive_main_and_exact_run_binding(self):
         self.assertAdmission()
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         for main in ({}, {'state': 'down'}, {'state': 'suspect'}, {'state': 'unknown'}):
             with self.subTest(main=main):
                 self.main = main
                 self.assertAdmission('configured Main not proven up')
         self.main = {'state': 'up'}
         self.run_id = None
-        self.assertAdmission('configured Main Run unavailable')
+        self.assertAdmission('configured Main Run binding unproven')
         self.run_id = 'run-other'
-        self.assertAdmission('configured Main Run identity unproven')
+        self.assertAdmission('configured Main Run binding unproven')
+        self.run_id = 'run-scratch'
+        self.run_owner = 'old-main'
+        self.assertAdmission('configured Main Run binding unproven')
         after = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         self.assertEqual(after, before)
+
+    def test_plain_admission_sees_dispatch_started_during_native_read(self):
+        self.c['builder']['max'] = 1
+        self.on_run_read = self.dispatch
+        self.assertAdmission('unresolved ownership or native input')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.a).phase, 'DISPATCHING')
+        self.assertEqual(self.terminals, [])
 
     def test_plain_admission_does_not_inherit_legacy_auto_merge_or_file_capacity(self):
         self.c['publication'] = {'mode': 'auto_merge'}

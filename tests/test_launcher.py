@@ -66,11 +66,11 @@ class RestartTests(unittest.TestCase):
     def orca(self, config, *args):
         self.calls.append(args)
         if args[:2] == ('orchestration', 'run-current'):
+            if args[2:] == ('--from', 'main'):
+                return {'run': {'id': 'run', 'coordinator_handle': 'main'}}
             if isinstance(self.binding, Exception):
                 raise self.binding
             return self.binding
-        if args[:2] == ('orchestration', 'run-show'):
-            return {'runId': args[-1]}
         if args[:2] == ('terminal', 'show'):
             return {'terminal': {'connected': True, 'writable': True, 'worktreeId': 'tree', 'incarnationId': self.incarnation}}
         if args[:2] == ('terminal', 'read'):

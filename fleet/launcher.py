@@ -552,16 +552,27 @@ def _log_snapshot_admission(c, s):
     return {'may_start': not reasons, 'reasons': reasons}
 
 
-def _log_preflight(c, s, folds, requested):
-    """Read-only preflight shared by the default-provider probe and an exact launch."""
-    inventory = s.get('inventory', {})
-    _veto_unowned_panes(inventory, folds)
+def _log_project_admission(c, s):
+    """The same live project gates apply to the probe and exact launch."""
+    from .mailbox import _binding
+
     admission = _log_snapshot_admission(c, s)
     if not admission['may_start']:
         raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
     repo_id = s.get('github', {}).get('repo_id')
     if type(repo_id) is not int or repo_id < 1:
         raise ValueError('launch withheld: GitHub repository ID unavailable')
+    main = c['coordinator']
+    try:
+        bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
+        _binding(bound.get('run'), main['run'], main['terminal'])
+    except CommandError as error:
+        raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+    return repo_id
+
+
+def _log_slot_admission(c, inventory, folds, requested):
+    _veto_unowned_panes(inventory, folds)
     chosen = requested or next((path for path, lane in folds.items()
                                 if lane.phase == 'FREE' and Path(path).is_dir()), None)
     if not chosen or not Path(chosen).is_dir():
@@ -570,15 +581,7 @@ def _log_preflight(c, s, folds, requested):
     if folds[chosen].released_completion is not None:
         from .steering import _main_terminal
         _main_terminal(c, operation='launch into a retired slot')
-    run_id = c['coordinator']['run']
-    try:
-        result = orca(c, 'orchestration', 'run-show', '--id', run_id)
-    except CommandError as error:
-        raise ValueError('launch withheld: configured Main Run unavailable: ' + str(error)) from error
-    if not isinstance(result, dict) or (result.get('runId') or
-            (result.get('run') or {}).get('id')) != run_id:
-        raise ValueError('launch withheld: configured Main Run identity unproven')
-    return chosen, repo_id
+    return chosen
 
 
 def log_may_start(c):
@@ -586,9 +589,13 @@ def log_may_start(c):
     s = {}
     try:
         _require_log_launch_mode(c)
-        folds = _lane_admission(c, None, None)
         s = snapshot.collect(c)
-        _log_preflight(c, s, folds, None)
+        _log_project_admission(c, s)
+        # Match the reservation boundary: observe folds after the slow native
+        # and network reads, and don't wait on slot leases under this lock.
+        with state.lock(c, 'lane-admission', track_holder=False):
+            folds = _lane_admission(c, None, None)
+            _log_slot_admission(c, s['inventory'], folds, None)
     except (ValueError, CommandError, OSError) as error:
         result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
     else:
@@ -698,7 +705,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         inventory = s.get('inventory', {})
         slots = c['builder']['slots']
         if logged:
-            chosen, repo_id = _log_preflight(c, s, folds, slot)
+            repo_id = _log_project_admission(c, s)
+            chosen = _log_slot_admission(c, inventory, folds, slot)
         else:
             occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
             chosen = str(Path(slot).expanduser().resolve()) if slot else next(

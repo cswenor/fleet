@@ -55,9 +55,11 @@ resets. Coordinate Project Alpha-only requests through Project Alpha Main, not i
 ### Rehearse lane-log migration and rollback
 
 **Disposable rehearsal only.** `lane_log: log` is not a live replacement yet:
-plain `may-start` and `restart` are unavailable, and `serve` requires
-`--no-deliver`. Do not change a live config or install/restart a service from
-this procedure. Main owns any later cutover and obtains owner approval for
+`restart` is unavailable and `serve` requires `--no-deliver`. Plain `may-start`
+checks [launch preflight](../design/lane-event-log.md#disposable-supervisor-projection),
+not the history-only preview used in this rehearsal. Do not change a live
+config or install/restart a service from this procedure. Main owns any later
+cutover and obtains owner approval for
 rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#legacy-import-and-cutover).
 
 1. **Quiesce before copying.** Main freezes launches, retirement, reconciliation,
