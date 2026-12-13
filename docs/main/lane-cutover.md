@@ -4,9 +4,9 @@ Main executes this in a project-specific, owner-approved window, from the
 configured Run-bound terminal. Use one pinned Fleet revision for CLI and
 supervisor. This is not a shared Orca restart. Log mode does not provide full
 legacy parity: `next` only proposes work and `restart` is unavailable; `serve --no-deliver` is
-observation-only unless [Run mail is enabled](../design/lane-event-log.md#disposable-supervisor-projection).
-Central snapshot push stops. Use bounded task-thread decision waits; do not
-rely on supervisor wake or automatic PARK.
+observation-only by default. [Central pushes and Run mail](../design/lane-event-log.md#disposable-supervisor-projection)
+require separate opt-ins. Use bounded task-thread decision waits; do not rely
+on supervisor wake or automatic PARK.
 
 ## Quiesce and retire under legacy authority
 
@@ -100,8 +100,9 @@ attestation or legacy receipts to manufacture vacancy.
    or locks.
    Switch the private config to `lane_log: log`. On systemd, use a project-unit
    drop-in that clears `ExecStart=` and repeats the installed command with
-   `serve --no-deliver`. Do not run `install-service` in log mode; the CLI does
-   not allow it. Preserve the existing environment-file drop-in. Reload
+   `serve --no-deliver`. For live Central publishing, append `--push-status`
+   to the `ExecStart` in the `lane-log.conf` drop-in. Do not run
+   `install-service` in log mode. Preserve the existing environment-file drop-in. Reload
    and start only this project's unit. Verify the effective arguments, fresh
    snapshot, and inventory-checked FREE at the live path before unfreezing.
 4. From bound Main, select an eligible fresh task manually. Run plain

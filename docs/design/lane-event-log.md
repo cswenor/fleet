@@ -620,23 +620,34 @@ Orca confirms its binding. After rebinding Main, update the configured
 terminal before resuming the wait; stale log-mode config cannot check or
 acknowledge Run deliveries. Lane state never filters or acknowledges its mail.
 
-Disposable `serve` still requires `--no-deliver`. Add `--run-mail` on Orca
-1.4.309 or later to send supervisor notices only to the configured Main Run.
-This includes urgent, stuck-PR and churn notices; routine PR status mail
-still requires `github.relay_status_events: true`. No unattended PTY input,
-builder wakes, other destinations, automatic PARK, event hooks or central
-push are enabled by this flag. Builders keep
-[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
+Disposable `serve` still requires `--no-deliver`. Fleet sends no unattended
+PTY input in log mode: stock Orca cannot condition input on the exact pane
+still having an idle empty composer.
 
-Run-mail mode keeps its own relay state under the supervisor lock. It journals
-each submission before starting Orca. A known refusal retries; a successful
-receipt suppresses repeats. If the reply is lost, Fleet looks up the native
-receipt when Orca provides a request ID. A crash or inconclusive lookup leaves
-the notice fenced, not eligible for resend. A nonzero `run_mail_unconfirmed`
-calls for checking Main's native inbox or the saved request ID in
-`supervisor-run-mail.json`; do not replay the send. The first enabled cycle
-starts without legacy mail history. Omitting `--run-mail` leaves this ledger
-untouched.
+Only `serve --no-deliver --push-status` enables configured Central pushes in
+log mode. Leave `--push-status` off for disposable observations, even if they
+inherit the live Central URL and token. The builder table shows lane tasks and
+states, including unreadable lanes. It does not link log-mode builder rows to
+PRs: branch names alone do not identify the PR source repository.
+A push failure does not stop local snapshots.
+
+Add `--run-mail` on Orca 1.4.309 or later to send urgent, stuck-PR and churn
+notices only to the configured Main Run. Before sending, Fleet checks that
+Orca names the configured terminal as that Run's coordinator. An unavailable
+or mismatched binding defers sending and reports a local error. Routine PR
+status mail still requires `github.relay_status_events: true`. Neither flag
+enables builder wakes, automatic PARK, event hooks or unattended input.
+Builders keep [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
+
+Run-mail mode keeps its own relay state under the supervisor lock. Each
+queued notice retains its meaning and delivery key. Fleet journals submission
+before starting Orca. A known refusal retries; a successful receipt suppresses
+repeats. If the reply is lost, Fleet looks up the native receipt when Orca
+provides a request ID. A crash or inconclusive lookup leaves the notice fenced,
+not eligible for resend. A nonzero `run_mail_unconfirmed` calls for checking
+Main's native inbox or the saved request ID in `supervisor-run-mail.json`;
+do not replay the send. The first enabled cycle starts without legacy mail
+history. Omitting `--run-mail` leaves this ledger untouched.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal

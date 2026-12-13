@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
+with builder rows from lane folds. Scratch observations remain local by default;
+Orca delivery and lane mutation remain disabled.
+
 **TASK-369:** Disposable log-mode launch refuses before reserving a lane or
 creating a pane if final Pad eligibility finds a different nearest plan than
 model selection did. Retry to pick up the new plan's model and quota provider.

@@ -995,7 +995,41 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
+def _push_logged(c, s):
+    # Central renders inventory.builders, not lane_log. Include unreadable lanes
+    # so contention is not shown as zero builders. Omit branch: Central's
+    # branch-only join cannot identify the head repository of a same-name PR.
+    builders = []
+    for lane in s['lane_log']['lanes']:
+        if lane['phase'] == 'FREE':
+            continue
+        row = {'state': lane['phase']}
+        if ref := lane.get('ref'):
+            row['task'] = ref
+        else:
+            row['title'] = lane['slot']
+        if 'reason' in lane:
+            row['flags'] = [lane['reason']]
+        builders.append(row)
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
+
+
+def _publish_logged(c, s, previous_snapshot, started, push_status, failures):
+    _collection_timing(c, s, previous_snapshot, started)
+    state.write(c, 'snapshot', s)
+    if push_status:
+        try:
+            _push_logged(c, s)
+        except Exception:
+            # Preserve the local snapshot and redact push errors.
+            failures.append('snapshot push unavailable')
+
+
+def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -1003,12 +1037,12 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
         raise ValueError('--run-mail requires lane_log: log and --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
+    failures = []
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
         if not run_mail:
-            _collection_timing(c, s, previous_snapshot, collection_started)
-            state.write(c, 'snapshot', s)
-            report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
+            _publish_logged(c, s, previous_snapshot, collection_started, push_status, failures)
+            report = {'pending': 0, 'delivery_failures': failures, 'delivery_enabled': False,
                       'lane_log': s['lane_log']}
             if c.get('_github_debug'):
                 report['github_requests'] = s.get('github_requests', {})
@@ -1029,8 +1063,9 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
                 break
             del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
-    # Churn retries are projections of the current observation/config, not stale mail.
-    pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
+    if not logged:
+        # Legacy churn retries are projections of the current observation/config.
+        pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
     if repo_id is not None:
@@ -1093,10 +1128,10 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
             candidate = _lane_free_candidate(c, builder)
             if candidate:
                 lane_free[builder['path']] = candidate
-    failures = {error for error in s.get('errors', [])
-                if error.endswith(' collection unavailable')}
+    collection_failures = {error for error in s.get('errors', [])
+                           if error.endswith(' collection unavailable')}
     previous_failures = ledger.get('collection_failure_streaks', {})
-    streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in failures}
+    streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in collection_failures}
     ledger['collection_failure_streaks'] = streaks
     active = alerts(s, c, lane_free) + pr_alerts + main_alerts(c, s, ledger, time.time())
     active = [a for a in active if a['key'].removeprefix('error:') not in streaks
@@ -1139,6 +1174,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
     next_active = dict(active_stuck)
     legacy_keys = set()
     churn_notified = {r['churn_pr'] for r in ledger['sent'].values() if 'churn_pr' in r}
+    if logged:
+        churn_notified.update(event['pr'] for event in pending if event['key'].startswith('pr_churn:'))
     for a in active:
         if a['key'].startswith('pr_churn:'):
             if a['pr'] not in churn_notified:
@@ -1191,20 +1228,23 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
         pending.extend(_turn_limit_reports(c, s, ledger))
         pending.extend(wake_main(c, ledger, time.time(), deliver))
         pending.extend(wake_builders(c, ledger, time.time(), deliver))
-    _collection_timing(c, s, previous_snapshot, collection_started)
+        _collection_timing(c, s, previous_snapshot, collection_started)
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without
         # delivering them, including retries queued while opted in.
         pending = [event for event in pending
                    if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
         ledger['pending'] = pending
-    state.write(c, 'snapshot', s)
+    if logged:
+        _publish_logged(c, s, previous_snapshot, collection_started, push_status, failures)
+    else:
+        state.write(c, 'snapshot', s)
     state.write(c, ledger_name, ledger)
     inventory = s.get('inventory')
     remaining = []
-    failures = []
     protected = set()
-    if current_g is not None:
+    # Log mail keeps its queued meaning and key even when later GitHub evidence changes.
+    if not logged and current_g is not None:
         reclassified = []
         for event in pending:
             updated = _group_alerts([event], current_g)[0]
@@ -1218,6 +1258,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
                     ledger['sent'][new_key] = ledger['sent'][old_key]
             reclassified.append(updated)
         pending = reclassified
+    run_blocked = False
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
@@ -1269,6 +1310,11 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
         main_run = c['coordinator']['run']
         main_recipient = 'run:' + main_run
         recipients = [main_recipient] if logged else list(event.get('recipients', [main_recipient]))
+        if logged:
+            # A corrected Main Run must not make an already submitted notice eligible again.
+            run_key = digest(event['key'])
+            if run_key in ledger['sent']:
+                continue
         # Legacy only: the inactivity timer has no builder watch-pr equivalent.
         if not logged and event['key'].startswith('pr_stuck:'):
             owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
@@ -1277,10 +1323,13 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
         if (event['key'].startswith('pr_stuck:') and current_g is not None
                 and _stuck_progress_unknown(current_g, event.get('pr'))):
             remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
+            if logged:
+                protected.add(run_key)
+            else:
+                protected.update(digest([event['key'], r]) for r in recipients)
             continue
         for recipient in recipients:
-            key = digest([event['key'], recipient])
+            key = run_key if logged else digest([event['key'], recipient])
             if key in ledger['sent']:
                 continue
             if event.get('park') and recipient == event['recipients'][0]:
@@ -1293,6 +1342,16 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
                     continue
             if not (deliver or run_mail):
                 continue
+            if run_blocked:
+                continue
+            if logged:
+                try:
+                    bound = mailbox.request(c, 'run-show', '--id', main_run).get('run')
+                    mailbox._binding(bound, main_run, c['coordinator']['terminal'])
+                except mailbox.MailboxError as error:
+                    failures.append({'recipient': main_recipient, 'code': str(error)})
+                    run_blocked = True
+                    continue
             try:
                 if logged:
                     _send_run_mail(c, event, ledger['sent'], key, repo_id,
@@ -1312,10 +1371,14 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
                 failures.append({'recipient': recipient, 'code': code})
         # Only the legacy inactivity copy needs branch ownership discovery.
         resolved = logged or not event['key'].startswith('pr_stuck:') or inventory is not None
-        done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
+        done = (run_key in ledger['sent'] if logged else resolved
+                and all(digest([event['key'], r]) in ledger['sent'] for r in recipients))
         if not done:
             remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
+            if logged:
+                protected.add(run_key)
+            else:
+                protected.update(digest([event['key'], r]) for r in recipients)
         elif not logged and c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
@@ -1323,7 +1386,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
     cutoff = time.time() - 7 * 86400
     # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if 'churn_pr' in v or k in protected or v['at'] > cutoff}
+                      if v.get('unconfirmed') or 'churn_pr' in v or k in protected or v['at'] > cutoff}
     if not logged:
         try:
             ledger['push'] = push(c, s, ledger.get('push', {}))
@@ -1341,7 +1404,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, run_mail=False):
     return s, report
 
 
-def serve(c, deliver=True, once=False, *, run_mail=False):
+def serve(c, deliver=True, once=False, *, run_mail=False, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1351,7 +1414,8 @@ def serve(c, deliver=True, once=False, *, run_mail=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler, run_mail=run_mail)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler,
+                              run_mail=run_mail, push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break
