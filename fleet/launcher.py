@@ -193,7 +193,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
         # A narrow fetch refspec can leave origin/main stale. FETCH_HEAD can
         # belong to a concurrent fetch in the same checkout.
         temporary = 'refs/fleet/next-piece/' + str(uuid4())
-        run(['git', 'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=',
+        run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
              'origin', 'refs/heads/main:' + temporary], slot)
         try:
             destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
@@ -206,7 +206,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
     except CommandError as exc:
         raise ValueError('launch withheld: next-piece merge commit is not reachable from fetched main') from exc
     if current != branch:
-        run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
+        run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
         _rules_after_checkout(c, slot, destination)
     if dry_run:
@@ -219,9 +219,9 @@ def _prepare_next_piece(c, slot, current, previous, branch, merge, *, dry_run):
             os.fsync(fd)
         finally:
             os.close(fd)
-        run(['git', 'switch', '--no-overwrite-ignore', '-c', branch, destination], slot)
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', '-c', branch, destination], slot)
     elif current != branch:
-        run(['git', 'switch', '--no-overwrite-ignore', branch], slot)
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', branch], slot)
     if current != branch and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: next-piece checkout left uncommitted tracked work')
     if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref

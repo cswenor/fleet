@@ -1604,6 +1604,51 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.prepare(), piece)
         self.assertEqual(self.git('rev-parse', 'refs/tags/local-keep'), tagged)
 
+    def add_piece_submodule(self):
+        source = self.root / 'submodule-source'
+        self.git('init', '-b', 'main', str(source))
+        self.git('-C', str(source), 'config', 'user.email', 'test@example.invalid')
+        self.git('-C', str(source), 'config', 'user.name', 'Test')
+        (source / '.gitignore').write_text('notes\n')
+        self.git('-C', str(source), 'add', '.gitignore')
+        self.git('-C', str(source), 'commit', '-m', 'ignore local notes')
+        self.git('-c', 'protocol.file.allow=always', 'submodule', 'add', str(source), 'sub')
+        self.git('commit', '-m', 'add submodule')
+        self.git('push', 'origin', 'main')
+
+    def test_next_piece_fetch_does_not_update_submodule_refs(self):
+        self.add_piece_submodule()
+        piece = self.plan_piece(retired=True)
+        self.git('config', 'fetch.recurseSubmodules', 'true')
+        self.git('-C', 'sub', 'config', 'protocol.file.allow', 'always')
+        before = self.git('-C', 'sub', 'rev-parse', 'origin/main')
+        self.git('-C', str(self.root / 'submodule-source'), 'commit', '--allow-empty', '-m', 'remote advance')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'origin/main'), before)
+
+    def test_next_piece_checkout_does_not_overwrite_ignored_submodule_file(self):
+        self.add_piece_submodule()
+        self.plan_piece(retired=True)
+        old_submodule = self.git('-C', 'sub', 'rev-parse', 'HEAD').strip()
+        self.git('switch', 'main')
+        notes = self.slot / 'sub' / 'notes'
+        notes.write_text('published')
+        self.git('-C', 'sub', 'add', '-f', 'notes')
+        self.git('-C', 'sub', '-c', 'user.email=test@example.invalid',
+                 '-c', 'user.name=Test', 'commit', '-m', 'publish notes path')
+        self.git('add', 'sub')
+        self.git('commit', '-m', 'advance submodule')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '--recurse-submodules', 'task-123-previous')
+        notes.write_text('private')
+        self.git('config', 'submodule.recurse', 'true')
+        try:
+            with self.assertRaisesRegex(ValueError, 'checkout left uncommitted tracked work'):
+                self.prepare()
+        finally:
+            self.assertEqual(notes.read_text(), 'private')
+            self.assertEqual(self.git('-C', 'sub', 'rev-parse', 'HEAD').strip(), old_submodule)
+
     def test_next_piece_fetches_main_even_with_narrow_remote_refspec(self):
         piece = self.plan_piece(retired=True)
         self.git('push', 'origin', 'HEAD')
