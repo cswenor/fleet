@@ -97,6 +97,72 @@ class UrgentRelayTests(unittest.TestCase):
         self.cycle(8 * 86400 + 1)
         self.assertEqual(len(self.calls), 1)
 
+    def test_replacement_repo_does_not_inherit_churn_receipts(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.calls.clear()
+                self.s = snapshot()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                self.s['github']['prs'][0]['churn'] = {
+                    'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
+                self.cycle(0)
+                if legacy:
+                    ledger = state.read(self.c, 'supervisor')
+                    for receipt in ledger['sent'].values():
+                        receipt.pop('repo_id', None)
+                    state.write(self.c, 'supervisor', ledger)
+                else:
+                    self.s['github']['repo_id'] = 456
+                self.cycle(1)
+                self.cycle(2)
+                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                                 ['[urgent] PR #1 churn advisory'] * 2)
+
+    def test_disarm_requires_an_armed_baseline_from_the_same_repo(self):
+        self.c.update(github={'relay_status_events': True},
+                      publication={'mode': 'auto_merge', 'hold_label': 'hold'})
+        for change in ('same', 'replacement', 'legacy'):
+            with self.subTest(change=change):
+                self.calls.clear()
+                self.s = snapshot()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                   'active_alerts': {}})
+                pr = self.s['github']['prs'][0]
+                armed = {'enabled_by': {'login': 'owner'}}
+                pr.update(auto_merge=armed, merge_queue_entry=None)
+                self.cycle(0)
+                if change == 'replacement':
+                    self.s['github']['repo_id'] = 456
+                elif change == 'legacy':
+                    ledger = state.read(self.c, 'supervisor')
+                    ledger['github'].pop('repo_id')
+                    state.write(self.c, 'supervisor', ledger)
+                pr['auto_merge'] = None
+                self.cycle(1)
+                expected = ['PR #1 auto_merge disarmed'] if change == 'same' else []
+                self.assertEqual([e['subject'] for e, _ in self.calls], expected)
+
+                pr['auto_merge'] = armed
+                self.cycle(2)
+                pr['auto_merge'] = None
+                self.cycle(3)
+                self.assertEqual([e['subject'] for e, _ in self.calls],
+                                 expected + ['PR #1 auto_merge armed', 'PR #1 auto_merge disarmed'])
+
+    def test_replacement_repo_can_report_the_same_disarm(self):
+        self.c.update(github={'relay_status_events': True},
+                      publication={'mode': 'auto_merge', 'hold_label': 'hold'})
+        pr = self.s['github']['prs'][0]
+        armed = {'enabled_by': {'login': 'owner'}}
+        for now, repo_id in enumerate((123, 456)):
+            self.s['github']['repo_id'] = repo_id
+            pr.update(auto_merge=armed, merge_queue_entry=None)
+            self.cycle(now * 2)
+            pr['auto_merge'] = None
+            self.cycle(now * 2 + 1)
+        self.assertEqual([e['subject'] for e, _ in self.calls], ['PR #1 auto_merge disarmed'] * 2)
+
     def test_churn_threshold_overrides_and_marker_only_alert(self):
         pr = self.s['github']['prs'][0]
         settings = {'commits': None, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 32}

@@ -174,6 +174,10 @@ designations are ignored until Main re-adds them. The
 [cutover procedure](main/github-watch.md#supervisor-pr-relays-and-critical-paths)
 requires an owner-approved supervisor restart before `add` or `remove` and
 restoring the designation backup on downgrade.
+TASK-312 / TASK-313 bind supervisor churn suppression and auto-merge transition
+evidence to the GitHub.com repository ID and PR number, using existing reads.
+A legacy churn receipt may re-advise once; a legacy auto-merge baseline cannot
+prove a disarm. See the [supervisor relay upgrade notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
 
 ## Remaining work and concrete acceptance
 
