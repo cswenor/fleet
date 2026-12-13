@@ -117,7 +117,7 @@ class RestartTests(unittest.TestCase):
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
             return branch, inventory, None
 
-        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(health, 'coordinator', side_effect=lambda _: self.main_liveness), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main_liveness), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):

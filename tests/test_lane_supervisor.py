@@ -63,7 +63,7 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(health, 'orca', side_effect=native),
               patch.object(launcher, 'orca', side_effect=native),
               patch.object(launcher, 'require_descriptor_exec'),
-              patch.object(health, 'coordinator', side_effect=lambda _: self.main),
+              patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main),
               patch.object(snapshot, '_github', return_value=self.github),
               patch.object(snapshot.quota, 'collect', return_value=self.quota),
               patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
@@ -215,6 +215,16 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.main = {'state': 'up', 'incarnation_id': 'main-inc'}
                 self.on_run_read = lambda: setattr(self, 'main', after)
                 self.assertAdmission(reason)
+
+    def test_plain_admission_refreshes_inventory_after_main_proof(self):
+        def open_diagnostic_shell():
+            self.terminals.append({
+                'handle': 'shell', 'worktreeId': 'left', 'worktreePath': self.a,
+                'incarnationId': 'shell-inc', 'connected': True,
+            })
+
+        self.on_run_read = open_diagnostic_shell
+        self.assertAdmission('unjournaled or ambiguous pane')
 
     def test_plain_admission_sees_dispatch_started_during_native_read(self):
         self.c['builder']['max'] = 1

@@ -567,7 +567,7 @@ def _require_log_main(c, before):
         _binding(bound.get('run'), main['run'], main['terminal'])
     except CommandError as error:
         raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
-    after = health.coordinator(c)
+    after = health.coordinator(c, require_current_agent=True)
     if reason := _log_main_refusal(after):
         raise ValueError('launch withheld: ' + reason)
     if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
@@ -606,11 +606,12 @@ def log_may_start(c):
         _require_log_launch_mode(c)
         s = snapshot.collect(c)
         _log_project_admission(c, s)
+        inventory = health.collect(c)
         # Match the reservation boundary: observe folds after the slow native
         # and network reads, and don't wait on slot leases under this lock.
         with state.lock(c, 'lane-admission', track_holder=False):
             folds = _lane_admission(c, None, None)
-            _log_slot_admission(c, s['inventory'], folds, None)
+            _log_slot_admission(c, inventory, folds, None)
     except (ValueError, CommandError, OSError) as error:
         result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
     else:
@@ -657,9 +658,6 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'run': c['coordinator']['run'],
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
-    # A binding can survive when Main's omp exits. Observe both after the
-    # preparation subprocesses, just before the local reservation.
-    _require_log_main(c, health.coordinator(c))
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
@@ -1025,6 +1023,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             native = health.collect(c)
             if _exact_tree(native, chosen)['id'] != w['id']:
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
+            # A binding can survive Main's exit; check both again after the
+            # preparation subprocesses, immediately before reservation.
+            _require_log_main(c, health.coordinator(c, require_current_agent=True))
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
