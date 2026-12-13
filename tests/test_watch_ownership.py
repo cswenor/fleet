@@ -25,7 +25,7 @@ class WatchOwnershipTests(unittest.TestCase):
             patch.object(watcher.time, 'time', side_effect=lambda: self.now),
             patch.object(watcher.time, 'sleep', side_effect=self.sleep),
             patch.object(watcher, 'gh', return_value={'id': 1234}),
-            patch.object(github, 'collect', side_effect=lambda *args: self.current),
+            patch.object(github, 'collect', side_effect=lambda *args, **kwargs: self.current),
             patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})),
         ]
         mocks = [p.start() for p in patches]
@@ -82,8 +82,8 @@ class WatchOwnershipTests(unittest.TestCase):
     def test_initial_in_flight_collect_cannot_return_stale_event_or_receipt(self):
         stale = history(pull(merge_state='DIRTY'))
 
-        def collect(*args):
-            self.collect.side_effect = lambda *args: self.current
+        def collect(*args, **kwargs):
+            self.collect.side_effect = lambda *args, **kwargs: self.current
             self.replace(terminal='lane-a')
             return stale
 
@@ -96,7 +96,7 @@ class WatchOwnershipTests(unittest.TestCase):
         stale = history(pull(merge_state='DIRTY'))
         calls = 0
 
-        def collect(*args):
+        def collect(*args, **kwargs):
             nonlocal calls
             calls += 1
             if calls == 2:
@@ -117,8 +117,8 @@ class WatchOwnershipTests(unittest.TestCase):
     def test_github_error_after_replacement_returns_superseded(self):
         error = GhError('repos/owner/repo/pulls/7', 502)
 
-        def collect(*args):
-            self.collect.side_effect = lambda *args: self.current
+        def collect(*args, **kwargs):
+            self.collect.side_effect = lambda *args, **kwargs: self.current
             self.replace(terminal='lane-a')
             raise error
 

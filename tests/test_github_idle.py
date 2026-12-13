@@ -19,6 +19,7 @@ class IdleCollectionTests(unittest.TestCase):
         self.entries = []
         self.tip = 'base'
         self.repo_id = 1234
+        self.api = 'https://api.github.com'
         self.queue_unknown = False
         self.runs = []
         self.paths = []
@@ -38,7 +39,7 @@ class IdleCollectionTests(unittest.TestCase):
                 'nodes': copy.deepcopy(self.entries), 'pageInfo': {'hasNextPage': False}}}}}}
         if path == 'repos/owner/repo':
             return {'full_name': 'owner/repo', 'default_branch': 'main', 'id': self.repo_id,
-                    'url': 'https://api.github.com/repos/owner/repo'}
+                    'url': self.api + '/repos/owner/repo'}
         if '/git/ref/heads/' in path:
             return {'object': {'sha': self.tip}}
         if '/pulls?state=all' in path:
@@ -59,6 +60,7 @@ class IdleCollectionTests(unittest.TestCase):
     def pr(self, state='open', merged=None):
         return {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
                 'head': {'sha': 'feature', 'ref': 'feature'}, 'state': state,
+                'base': {'repo': {'id': self.repo_id}},
                 'mergeable_state': 'clean', 'created_at': self.now, 'updated_at': self.now,
                 'closed_at': self.now if state == 'closed' else None, 'merged_at': merged}
 
@@ -74,6 +76,19 @@ class IdleCollectionTests(unittest.TestCase):
         second = self.collect(first)
         self.assertEqual(second['repo_id'], 4321)
         self.assertEqual(second['merge_group_runs'], [])
+
+    def test_collection_refuses_pr_from_a_different_repository(self):
+        self.prs = [self.pr('closed', merged=self.now)]
+        self.repo_id = 4321  # Metadata and listed PR now disagree.
+        with self.assertRaisesRegex(CommandError, 'repository ID changed'):
+            self.collect({})
+
+    def test_enterprise_idle_still_reuses_same_repository_history(self):
+        self.api = 'https://github.example.com/api/v3'
+        first = self.collect({})
+        second = self.collect(first)
+        self.assertIsNone(second['repo_id'])
+        self.assertFalse(any('/commits?' in path for path in self.paths))
 
     def test_unchanged_idle_skips_commit_scan_and_group_enrichment(self):
         first = self.collect({})

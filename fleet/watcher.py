@@ -232,7 +232,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, ge
             if session.auth.get('kind') == 'app_installation':
                 try:
                     session.check_deadline()
-                    after = github.collect(c, number)
+                    after = github.collect(c, number, expected_repo_id=repo_id)
                     waiting_snapshot = False
                 except github_api.CollectionDeadlineExpired:
                     waiting_snapshot = False
@@ -314,7 +314,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, key, ge
                     delay = interval
                 previous_progress = progress
                 before = after
-        delay = max(delay, session.blocked_until - time.time())
+        # A GitHub read may be backed off, but a new local snapshot can arrive meanwhile.
         remaining = max(0, deadline - time.monotonic())
         if remaining:
             time.sleep(min(delay, remaining))

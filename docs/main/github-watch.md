@@ -36,9 +36,9 @@ snapshot, watches ignore its old snapshots. App-backed watches collect PR data
 directly during that gap, increasing GitHub reads. Main coordinates supervisor
 restarts with the owner. Stock-only watches wait for publication, then return
 `snapshot_unavailable` (exit 6) after three missed cycles plus slack or the
-bounded watch timeout. Diagnose the supervisor before
-re-arming. Only a resolved App identity permits direct fallback; invalid App
-credentials never permit stock reads. `status` reuses fresh shared GitHub data
+bounded watch timeout. Diagnose the supervisor before re-arming. Only a resolved
+App permits direct PR reads, and the PR's base repository must have the verified
+ID. `status` reuses fresh shared GitHub data
 while still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
 `fleet status` / JSON `github_usage` shows top hourly process consumers (60-second

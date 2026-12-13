@@ -55,7 +55,7 @@ class SharedSnapshotTests(unittest.TestCase):
                                      return_value=history(pull(draft=True))) as collect:
                     state.write(self.c, 'snapshot', dict(self.saved, github=saved))
                     result = self.watch()
-                    collect.assert_called_once_with(self.c, 7)
+                    collect.assert_called_once_with(self.c, 7, expected_repo_id=1234)
                     self.assertNotIn('event', result)
                     self.assertIn('draft', result['events'][0]['subject'])
 
@@ -97,13 +97,14 @@ class SharedSnapshotTests(unittest.TestCase):
                 with patch.object(watcher.time, 'time', return_value=1000), patch.object(
                         watcher.github, 'collect', return_value=self.current) as collect, patch('sys.stderr', stderr):
                     self.watch()
-                collect.assert_called_once_with(self.c, 7)
+                collect.assert_called_once_with(self.c, 7, expected_repo_id=1234)
                 self.assertEqual(json.loads(stderr.getvalue())['snapshot'], reason)
 
     def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
         self.c.update(root=self.c['_state'], github={'read_auth': {'configured': True}})
         pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
               'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
+              'base': {'repo': {'id': 1234}},
               'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
               'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
         next_page = 'https://api.github.com/repos/owner/repo/commits/sha/check-runs?page=2'
@@ -175,12 +176,37 @@ class SharedSnapshotTests(unittest.TestCase):
                 else:
                     self.assertIn('draft', result['events'][0]['subject'])
 
+    def test_low_metadata_budget_does_not_delay_local_snapshot_polling(self):
+        clock = [1000]
+
+        def run(argv, **kwargs):
+            headers = ('X-RateLimit-Limit: 100\nX-RateLimit-Remaining: 9\n'
+                       'X-RateLimit-Reset: 5000')
+            return subprocess.CompletedProcess(argv, 0,
+                                               f'HTTP/2 200\n{headers}\n\n{{"id":1234}}', '')
+
+        def publish(seconds):
+            clock[0] += seconds
+            if clock[0] < 1020:
+                state.write(self.c, 'snapshot', dict(self.saved,
+                            github=dict(history(pull(state='merged')), repo_id=1234)))
+
+        self.c['root'] = self.c['_state']
+        state.write(self.c, 'snapshot', self.saved)
+        with patch.object(watcher, 'gh', gh), \
+                patch('fleet.commands.subprocess.run', side_effect=run), \
+                patch.object(watcher.time, 'time', side_effect=lambda: clock[0]), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.time, 'sleep', side_effect=publish):
+            result = watcher.watch(self.c, 7, timeout=20, interval=5)
+        self.assertEqual(result['event'], 'merged')
+
     def test_late_budget_deferral_returns_timeout_instead(self):
         for elapsed in (1, 3):
             with self.subTest(elapsed=elapsed):
                 clock = [1000]
 
-                def collect(*args):
+                def collect(*args, **kwargs):
                     clock[0] += elapsed
                     raise github_api.BudgetLow(1200)
 
@@ -218,7 +244,7 @@ class SharedSnapshotTests(unittest.TestCase):
         clock = [1000]
         self.current['prs'][0]['draft'] = True
 
-        def finish_late(*args):
+        def finish_late(*args, **kwargs):
             clock[0] += 3
             return self.current
 
