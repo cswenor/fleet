@@ -48,6 +48,22 @@ class LaneVacancyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'visibility unavailable'):
             lane_vacancy.require_no_process(self.lane)
 
+    def test_lost_visibility_during_pid_enumeration_is_not_vacancy(self):
+        scandir = os.scandir
+        for line, diagnosis in (
+            (f'25 29 0:23 / {self.proc} rw - proc proc rw,hidepid=2\n', 'without hidepid'),
+            (f'26 29 0:42 / {self.proc} rw - proc proc rw\n', 'mount changed'),
+        ):
+            self.mount('rw')
+
+            def changed_mount(path):
+                self.mountinfo.write_text(line)
+                return scandir(path)
+
+            with self.subTest(diagnosis=diagnosis), patch.object(os, 'scandir', side_effect=changed_mount):
+                with self.assertRaisesRegex(ValueError, diagnosis):
+                    lane_vacancy.require_no_process(self.lane)
+
     def test_scan_vetoes_exact_session_in_exec_or_pending_shell(self):
         (self.proc / '999999').mkdir()  # A PID that disappeared during enumeration.
         for cmdline in (b'/bin/omp\0--session-id\0exact-session\0',
