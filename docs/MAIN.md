@@ -31,9 +31,13 @@ Before entering the command, Project Alpha Main should read the reserved termina
 current screen and confirm it is still a ready shell; accepted input alone does
 not prove a started turn. Do not start another Main if submission is ambiguous.
 If another terminal is intentionally chosen, first follow the
-[legacy decision drain procedure](main/task-threads.md#before-a-coordinator-run-handoff).
-Then use `run-use --from` there, update `coordinator.terminal` in private config
-(and committed host binding via PR), and reinstall only fleet's service.
+[decision drain for your lane mode](main/task-threads.md#before-a-coordinator-run-handoff).
+Then use `run-use --from` there and update `coordinator.terminal` in private config
+(and committed host binding via PR). For legacy mode, reinstall only Fleet's
+project service. For log mode, do not run `install-service`: follow the
+[log-mode unit configuration](main/lane-cutover.md#import-verify-then-switch), preserve
+its `serve --no-deliver` drop-in, and use the approved restart of only the
+existing project unit. Confirm its fresh snapshot observes the new Main.
 Do not use a stale handle or dual-send.
 
 ## First read and inspect
@@ -71,7 +75,7 @@ Keep repository decisions and phase status in the [roadmap](ROADMAP.md).
 
 | When you are… | The rule that applies | Open |
 |---|---|---|
-| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. Drain legacy decisions before transferring the Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
+| Starting Main or binding the coordinator | Use Main's own reserved terminal; builder terminals must never bind to any Run. Drain decisions before transferring the Run. | [Start](#start), [startup checklist](#first-read-and-inspect), then [bound inbox wait](main/inbox-wait.md#run-the-bound-wait) |
 | Choosing, briefing, launching, relaunching, or changing the next builder model | Post the confirmed Pad brief first; a proposal reserves nothing. Verify the actual model/thinking. | [Launch and hand off builders](main/launch-builders.md#brief-and-launch-builders) and [quota admission](main/supervisor-health.md#quota-and-park) |
 | Reading risk alerts, diagnosing a wake, or resolving quota/PARK | Unknown evidence is not permission; never stop a builder on quota evidence alone. | [Supervisor health, quota and wakes](main/supervisor-health.md) |
 | Receiving or recovering inbox deliveries, changing wake filters, or inspecting stale mail | A bound terminal and its Run share one native Delivery; ack only after processing all rows, never replay a lost consuming request. | [Inbox waits and read-only stale mail](main/inbox-wait.md) |
