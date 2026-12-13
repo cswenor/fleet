@@ -123,7 +123,9 @@ instructions for branch publication, watching, PR reports and completion.
 Open the normal Fleet task thread from the prepared Fleet lane. Leave its
 branch, files and remotes intact; keep its private Fleet config for task-thread
 commands. Use a task-owned private directory **outside** the lane and any
-shared checkout. For new work, use a full standalone clone and task branch:
+shared checkout. Git config that redirects pushes or publishes extra refs
+(`pushInsteadOf`, `insteadOf`, `push.followTags`, remote groups) is out of contract
+in both checkouts. For new work, use a full standalone clone and task branch:
 
 ```sh
 clone_dir=$(mktemp -d /tmp/fleet-bot.XXXXXXXX) &&
@@ -151,7 +153,7 @@ full review coverage, actual model/thinking and final-head CI.
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
 typed PR report. Require exact-head Main GO replying to **this launch's**
 question, identifying the bot PR, target SHA and review session. Recheck the
-live bot base/head, then merge manually with explicit bot `--repo` and
+live bot base tip (`baseRef.target.oid`) and head, then merge with explicit bot `--repo` and
 `--match-head-commit`. No Fleet auto-merge or rollout.
 
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
@@ -169,15 +171,15 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-For PARK, push bot WIP and record its branch, head, PR (if any), and next action
-on Pad. Before pushing Fleet, use `git remote get-url origin` and
-`git remote get-url --push --all origin`: the fetch URL and exactly one push URL
-must name `github.com/cswenor/fleet`. Otherwise stop and ask Main to reconcile.
-From the prepared Fleet branch also run
-`git push origin HEAD:refs/heads/"$(git branch --show-current)"` without force.
-The unchanged Fleet branch must exist remotely at lane HEAD before `thread parked`;
-that receipt does not check the bot clone. Do not open a Fleet PR or claim no-PR
-completion for unfinished bot work.
+For PARK, in each checkout verify `origin` fetch and sole push URLs
+(`git remote get-url --push --all origin`) name its canonical GitHub.com repo.
+Push only its current branch, without force:
+`git push --no-follow-tags origin HEAD:refs/heads/"$(git branch --show-current)"`.
+Verify the bot branch with
+`git ls-remote https://github.com/cswenor/fleet-review-bot "refs/heads/$BOT_BRANCH"`;
+require its SHA to equal the pushed bot head. Put that ref/SHA, any PR and next
+action in the Pad resume note. `thread parked` checks only Fleet's unchanged
+branch. No Fleet PR or no-PR settlement for unfinished work.
 
 
 ### Per-launch builder model selection (TASK-121)
