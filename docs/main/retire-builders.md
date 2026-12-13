@@ -40,6 +40,8 @@ object substitution, or other object rewriting. Fleet refuses replace refs
 and grafts; reconcile manually before retrying. The Pad handoff's first line
 must name the finished ref and a real action, for example
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
+If Fleet cannot durably record the fresh-branch plan, it sends no `/exit`.
+Inspect the retirement receipt before taking any recovery action.
 After verified exit, Fleet creates
 `task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
 in the new launch. Local commits stay on the old branch. A retry accepts an

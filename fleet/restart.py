@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -729,6 +730,13 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         receipt['session'] = proof = latest
         with state.lock(c, 'retirements', wait_seconds=0):
             journal_retirement()
+            if next_piece_branch:
+                # A crash after exit must not let recovery mistake this for an ordinary same-ref launch.
+                fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')

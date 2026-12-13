@@ -139,13 +139,13 @@ instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
 Existing prompt text, review semantics, CI and App enforcement are unchanged.
 Project config updates and consumer resync are Main-owned.
 
+**TASK-269** ([PR #101](https://github.com/cswenor/fleet/pull/101)): A
+[guarded legacy same-ref restart after publication](main/retire-builders.md#guarded-retirement)
+records the fresh-branch plan before exit and creates the branch from fetched
+`origin/main` after verifying exit. The new attempt can PARK on that branch;
+PARK resume keeps the parked branch. Shared rollout is Main-owned.
+
 ## Remaining work and concrete acceptance
-
-### TASK-269 — Fresh legacy branches for published same-ref pieces
-
-A [guarded same-ref restart after publication](main/retire-builders.md#guarded-retirement)
-creates a fresh branch from fetched `origin/main` after verifying exit. The new
-attempt can PARK on that branch; PARK resume keeps the parked branch.
 
 ### TASK-256 — One append-only event log per lane
 

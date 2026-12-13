@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import shlex
+import stat
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -510,6 +511,29 @@ class RetirementTests(unittest.TestCase):
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+
+    def test_cli_fresh_piece_retirement_sync_failure_withholds_exit(self):
+        from fleet import cli
+        self.same_ref()
+        self.item = {'fields': {'status': 'in-progress'}}
+        fsync = os.fsync
+
+        def fail_on_directory(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                journal = state.read(self.c, 'retirements')[self.slot]
+                self.assertEqual(journal['next_piece_branch'], 'task-1-piece-old')
+                raise OSError('injected retirement directory sync failure')
+            fsync(fd)
+
+        errors = io.StringIO()
+        with patch.object(cli, 'load', return_value=self.c), \
+                patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                              '--finished-ref', 'TASK-1']), \
+                patch.object(os, 'fsync', side_effect=fail_on_directory), redirect_stderr(errors):
+            self.assertNotEqual(cli.main(), 0)
+        self.assertIn('injected retirement directory sync failure', errors.getvalue())
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
 
     def same_ref_repo(self):
         self.same_ref()
