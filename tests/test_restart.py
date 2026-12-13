@@ -515,7 +515,6 @@ class RetirementTests(unittest.TestCase):
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
         git = self.relaunch_repo()
-        old_head = git('rev-parse', 'HEAD').strip()
         origin = Path(self.slot) / 'origin.git'
         git('init', '--bare', str(origin))
         git('remote', 'add', 'origin', str(origin))
@@ -526,7 +525,8 @@ class RetirementTests(unittest.TestCase):
         git('commit', '--allow-empty', '-m', 'published next base')
         git('push', 'origin', 'main')
         git('switch', 'task-1-wip')
-        return git, old_head
+        git('commit', '--allow-empty', '-m', 'local-only old-branch work')
+        return git, git('rev-parse', 'HEAD').strip()
 
     def test_cli_same_ref_restart_and_park_use_fresh_branch(self):
         from fleet import cli, parking
@@ -562,6 +562,7 @@ class RetirementTests(unittest.TestCase):
 
         with patch.object(cli, 'load', return_value=self.c), \
                 patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', return_value=[]), \
                 patch.object(restart.launcher, 'check_saved_resets'), \
                 patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
                 patch.object(restart.launcher, 'orca', side_effect=native), \

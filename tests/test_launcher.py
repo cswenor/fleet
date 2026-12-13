@@ -1525,17 +1525,31 @@ class BranchPreparationTests(unittest.TestCase):
             'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
         return piece
 
-    def test_reconciled_same_ref_retirement_preserves_piece_plan_across_launch_retry(self):
+    def test_reconciled_same_ref_retirement_recovers_post_checkout_failure(self):
         piece = self.plan_piece()
         state.write(self.c, 'reconciliations', {'100': {'launch_id': '100', 'slot': str(self.slot)}})
-        self.assertEqual(self.prepare(), piece)
+        hook = self.slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o755)
+        with self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
+        hook.unlink()
         self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
-        self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
         self.assertEqual(self.prepare(), piece)
-        self.assertIn('local work on prepared branch', self.git('log', '-1', '--format=%s'))
 
-    def test_checked_out_piece_name_without_preparation_receipt_refuses(self):
+    def test_retry_refuses_piece_with_additional_commits_without_moving_it(self):
+        piece = self.plan_piece(retired=True)
+        self.assertEqual(self.prepare(), piece)
+        self.git('commit', '--allow-empty', '-m', 'local work on prepared branch')
+        head = self.git('rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'outside its pinned base'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+
+    def test_checked_out_piece_name_without_a_pin_refuses(self):
         piece = self.plan_piece(retired=True)
         self.git('switch', '-c', piece)
         with self.assertRaisesRegex(ValueError, 'next-piece branch already exists'):
@@ -1553,7 +1567,17 @@ class BranchPreparationTests(unittest.TestCase):
         stale = self.git('rev-parse', 'origin/main')
         self.assertNotEqual(stale, expected)
         self.git('switch', 'task-123-previous')
-        self.assertEqual(self.prepare(), piece)
+        run = launcher.run
+
+        def concurrent_fetch(argv, *args, **kwargs):
+            result = run(argv, *args, **kwargs)
+            if argv[:3] == ['git', 'fetch', '--no-tags']:
+                self.git('fetch', 'origin', 'refs/heads/task-123-previous')
+            return result
+
+        with patch.object(launcher, 'run', side_effect=concurrent_fetch):
+            self.assertEqual(self.prepare(), piece)
+        self.assertNotEqual(self.git('rev-parse', 'FETCH_HEAD'), expected)
         self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_retry_reuses_unused_prepared_branch(self):
