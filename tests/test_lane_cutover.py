@@ -11,7 +11,7 @@ class LaneCutoverTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.root = Path(root.name)
+        self.root = Path(root.name).resolve()
         self.slots = [str(self.root / name) for name in ('left', 'right')]
         for path in self.slots:
             Path(path).mkdir()
