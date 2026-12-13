@@ -1,4 +1,52 @@
-# Opt-in auto-merge and merge queue
+# Publication and merge queue
+
+### Fleet manual publication
+
+Fleet PRs target `main`. Use the same `review-receipt.json` for Main GO and
+the builder's merge check. Set `PR_NUMBER` to the PR number and
+`REVIEW_RECEIPT` to the local receipt path. Main sets `GATED_HEAD`, `GATED_BASE`
+and `GATED_SESSION` from the accepted receipt's `head_sha`, `target_sha` and
+`session_id`. The guard checks one live GitHub response for both base fields
+and the head; it does not substitute for review or CI.
+
+```bash
+check_manual_pr() {
+  local live
+  live=$(GH_HOST=github.com gh pr view "${PR_NUMBER:?}" --repo github.com/cswenor/fleet \
+    --json baseRefName,baseRefOid,headRefOid) &&
+  jq -e --arg pr "$PR_NUMBER" --arg head "${GATED_HEAD:?}" \
+    --arg base "${GATED_BASE:?}" --arg session "${GATED_SESSION:?}" \
+    --slurpfile receipt "${REVIEW_RECEIPT:?}" '
+      $receipt[0] as $r |
+      ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
+      ($r.pr_number | tostring) == $pr and $r.session_id == $session and
+      $r.target_branch == "main" and .baseRefName == $r.target_branch and
+      $r.target_sha == $base and .baseRefOid == $base and
+      .headRefOid == $head and $r.head_sha == $head
+    ' <<< "$live" >/dev/null || {
+      printf '%s\n' 'Withhold publication: live PR base/head or review receipt did not match.' >&2
+      return 1
+    }
+}
+```
+
+Main runs `check_manual_pr` after the [policy recheck](independent-review.md#independent-review)
+and exact-head CI verification, just before recording
+**MERGE GO PR N HEAD FULL_SHA BASE TARGET_SHA REVIEW SESSION_ID**.
+The builder takes `PR_NUMBER`, `GATED_HEAD`, `GATED_BASE` and `GATED_SESSION`
+from that reply, not from a replacement receipt. Run the guard and merge
+together, with no intervening work:
+
+```bash
+check_manual_pr &&
+  GH_HOST=github.com gh pr merge "$PR_NUMBER" --repo github.com/cswenor/fleet \
+    --squash --match-head-commit "$GATED_HEAD"
+```
+
+Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
+`main` and recheck. If the reviewed base SHA or head changed, obtain a fresh
+review and Main GO; CI must still be green for the exact head. GitHub enforces
+the head match at merge time; the base check is a preflight, not an atomic lock.
 
 ### Opt-in native auto-merge publication
 
