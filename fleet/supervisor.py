@@ -957,6 +957,25 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
+def _push_logged(c, s):
+    # Central renders the existing inventory.builders contract, not lane_log.
+    builders = []
+    for lane in s['lane_log']['lanes']:
+        if not lane.get('ref') or lane.get('folded_phase', lane['phase']) == 'FREE':
+            continue
+        row = {'task': lane['ref'], 'state': lane['phase']}
+        if 'branch' in lane:
+            row['branch'] = lane['branch']
+        if 'reason' in lane:
+            row['flags'] = [lane['reason']]
+        builders.append(row)
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
+
+
 def cycle(c, deliver=True, *, github_scheduler=None):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
@@ -965,13 +984,17 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     collection_started = time.time()
     if logged:
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # Keep legacy retries, quota PARK, wake, completion, hooks and push out
-        # of this observation-only slice, even if old supervisor state exists.
+        # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
+        try:
+            _push_logged(c, s)
+        except Exception:
+            # As in legacy mode, preserve the local snapshot and redact push errors.
+            report['delivery_failures'].append('snapshot push unavailable')
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
