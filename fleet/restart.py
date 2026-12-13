@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 import time
-from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
+from . import dispatcher, github, health, launcher, quota, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
 from .service_env import _executable_identity, require_session_id_support
@@ -691,9 +691,20 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
         try:
-            item, reasons = dispatcher._launch_task(c, ref, expected_plan=c['_model_selection']['plan_ref'])
-            if reasons:
-                raise ValueError('; '.join(reasons))
+            s = snapshot.collect(c)
+            current = s.get('inventory')
+            if current is None:
+                raise ValueError('terminal health unavailable')
+            # Only this exact proven old launch is exempt; competing receipts still block.
+            item = dispatcher.check_launch(c, ref, current, slot, retiring=record,
+                                           expected_plan=c['_model_selection']['plan_ref'])
+            current['builders'] = [b for b in current['builders']
+                                   if (b['path'], b['terminal']) != (slot, target['terminal'])]
+            admission = launcher._legacy_snapshot_admission(c, s, slot)
+            if not admission['may_start']:
+                raise ValueError('; '.join(admission['reasons']))
+            launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
+            launcher.orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
             tracked_files = launcher._tracked(slot) if reason is not None else []
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
@@ -704,23 +715,6 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                                            next_piece_candidates=next_piece_candidates)
             if next_piece_branch:
                 completion = selected
-            launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
-            launcher.orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-            # Sample admission after potentially slow Git/Pad work, before any exit
-            # intent or input. Normal launch still takes its own fresh snapshots.
-            s = snapshot.collect(c)
-            if current := s.get('inventory'):
-                # Check all claims against the fresh inventory before removing
-                # OLD from the health and capacity view of the replacement.
-                if not current.get('errors'):
-                    reasons = dispatcher._launch_claim_reasons(c, ref, current, slot, retiring=record)
-                    if reasons:
-                        raise ValueError('; '.join(reasons))
-                current['builders'] = [b for b in current['builders']
-                                       if (b['path'], b['terminal']) != (slot, target['terminal'])]
-            admission = launcher._legacy_snapshot_admission(c, s, slot)
-            if not admission['may_start']:
-                raise ValueError('; '.join(admission['reasons']))
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
@@ -773,6 +767,11 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
 
         try:
             replacement_omp = require_session_id_support(cwd=slot)
+            # Check the selected pool again after the slow preview. Normal
+            # launch will still recheck every gate after exit.
+            usage = quota.collect(c)
+            if not usage['may_start']:
+                raise ValueError(usage['reason'])
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         latest_tree, latest_target = _target(c, slot)

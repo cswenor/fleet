@@ -131,9 +131,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-384:** Legacy [guarded restart](main/retire-builders.md#guarded-retirement)
-checks launch admission after the branch preview and before `/exit`. Quota or
-cache failures leave the old session untouched. Admission is checked again
-after exit; a later refusal still recovers through `fleet launch`.
+checks launch admission before `/exit` and rechecks the selected provider's
+quota after the branch preview. A preflight refusal leaves the old session
+untouched. Admission is checked again after exit; a later refusal still
+recovers through `fleet launch`.
 
 **TASK-385:** [`thread needs-next`](main/task-threads.md#builder-task-threads)
 can finish a launch whose PR closed without merging, provided its exact settled

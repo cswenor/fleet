@@ -44,6 +44,9 @@ class RetirementTests(unittest.TestCase):
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
         self.launch_builder = restart.launcher.launch
+        self.collect_quota = restart.quota.collect
+        self.quota = self.enterContext(patch.object(restart.quota, 'collect',
+                                                   return_value={'may_start': True}))
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -473,8 +476,16 @@ class RetirementTests(unittest.TestCase):
         git('config', 'user.email', 'test@example.invalid')
         git('add', 'RULES.md')
         git('commit', '-m', 'base')
-        (Path(self.slot) / 'RULES.md').write_text('user work')
-        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
+        git('switch', '-c', 'task-2-prepared')
+        collect = restart.snapshot.collect.side_effect
+
+        def save_edit(c):
+            report = collect(c)
+            (Path(self.slot) / 'RULES.md').write_text('user work')
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=save_edit), \
+                patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
             self.refused('uncommitted tracked.*old session untouched')
         self.assertFalse(self.exited)
         self.assertEqual((Path(self.slot) / 'RULES.md').read_text(), 'user work')
@@ -657,6 +668,7 @@ class RetirementTests(unittest.TestCase):
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10
         if invalid_cache:
+            self.quota.side_effect = self.collect_quota
             self.c['builder'].update(model='openai-codex/test', resolved_model='openai-codex/test')
             self.c['quota']['max_age_seconds'] = 3600
             cache = {'_state': str(Path(self.c['_state']).with_name('_shared'))}
@@ -1914,19 +1926,32 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(len(self.sent), 1)
 
-    def test_card_claim_appearing_during_branch_preview_refuses_before_exit(self):
+    def test_card_claim_appearing_during_completion_lookup_refuses_before_exit(self):
         other = str(Path(self.slot) / 'other')
         self.c['builder']['slots'].append(other)
         self.inventory['worktrees'].append({'path': other, 'id': 'other-tree'})
-        preview = restart.launcher._prepare_branch.side_effect
+        completion = restart._completion
 
         def claim(*args, **kwargs):
-            result = preview(*args, **kwargs)
+            result = completion(*args, **kwargs)
             self.inventory['worktrees'][-1]['comment'] = 'TASK-2: picked up in another slot'
             return result
 
-        with patch.object(restart.launcher, '_prepare_branch', side_effect=claim):
+        with patch.object(restart, '_completion', side_effect=claim):
             self.refused(f'TASK-2 already assigned to {other}')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_dependency_added_during_snapshot_refuses_before_exit(self):
+        collect = restart.snapshot.collect.side_effect
+
+        def add_dependency(c):
+            report = collect(c)
+            self.next_edges = [{'link_type': 'blocks', 'target_ref': 'TASK-2',
+                                'source_ref': 'TASK-3', 'source_status': 'open'}]
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=add_dependency):
+            self.refused('blocked by TASK-3')
         self.assertIsNone(state.read(self.c, 'retirements'))
 
     def test_restart_reparented_next_task_refuses_before_exit(self):
