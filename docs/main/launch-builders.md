@@ -85,9 +85,9 @@ Immediately before `launch`, `restart` or `relaunch`, run
 `fleet --config ~/.config/fleet/fleet.yml status` and check the existing live
 builders for `wrong_model`. If present, withhold the start and verify the
 flagged builder's current launch and observed provider. Resume only after fresh
-health evidence resolves the mismatch. A passing proposal or quota check does
-not clear the flag. This is a manual precaution, not an atomic admission check
-or permission to PARK or stop a builder.
+health evidence resolves the mismatch. A passing proposal or quota check does not
+clear the flag. Legacy `launch`, `restart` and `relaunch` also check it in their
+admission snapshots. Neither check is atomic with dispatch or authorizes PARK or STOP.
 
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2

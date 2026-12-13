@@ -103,12 +103,12 @@ configured `builder.orca_status_extension`, default Fleet's own
 Unsupported/unreadable evidence refuses. Exact-pane idle/done and a current empty
 idle composer are required; only top-level credential/title metadata and exact
 `custom/todo_hud_state` UI snapshots may follow the final assistant stop. It checks
-next-task eligibility, quota/reserve, disk/capacity, coordinator visibility, tracked
-cleanliness, rules availability and branch checkout feasibility before journaling
-`/exit`; preflight never switches the old session's branch. A refusal leaves the
-old session untouched. It verifies the same-incarnation shell, then rechecks normal
-launch gates under one lock. Before `/exit`, fresh-piece preflight lists up to
-50 ignored or untracked paths conflicting with the target and refuses. With
+live protection, quota, disk/capacity, terminal health (including other active
+builders' `wrong_model`), next-task eligibility, rules and branch feasibility.
+It rechecks the selected provider's usage cache after the branch preview.
+A refusal before `/exit` leaves the old session untouched. After verifying the
+same-incarnation shell, it rechecks normal launch gates under one lock. Fresh-piece
+preflight lists up to 50 ignored or untracked paths that would block checkout. With
 owner agreement, Main moves them outside the lane and retries. Fleet rechecks
 the final fetched tree before the protected switch. Hooks or concurrent
 changes can still block it; inspect receipts on partial error.

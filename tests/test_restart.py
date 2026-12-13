@@ -44,6 +44,9 @@ class RetirementTests(unittest.TestCase):
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
         self.launch_builder = restart.launcher.launch
+        self.collect_quota = restart.quota.collect
+        self.quota = self.enterContext(patch.object(restart.quota, 'collect',
+                                                   return_value={'may_start': True}))
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -473,8 +476,16 @@ class RetirementTests(unittest.TestCase):
         git('config', 'user.email', 'test@example.invalid')
         git('add', 'RULES.md')
         git('commit', '-m', 'base')
-        (Path(self.slot) / 'RULES.md').write_text('user work')
-        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
+        git('switch', '-c', 'task-2-prepared')
+        collect = restart.snapshot.collect.side_effect
+
+        def save_edit(c):
+            report = collect(c)
+            (Path(self.slot) / 'RULES.md').write_text('user work')
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=save_edit), \
+                patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
             self.refused('uncommitted tracked.*old session untouched')
         self.assertFalse(self.exited)
         self.assertEqual((Path(self.slot) / 'RULES.md').read_text(), 'user work')
@@ -603,8 +614,14 @@ class RetirementTests(unittest.TestCase):
     def test_cli_same_ref_restart_rechecks_branch_dependent_push_url_after_checkout(self):
         self.cli_restart_and_park(branch_push_override=True)
 
-    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False):
-        from fleet import cli, parking
+    def test_cli_busy_or_invalid_usage_cache_after_preview_preserves_old_session(self):
+        self.cli_restart_and_park(invalid_cache='after-preview')
+
+    def test_cli_busy_or_invalid_usage_cache_after_checkout_requires_launch_recovery(self):
+        self.cli_restart_and_park(invalid_cache='after-checkout')
+
+    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None):
+        from fleet import cli, parking, quota
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
         fetch, push = ('https://github.com/OWNER/Repo', 'git@github.com:Owner/REPO.git')
@@ -635,13 +652,30 @@ class RetirementTests(unittest.TestCase):
             if prepared:
                 self.assertTrue(self.exited)
             repo_id = live_repo_id if prepared else 123
-            return {'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': {'may_start': True},
+            usage = quota.collect(c) if invalid_cache else {'may_start': True}
+            return {'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': usage,
                     'disk': {'low': False}, 'github': {'repo_id': repo_id} if repo_id is not None else {}}
+
+        def prepare(*args, **kwargs):
+            result = self.prepare_branch(*args, **kwargs)
+            point = 'after-preview' if kwargs.get('dry_run') else 'after-checkout'
+            if invalid_cache == point:
+                state.write(cache, 'quota-openai-codex', {})
+            return result
 
         self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
         self.terminal['handle'] = 'target'
         self.c.update(hooks={}, orca='/orca')
         self.c['quota']['reserve_percent'] = 10
+        if invalid_cache:
+            self.quota.side_effect = self.collect_quota
+            self.c['builder'].update(model='openai-codex/test', resolved_model='openai-codex/test')
+            self.c['quota']['max_age_seconds'] = 3600
+            cache = {'_state': str(Path(self.c['_state']).with_name('_shared'))}
+            now = restart.time.time()
+            state.write(cache, 'quota-openai-codex', {
+                'checked_at': now, 'fetched_at': now,
+                'windows': [{'window': '5h', 'accounts': 1, 'remaining_percent': 90}]})
         self.c['builder']['footer'] = ''
         self.c['builder']['idle_seconds'] = 2700
         (Path(self.slot) / '.gitignore').write_text('private-note\n')
@@ -657,7 +691,8 @@ class RetirementTests(unittest.TestCase):
                 return {}
             if args[:2] == ('terminal', 'send'):
                 if args[-2] != '/exit':
-                    self.assertFalse(branch_push_override or live_repo_id != 123, 'unexpected replacement input')
+                    self.assertFalse(branch_push_override or live_repo_id != 123 or invalid_cache,
+                                     'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
                     return {'accepted': True}
@@ -675,7 +710,7 @@ class RetirementTests(unittest.TestCase):
 
         with patch.object(cli, 'load', return_value=self.c), \
                 patch.object(restart.snapshot, 'collect', side_effect=snapshot_at_checkout), \
-                patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, '_prepare_branch', side_effect=prepare), \
                 patch.object(restart.launcher, 'run', side_effect=git_transport), \
                 patch.object(parking, 'run', side_effect=git_transport), \
                 patch.object(restart.launcher, 'gh', side_effect=github), \
@@ -685,6 +720,20 @@ class RetirementTests(unittest.TestCase):
                 patch.object(restart, 'orca', side_effect=native):
             self.launch.side_effect = self.launch_builder
             args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            if invalid_cache:
+                error = invoke(*args, expected=2)
+                self.assertIn('openai-codex usage cache unavailable (busy or invalid)', error)
+                if invalid_cache == 'after-preview':
+                    self.assertIn('old session untouched', error)
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+                else:
+                    self.assertIn('old session retired', error)
+                    self.assertIn('launch TASK-1 --slot', error)
+                    self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+                    self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                return
             if branch_push_override or live_repo_id != 123:
                 error = invoke(*args, expected=2)
                 self.assertIn('requires one canonical GitHub push URL' if branch_push_override else
@@ -1877,6 +1926,55 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(len(self.sent), 1)
 
+    def test_card_claim_appearing_during_completion_lookup_refuses_before_exit(self):
+        other = str(Path(self.slot) / 'other')
+        self.c['builder']['slots'].append(other)
+        self.inventory['worktrees'].append({'path': other, 'id': 'other-tree'})
+        completion = restart._completion
+
+        def claim(*args, **kwargs):
+            result = completion(*args, **kwargs)
+            self.inventory['worktrees'][-1]['comment'] = 'TASK-2: picked up in another slot'
+            return result
+
+        with patch.object(restart, '_completion', side_effect=claim):
+            self.refused(f'TASK-2 already assigned to {other}')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_dependency_added_during_snapshot_refuses_before_exit(self):
+        collect = restart.snapshot.collect.side_effect
+
+        def add_dependency(c):
+            report = collect(c)
+            self.next_edges = [{'link_type': 'blocks', 'target_ref': 'TASK-2',
+                                'source_ref': 'TASK-3', 'source_status': 'open'}]
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=add_dependency):
+            self.refused('blocked by TASK-3')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_reparented_next_task_refuses_before_exit(self):
+        self.c['builder'].update(
+            plan_models={'PLAN-2': {'model': 'other/model', 'thinking': 'high'}},
+            allowed_models={'other/model': ['high']})
+        original = self.dispatcher_pad
+        task_reads = 0
+
+        def reparent(c, *args):
+            nonlocal task_reads
+            if args == ('item', 'show', 'TASK-2'):
+                task_reads += 1
+                item = original(c, *args)
+                return {**item, 'parent_ref': 'PLAN-2'} if task_reads > 1 else item
+            if args == ('item', 'show', 'PLAN-2'):
+                return {'ref': 'PLAN-2', 'fields': {'status': 'active'}}
+            return original(c, *args)
+
+        with patch.object(restart.dispatcher, 'pad', side_effect=reparent):
+            self.refused('task reparented during launch; retry')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_competing_next_builder_still_refuses(self):
         self.builder.update(task='TASK-2', worktree='tree', incarnation_id='incarnation')
         self.inventory['builders'].append(dict(self.builder, path='/other', worktree='other', terminal='other'))
@@ -1901,6 +1999,19 @@ class RetirementTests(unittest.TestCase):
             self.refused('final assistant|later work')
         self.assertFalse(self.exited)
         self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_wrong_model_on_another_active_builder_withholds_before_exit(self):
+        self.c['builder']['max'] = 2
+        self.inventory['builders'].append({'terminal': 'other', 'path': '/other',
+                                           'connected': True, 'shell_ready': False,
+                                           'flags': ['wrong_model']})
+        self.refused('/other has an active builder flagged wrong_model')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_allows_replacing_its_own_wrong_model_session(self):
+        self.builder['flags'] = ['wrong_model']
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 
     def test_replacement_cap_excludes_only_its_own_active_terminal(self):
         # Own active target fits max=1, as the successful restart test proves.

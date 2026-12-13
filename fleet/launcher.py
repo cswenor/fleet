@@ -549,6 +549,20 @@ def _log_main_refusal(main):
     return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
 
 
+def _legacy_snapshot_admission(c, s, slot):
+    reasons = snapshot.may_start(c, s)['reasons']
+    for builder in s.get('inventory', {}).get('builders', []):
+        if not health.active(builder):
+            continue
+        if slot is not None and builder['path'] == slot:
+            reason = 'slot has a live or unconfirmed omp session; finish it first'
+            if reason not in reasons:
+                reasons.append(reason)
+        if 'wrong_model' in builder.get('flags', ()):
+            reasons.append(f"{builder['path']} has an active builder flagged wrong_model")
+    return {'may_start': not reasons, 'reasons': reasons}
+
+
 def _log_snapshot_admission(c, s, *, with_quota=True):
     reasons = snapshot.may_start(c, s, with_quota=with_quota)['reasons']
     if not s.get('inventory'):
@@ -776,21 +790,16 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                  and not dispatcher.receipt_reasons(c, inventory, p)), None)
             if chosen and chosen not in slots:
                 raise ValueError('requested slot is not in builder.slots')
-            admission = snapshot.may_start(c, s)
-            if s.get('inventory') and not s['inventory'].get('errors'):
+            admission = _legacy_snapshot_admission(c, s, chosen)
+            if inventory and not inventory.get('errors'):
                 admission['reasons'].extend(dispatcher.duplicate_reasons(
-                    ref, dispatcher.assignments(c, s['inventory']), chosen))
+                    ref, dispatcher.assignments(c, inventory), chosen))
                 if chosen in slots:
-                    if any(b['path'] == chosen and health.active(b) for b in s['inventory']['builders']):
-                        admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
                     admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, chosen))
-                admission['may_start'] = not admission['reasons']
-            if not admission['may_start']:
+            if admission['reasons']:
                 raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
             orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
             orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-            if chosen in occupied:
-                raise ValueError('slot has a live or unconfirmed omp session; finish it first')
         item = dispatcher.check_launch(c, ref, inventory, chosen)
         existing = chosen is not None and Path(chosen).is_dir()
         if logged:
@@ -869,7 +878,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
         fresh = snapshot.collect(c, quota_timestamps=True) if logged else snapshot.collect(c)
-        admission = _log_snapshot_admission(c, fresh) if logged else snapshot.may_start(c, fresh)
+        admission = (_log_snapshot_admission(c, fresh) if logged
+                     else _legacy_snapshot_admission(c, fresh, w['path']))
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
@@ -881,8 +891,6 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         else:
             if piece_repo_id is not None and fresh.get('github', {}).get('repo_id') != piece_repo_id:
                 raise ValueError('launch withheld: final admission did not verify the next-piece GitHub repository ID')
-            if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
-                raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
             if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
                 raise ValueError('slot terminal incarnation is unknown; launch withheld')
             before = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in inventory['builders'] if b['path'] == w['path'])

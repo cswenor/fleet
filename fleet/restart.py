@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 import time
-from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
+from . import dispatcher, github, health, launcher, quota, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
 from .service_env import _executable_identity, require_session_id_support
@@ -690,13 +690,17 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             completion['actor'] = actor
         next_piece_candidates = completion.pop('fresh_piece_candidates', ())
         next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
-        # Validate next task and gates before retiring, then again inside normal launch.
         try:
             s = snapshot.collect(c)
+            current = s.get('inventory')
+            if current is None:
+                raise ValueError('terminal health unavailable')
             # Only this exact proven old launch is exempt; competing receipts still block.
-            item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
-            s['inventory']['builders'] = [b for b in s['inventory']['builders'] if b['terminal'] != target['terminal']]
-            admission = snapshot.may_start(c, s)
+            item = dispatcher.check_launch(c, ref, current, slot, retiring=record,
+                                           expected_plan=c['_model_selection']['plan_ref'])
+            current['builders'] = [b for b in current['builders']
+                                   if (b['path'], b['terminal']) != (slot, target['terminal'])]
+            admission = launcher._legacy_snapshot_admission(c, s, slot)
             if not admission['may_start']:
                 raise ValueError('; '.join(admission['reasons']))
             launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
@@ -763,6 +767,11 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
 
         try:
             replacement_omp = require_session_id_support(cwd=slot)
+            # Check the selected pool again after the slow preview. Normal
+            # launch will still recheck every gate after exit.
+            usage = quota.collect(c)
+            if not usage['may_start']:
+                raise ValueError(usage['reason'])
         except ValueError as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         latest_tree, latest_target = _target(c, slot)
