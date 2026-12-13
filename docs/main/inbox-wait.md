@@ -84,6 +84,17 @@ speculative early consuming check is safe on auto-ack runtimes.
 Builder report rows now appear in summaries (ID/sender/subject), not just counts.
 The supervisor's separate idle-Main wake policy is unchanged.
 
+### Local PR notices in log mode
+
+Use the bound wait above on the supervisor host. `urgent` wakes on urgent
+local PR notices; `relay` (log mode only) or `status` selects ordinary local
+notices, and `all` selects both. These checks use `--interval`. A `NOTICES`
+block has no native delivery ID or reply target. After full output and a
+successful `--save` if requested, `--auto-ack` advances each selected class
+in the existing private wait receipt. Without it, unacknowledged notices can
+repeat. `--ack-run` still acknowledges only native deliveries. The supervisor
+does not send Run mail, inject input or push this journal to Central.
+
 ## Cutover and delivery custody
 
 Switch Main's wait only in the coordinated deployment window after proving

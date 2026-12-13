@@ -533,11 +533,90 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(result['error'], 'caller_not_configured_main')
         self.assertEqual(result['batches'], [])
 
+    def notice_pr(self):
+        return {'number': 4, 'state': 'open', 'head': 'a' * 40, 'branch': 'scratch',
+                'url': 'https://github.com/owner/scratch/pull/4',
+                'churn': {'commits': 100, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 0}}
+
+    def test_serve_dedupes_local_notices_by_pr_occurrence_and_repository(self):
+        pr = self.notice_pr()
+        self.c['urgent'] = {'pr_stuck_minutes': 0, 'events': ['pr_churn', 'merge_group_failure']}
+        run = {'id': 42, 'head_sha': 'b' * 40, 'conclusion': 'failure', 'prs': [4],
+               'url': 'https://github.com/owner/scratch/actions/runs/42'}
+
+        def collect(repo_id=123, prs=(pr,), groups=(run,), unknown=False):
+            self.github = {'repo_id': repo_id, 'prs': list(prs),
+                           'merge_group_runs': list(groups), 'merge_group_unknown': unknown}
+            code, out, err = self.run_cli('serve', '--once', '--no-deliver')
+            self.assertEqual(code, 0, err)
+            self.assertFalse(json.loads(out)['delivery_enabled'])
+            saved = state.read(self.c, 'snapshot')
+            self.assertEqual(saved['github']['merge_group_runs'], list(groups))
+            self.assertNotIn('notices', saved)
+            return state.read(self.c, 'local-notices')['notices']
+
+        initial = collect()
+        self.assertCountEqual([row['kind'] for row in initial], ['pr_stuck', 'pr_churn', 'merge_group'])
+        self.assertEqual(collect(prs=(), groups=(), unknown=True), initial)
+        self.assertEqual(collect(), initial)
+        self.assertEqual(collect(prs=({**pr, 'state': 'closed'},)), initial)
+        reopened = collect()
+        self.assertEqual(reopened[:3], initial)
+        self.assertCountEqual([row['kind'] for row in reopened[3:]], ['pr_stuck', 'pr_churn'])
+        replaced = collect(repo_id=456)
+        self.assertEqual(replaced[:5], reopened)
+        self.assertEqual([row['repoId'] for row in replaced[5:]], [456, 456, 456])
+        self.assertEqual(len({row['id'] for row in replaced}), 8)
+
+    def test_log_wait_wakes_on_local_notice_and_resumes_class_cursors_after_restart(self):
+        self.github['prs'] = [self.notice_pr()]
+        self.c['urgent'] = {'pr_stuck_minutes': 0, 'events': ['pr_churn']}
+        saved = self.directory / 'wait.json'
+        collected = False
+
+        def request(_, verb, *args, **kwargs):
+            nonlocal collected
+            if verb == 'run-current':
+                return {'run': {'id': 'run-scratch', 'coordinator_handle': 'main'}}
+            if verb == 'check':
+                self.assertNotIn('--ack', args)  # Local notices never become native delivery IDs.
+                if not collected:
+                    collected = True
+                    code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+                    self.assertEqual(code, 0, err)
+                result = {'runId': 'run-scratch', 'messages': [], 'count': 0}
+                if '--wait' in args:
+                    time.sleep(int(args[args.index('--timeout-ms') + 1]) / 1000)
+                    result.update(deliveryId=None, timedOut=True)
+                return result
+            self.assertEqual(verb, 'inbox')
+            return {'messages': [], 'count': 0}
+
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main',
+                                     'XDG_STATE_HOME': str(self.directory)}),
+              patch.object(mailbox, 'request', side_effect=request)):
+            args = ('wait', '--timeout', '1', '--auto-ack', '--save', str(saved))
+            code, out, err = self.run_cli(*args, '--wake-on', 'urgent,builder', '--summary')
+            self.assertEqual(code, 0, err)
+            self.assertIn('NOTICES source=local-supervisor n=1', out)
+            self.assertIn('churn advisory', out)
+            urgent, = json.loads(saved.read_text())['batches'][0]['messages']
+            self.assertEqual(urgent['classification'], 'supervisor_urgent')
+
+            code, out, err = self.run_cli(*args, '--wake-on', 'relay')
+            self.assertEqual(code, 0, err)
+            relay, = json.loads(out)['batches'][0]['messages']
+            self.assertEqual(relay['kind'], 'pr_stuck')
+
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 3, err)
+            self.assertEqual(json.loads(out)['batches'], [])
+
     def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
         self.dispatch(accepted=True)
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
                            'incarnationId': 'exact'}]
-        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder'}]
+        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder', 'draft': True}]
         self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         args = ('serve', '--once', '--no-deliver', '--push-status')

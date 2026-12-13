@@ -363,9 +363,15 @@ def alerts(s, c, lane_free=None):
                 result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
         add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
+    result.extend(_churn_alerts(c, (s.get('github') or {}).get('prs', [])))
+    return result
+
+
+def _churn_alerts(c, prs):
+    result = []
     settings = c.get('github', {}).get('pr_churn', {})
     if settings.get('enabled', True):
-        for pr in (s.get('github') or {}).get('prs', []):
+        for pr in prs:
             if pr['state'] != 'open' or _pr_paused(c, pr) or 'churn' not in pr:
                 continue
             churn = pr['churn']
@@ -387,8 +393,8 @@ def alerts(s, c, lane_free=None):
                 if len(summary) > 1600:
                     summary = summary[:1600] + '… (full marker in watch-pr)'
                 body += f'\nDivergence (untrusted PR telemetry): {summary}'
-            add(f'pr_churn:{number}', f'PR #{number} churn advisory', body)
-            result[-1]['pr'] = number
+            result.append({'key': f'pr_churn:{number}', 'subject': f'PR #{number} churn advisory',
+                           'body': body, 'branch': None, 'pr': number})
     return result
 
 
@@ -980,6 +986,77 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
+def _record_local_notices(c, current, now):
+    """Atomically append new PR notices and checkpoint their observation state."""
+    repo_id = current.get('repo_id')
+    if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current:
+        return
+    original = state.read(c, 'local-notices', {})
+    ledger = dict(original)
+    timers = ledger.get('pr_progress', {})
+    churn = dict(ledger.get('churn', {}))
+    notices = ledger.get('notices', [])
+    seen = {row['id'] for row in notices}
+    prs = {p['number']: p for p in current['prs']}
+    new = []
+
+    def record(event, head, kind, occurrence):
+        if not head:
+            return
+        identity = [repo_id, event['pr'], head, kind, occurrence]
+        event = urgent_event(c, event)
+        urgent = event.get('type') == 'question'
+        classification = 'supervisor_urgent' if urgent else 'supervisor_relay'
+        # An urgency upgrade remains visible to a wait that skipped the relay.
+        key = digest([identity, classification])
+        if key not in seen:
+            seen.add(key)
+            new.append({'id': key, 'repoId': repo_id, 'pr': event['pr'], 'head': head,
+                        'kind': kind, 'occurrence': occurrence, 'classification': classification,
+                        'type': 'urgent' if urgent else 'status', 'replyExpected': False,
+                        'subject': event['subject'], 'body': event['body']})
+
+    try:
+        critical_prs = critical_path.listed_prs(c, repo_id)
+    except (ValueError, OSError):
+        critical_prs = ()
+    # Missing PRs aren't closure; keep their existing timer until seen again.
+    for event in stuck_pr_alerts(c, ledger, current, now, critical_prs=critical_prs):
+        number = event['pr']
+        record(event, prs[number].get('head'), 'pr_stuck', ledger['pr_progress'][str(number)]['since'])
+    ledger['pr_progress'].update({key: timer for key, timer in timers.items()
+                                  if int(key) not in prs and timer.get('repo_id') == repo_id})
+
+    for number, pr in prs.items():
+        key = str(number)
+        if pr['state'] in ('closed', 'merged') or (
+                key in churn and churn[key][:2] != [repo_id, pr.get('head')]):
+            churn.pop(key, None)
+    for event in _churn_alerts(c, prs.values()):
+        number = event['pr']
+        head = prs[number].get('head')
+        if head:
+            occurrence = churn.setdefault(str(number), [repo_id, head, now])[2]
+            record(event, head, 'pr_churn', occurrence)
+    if churn or 'churn' in original:
+        ledger['churn'] = churn
+
+    if not current.get('merge_group_unknown'):
+        runs = current.get('merge_group_runs', [])
+        groups = {str(run['id']): run for run in runs}
+        events = github.events({}, {'prs': [], 'merge_group_runs': runs})
+        for event in _group_alerts(events, current):
+            _, run_id, conclusion, *_ = event['key'].split(':')
+            run = groups[run_id]
+            record(event, run.get('head_sha'), 'merge_group',
+                   [run_id, conclusion, bool(event.get('superseded_cancelled'))])
+
+    if new:
+        ledger['notices'] = notices + new
+    if ledger != original and (original or ledger.get('pr_progress') or new):
+        state.write(c, 'local-notices', ledger)
+
+
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
@@ -992,6 +1069,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
+        _record_local_notices(c, s.get('github') or {}, s['generated_at'])
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
         if push_status:

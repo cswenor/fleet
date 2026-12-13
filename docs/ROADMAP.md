@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-376:** In log mode, Main's [bound `fleet wait`](main/inbox-wait.md#local-pr-notices-in-log-mode)
+surfaces same-host PR-stuck, churn and merge-group notices with a restart-safe
+local cursor. The supervisor sends no native mail or PTY input for these notices;
+Central and legacy delivery are unchanged.
+
 **TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
 with builder rows from lane folds. Scratch observations remain local by default;
 Orca delivery and lane mutation remain disabled.

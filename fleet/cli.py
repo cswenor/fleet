@@ -100,10 +100,10 @@ def main():
                        description='Exit 0: messages; 3: timeout; 4: runtime recovered, rearm without replaying an ambiguous ack; 2: error/runtime_unavailable. Recovery is bounded to 30s; consuming checks are never retried.')
     p.add_argument('--timeout', type=int, default=900, help='checkpoint after 1–1800 seconds')
     p.add_argument('--wake-on', default='all',
-                   help='comma-separated question,escalation,urgent,builder,status,all; builder holds relay-only deliveries until selected mail or timeout; deliveries stay whole')
+                   help='comma-separated question,escalation,urgent,builder,status,all (and relay in log mode); native deliveries stay whole')
     p.add_argument('--ack-run', help='acknowledge a processed Run delivery before waiting')
     p.add_argument('--terminal', help='caller identity when ORCA_TERMINAL_HANDLE is unavailable')
-    p.add_argument('--interval', type=float, default=3, help='builder peek cadence, 1–30 seconds')
+    p.add_argument('--interval', type=float, default=3, help='builder and local notice check cadence, 1–30 seconds')
     p.add_argument('--loop', action='store_true', help='rearm internally on timeout/recovery; never repeat an ack')
     p.add_argument('--save', metavar='PATH', help='atomically save the full JSON result with mode 0600')
     p.add_argument('--summary', action='store_true', help='print delivery blocks with full bodies by default instead of JSON')

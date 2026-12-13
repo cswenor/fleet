@@ -12,6 +12,7 @@ import unicodedata
 import tempfile
 import subprocess
 import time
+from . import state
 from .commands import CommandError, orchestration_args
 
 
@@ -284,12 +285,34 @@ def wake_types(kinds):
                                  for kind in selected if kind != 'builder'))
 
 
-def _selected(rows, selected):
-    return any(row['classification'] in ('builder_report', 'builder_decision_request')
-               or row.get('type') in selected for row in rows)
+def _selected(rows, selected, builder):
+    return any(selected is None or row.get('type') in selected or
+               (builder and row['classification'] in ('builder_report', 'builder_decision_request'))
+               for row in rows)
 
 
-def _builder_pending(c, recovery, run, caller, timeout, selected, interval):
+def _local_pending(c, classes, cursor):
+    try:
+        notices = state.read(c, 'local-notices', {}).get('notices', [])
+    except (OSError, ValueError) as error:
+        raise MailboxError('local_notice_journal_unavailable') from error
+    start = min(cursor.get(kind, 0) for kind in classes)
+    counts, next_cursor = dict.fromkeys(CLASSES, 0), {}
+    rows = []
+    for index in range(start, len(notices)):
+        row = notices[index]
+        kind = row['classification']
+        if kind in classes and index >= cursor.get(kind, 0):
+            rows.append(row)
+            counts[kind] += 1
+            next_cursor[kind] = index + 1
+    if rows:
+        return {'source': 'local-supervisor', 'deliveryId': None, 'messages': rows,
+                'counts': counts, 'noticeCursor': next_cursor}
+
+
+def _builder_pending(c, recovery, run, caller, timeout, selected, interval,
+                     *, builder=True, local_pending=None):
     """Peek without consuming relay traffic; stock native waits cannot filter senders."""
     deadline = time.monotonic() + timeout
     while True:
@@ -302,10 +325,12 @@ def _builder_pending(c, recovery, run, caller, timeout, selected, interval):
                            for row in messages)):
             raise MailboxError('invalid_builder_peek')
         rows, _ = classify(messages, c['coordinator'].get('terminal'))
-        if _selected(rows, selected):
+        native_ready = _selected(rows, selected, builder)
+        local_ready = local_pending and local_pending()
+        if native_ready or local_ready:
             recovery.deadline = None
-            return True
-        if len(rows) >= 100:
+            return native_ready
+        if (builder or selected) and len(rows) >= 100:
             raise MailboxError('builder_peek_incomplete')
         if recovery.limit is not None:
             # A healthy, unselected retry can re-arm an ordinary idle wait
@@ -315,26 +340,42 @@ def _builder_pending(c, recovery, run, caller, timeout, selected, interval):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             recovery.deadline = None
-            return bool(rows)
+            return builder and bool(rows)
         time.sleep(min(interval, remaining))
 
 
 def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
-         *, before_check=None, retry_deadline=None):
+         *, before_check=None, retry_deadline=None, notice_cursor=None):
     run = c['coordinator']['run']
     caller = os.environ.get('ORCA_TERMINAL_HANDLE')
     result = {'event': 'error', 'runId': run, 'terminal': caller or terminal,
               'batches': [], 'counts': dict.fromkeys(CLASSES, 0),
               'legacyTerminalInbox': {'readOnly': True}}
     check_started = False
+    local_batch = None
     try:
         if not math.isfinite(timeout) or not 1 <= timeout <= 1800:
             raise MailboxError('timeout_must_be_1_to_1800_seconds')
-        types = wake_types(wake_on)
+        if not isinstance(wake_on, str):
+            raise MailboxError('invalid_wake_on')
+        kinds = [kind.strip() for kind in wake_on.split(',')]
+        logged = c.get('lane_log') == 'log'
+        native_kinds = [kind for kind in kinds if kind != 'relay'] if logged else kinds
+        types = wake_types(','.join(native_kinds)) if native_kinds else ''
         if not math.isfinite(interval) or not 1 <= interval <= 30:
             raise MailboxError('interval_must_be_1_to_30_seconds')
-        kinds = {kind.strip() for kind in wake_on.split(',')}
         builder = 'builder' in kinds and 'all' not in kinds
+        notice_classes = set()
+        if logged:
+            if 'all' in kinds or 'urgent' in kinds:
+                notice_classes.add('supervisor_urgent')
+            if 'all' in kinds or 'relay' in kinds or 'status' in kinds:
+                notice_classes.add('supervisor_relay')
+
+        def local_pending():
+            nonlocal local_batch
+            local_batch = _local_pending(c, notice_classes, notice_cursor or {})
+            return local_batch is not None
         if caller and terminal and caller != terminal:
             raise MailboxError('caller_identity_mismatch')
         caller = caller or terminal
@@ -351,15 +392,20 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
         recovery.deadline = None
         args = ['check', '--terminal', caller, '--run', run, '--wait',
                 '--timeout-ms', str(int(timeout * 1000))]
-        selected = types.split(',') if types else []
+        selected = None if types is None else types.split(',') if types else []
         pending = True
-        if builder:
+        peeking = builder or bool(notice_classes and types == '')
+        sliced = bool(notice_classes and not peeking)
+        peek_options = {'builder': builder, 'local_pending': local_pending if notice_classes else None}
+        if peeking:
             # Submit the previous ack once, then hold unselected deliveries
             # through the remaining class-gated wait.
             args[-1] = '1'
             if not ack_run:
                 pending = _builder_pending(
-                    c, recovery, run, caller, timeout, selected, interval)
+                    c, recovery, run, caller, timeout, selected, interval, **peek_options)
+        if sliced:
+            args[-1] = '1' if local_pending() else str(int(min(interval, timeout) * 1000))
         if types and not builder:
             args.extend(['--types', types])
         if ack_run:
@@ -373,18 +419,35 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
             before_check()
         check_started = pending
         try:
-            received = (request(c, *args, timeout=(30 if builder else timeout + 30))
+            received = (request(c, *args, timeout=(30 + interval if sliced else
+                                                   30 if peeking else timeout + 30))
                         if pending else {'runId': run, 'messages': [], 'count': 0,
                                          'deliveryId': None, 'timedOut': True})
             result.update(_metadata(received))
             batch = delivery(received, run)
-            if builder and ack_run:
+            if sliced:
+                if ack_run:
+                    result['ackCheck'] = {'ackRunRequested': ack_run, **_metadata(received)}
+                    result['acknowledged'] = received.get('acknowledged')
+                    ack_run = None
+                    args = args[:-2]
+                # Whole native deliveries still replay via consuming checks.
+                # A short native wait gives the local journal a bounded wake cadence.
+                while not batch and not local_pending():
+                    remaining = wait_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    args[args.index('--timeout-ms') + 1] = str(max(1, int(min(interval, remaining) * 1000)))
+                    received = request(c, *args, timeout=30 + interval)
+                    result.update(_metadata(received))
+                    batch = delivery(received, run)
+            if peeking and ack_run:
                 result['ackCheck'] = {'ackRunRequested': ack_run, **_metadata(received)}
                 result['acknowledged'] = received.get('acknowledged')
                 ack_run = None
                 args = args[:-2]
                 rows = classify(batch['messages'], c['coordinator'].get('terminal'))[0] if batch else []
-                if not _selected(rows, selected):
+                if not _selected(rows, selected, builder):
                     if batch:
                         batch['messages'], batch['counts'] = classify(
                             batch['messages'], c['coordinator'].get('terminal'))
@@ -393,7 +456,7 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
                             result['counts'][kind] += batch['counts'][kind]
                     remaining = wait_deadline - time.monotonic()
                     pending = remaining > 0 and _builder_pending(
-                        c, recovery, run, caller, remaining, selected, interval)
+                        c, recovery, run, caller, remaining, selected, interval, **peek_options)
                     # Old runtimes replay an explicit-ack delivery. Never ack
                     # held, unprinted mail just to fetch the selected arrival.
                     if pending and (batch is None or batch.get('nativeAutoAck')):
@@ -460,6 +523,11 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
                 result.update(event='error', error=result.get('error', 'terminal_inbox_unavailable'))
     else:
         result['legacyTerminalInbox']['error'] = 'caller_identity_required'
+    if result['event'] in ('messages', 'timeout') and local_batch:
+        result['batches'].append(local_batch)
+        for kind, count in local_batch['counts'].items():
+            result['counts'][kind] += count
+        result['event'] = 'messages'
     return result
 
 
@@ -517,20 +585,34 @@ class _AckReceipt:
     def __init__(self, path):
         self.path = path
 
+    def _read(self):
+        try:
+            return json.loads(self.path.read_text())
+        except FileNotFoundError:
+            return {}
+
     def pending(self, explicit=None, auto=False):
-        pending = None
-        if self.path.exists():
-            pending = json.loads(self.path.read_text()).get('deliveryId')
-        return explicit or (pending if auto else None)
+        return explicit or (self._read().get('deliveryId') if auto else None)
+
+    def notice_cursor(self, project):
+        return self._read().get('noticeCursors', {}).get(project, {})
 
     def consume(self):
         # Journal intent only after validation/binding, immediately before check.
-        save_result(self.path, {'deliveryId': None})
+        save_result(self.path, {**self._read(), 'deliveryId': None})
 
-    def printed(self, result):
+    def printed(self, result, project=None):
+        update = self._read()
+        changed = False
         for batch in result.get('batches', []):
             if batch.get('deliveryId') and not batch.get('nativeAutoAck'):
-                save_result(self.path, {'deliveryId': batch['deliveryId']})
+                update['deliveryId'] = batch['deliveryId']
+                changed = True
+            if project and batch['source'] == 'local-supervisor':
+                update.setdefault('noticeCursors', {}).setdefault(project, {}).update(batch['noticeCursor'])
+                changed = True
+        if changed:
+            save_result(self.path, update)
 
 
 def run_wait(c, args):
@@ -542,12 +624,14 @@ def run_wait(c, args):
         raise ValueError('--auto-ack requires full output; remove --no-bodies')
     with consumer(c, args.terminal) as receipt:
         ack_run = receipt.pending(args.ack_run, args.auto_ack)
+        project = str(Path(c['_state']).resolve()) if c.get('lane_log') == 'log' else None
+        notice_options = {'notice_cursor': receipt.notice_cursor(project)} if project else {}
         recoveries = []
         retry_deadline = None
         backoff = 5
         while True:
             result = wait(c, args.timeout, ack_run, args.terminal, args.wake_on, args.interval,
-                          before_check=receipt.consume, retry_deadline=retry_deadline)
+                          before_check=receipt.consume, retry_deadline=retry_deadline, **notice_options)
             if recoveries:
                 result['rearmEvents'] = list(recoveries)
             if args.save:
@@ -586,7 +670,7 @@ def run_wait(c, args):
               if args.summary or bodies else json.dumps(result),
               flush=True)
         if args.auto_ack:
-            receipt.printed(result)
+            receipt.printed(result, project)
         return {'messages': 0, 'timeout': 3, 'error': 2, 'rearm': 4,
                 'runtime_unavailable': 2}[result['event']]
 
@@ -607,10 +691,11 @@ def summary(result, bodies=False, legacy_history=False):
     if result.get('error'):
         lines.append(f"ERROR {field(result['error'])}")
     for batch in result['batches']:
-        lines.append(f"DELIVERY {field(batch['deliveryId'])} source={batch['source']} "
-                     f"n={len(batch['messages'])}")
+        heading = ('NOTICES' if batch['source'] == 'local-supervisor'
+                   else f"DELIVERY {field(batch['deliveryId'])}")
+        lines.append(f"{heading} source={batch['source']} n={len(batch['messages'])}")
         for row in batch['messages']:
-            if bodies or row['classification'] != 'supervisor_relay':
+            if bodies or batch['source'] == 'local-supervisor' or row['classification'] != 'supervisor_relay':
                 sender = row.get('from_handle', row.get('from', ''))
                 lines.append(f"{field(row['id'])} {field(sender)} "
                              f"{row['classification']} {field(row.get('subject', ''))}")

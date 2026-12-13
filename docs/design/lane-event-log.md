@@ -629,16 +629,16 @@ inherit the live Central URL and token. The builder table shows lane tasks and
 states, including unreadable lanes. It does not link log-mode builder rows to
 PRs: branch names alone do not identify the PR source repository.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
-relays run. Builders keep
-[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
-checks the snapshot and GitHub directly for unattended PRs, inactivity and
-urgent failures. `watch-pr` does not replace the PR-stuck timer.
+relays run. The supervisor records PR-stuck, churn and merge-group notices in
+a private local journal, separately from snapshots and Central. Main's
+[bound `fleet wait`](../main/inbox-wait.md#local-pr-notices-in-log-mode) surfaces
+them without native sends. Builders keep
+[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`
-can manage the local list against a fresh GitHub snapshot, but designations do
-not trigger alerts in log mode.
+designations use the critical-path inactivity interval for local notices.
 
 Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.
