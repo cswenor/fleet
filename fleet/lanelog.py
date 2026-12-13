@@ -38,10 +38,18 @@ class Snapshot:
     origin: str | None = None
     accepted_at: float | None = None
     dispatch_intent_at: float | None = None
+    cutover_pad_workspace: str | None = None
 
     @property
     def imported(self):
         return self.origin is not None and self.origin.startswith('import_')
+
+
+def _cutover_workspace_error(c, lane):
+    workspace = lane.cutover_pad_workspace
+    if workspace is not None and c.get('pad_workspace') != workspace:
+        return f'pad_workspace does not match the lane cutover attestation (expected {workspace!r})'
+    return None
 
 
 def _launch_observation(current):
@@ -291,6 +299,7 @@ def _apply(current, event):
             evidence.get(key) != payload[key] for key in ('terminal', 'incarnation')
         ):
             raise LaneLogError('acceptance evidence must name the accepted terminal and incarnation')
+    cutover_pad_workspace = current.cutover_pad_workspace
     if kind in ('reconcile_legacy_free', 'import_free'):
         dispositions = {
             'reconcile_legacy_free': ('NO-LEGACY-OCCUPANCY',),
@@ -305,6 +314,10 @@ def _apply(current, event):
             raise LaneLogError(f'{kind} requires {" or ".join(dispositions)} with proof')
         if kind == 'reconcile_legacy_free':
             _validate_import_resolution(current, evidence, slot)
+        elif evidence['disposition'] == 'LEGACY-RELEASED':
+            cutover_pad_workspace = evidence['proof'].get('pad_workspace')
+            if not _text(cutover_pad_workspace):
+                raise LaneLogError('LEGACY-RELEASED requires an attested Pad workspace')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
@@ -357,11 +370,11 @@ def _apply(current, event):
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
-                        last_event=kind, origin=origin)
+                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
-                        last_event=kind, origin=origin, **payload)
+                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(

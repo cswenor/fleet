@@ -478,10 +478,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     return branch, inventory, None
 
 
-def _imported_lane(log, path):
+def _imported_lane(c, log, path):
     folded = log.snapshot()
     if not folded.imported:
         raise ValueError(f'launch withheld: slot {path} has no committed lane import')
+    if reason := lanelog._cutover_workspace_error(c, folded):
+        raise ValueError(f'launch withheld: {path}: {reason}')
     return folded
 
 
@@ -493,10 +495,10 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
             raise ValueError(f'launch withheld: slot path is no longer canonical: {path}')
         try:
             if path == selected:
-                folds[path] = _imported_lane(writer, path)
+                folds[path] = _imported_lane(c, writer, path)
             else:
                 with lanelog.locked(c, path, existing=True) as other:
-                    folds[path] = _imported_lane(other, path)
+                    folds[path] = _imported_lane(c, other, path)
         except FileNotFoundError:
             raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
     if requested is not None and folds[requested].phase != 'FREE':
@@ -797,7 +799,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
             if Path(chosen).resolve() != Path(chosen):
                 raise ValueError('slot path changed before preparation; launch withheld')
-            current = _imported_lane(log, chosen)
+            current = _imported_lane(c, log, chosen)
             if current.phase != 'FREE':
                 raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
             if current.seq != folds[chosen].seq:
