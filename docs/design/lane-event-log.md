@@ -618,8 +618,9 @@ checks the snapshot and GitHub directly for unattended PRs, inactivity and
 urgent failures. `watch-pr` does not replace the PR-stuck timer.
 
 `next` uses the journal and the log-launch preflight to propose a task and a
-vacant worktree, not a legacy shell. It excludes occupied task refs and refs
-still fenced by retirement. It neither reserves a slot nor prepares a branch.
+vacant worktree, not a legacy shell. It applies each eligible task's nearest
+PLAN provider quota and then reads the journal, excluding occupied and
+retirement-fenced refs. It neither reserves a slot nor prepares a branch.
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`

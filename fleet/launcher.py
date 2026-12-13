@@ -614,13 +614,10 @@ def _log_probe_lanes(c, s):
     return inventory, folds
 
 
-def log_proposal_lanes(c):
-    """Read the lanes an explicit Main-confirmed launch can select."""
-    from .steering import _main_terminal
-
-    _main_terminal(c, operation='log-mode next')
+def log_proposal_lanes(c, *, builder_quota):
+    """Read lanes after the Main caller and candidate providers have been checked."""
     _require_log_launch_mode(c)
-    inventory, folds = _log_probe_lanes(c, snapshot.collect(c))
+    inventory, folds = _log_probe_lanes(c, snapshot.collect(c, builder_quota=builder_quota))
     _veto_unowned_panes(inventory, folds)
     slots = []
     for path, lane in folds.items():

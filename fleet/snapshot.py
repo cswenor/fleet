@@ -85,8 +85,8 @@ def shared(c, *, repo_id=None):
         return None, {'source': 'unavailable'}
 
 
-def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False):
-    """Collect local health; only serve-owned schedulers may defer GitHub reads."""
+def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False, builder_quota=None):
+    """Collect local health; reuse builder quota only if sampled for this operation."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
     saved, shared_info = shared(c) if shared_github else (None, {})
@@ -117,7 +117,8 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
 
     for key, fn in (('inventory', collect_inventory),
                     ('github', collect_github),
-                    ('quota', lambda: quota.collect(c)), ('coordinator', lambda: health.coordinator(c))):
+                    ('quota', lambda: quota.collect(c) if builder_quota is None else builder_quota),
+                    ('coordinator', lambda: health.coordinator(c))):
         try:
             result[key] = fn()
             if key == 'github' and result[key].get('repo_move_error'):

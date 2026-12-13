@@ -5,7 +5,7 @@ import time
 import re
 from contextlib import nullcontext
 from pathlib import Path
-from . import config, health, snapshot, state
+from . import config, health, quota, snapshot, state
 from .commands import CommandError, json_run, run
 
 PRIORITY = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
@@ -59,35 +59,45 @@ def status_policy(c):
 
 
 def eligibility(c, item, statuses, *, continuing=False, cache=None):
+    return _task_eligibility(c, item, statuses, continuing=continuing, cache=cache)[1]
+
+
+def _task_eligibility(c, item, statuses, *, continuing=False, cache=None):
     status = fields(item).get('status')
     allowed = statuses['not_started'] + (statuses['in_progress'] if continuing else [])
-    reasons = [] if status in allowed else ['task status is not eligible: ' + str(status)]
-    reasons.extend(plan_reasons(c, item, cache))
-    return reasons
+    plan, reasons = _plan_eligibility(c, item, cache)
+    if status not in allowed:
+        reasons.insert(0, 'task status is not eligible: ' + str(status))
+    return plan, reasons
 
 
 def plan_reasons(c, item, cache=None):
-    """Require the nearest PLAN, never skip an inactive nearer plan."""
+    return _plan_eligibility(c, item, cache)[1]
+
+
+def _plan_eligibility(c, item, cache):
+    """Resolve the nearest PLAN once for both eligibility and provider selection."""
     cache = {} if cache is None else cache
     seen = {item['ref']}
     for _ in range(20):
         parent = item.get('parent_ref')
         if not parent:
-            return ['task ancestry has no PLAN']
+            return None, ['task ancestry has no PLAN']
         if parent in seen:
-            return ['task ancestry cycle at ' + parent]
+            return None, ['task ancestry cycle at ' + parent]
         seen.add(parent)
         try:
             if parent not in cache:
                 cache[parent] = pad(c, 'item', 'show', parent)
             item = cache[parent]
             if item.get('ref') != parent:
-                return ['task ancestry missing parent ' + parent]
+                return None, ['task ancestry missing parent ' + parent]
             if parent.startswith('PLAN-'):
-                return [] if fields(item).get('status') == 'active' else ['nearest plan ' + parent + ' is not active']
+                return parent, ([] if fields(item).get('status') == 'active'
+                                else ['nearest plan ' + parent + ' is not active'])
         except (CommandError, ValueError, TypeError, KeyError):
-            return ['task ancestry unreadable parent ' + parent]
-    return ['task ancestry exceeds 20 parent links']
+            return None, ['task ancestry unreadable parent ' + parent]
+    return None, ['task ancestry exceeds 20 parent links']
 
 
 def dependencies(c, ref, statuses=None):
@@ -315,21 +325,29 @@ def check_launch(c, ref, inventory, slot, *, retiring=None):
     return item
 
 
-def _proposal(c, admission, claims, slots):
+def _proposal_tasks(c):
     statuses = status_policy(c)
     tasks = pad(c, 'item', 'list', 'tasks', '--all', '--full', '--limit', '1000')
     if len(tasks) >= 1000:
         raise ValueError('Pad inventory may be truncated; refusing partial proposal')
     ancestors = {item['ref']: item for item in tasks}
-    rows = []
+    plans, rows = {}, []
     for item in tasks:
         f = fields(item)
-        reasons = eligibility(c, item, statuses, cache=ancestors)
-        reasons.extend(dependencies(c, item['ref'], statuses))
-        reasons.extend(duplicate_reasons(item['ref'], claims))
-        rows.append({'ref': item['ref'], 'title': item['title'], 'priority': f.get('priority'),
+        ref = item['ref']
+        plan, reasons = _task_eligibility(c, item, statuses, cache=ancestors)
+        reasons.extend(dependencies(c, ref, statuses))
+        if not reasons and c.get('lane_log') == 'log':
+            plans[ref] = plan
+        rows.append({'ref': ref, 'title': item['title'], 'priority': f.get('priority'),
                      'created_at': item['created_at'], 'not_before': f.get('not_before'), 'reasons': reasons})
     rows.sort(key=lambda r: (-PRIORITY.get(r['priority'], 0), r['created_at'], r['ref']))
+    return rows, plans
+
+
+def _proposal(rows, admission, claims, slots):
+    for row in rows:
+        row['reasons'].extend(duplicate_reasons(row['ref'], claims))
     eligible = next((row for row in rows if not row['reasons']), None)
     free = next((slot for slot in slots if not slot['reasons']), None)
     proposal = {'ref': eligible['ref'], 'slot': free['path']} if eligible and free and admission['may_start'] else None
@@ -337,16 +355,49 @@ def _proposal(c, admission, claims, slots):
             'tasks': rows, 'slots': slots}
 
 
+def _proposal_quota(c, rows, plans):
+    """Apply the effective PLAN quota pool to each eligible task, once per provider."""
+    builder = c['builder']
+    default_model = builder['resolved_model']
+    plan_models = builder.get('plan_models', {})
+    pools = {}
+    available = None
+    for row in rows:
+        if row['reasons']:
+            continue
+        mapped = plan_models.get(plans[row['ref']])
+        model = mapped['model'] if mapped else default_model
+        provider = model.split('/', 1)[0]
+        if provider not in pools:
+            effective = c if model == default_model else {
+                **c, 'builder': {**builder, 'resolved_model': model}}
+            pools[provider] = quota.collect(effective)
+        sample = pools[provider]
+        if sample['may_start'] and not sample.get('error'):
+            if available is None:
+                available = sample
+        else:
+            row['reasons'].append(f"{provider}: {sample.get('error') or sample['reason']}")
+    return pools, available
+
+
 def _log_proposal(c):
     from .launcher import log_proposal_lanes
+    from .steering import _main_terminal
 
     try:
-        folds, slots = log_proposal_lanes(c)
+        _main_terminal(c, operation='log-mode next')
+        rows, plans = _proposal_tasks(c)
+        pools, available = _proposal_quota(c, rows, plans)
+        if pools and available is None:
+            admission = {'may_start': False, 'reasons': ['no eligible task has available provider quota']}
+            return {**_proposal(rows, admission, (), ()), 'lane_log': 'log'}
+        # Read lane authority last, after Pad and quota I/O.
+        folds, slots = log_proposal_lanes(c, builder_quota=available)
     except (ValueError, CommandError, OSError) as error:
         # Without authoritative lane observations, don't rank tasks as eligible.
-        return {'mode': 'main-confirmed', 'proposal': None, 'lane_log': 'log',
-                'admission': {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]},
-                'tasks': [], 'slots': []}
+        admission = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
+        return {**_proposal([], admission, (), []), 'lane_log': 'log'}
     claims = []
     for path, lane in folds.items():
         if lane.phase != 'FREE' and lane.ref is not None:
@@ -356,7 +407,7 @@ def _log_proposal(c):
     admission = {'may_start': True, 'reasons': []}
     if not any(not slot['reasons'] for slot in slots):
         admission = {'may_start': False, 'reasons': ['no verified vacant log-mode slot']}
-    return {**_proposal(c, admission, claims, slots), 'lane_log': 'log'}
+    return {**_proposal(rows, admission, claims, slots), 'lane_log': 'log'}
 
 
 def propose(c):
@@ -368,7 +419,8 @@ def propose(c):
         inventory = s.get('inventory', {})
         claims = assignments(c, inventory)
         slots = [{'path': path, 'reasons': slot_reasons(c, inventory, path)} for path in c['builder']['slots']]
-        return _proposal(c, admission, claims, slots)
+        rows, _ = _proposal_tasks(c)
+        return _proposal(rows, admission, claims, slots)
 
 
 def render(result):
