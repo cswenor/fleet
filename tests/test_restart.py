@@ -848,10 +848,11 @@ class RetirementTests(unittest.TestCase):
         (root / 'ignored-dir').mkdir()
         (root / 'ignored-dir/target').write_text('tracked descendant')
         (root / 'untracked-dir').write_text('tracked replacement')
+        (root / 'ignored-pipe').write_text('tracked FIFO replacement')
         names = [f'ignored-{i:02}' for i in range(50)]
         for name in names:
             (root / name).write_text('incoming')
-        git('add', '--', 'ignored-dir/target', 'untracked-dir', *names)
+        git('add', '--', 'ignored-dir/target', 'untracked-dir', 'ignored-pipe', *names)
         git('commit', '-m', 'track colliding paths on main')
         self.github_main = git('rev-parse', 'HEAD').decode().strip()
         git('push', 'origin', 'main')
@@ -861,6 +862,8 @@ class RetirementTests(unittest.TestCase):
         paths = ['ignored-dir', 'untracked-dir/keep', *names]
         for path in paths:
             (root / path).write_text('local bytes')
+        os.mkfifo(root / 'ignored-pipe')
+        os.mkfifo(root / 'untracked-dir/local-pipe')
 
         def invoke():
             errors = io.StringIO()
@@ -875,11 +878,10 @@ class RetirementTests(unittest.TestCase):
             self.assertIn('old session untouched', errors.getvalue())
             return errors.getvalue()
 
-        git('check-ignore', '--', 'ignored-00', 'ignored-dir')
+        git('check-ignore', '--', 'ignored-00', 'ignored-dir', 'ignored-pipe')
         bounded = invoke()
         listed = bounded.split('(up to 50 shown): ', 1)[1].split(';', 1)[0].split(', ')
         self.assertEqual(len(listed), 50)
-        self.assertIn("'ignored-00'", listed)
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
         self.assertEqual(state.read(self.c, 'retirements', {}), {})
@@ -892,8 +894,11 @@ class RetirementTests(unittest.TestCase):
         for name in names[1:]:
             (root / name).rename(root / f'preserved-{name}')
         details = invoke()
-        for path in ('ignored-00', 'ignored-dir', 'untracked-dir/keep'):
+        for path in ('ignored-00', 'ignored-dir', 'ignored-pipe', 'untracked-dir/keep',
+                     'untracked-dir/local-pipe'):
             self.assertIn(repr(path), details)
+        self.assertTrue((root / 'ignored-pipe').is_fifo())
+        self.assertTrue((root / 'untracked-dir/local-pipe').is_fifo())
         self.assertEqual(self.sent, [])
 
     def test_same_ref_next_piece_refuses_wrong_github_main_before_exit(self):

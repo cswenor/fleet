@@ -178,50 +178,55 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _check_next_piece_submodules(slot, destination):
+def _check_next_piece_worktree(slot, destination, *, check_collisions):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
+    tracked, target_files, target_dirs = set(), set(), set()
     for tree in ('HEAD', destination):
-        entries = run(['git', 'ls-tree', '-r', '-z', tree], slot, text=False)
+        args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
+        entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
         if re.search(rb'(?:^|\x00)160000 ', entries):
             raise ValueError(reason)
+        if check_collisions:
+            for entry in entries.split(b'\0'):
+                if not entry:
+                    continue
+                metadata, path = entry.split(b'\t', 1)
+                paths = tracked if tree == 'HEAD' else (
+                    target_dirs if metadata.startswith(b'040000 ') else target_files)
+                paths.add(path)
 
     # A previous checkout can leave a populated submodule behind even when
     # neither tree has its gitlink. In the worktree it is a nested repository.
     def unreadable(exc):
         raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
 
+    collisions = []
     for root, directories, files in os.walk(slot, onerror=unreadable):
         if root == slot:
             if '.git' in directories:
                 directories.remove('.git')
         elif '.git' in directories or '.git' in files:
             raise ValueError(reason)
+        if not check_collisions or len(collisions) == 50:
+            continue
 
-
-def _check_next_piece_collisions(slot, destination):
-    # read-tree's dry run does not enforce switch --no-overwrite-ignore.
-    # Omit exclusion rules so Git lists ignored paths as well as untracked ones.
-    others = run(['git', 'ls-files', '--others', '-z'], slot, text=False)
-    if not others:
-        return
-    entries = run(['git', 'ls-tree', '-r', '-t', '-z', destination], slot, text=False)
-    files, directories = set(), set()
-    for entry in entries.split(b'\0'):
-        if entry:
-            metadata, path = entry.split(b'\t', 1)
-            (directories if metadata.startswith(b'040000 ') else files).add(path)
-
-    collisions = []
-    for path in others.split(b'\0'):
-        # An untracked file can also block a target directory, or live
-        # inside a directory that the target replaces with a file.
-        ancestor = path
-        while ancestor and ancestor not in files:
-            ancestor = ancestor.rpartition(b'/')[0]
-        if ancestor or path in directories:
-            collisions.append(repr(os.fsdecode(path)))
-            if len(collisions) == 50:
-                break
+        # read-tree allows ignored paths, and ls-files --others omits special
+        # files such as FIFOs. Include all on-disk leaves, including symlinks.
+        files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
+        prefix = os.fsencode(root[len(slot) + 1:]) + b'/' if root != slot else b''
+        for name in files:
+            path = prefix + os.fsencode(name)
+            if path in tracked:
+                continue
+            # A local leaf can block a target directory, or live inside
+            # a directory that the target replaces with a file.
+            ancestor = path
+            while ancestor and ancestor not in target_files:
+                ancestor = ancestor.rpartition(b'/')[0]
+            if ancestor or path in target_dirs:
+                collisions.append(repr(os.fsdecode(path)))
+                if len(collisions) == 50:
+                    break
     if collisions:
         raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
                          '(up to 50 shown): ' + ', '.join(collisions) +
@@ -315,10 +320,8 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
                 slot, require_silent_stderr=True)
         except CommandError as exc:
             raise ValueError(unreachable) from exc
-    _check_next_piece_submodules(slot, destination)
+    _check_next_piece_worktree(slot, destination, check_collisions=dry_run and current != branch)
     if current != branch:
-        if dry_run:
-            _check_next_piece_collisions(slot, destination)
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
         _rules_after_checkout(c, slot, destination)
