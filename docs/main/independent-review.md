@@ -185,6 +185,8 @@ rerun the review.
 
 For triage, follow-up filing and the two-round cap, use the shared policy.
 An eligible verdict for a changed head requires a fresh review.
+If Main changes the brief, reconcile the head with it and obtain a fresh review
+before GO, even if the head SHA or the brief's listed invariants did not change.
 For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
 satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
 GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
