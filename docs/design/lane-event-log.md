@@ -350,14 +350,17 @@ fleet --config CONFIG retire --slot SLOT --launch ID --pr N
 fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
-Omit `--pr` for a historical startup probe or a `PARKED` lane with the exact
-recorded `thread parked` receipt. Otherwise the known merged PR must be
-attributable to this launch and its task thread must be settled. A `No-PR:`
-result, an unsettled result, or a pending PARK does not qualify. Under the slot
-lease `retire` also checks
-the recorded worktree, pane, incarnation, final OMP turn, empty idle composer,
-live session lease and exact foreground process. The intent carries completion
-through reconcile, release, and any canceled reservation. It no longer
+With `--pr`, the known merge must be attributable to this launch and its task
+thread must be settled without a `No-PR:` marker. Omit `--pr` for an investigation
+with an exact settled `No-PR:` result and matching live Pad item marked done,
+a `PARKED` lane with its exact recorded `thread parked` receipt, or a historical
+startup probe. Pending PARK does not qualify. Under the slot lease, `retire`
+reads completion evidence before checking the recorded worktree, pane,
+incarnation, final OMP turn, empty idle composer, live session lease and exact
+foreground process. No remote completion read intervenes between that proof
+and the single `/exit` submission. Keep the pane quiescent during retirement.
+Main coordinates with task editors: do not change the Pad status while `retire` runs.
+The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
 The second command is a separate Main decision with full launch admission.
@@ -375,6 +378,7 @@ the checkout before reuse; `fleet reconcile` applies only to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|
+| Completion evidence refused or unavailable | Unchanged; no retirement intent or input | Fix the evidence before trying again |
 | Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
 | Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
 | Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |

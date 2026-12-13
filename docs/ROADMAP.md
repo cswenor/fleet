@@ -287,8 +287,9 @@ for settled merges, still in disposable mode. Historical startup probes can drai
 A separate launch can only pick a different eligible task while the completion
 receipt is outstanding. TASK-348 extends this to durable PARK: once a different
 ref is accepted into the released slot, the former ref can use ordinary admission.
-There is no special PARK resume. Same-task branch preparation and Pad-done
-investigation retirement (TASK-347) remain unsupported.
+There is no special PARK resume or same-task branch preparation. TASK-347 adds
+retirement for exact settled Pad-done investigations, reading completion
+evidence before the idle proof and retaining the different-ref launch fence.
 TASK-344 requires the configured Main caller for all disposable log-mode
 launches before branch preparation or dispatch. Legacy launch is unchanged.
 Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):

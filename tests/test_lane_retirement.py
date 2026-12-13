@@ -137,23 +137,73 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
-    def test_refuses_non_main_and_unsettled_or_no_pr_before_input(self):
+    def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             with self.assertRaisesRegex(ValueError, 'configured Main'):
                 self.retire()
         name, _ = lane_threads._read_attempt(self.c, self.fold())
         state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
-        with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
-            self.retire(pr=42)
+        for pr in (42, None):
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.retire(pr=pr)
         state.write(self.c, name, {**self.attempt, 'result': {
             **self.attempt['result'], 'body': 'No-PR: verified behavior',
         }})
-        with self.assertRaisesRegex(ValueError, 'real-task retirement requires --pr'):
-            self.retire(pr=None)
         with self.assertRaisesRegex(ValueError, 'No-PR result does not qualify'):
             self.retire(pr=42)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.fold().phase, 'STARTED')
+
+    def record_investigation(self, body):
+        name, _ = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**self.attempt, 'result': {
+            **self.attempt['result'], 'body': body,
+            'handoff_boundary': self.attempt['result']['settled_at'],
+        }})
+
+    def test_investigation_reads_pad_before_idle_proof_and_fences_same_ref(self):
+        self.record_investigation('Verified behavior.\nNo-PR: no defect found')
+        timeline = []
+
+        def observe_pad(argv, _cwd):
+            self.assertEqual(argv, ['pad', '--workspace', 'test', 'item', 'show', 'TASK-1', '--format', 'json'])
+            timeline.append('pad')
+            return {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+
+        def prove_idle(*args):
+            timeline.append('idle')
+            return {'process': self.process}
+
+        def native(c, *args):
+            if args[1] == 'send':
+                timeline.append('exit')
+            return self.native(c, *args)
+
+        self.idle.side_effect = prove_idle
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', side_effect=observe_pad),
+              patch.object(lane_retirement, 'orca', side_effect=native)):
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(timeline, ['pad', 'idle', 'exit'])
+        self.assertEqual(self.fold().released_completion, {
+            'kind': 'investigation', 'finished_ref': 'TASK-1', 'launch_id': 'launch',
+            'evidence': 'no defect found', 'settled_at': self.attempt['result']['settled_at'],
+        })
+        self.assert_successor_rejects_other_slots()
+
+    def test_investigation_refuses_missing_standalone_marker_or_open_pad_before_idle(self):
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
+        with (patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item) as pad):
+            self.record_investigation('Inline No-PR: does not count')
+            with self.assertRaisesRegex(ValueError, 'standalone No-PR marker'):
+                self.retire(pr=None)
+            pad.assert_not_called()
+            self.record_investigation('No-PR: no defect found')
+            with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
+                self.retire(pr=None)
+        self.idle.assert_not_called()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
     def test_historical_probe_without_run_can_drain_without_task_completion(self):
         self.journal.unlink()
@@ -214,9 +264,7 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
                        expected_seq=lane.seq)
 
-    def test_park_retire_refuses_unparked_launch_and_mismatched_receipt(self):
-        with self.assertRaisesRegex(ValueError, 'requires --pr or a completed PARK'):
-            self.retire(pr=None)
+    def test_park_retire_refuses_mismatched_receipt(self):
         self.record_park(note='different-note')
         with self.assertRaisesRegex(ValueError, 'exact recorded PARK receipt'):
             self.retire(pr=None)
