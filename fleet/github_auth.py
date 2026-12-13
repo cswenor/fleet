@@ -91,10 +91,13 @@ def resolve(c, *, deadline=None):
             probe = GitHub(_token(issued), identity=identity)
             try:
                 from .review_bot_apps import verify_repository_scope
-                verify_repository_scope(probe, c['repo'], timeout=_remaining(deadline))
+                repo_id = verify_repository_scope(probe, c['repo'], timeout=_remaining(deadline))
             finally:
                 _revoke(probe, deadline, debug=c.get('_github_debug'))
-            issued = client.request('POST', token_path, {'permissions': READ_PERMISSIONS},
+            if type(repo_id) is not int or repo_id < 1:
+                raise ValueError()
+            issued = client.request('POST', token_path,
+                                    {'repository_ids': [repo_id], 'permissions': READ_PERMISSIONS},
                                     timeout=_remaining(deadline))
             token = _token(issued)
             try:

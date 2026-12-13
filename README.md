@@ -674,7 +674,8 @@ An existing `review_bot.apps.builder.env_file` and installation ID can be reused
 by naming them here; no automatic credential discovery or App creation occurs.
 The installation must be active, selected-repository, and cover **only** this
 project repository. Fleet verifies that scope with a temporary unrestricted token
-and revokes it, then mints a token restricted to the exact read permission set:
+and revokes it, then mints a token restricted to the verified repository ID
+and the exact read permission set:
 `metadata`, `contents`, `pull_requests`, `issues`, `checks`, `statuses`, `actions`,
 and `merge_queues`, all `read`. Every grant is verified before any collection;
 an installation's `write` grant satisfies read access, but minted tokens never

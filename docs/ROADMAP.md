@@ -280,7 +280,9 @@ by the deadline return `timeout`; local writes for accepted results can finish
 after it. TASK-297 applies the same deadline to
 [App auth reads and token mints](main/github-watch.md#github-read-identity-and-budgets),
 including renewal between pages. Best-effort token revocation uses a transport
-timeout and can finish after the watch deadline.
+timeout and can finish after the watch deadline. TASK-318 binds each read token
+to the repository ID verified by the existing scope probe, without extra
+GitHub requests or changes to stock authentication.
 
 ### TASK-185 — Advisory PR churn and divergence
 
