@@ -287,9 +287,11 @@ for settled merges, still in disposable mode. Historical startup probes can drai
 A separate launch can only pick a different eligible task while the completion
 receipt is outstanding. Same-task branch preparation, PARK retirement (TASK-348),
 and Pad-done investigation retirement (TASK-347) are not supported in this slice.
-Next: a rehearsed migration and rollback runbook. Last-resort vacancy
-(TASK-296) is deferred. No live flip yet;
-Main owns cutover and legacy retirement.
+Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
+quiesce, import a fixed legacy copy, compare folds with native inventory, and
+switch back before any lifecycle write. Retained claims block cutover; there
+is no reverse importer. Last-resort vacancy (TASK-296) is deferred. No live
+flip yet; Main owns cutover and legacy retirement.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
