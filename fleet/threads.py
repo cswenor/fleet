@@ -313,13 +313,17 @@ def wait(c, ref, timeout=900):
                 if q['status'] == 'sending':
                     raise ValueError('ambiguous question send; reconcile native inbox before retrying')
                 cached = q.get('reply')
-                if not cached or (not q.get('reply_recorded') and not _matches_native_reply(c, attempt, q, cached)):
+                # A recorded decision or native reply candidate cannot be replaced by a retry.
+                if not cached or (not q.get('reply_recorded') and not _has_native_reply_envelope(q, cached)):
                     history = request(c, 'inbox', '--terminal', caller, '--limit', '1000')
                     messages = history.get('messages')
                     if not isinstance(messages, list) or history.get('count') != len(messages):
                         raise MailboxError('invalid_terminal_inbox')
-                    # Return this observation intact; retain only a bounded task index.
-                    attempt.setdefault('inbox', {}).update({m['id']: m for m in messages})
+                    # Return the observation intact; only a verified reply retains its body.
+                    attempt.setdefault('inbox', {}).update({
+                        m['id']: {field: m[field] for field in _INBOX_FIELDS if field in m}
+                        for m in messages
+                    })
                     reply = next((m for m in messages if _matches_native_reply(c, attempt, q, m)), None)
                     if reply is not None:
                         q['reply'] = reply
@@ -375,12 +379,16 @@ def pending_questions(c, slot, launch):
             yield ref, q
 
 
+def _has_native_reply_envelope(question, message):
+    return (message.get('subject') == 'Re: ' + question['subject']
+            and isinstance(message.get('id'), str)
+            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+
+
 def _matches_native_reply(c, attempt, question, message):
     return (_matches_reply(c, attempt, question, message)
             and message.get('run_id') == c['coordinator']['run']
-            and message.get('subject') == 'Re: ' + question['subject']
-            and isinstance(message.get('id'), str)
-            and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
+            and _has_native_reply_envelope(question, message))
 
 
 def decision_reply(c, launch, question):

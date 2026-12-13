@@ -156,9 +156,10 @@ class ThreadTests(unittest.TestCase):
         with patch.object(threads, 'pad', side_effect=ValueError('pad unavailable')):
             with self.assertRaisesRegex(ValueError, 'pad unavailable'):
                 threads.wait(self.c, 'TASK-1', 1)
-        self.messages = []  # Native terminal history is no longer needed for this reply.
-        stale = {**self.c, 'coordinator': {**self.c['coordinator'], 'run': 'run_previous'}}
+        stale = {**self.c, 'coordinator': {**self.c['coordinator'], 'terminal': 'term_previous'}}
+        self.messages = [self.answer(q, 'msg_replacement', from_handle='term_previous', body='different ruling')]
         self.assertEqual(threads.wait(stale, 'TASK-1', 1)['event'], 'timeout')
+        self.messages = []  # Native terminal history is no longer needed for the original reply.
         result = threads.wait(self.c, 'TASK-1', 1)
         self.assertEqual(result['reply']['body'], 'approved')
         self.assertEqual({m['id'] for m in result['messages']}, {'msg_reply'})
