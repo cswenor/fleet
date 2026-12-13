@@ -667,6 +667,17 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
         self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
 
+    def test_same_ref_next_piece_refuses_git_worktree_override_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        with tempfile.TemporaryDirectory() as other:
+            git('clone', '--branch', 'main', str(Path(self.slot) / 'origin.git'), other)
+            with patch.dict(os.environ, GIT_WORK_TREE=other), \
+                    patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                    patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+                self.refused('Git environment overrides.*GIT_WORK_TREE.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
     def test_same_ref_next_piece_refuses_incomplete_park_before_exit(self):
         git, old_head = self.same_ref_repo()
         state.write(self.c, 'parks', {self.record['id']: {'status': 'sending'}})

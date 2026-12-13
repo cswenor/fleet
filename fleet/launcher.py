@@ -216,6 +216,13 @@ def _require_github_main(c, repo_id, destination):
 
 
 def _prepare_next_piece(c, slot, current, previous, branch, proof, *, dry_run):
+    overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
+                 if key in os.environ]
+    if overrides:
+        raise ValueError('next-piece preparation refuses Git environment overrides: ' + ', '.join(overrides))
+    worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
+    if Path(worktree).resolve() != Path(slot).resolve():
+        raise ValueError('next-piece Git worktree is not the configured lane')
     merge, repo_id = proof.get('main_merge'), proof.get('main_repo_id')
     if not merge or type(repo_id) is not int or repo_id < 1:
         raise ValueError('launch withheld: next-piece plan is missing its main merge commit or repository ID')

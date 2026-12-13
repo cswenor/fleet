@@ -1631,6 +1631,23 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('remote', 'set-url', 'origin', str(self.root / 'absent-origin'))
         self.assertEqual(self.prepare(), piece)
 
+    def test_next_piece_refuses_git_worktree_override_in_recovery(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        with patch.dict(os.environ, GIT_WORK_TREE=str(other)):
+            with self.assertRaisesRegex(ValueError, 'Git environment overrides.*GIT_WORK_TREE'):
+                self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
+
+    def test_next_piece_refuses_configured_worktree_outside_lane(self):
+        piece = self.plan_piece(retired=True)
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        self.git('config', 'core.worktree', str(other))
+        self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
+
     def test_next_piece_refuses_changes_made_by_successful_checkout_hook(self):
         piece = self.plan_piece(retired=True)
         hook = self.slot / '.git/hooks/post-checkout'

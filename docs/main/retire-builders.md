@@ -39,6 +39,8 @@ Fleet checks the fetched tip equals the configured repository's `main` and the
 repository ID matches the merged PR. If `main` moved between reads, retry after
 checking the retirement receipt. Fresh-piece preparation refuses if either tree
 has a submodule or the lane contains a populated submodule checkout.
+Run Fleet commands without Git environment overrides. Fresh-piece preparation
+refuses repository-local overrides and checks that Git's worktree is the lane.
 Use ordinary Git object semantics: no replace refs, grafts, alternates-based
 object substitution, or other object rewriting. Fleet refuses replace refs
 and grafts; reconcile manually before retrying. The Pad handoff's first line
