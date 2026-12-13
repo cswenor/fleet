@@ -496,9 +496,16 @@ def _stuck_progress_unknown(current, number):
         for entry in _stuck_queue_entries(current, number))
 
 
+def _stuck_repo_matches(record, repo_id):
+    # An explicit null preserves the unscoped behavior for non-GitHub.com
+    # snapshots; an absent field is legacy state, not identity evidence.
+    return 'repo_id' in record and record['repo_id'] == repo_id
+
+
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     """Persist observed semantic progress, ignoring comments and updated_at."""
-    timers = ledger.setdefault('pr_progress', {})
+    timers = ledger.get('pr_progress', {})
+    repo_id = current.get('repo_id')
     active = {}
     result = []
     urgent = c.get('urgent', {})
@@ -506,9 +513,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
         if p['state'] != 'open' or _stuck_pr_paused(c, p):
             continue
         key = str(p['number'])
+        prior = timers.get(key)
+        if prior is not None and not _stuck_repo_matches(prior, repo_id):
+            prior = None
         if _stuck_progress_unknown(current, p['number']):
-            if key in timers:
-                active[key] = timers[key]
+            if prior is not None:
+                active[key] = prior
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
         for field in ('checks', 'reviews'):
@@ -518,11 +528,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
             for entry in queue]
         signature = digest(progress)
-        prior = timers.get(key)
-        timer = prior if prior and prior['signature'] == signature else {'signature': signature, 'since': now}
-        if any(run.get('status') in ('queued', 'in_progress')
-               for entry in queue[:-1] for run in entry.get('runs', [])):
-            timer = {'signature': signature, 'since': now}
+        if (prior is None or prior['signature'] != signature
+                or any(run.get('status') in ('queued', 'in_progress')
+                       for entry in queue[:-1] for run in entry.get('runs', []))):
+            timer = {'repo_id': repo_id, 'signature': signature, 'since': now}
+        else:
+            timer = prior
         active[key] = timer
         critical = p['number'] in critical_prs
         minutes = (urgent.get('critical_path_stall_minutes', 60) if critical
@@ -533,7 +544,7 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
                        if critical else f'PR #{p["number"]} stuck')
             body = p['url'] if critical else p['url'] + f'\nNo state/check/review progress for {minutes:g} minutes.'
             result.append({'key': 'pr_stuck:' + key, 'subject': subject, 'body': body,
-                           'branch': p['branch'], 'pr': p['number']})
+                           'branch': p['branch'], 'pr': p['number'], 'repo_id': repo_id})
     ledger['pr_progress'] = active
     return result
 
@@ -941,9 +952,13 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
-    # Churn retries are projections of the current observation/config, not stale mail.
-    pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
+    repo_id = current_g.get('repo_id') if current_g is not None else None
+    # Churn retries are current projections; stuck retries belong to the observed repo.
+    pending[:] = [event for event in pending
+                  if not event['key'].startswith('pr_churn:')
+                  and not (current_g is not None and event['key'].startswith('pr_stuck:')
+                           and not _stuck_repo_matches(event, repo_id))]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -1168,8 +1183,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
             if owning_terminal:
                 recipients.append(owning_terminal)
-        if (event['key'].startswith('pr_stuck:') and current_g is not None
-                and _stuck_progress_unknown(current_g, event.get('pr'))):
+        if (event['key'].startswith('pr_stuck:') and
+                (current_g is None or _stuck_progress_unknown(current_g, event.get('pr')))):
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
             continue

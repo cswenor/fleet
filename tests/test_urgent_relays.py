@@ -15,7 +15,8 @@ from fleet.commands import CommandError
 def snapshot():
     return {'errors': [], 'github': {'prs': [
         {'number': 1, 'url': 'https://example/pr/1', 'branch': 'feature', 'head': 'sha',
-         'state': 'open', 'checks': [], 'comments': [], 'reviews': []}], 'merge_group_runs': []},
+         'state': 'open', 'checks': [], 'comments': [], 'reviews': []}],
+        'merge_group_runs': [], 'repo_id': 123},
         'inventory': {'errors': [], 'stray_worktrees': [],
                       'worktrees': [{'id': 'w', 'branch': 'feature'}],
                       'builders': [{'terminal': 'builder', 'worktree': 'w', 'path': '/slot',
@@ -257,6 +258,48 @@ class UrgentRelayTests(unittest.TestCase):
         self.s['github'] = snapshot()['github']
         self.cycle(5200)
         self.assertEqual(len(self.urgent_calls()), 2)
+
+    def test_reused_state_and_legacy_timers_restart_the_stall_interval(self):
+        for old_id in (456, None):
+            with self.subTest(old_id=old_id):
+                self.calls.clear()
+                current = self.s['github']
+                ledger = {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}}
+                supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
+                timer = ledger['pr_progress']['1']
+                if old_id is None:
+                    timer.pop('repo_id', None)
+                else:
+                    timer['repo_id'] = old_id
+                state.write(self.c, 'supervisor', ledger)
+
+                self.cycle(2700)
+                self.cycle(5399)
+                self.assertEqual(self.urgent_calls(), [])
+                self.cycle(5400)
+                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                                 ['[urgent] PR #1 stuck'] * 2)
+
+    def test_pending_stall_waits_for_identity_and_does_not_cross_repositories(self):
+        for new_id in (123, 456):
+            with self.subTest(new_id=new_id):
+                self.calls.clear()
+                self.s = snapshot()
+                state.write(self.c, 'supervisor', {
+                    'pending': [], 'sent': {}, 'github': {}, 'active_alerts': {}})
+                self.cycle(0)
+                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+                    _, report = self.cycle(2700)
+                self.assertEqual(report['pending'], 1)
+                current = self.s.pop('github')
+                self.cycle(2701)
+                self.assertEqual(self.urgent_calls(), [])
+                current['repo_id'] = new_id
+                self.s['github'] = current
+                _, report = self.cycle(2702)
+                expected = ['[urgent] PR #1 stuck'] * 2 if new_id == 123 else []
+                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()], expected)
+                self.assertEqual(report['pending'], 0)
 
     def test_critical_path_replaces_ordinary_alert_until_progress(self):
         from fleet import critical_path

@@ -152,6 +152,9 @@ volumes and overlapping first use before a state root exists.
 TASK-307 binds `watch-pr` snapshots, receipts and baselines to the GitHub.com
 repository ID. If a slug is reused, the watch ignores snapshots from the old
 repository and snapshots without an ID. See [watch evidence](main/github-watch.md).
+TASK-309 restarts supervisor PR inactivity timers when a GitHub.com repository
+ID changes or the saved timer predates ID tracking. Old stall notices are not
+retried for the replacement repository.
 
 ## Remaining work and concrete acceptance
 
