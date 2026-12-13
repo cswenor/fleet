@@ -45,9 +45,9 @@ def select_merge(c, lane: Snapshot, *, pr: int):
     """Attribute a known merged PR to the supplied fold, without authorizing delivery."""
     _require_started(lane)
     request = lane.request or {}
-    repo, branch = request.get('repo'), request.get('branch')
+    repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
     if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
-            or not isinstance(branch, str) or not branch):
+            or type(repo_id) is not int or repo_id < 1 or not isinstance(branch, str) or not branch):
         raise ValueError('merge proof requires the configured repository and exact branch recorded at launch')
     if type(pr) is not int or pr < 1:
         raise ValueError('merge proof requires a positive PR number')
@@ -58,14 +58,17 @@ def select_merge(c, lane: Snapshot, *, pr: int):
     try:
         pull = gh(c, 'api', f'{root}/pulls/{pr}')
         head = pull['head']
-        source_repo = head['repo']['full_name'].casefold()
+        source = head['repo']
+        source_repo = source['full_name'].casefold()
+        source_id, base_id = source['id'], pull['base']['repo']['id']
         source_branch, head_sha = head['ref'], head['sha']
         number = pull['number']
         merged_at = _timestamp(pull['merged_at']).timestamp()
     except (CommandError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError('merged GitHub PR evidence unavailable') from exc
-    if number != pr or source_repo != repo.casefold() or source_branch != branch:
-        raise ValueError('merge proof requires the exact PR source repository and branch')
+    if (number != pr or source_repo != repo.casefold() or source_branch != branch
+            or source_id != repo_id or base_id != repo_id):
+        raise ValueError('merge proof requires the exact PR base and source repository IDs and source branch')
     if merged_at < cutoff:
         raise ValueError('PR merged less than 60 seconds after launch acceptance')
     if not isinstance(head_sha, str) or not _SHA.fullmatch(head_sha):

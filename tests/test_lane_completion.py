@@ -12,11 +12,13 @@ class LaneMergeProofTests(unittest.TestCase):
         self.config = {'repo': 'Owner/Project', 'root': '.'}
         self.lane = lanelog.Snapshot(
             5, phase='STARTED', ref='TASK-12', origin='import_free', accepted_at=1_800_000_000,
-            request={'repo': 'owner/PROJECT', 'branch': 'task-12-Exact'})
+            request={'repo': 'owner/PROJECT', 'repo_id': 100, 'branch': 'task-12-Exact'})
         self.sha = '1' * 40
         self.pull = {
             'number': 42, 'merged_at': self.date(120), 'merge_commit_sha': '2' * 40,
-            'head': {'sha': self.sha, 'ref': 'task-12-Exact', 'repo': {'full_name': 'OWNER/project'}},
+            'head': {'sha': self.sha, 'ref': 'task-12-Exact',
+                     'repo': {'id': 100, 'full_name': 'OWNER/project'}},
+            'base': {'repo': {'id': 100}},
         }
         self.commit = {
             'sha': self.sha, 'committer': {'date': self.date(60)}, 'author': {'date': self.date(-3600)},
@@ -69,7 +71,7 @@ class LaneMergeProofTests(unittest.TestCase):
         for fields, reason in (
             ({'number': 43}, 'exact PR'),
             ({'merged_at': None}, 'PR evidence unavailable'),
-            ({'head': {**head, 'repo': {'full_name': 'fork/project'}}}, 'exact PR'),
+            ({'head': {**head, 'repo': {'id': 100, 'full_name': 'fork/project'}}}, 'exact PR'),
             ({'head': {**head, 'ref': 'task-12-exact'}}, 'exact PR'),
             ({'head': {**head, 'repo': None}}, 'PR evidence unavailable'),
             ({'head': {**head, 'sha': None}}, 'no valid final head SHA'),
@@ -78,6 +80,17 @@ class LaneMergeProofTests(unittest.TestCase):
                 self.pull = {**exact, **fields}
                 self.github.reset_mock()
                 with self.assertRaisesRegex(ValueError, reason):
+                    self.select()
+                self.github.assert_called_once()
+
+    def test_same_repository_name_reused_by_another_repo_cannot_prove_attribution(self):
+        exact, head = self.pull, self.pull['head']
+        for base_id, source_id in ((200, 200), (200, 100), (100, 200)):
+            with self.subTest(base_id=base_id, source_id=source_id):
+                self.pull = {**exact, 'base': {'repo': {'id': base_id}},
+                             'head': {**head, 'repo': {**head['repo'], 'id': source_id}}}
+                self.github.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'exact PR base and source repository IDs'):
                     self.select()
                 self.github.assert_called_once()
 
@@ -103,6 +116,7 @@ class LaneMergeProofTests(unittest.TestCase):
             ({'phase': 'DISPATCHED'}, 'accepted STARTED'),
             ({'accepted_at': None}, 'accepted STARTED'),
             ({'request': {'branch': 'task-12-Exact'}}, 'repository and exact branch'),
+            ({'request': {'repo': 'Owner/Project', 'branch': 'task-12-Exact'}}, 'repository and exact branch'),
             ({'request': {**exact.request, 'repo': 'old/project'}}, 'repository and exact branch'),
             ({'request': {'repo': 'Owner/Project'}}, 'repository and exact branch'),
         ):

@@ -190,6 +190,7 @@ class RestartTests(unittest.TestCase):
         if sys.platform != 'linux':
             self.skipTest('descriptor-pinned OMP is Linux-only')
         self.c['lane_log'] = 'log'
+        self.s['github'] = {'repo_id': 1234}
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
         key = state.slot_key(slot)
@@ -217,6 +218,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(pending.intent['mode'], 'create')
         self.assertEqual(pending.request['pad_workspace'], c['pad_workspace'])
         self.assertEqual(pending.request['repo'], c['repo'])
+        self.assertEqual(pending.request['repo_id'], 1234)
         self.assertEqual(pending.request['pad_workspace_id'], 'workspace-id')
         self.assertEqual(pending.request['pad_item_id'], 'TASK-123-id')
         command = shlex.split(args[args.index('--command') + 1])
@@ -244,6 +246,22 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(legacy.read_bytes(), b'not valid JSON')
         self.assertFalse((legacy.parent / 'launch-preparations.json').exists())
         self.assertFalse((legacy.parent / 'last-launch.json').exists())
+
+    def test_log_launch_does_not_reserve_if_repository_identity_disappears_or_changes(self):
+        path = self._log_mode()
+        seed = path.read_bytes()
+        unknown = dict(self.s, github={})
+        for before, after, reason in (
+            (unknown, self.s, 'repository ID unavailable'),
+            (self.s, unknown, 'repository identity changed'),
+            (self.s, dict(self.s, github={'repo_id': 5678}), 'repository identity changed'),
+        ):
+            with self.subTest(before=before['github'], after=after['github']):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.launch(snapshots=[before, after])
+                self.assertEqual(path.read_bytes(), seed)
+                self.assertEqual(self.created, 0)
+                self.assertEqual(self.sent, [])
 
     def test_log_launch_correlates_create_to_the_worktree(self):
         self._log_mode()

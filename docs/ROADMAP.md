@@ -161,7 +161,7 @@ returning shell. Retire requires a correlated `/exit` receipt and a clean native
 exit witness before it checks for closure and releases. Crashes and missing
 evidence leave the slot occupied. The readiness slice selects exact-launch
 Pad-done investigation and optional handoff evidence without delivery.
-The merge attribution slice checks the journal's exact source repository and task
+The merge attribution slice checks the journal's repository ID and exact task
 branch against a known GitHub PR, and requires both the merge and final head
 committer timestamps to be at least 60 seconds after accepted dispatch.
 Next: log-mode thread open, result and next-ref delivery; then PARK with
