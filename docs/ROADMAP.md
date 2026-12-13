@@ -144,10 +144,10 @@ retryable outcome, including after a GitHub error. An event committed by the
 owning watch is returned even if another watch holds the lock during cleanup.
 TASK-301 isolates watch ownership and receipts by repository and PR, so another
 PR holding its lock cannot block an active watch from reporting a live change.
-TASK-303 refuses case-only config changes that would select a new state path
-when a single existing directory identifies the original spelling. No state
-is migrated. TASK-305 tracks watch-key casing on case-insensitive volumes and
-overlapping first use before a state root exists.
+TASK-303 refuses to create a second project state directory if a single existing
+directory identifies the original repo spelling. Config loading is unchanged
+and no state is migrated. TASK-305 tracks watch-key casing on case-insensitive
+volumes and overlapping first use before a state root exists.
 
 ## Remaining work and concrete acceptance
 

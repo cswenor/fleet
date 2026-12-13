@@ -7,6 +7,8 @@ import shutil
 import sys
 import yaml
 
+from .state import project_path
+
 STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
@@ -277,23 +279,5 @@ def load(path, *, require_orca=True):
         if not c['orca']:
             raise ValueError('set orca to the absolute Orca CLI path')
     c['_path'] = str(path)
-    base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    state_root = base / 'fleet' / c['repo'].replace('/', '--')
-    c['_state'] = str(state_root)
-    try:
-        # Keep existing roots usable, including aliases on case-insensitive volumes.
-        if state_root.exists():
-            return c
-        folded = state_root.name.lower()
-        with os.scandir(state_root.parent) as siblings:
-            matches = [entry.name for entry in siblings
-                       if entry.name.lower() == folded and entry.is_dir(follow_symlinks=False)]
-    except OSError:
-        # Discovery is optional; commands that use state validate the path.
-        return c
-    if len(matches) == 1 and matches[0] != state_root.name:
-        name = matches[0]
-        separator = c['repo'].index('/')
-        original = f'{name[:separator]}/{name[separator + 2:]}'
-        raise ValueError(f'repo spelling changed only in case; restore the original spelling {original}')
+    c['_state'] = str(project_path(c['repo']))
     return c

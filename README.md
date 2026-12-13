@@ -415,12 +415,11 @@ safe restart refusal/manual reconciliation, partial capture and real wait delive
 
 One service per project, private state under
 `$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
-capitalization of `repo`. If the configured state path does not exist and Fleet
-can see exactly one real state directory that matches except for case, it refuses
-the new spelling without changing state. An existing path, including a case alias
-on a case-insensitive volume, still loads as configured. Changing `repo` casing
-can still reset PR watch continuity on such volumes. If Fleet cannot inspect the
-state parent, config loading proceeds; commands that need state still check it.
+capitalization of `repo`. Before creating a project state directory, Fleet refuses
+a new spelling if it finds exactly one existing directory that matches except
+for case. It does not move or change that state. Config loading and existing
+paths are unaffected. A case alias on a case-insensitive volume still uses the
+existing directory, but changing `repo` casing there can reset PR watch continuity.
 Atomic snapshots, pending events and successful per-recipient delivery receipts
 survive process restarts. Supervisor/launcher locks prevent duplicate local
 instances. Delivery is at-least-once across a crash between Orca accepting a

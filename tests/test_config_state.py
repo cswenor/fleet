@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config
+from fleet import config, state
 
 
 class ConfigStateTests(unittest.TestCase):
@@ -36,9 +36,10 @@ class ConfigStateTests(unittest.TestCase):
         receipt = original / 'watch-receipt.json'
         receipt.write_text('existing watch receipt')
 
+        loaded = self.load('mixed-owner/mixed--repo')
         with self.assertRaisesRegex(ValueError, 'repo spelling changed only in case; '
                                     'restore the original spelling Mixed-Owner/Mixed--Repo'):
-            self.load('mixed-owner/mixed--repo')
+            state.directory(loaded)
 
         self.assertEqual(list(self.state.iterdir()), [original])
         self.assertEqual(receipt.read_text(), 'existing watch receipt')
@@ -49,6 +50,7 @@ class ConfigStateTests(unittest.TestCase):
         loaded = self.load('Mixed-Owner/Mixed-Repo')
         self.assertEqual(loaded['_state'], str(original))
         self.assertEqual(loaded['repo'], 'Mixed-Owner/Mixed-Repo')
+        self.assertEqual(state.directory(loaded), original)
 
     def test_case_insensitive_alias_retains_configured_spelling(self):
         original = self.state / 'Mixed-Owner--Mixed-Repo'
@@ -60,6 +62,7 @@ class ConfigStateTests(unittest.TestCase):
         loaded = self.load('mixed-owner/mixed-repo')
         self.assertEqual(loaded['_state'], str(alias))
         self.assertEqual(loaded['repo'], 'mixed-owner/mixed-repo')
+        self.assertTrue(state.directory(loaded).samefile(original))
 
     def test_ignores_migration_symlink(self):
         migrated = self.state / 'Owner--New-Repo'
@@ -67,7 +70,9 @@ class ConfigStateTests(unittest.TestCase):
         symlink = self.state / 'Owner--Old-Repo'
         symlink.symlink_to(migrated, target_is_directory=True)
         expected = self.state / 'owner--old-repo'
-        self.assertEqual(self.load('owner/old-repo')['_state'], str(expected))
+        if expected.is_symlink():
+            self.skipTest('requires case-sensitive state storage')
+        self.assertEqual(state.directory(self.load('owner/old-repo')), expected)
         self.assertEqual(symlink.readlink(), migrated)
 
     def test_unlistable_parent_preserves_configured_state_path(self):
@@ -78,7 +83,19 @@ class ConfigStateTests(unittest.TestCase):
             self.skipTest('requires a user without permission to list the state parent')
 
         expected = self.state / 'New-Owner--New-Repo'
-        self.assertEqual(self.load('New-Owner/New-Repo')['_state'], str(expected))
+        self.assertEqual(state.directory(self.load('New-Owner/New-Repo')), expected)
+
+    def test_read_only_config_load_with_readable_but_unsearchable_parent(self):
+        (self.state / 'Mixed-Owner--Repo').mkdir(parents=True)
+        if (self.state / 'mixed-owner--repo').exists():
+            self.skipTest('requires case-sensitive state storage')
+        self.addCleanup(self.state.chmod, 0o700)
+        self.state.chmod(0o400)
+        if os.access(self.state, os.X_OK):
+            self.skipTest('requires a user without permission to search the state parent')
+
+        loaded = self.load('mixed-owner/repo')
+        self.assertEqual(loaded['_state'], str(self.state / 'mixed-owner--repo'))
 
     def test_non_directory_state_parent_does_not_block_config_load(self):
         self.state.parent.mkdir()
@@ -93,5 +110,5 @@ class ConfigStateTests(unittest.TestCase):
 
         unrelated = self.state / 'New-Owner--Other-Repo'
         unrelated.mkdir(parents=True)
-        self.assertEqual(self.load('New-Owner/New-Repo')['_state'], str(expected))
-        self.assertEqual(list(self.state.iterdir()), [unrelated])
+        self.assertEqual(state.directory(self.load('New-Owner/New-Repo')), expected)
+        self.assertCountEqual(self.state.iterdir(), [unrelated, expected])

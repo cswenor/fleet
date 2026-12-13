@@ -11,8 +11,41 @@ import tempfile
 import time
 
 
+def project_path(repo):
+    base = os.environ.get('XDG_STATE_HOME')
+    return (Path(base) if base is not None else Path.home() / '.local/state') / 'fleet' / repo.replace('/', '--')
+
+
+def _check_project_root_creation(path, repo):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    else:
+        return
+    # Derived paths (e.g. PR shards and scratch state) are not project roots.
+    if path != project_path(repo):
+        return
+    folded = path.name.lower()
+    try:
+        with os.scandir(path.parent) as siblings:
+            matches = [entry.name for entry in siblings
+                       if entry.name.lower() == folded and entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    if len(matches) == 1 and matches[0] != path.name:
+        name = matches[0]
+        separator = repo.index('/')
+        original = f'{name[:separator]}/{name[separator + 2:]}'
+        raise ValueError(f'repo spelling changed only in case; restore the original spelling {original}')
+
+
 def directory(c):
     path = Path(c['_state'])
+    if repo := c.get('repo'):
+        _check_project_root_creation(path, repo)
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     if path.is_symlink() or path.stat().st_uid != os.getuid():
         raise ValueError('unsafe fleet state directory')
