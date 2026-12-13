@@ -92,23 +92,23 @@ drain can strand the old coordinator's reply.
 
 #### Log-mode decision drain before rebind
 
-1. Pause launches and lane changes. Have every builder confirm they have paused
-   new `thread question` and `thread report` calls and that any in-flight call
-   has returned. Keep Main's old Run binding and config in place; keep builder
-   waits running.
-2. Run `fleet --config CONFIG thread pending --decisions`. `awaiting_recording`
-   may already have a reply in Orca: check the original subthread and do not
-   reply again if the old Main already did. Otherwise old Main answers there.
-   Have the builder finish `thread wait`; for `awaiting_pad`, retry that wait
-   to record the saved reply on Pad. Reconcile `send_unresolved` without
-   resending. Resolve `unverified` lanes or scan errors before proceeding.
-   `unconfigured_lane` and `missing_journal` mean the config and project
-   journals disagree. Reconcile the slot roster before rebind; do not remove
-   a journal to make the scan pass.
-3. Match every paused builder to a lane in the output and require exit 0 and
-   `drained: true`. This reads per-lane receipts, not native mail; an empty
-   inbox does not prove a drain. Keep the pause until the same Run is bound to
-   the new Main and the configured terminal is updated.
+1. Pause launches and lane changes. Reconcile the live builder roster against the
+   configured slots, current launch receipts and Orca inventory. Use the same
+   live state location the builders use, not a backup or drill copy. Keep old
+   Main's Run binding and config in place. Have each current builder confirm
+   they paused new `thread question` and `thread report` calls and any in-flight
+   call has returned. Keep builder waits running.
+2. For each launch, get the builder's confirmation that it has no unresolved
+   decision, or the exact pending question and subthread. If old Main already
+   replied, do not reply again. Otherwise answer the original question as old
+   Main. Have the builder finish `thread wait` and confirm the exact reply ID
+   and ruling on Pad. If the Pad write failed, retry the wait, not the send.
+   Reconcile ambiguous sends without resending; do not treat them as clear.
+3. Match these confirmations to every live attempt on the roster. A missing
+   builder confirmation, unknown lane, or missing Pad record for a drained
+   decision blocks the transfer. Empty native inboxes are not drain evidence.
+   Keep the pause until the same Run is bound to the new Main and the configured
+   terminal is updated.
 
 This procedure does not recover an unseen old-sender reply after an unplanned
 loss of the old Main. Reconcile the original question and any old ruling in

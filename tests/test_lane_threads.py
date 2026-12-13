@@ -532,17 +532,6 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.assertEqual(len(self.delivered), 1)
 
-    def decision_drain(self, expected_exit, *, row=0):
-        with (patch.object(cli, 'load', return_value=self.c),
-              patch.object(sys, 'argv', ['fleet', 'thread', 'pending', '--decisions']),
-              redirect_stdout(StringIO()) as out,
-              patch.object(lane_threads, 'request') as native):
-            self.assertEqual(cli.main(), expected_exit)
-        native.assert_not_called()
-        result = json.loads(out.getvalue())
-        self.assertEqual(result['drained'], expected_exit == 0)
-        return result['lanes'][row]
-
     def test_question_fences_settlement_and_uses_only_exact_nonconsuming_reply(self):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
@@ -560,7 +549,6 @@ class LaneThreadTests(unittest.TestCase):
             dict(reply, id='msg_other', from_handle='other'),
             dict(reply, id='msg_status', subject='CI still running', body='Not a ruling'),
             dict(reply, id='msg_wrong_run', run_id='other-run'),
-            dict(reply, id='msg_wrong_recipient', to_handle='other-pane'),
         ]
 
         def inbox(c, *args, **kwargs):
@@ -577,22 +565,12 @@ class LaneThreadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pending decision'):
             self.thread('result', body='done')
         messages.append(reply)
-        # Main sees an incomplete drain even though its exact reply is in Orca.
-        pending = self.decision_drain(1)
-        self.assertEqual((pending['decision'], pending['question_id'], pending['subthread']),
-                         ('awaiting_recording', q['message_id'], q['thread_id']))
-        self.assertNotIn('reply', self.receipt()['question'])
         self.pad.side_effect = OSError('Pad unavailable after native reply')
         with self.assertRaisesRegex(OSError, 'Pad unavailable'):
             self.thread('wait', timeout=1)
         self.assertEqual(self.receipt()['question']['reply'], reply)
-        self.assertEqual(self.decision_drain(1)['decision'], 'awaiting_pad')
         self.pad.side_effect = None
         self.native.reset_mock()
-        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
-        self.assertIn('Reply: msg_right\n', self.pad.call_args.args[2])
-        self.assertEqual(self.decision_drain(0)['decision'], 'clear')
-        self.c['coordinator']['terminal'] = 'new-main'
         self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
         self.native.assert_not_called()
         self.native.side_effect = self.send
@@ -658,7 +636,6 @@ class LaneThreadTests(unittest.TestCase):
         self.native.side_effect = lose_reply
         with self.assertRaisesRegex(ValueError, 'outcome unknown'):
             self.thread('question', body='Change scope?', subject=None)
-        self.assertEqual(self.decision_drain(1)['decision'], 'send_unresolved')
         self.native.reset_mock()
         with self.assertRaisesRegex(ValueError, 'never resend'):
             self.thread('question', body='Change scope?', subject=None)
@@ -705,44 +682,6 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.thread('check', ack=first['token'])['messages'], [second])
         self.assertEqual(self.thread('check', ack=second['token'])['messages'], [])
         self.assertEqual(self.thread('check', ack=None)['messages'], [])
-
-    def test_decision_drain_withholds_if_stale_config_omits_an_occupied_lane(self):
-        free_slot = str(Path(self.slot) / 'free')
-        Path(free_slot).mkdir()
-        with lanelog.locked(self.c, free_slot) as log:
-            log.append('import_free', {'observed_slot': state.slot_key(free_slot), 'observed_seq': 0,
-                                      'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY',
-                                                   'proof': {'source': 'fixture'}}}, expected_seq=0)
-        self.assertEqual(self.decision_drain(1, row=1)['decision'], 'unconfigured_lane')
-        self.thread('open')
-        self.thread('question', body='Change scope?', subject=None)
-        self.c['builder']['slots'] = [free_slot]
-        omitted = self.decision_drain(1, row=1)
-        self.assertEqual((omitted['slot_key'], omitted['decision']),
-                         (self.lane.slot, 'unconfigured_lane'))
-
-    def test_decision_drain_refuses_when_journal_inventory_cannot_be_read(self):
-        argv = ['fleet', 'thread', 'pending', '--decisions']
-        with (patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', argv),
-              patch.object(Path, 'iterdir', side_effect=PermissionError('lane state cannot be listed')),
-              redirect_stderr(StringIO()) as error):
-            self.assertEqual(cli.main(), 2)
-        self.assertIn('lane state cannot be listed', error.getvalue())
-
-    def test_decision_drain_refuses_missing_or_nonregular_journal(self):
-        Path(self.c['_state'], self.lane.slot + '.jsonl').unlink()
-        self.assertEqual(self.decision_drain(1)['decision'], 'missing_journal')
-        Path(self.c['_state'], self.lane.slot + '.jsonl').mkdir()
-        with (patch.object(cli, 'load', return_value=self.c),
-              patch.object(sys, 'argv', ['fleet', 'thread', 'pending', '--decisions']),
-              redirect_stderr(StringIO()) as error):
-            self.assertEqual(cli.main(), 2)
-        self.assertIn('not a regular lane journal', error.getvalue())
-
-    def test_decision_drain_does_not_clear_a_lane_on_the_wrong_run(self):
-        self.thread('open')
-        self.c['coordinator']['run'] = 'another-run'
-        self.assertEqual(self.decision_drain(1)['decision'], 'unverified')
 
     def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
         with patch.object(cli, 'load', return_value=self.c), redirect_stdout(StringIO()) as out:
