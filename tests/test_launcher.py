@@ -37,11 +37,12 @@ class RestartTests(unittest.TestCase):
         self.c = {'root': self.directory.name, '_state': str(root / 'state'), 'repo': 'owner/project',
                   'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
                   'coordinator': {'terminal': 'main', 'run': 'run'}, 'hooks': {},
-                  'quota': {'reserve_percent': 10},
+                  'quota': {'reserve_percent': 10, 'max_age_seconds': 900},
                   'builder': {'slots': [self.slot], 'max': 8, 'model': 'provider/model',
                               'resolved_model': 'provider/model', 'thinking': 'medium',
                               'rules_file': 'RULES.md', 'footer': '', 'idle_seconds': 2700}}
-        self.s = {'errors': [], 'quota': {'may_start': True}, 'disk': {'low': False},
+        self.s = {'errors': [], 'quota': {'may_start': True, 'provider': 'provider', 'fetched_at': time.time()},
+                  'disk': {'low': False},
                   'inventory': {'errors': [], 'worktrees': [{'id': 'tree', 'path': self.slot, 'branch': 'work'}],
                                 'builders': [dict(terminal='old-shell', incarnation_id='inc', path=self.slot, worktree='tree', connected=True, shell_ready=True,
                                                   binding={'state': 'none', 'run_id': None})] +
@@ -306,8 +307,6 @@ class RestartTests(unittest.TestCase):
         self.c['lane_log'] = 'log'
         self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}))
         self.s['github'] = {'repo_id': 1234}
-        self.c['quota']['max_age_seconds'] = 900
-        self.s['quota'] = {'may_start': True, 'provider': 'provider', 'fetched_at': time.time()}
         self.s['coordinator'] = self.main_liveness
         self.s['inventory'].setdefault('panes', [])
         slot = slot or self.slot
@@ -406,6 +405,38 @@ class RestartTests(unittest.TestCase):
             self.assertEqual(lanelog.fold(records).request['argv'][1:5],
                              ['--model', 'provider/model', '--thinking', 'medium'])
         self.assertEqual(self.created, 1)
+
+    def test_legacy_launch_rechecks_final_report_age_after_ready_shell_checks(self):
+        clock = 1000
+        expires = clock + self.c['quota']['max_age_seconds']
+        initial = self.s | {'quota': self.s['quota'] | {'fetched_at': clock - 10}}
+        final = self.s | {'quota': self.s['quota'] | {'fetched_at': clock}}
+        original = self.orca
+
+        def launch_at(dispatch_at):
+            def collect_snapshot(_c, *, quota_timestamps=False):
+                self.assertEqual(clock, 1000)
+                return final if quota_timestamps else initial
+
+            def native(c, *args):
+                nonlocal clock
+                if args[:2] == ('orchestration', 'run-current'):
+                    clock = dispatch_at
+                return original(c, *args)
+
+            with (patch.object(launcher.time, 'time', side_effect=lambda: clock),
+                  patch.object(self, 'orca', side_effect=native)):
+                return self.launch(snapshots=collect_snapshot)
+
+        with self.assertRaisesRegex(ValueError, 'launch withheld: provider usage unavailable or stale'):
+            launch_at(expires + 1)
+        self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['safe_state'],
+                         'no-builder-input-sent')
+        self.assertEqual(snapshot.pending_dispatches(self.c), {})
+        clock = 1000
+        self.assertEqual(launch_at(expires)['terminal'], 'old-shell')
+        self.assertEqual(self.sent, ['old-shell'])
 
     def test_log_launch_rechecks_final_report_age_after_native_reads(self):
         path = self._log_mode()

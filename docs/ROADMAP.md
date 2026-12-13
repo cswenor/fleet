@@ -389,7 +389,10 @@ log-mode supervisor remains observation-only.
 TASK-370 rechecks quota report age after the last external observation and before
 the log-mode reservation and dispatch intent. If a report is stale at that check,
 Fleet leaves the lane journal unchanged. A passing check does not guarantee
-freshness at journal commit. Legacy launch is unchanged.
+freshness at journal commit. TASK-392 applies the same
+[quota age boundary to legacy launch](main/launch-builders.md#check-live-builder-health-before-starting-another-lane),
+including the launch after guarded restart. Legacy refusal records no dispatch
+intent and sends no builder input.
 TASK-367 adds a legacy Main attestation for the complete claim set after
 guarded retirement and verified vacant slots, and the
 [live cutover and rollback runbook](main/lane-cutover.md). No live flip yet.

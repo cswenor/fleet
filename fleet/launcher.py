@@ -694,6 +694,15 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
     return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
 
 
+def _require_fresh_dispatch_quota(c, quota_snapshot):
+    now = time.time()
+    for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
+        report = quota_snapshot[key]
+        if not 0 <= now - report['fetched_at'] <= c['quota']['max_age_seconds']:
+            prefix = 'real quota: ' if key == 'real_quota' else ''
+            raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
+
+
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
                      command, item, repo_id, *, quota_snapshot):
     path = w['path']
@@ -712,12 +721,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
         _veto_unowned_panes(inventory, folds)
         # Recheck the already-admitted reports before the first journal write.
         # Nothing external runs between this check and the dispatch intent.
-        now = time.time()
-        for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
-            report = quota_snapshot[key]
-            if not 0 <= now - report['fetched_at'] <= c['quota']['max_age_seconds']:
-                prefix = 'real quota: ' if key == 'real_quota' else ''
-                raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
+        _require_fresh_dispatch_quota(c, quota_snapshot)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
@@ -877,7 +881,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        fresh = snapshot.collect(c, quota_timestamps=True) if logged else snapshot.collect(c)
+        fresh = snapshot.collect(c, quota_timestamps=True)
         admission = (_log_snapshot_admission(c, fresh) if logged
                      else _legacy_snapshot_admission(c, fresh, w['path']))
         preparation['admission'] = admission
@@ -1120,6 +1124,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
             dispatch = ('terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
                         '--command', command)
+        # All external observations are complete. Refuse before recording a
+        # dispatch intent so an expired report cannot leave an ambiguous launch.
+        _require_fresh_dispatch_quota(c, fresh)
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
