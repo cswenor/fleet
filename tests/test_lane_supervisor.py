@@ -217,13 +217,6 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.on_run_read = lambda: setattr(self, 'main', after)
                 self.assertAdmission(reason)
 
-    def test_plain_admission_rechecks_run_after_final_liveness(self):
-        def after_first_binding():
-            self.on_run_read = lambda: setattr(self, 'run_owner', 'replacement-main')
-
-        self.on_run_read = after_first_binding
-        self.assertAdmission('configured Main Run binding unproven')
-
     def test_plain_admission_rejects_missing_journaled_pane_with_other_slot_free(self):
         self.dispatch(accepted=True)
         self.assertAdmission('journaled Orca pane missing from inventory')

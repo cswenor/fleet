@@ -579,7 +579,6 @@ def _require_log_main(c, before):
         raise ValueError('launch withheld: ' + reason)
     if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
         raise ValueError('launch withheld: configured Main incarnation changed or unproven')
-    _require_log_main_binding(c)
 
 
 def _log_project_admission(c, s):

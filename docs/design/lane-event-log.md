@@ -578,10 +578,14 @@ It reads the folds under the admission lock after the live observations so an
 overlapping launch that has reserved capacity but not created a pane is visible.
 It checks the default builder's quota and the worktree chosen by default slot
 selection. A positive result does not reserve a lane or prove a particular task, model
-override, branch or OMP executable is ready. `launch` checks those separately
-and observes Main liveness and binding again before reservation. These are
-observations, not a lease on the native Main process. The probe may refresh
-observation caches but does not write lane events or dispatch. The explicit `may-start --lane-log` preview
+override, branch or OMP executable is ready. The observation point brackets
+the exact Run-owner read with live evidence for the same Main incarnation,
+then reads fresh lane inventory and the locked folds. Exact `launch` repeats
+the Main proof and inventory after preparation, before reserving. These reads
+are not an Orca transaction or lease: under the single-coordinator contract,
+Main does not exit or rebind during `may-start` or `launch`. An authority can
+change after it is sampled. The probe may refresh observation caches but does
+not write lane events or dispatch. The explicit `may-start --lane-log` preview
 is unchanged: it checks history, not launch eligibility.
 The configured Main uses the ordinary native Run `wait` after
 Orca confirms its binding. After rebinding Main, update the configured
