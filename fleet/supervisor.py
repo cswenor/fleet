@@ -974,7 +974,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         changes = _group_alerts(changes + initial, current_g)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
-            critical_prs = critical_path.listed_prs(c)
+            critical_prs = critical_path.listed_prs(c, current_g.get('repo_id'))
         except (ValueError, OSError):
             s['errors'].append('critical-path.json unavailable; inspect with critical-path list, '
                                'repair with critical-path add/remove or delete the file')

@@ -1,13 +1,16 @@
-"""Project-local critical-path PR designations, independent of GitHub."""
+"""Local critical-path PR designations scoped to a GitHub.com repository."""
 import os
 import stat
-from . import state
+from . import github, github_api, state
+from .commands import CommandError, gh
 
 
 _STATE = 'critical-path'
 
 
-def listed_prs(c):
+def listed_prs(c, repo_id):
+    if repo_id is None:
+        return set()
     path = state.directory(c) / f'{_STATE}.json'
     try:
         mode = path.lstat().st_mode
@@ -15,25 +18,38 @@ def listed_prs(c):
         return set()
     if not stat.S_ISREG(mode):
         raise OSError('critical-path.json must be a regular file')
+    invalid = 'critical-path.json must contain a GitHub.com repo_id and a list of positive PR numbers'
     try:
-        prs = state.read(c, _STATE, [])
+        saved = state.read(c, _STATE, [])
     except (ValueError, RecursionError) as error:
-        raise ValueError('critical-path.json must be a JSON list of positive PR numbers') from error
+        raise ValueError(invalid) from error
+    if isinstance(saved, list):  # Legacy designations have no repository authority.
+        saved_id, prs = None, saved
+    elif (isinstance(saved, dict) and type(saved.get('repo_id')) is int
+          and saved['repo_id'] > 0):
+        saved_id, prs = saved['repo_id'], saved.get('prs')
+    else:
+        raise ValueError(invalid)
     if not isinstance(prs, list) or any(type(pr) is not int or pr < 1 for pr in prs):
-        raise ValueError('critical-path.json must be a JSON list of positive PR numbers')
-    return set(prs)
+        raise ValueError(invalid)
+    return set(prs) if saved_id == repo_id else set()
 
 
 def manage(c, action, pr):
     if os.environ.get('ORCA_TERMINAL_HANDLE') != c['coordinator']['terminal']:
         raise ValueError('critical-path requires the configured Main terminal identity')
-    if action == 'list':
-        return sorted(listed_prs(c))
-    if pr < 1:
+    if action != 'list' and pr < 1:
         raise ValueError('critical-path PR number must be positive')
+    with github_api.Session(c) as session:
+        session.require_app = bool(c.get('github', {}).get('read_auth'))
+        repo_id = github.github_com_repo_id(gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}'))
+    if repo_id is None:
+        raise CommandError('GitHub.com repository ID unavailable')
+    if action == 'list':
+        return sorted(listed_prs(c, repo_id))
     with state.lock(c, _STATE):
         try:
-            prs = listed_prs(c)
+            prs = listed_prs(c, repo_id)
         except ValueError:
             prs = set()
         if action == 'add':
@@ -41,5 +57,5 @@ def manage(c, action, pr):
         else:
             prs.discard(pr)
         result = sorted(prs)
-        state.write(c, _STATE, result)
+        state.write(c, _STATE, {'repo_id': repo_id, 'prs': result})
     return result

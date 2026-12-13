@@ -475,7 +475,10 @@ never authority or permission to restart, stop, merge or deploy.
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
 `remove PR`, or `list` (all return the current sorted JSON list). This changes
 only private project state, not GitHub labels or CI, and takes effect on the
-next supervisor cycle without a restart. Listed open PRs use
+next supervisor cycle without a restart. Each command verifies the live
+GitHub.com repository ID before acting; a failed check leaves state untouched.
+Designations from another repository or a legacy unbound list are ignored.
+Re-add any still-relevant legacy PRs after upgrading. Listed open PRs use
 `urgent.critical_path_stall_minutes` (positive finite, default 60) instead of
 `urgent.pr_stuck_minutes` and report `Critical path stalled: PR #N, Xm since last activity`
 with the PR URL. Both use the `pr_stuck` urgency setting, progress timer, and

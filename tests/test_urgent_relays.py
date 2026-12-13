@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config, health, state, supervisor
+from fleet import config, critical_path, health, state, supervisor
 from fleet.commands import CommandError
 
 
@@ -36,6 +36,10 @@ class UrgentRelayTests(unittest.TestCase):
         collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s))
         collect.start()
         self.addCleanup(collect.stop)
+        metadata = patch.object(critical_path, 'gh', side_effect=lambda *args: {
+            'id': self.s['github']['repo_id'], 'url': 'https://api.github.com/repos/owner/project'})
+        metadata.start()
+        self.addCleanup(metadata.stop)
         enqueue = patch.object(supervisor, 'enqueue', side_effect=self.enqueue)
         enqueue.start()
         self.addCleanup(enqueue.stop)
@@ -281,7 +285,6 @@ class UrgentRelayTests(unittest.TestCase):
                                  ['[urgent] PR #1 stuck'] * 2)
 
     def test_critical_path_replaces_ordinary_alert_until_progress(self):
-        from fleet import critical_path
         pr = self.s['github']['prs'][0]
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
@@ -314,6 +317,47 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()[2:]],
                          ['[urgent] Critical path stalled: PR #1, 61m since last activity'] * 2)
 
+    def test_replacement_repo_does_not_inherit_the_critical_threshold(self):
+        self.c['urgent'] = {'critical_path_stall_minutes': 5}
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
+            self.cycle(0)
+            self.cycle(300)
+            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                             ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
+
+            self.calls.clear()
+            self.s['github']['repo_id'] = 456
+            self.cycle(301)
+            self.cycle(601)
+            self.cycle(3000)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(critical_path.manage(self.c, 'list', None), [])
+            self.cycle(3001)
+            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                             ['[urgent] PR #1 stuck'] * 2)
+
+    def test_legacy_designations_are_inert_until_readded(self):
+        self.c['urgent'] = {'critical_path_stall_minutes': 5}
+        state.write(self.c, 'critical-path', [1, 2])
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.cycle(0)
+            self.cycle(300)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(critical_path.manage(self.c, 'list', None), [])
+            self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
+        self.cycle(301)
+        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                         ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
+
+    def test_failed_identity_lookup_leaves_designations_unchanged(self):
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.assertEqual(critical_path.manage(self.c, 'add', 1), [1])
+            with patch.object(critical_path, 'gh', side_effect=CommandError('offline')):
+                with self.assertRaisesRegex(CommandError, 'offline'):
+                    critical_path.manage(self.c, 'remove', 1)
+            self.assertEqual(critical_path.manage(self.c, 'list', None), [1])
+
     def test_existing_stall_can_upgrade_to_urgent_without_progress(self):
         self.c['urgent'] = {'events': []}
         self.cycle(0)
@@ -329,7 +373,6 @@ class UrgentRelayTests(unittest.TestCase):
                          ['PR #1 stuck'] * 2 + ['[urgent] PR #1 stuck'] * 2)
 
     def test_legacy_ordinary_stall_preserves_urgency_across_upgrade(self):
-        from fleet import critical_path
         for already_urgent in (False, True):
             with self.subTest(already_urgent=already_urgent):
                 self.calls.clear()
@@ -360,7 +403,6 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                          ['[urgent] Builder wrong_model: TASK-37', '[urgent] PR #1 stuck',
                           '[urgent] PR #1 stuck'])
-        from fleet import critical_path
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
                 critical_path.manage(self.c, 'list', None)
