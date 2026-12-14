@@ -247,6 +247,10 @@ def question(c, ref, body, subject=None, *, payload=None):
                 ident = pending.get('message_id', 'unknown (ambiguous send)')
                 raise ValueError(f"pending question {ident}; native subthread {pending['thread_id']}; "
                                  'resume thread wait, never resend or send a separate direct question')
+        if typed_report := (payload or {}).get('fleet_report'):
+            actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
+            if typed_report['head'].lower() != actual_head.lower():
+                raise ValueError('report head differs from current task slot HEAD')
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
@@ -289,10 +293,6 @@ def _report_payload(ref, kind, pr, head, body):
 def report(c, ref, kind, pr, head, body):
     """Typed action requests share question ownership, ambiguity and reply guards."""
     payload = _report_payload(ref, kind, pr, head, body)
-    _, _, _, attempt = current(c, ref, identity(c))
-    actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
-    if head.lower() != actual_head.lower():
-        raise ValueError('report head differs from current task slot HEAD')
     return question(c, ref, body, f'{ref}: {kind}', payload=payload)
 
 

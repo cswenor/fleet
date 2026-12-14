@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-368:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+checks the supplied resume-note ID against the current Pad item and rejects
+assume-unchanged or skip-worktree paths. Legacy typed reports check the task
+slot's HEAD under the same lock that selects and records the attempt.
+
 **TASK-406:** The [portable](../.omp/skills/fleet/references/review-and-publication.md)
 and [Fleet](main/independent-review.md) review examples show the PR URL, base
 branch and object IDs explicitly. Fetch the target by its saved verified URL;

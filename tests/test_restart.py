@@ -786,10 +786,17 @@ class RetirementTests(unittest.TestCase):
                     patch.object(restart.threads, 'orca', side_effect=self.orca), \
                     patch.object(restart.threads, 'pad'), \
                     patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}), \
-                    patch.object(parking, 'json_run', return_value=[{
+                    patch.object(parking, 'json_run', side_effect=lambda argv, cwd: [{
                         'id': 'resume', 'body': 'Resume on the pushed branch.',
-                        'created_at': '2099-01-01T00:00:00Z'}]):
+                        'created_at': '2099-01-01T00:00:00Z',
+                        'item_id': 'item', 'workspace_id': 'workspace'}] if argv[4] == 'comments'
+                        else {'id': 'item', 'workspace_id': 'workspace'}):
                 opened = invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
+                for flag in ('assume-unchanged', 'skip-worktree'):
+                    git('update-index', '--' + flag, 'RULES.md')
+                    error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                    self.assertIn('assume-unchanged or skip-worktree', error)
+                    git('update-index', '--no-' + flag, 'RULES.md')
                 parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
             self.assertEqual(opened['attempt'], launch['id'])
             self.assertEqual(parked['branch'], launch['branch'])

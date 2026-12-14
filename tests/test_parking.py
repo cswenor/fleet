@@ -22,8 +22,10 @@ class ParkingTests(unittest.TestCase):
         state.write(self.c, 'launches', {self.slot: self.launch})
         self.terminal = {'handle': 'builder', 'incarnationId': 'incarnation', 'worktreeId': 'tree',
                          'connected': True, 'writable': True, 'orphaned': False}
+        self.item = {'id': 'item', 'workspace_id': 'workspace'}
         self.comments = [{'id': 'resume', 'body': 'Resume the remaining CLI changes from this WIP.',
-                          'created_at': '2026-01-01T00:00:01Z'}]
+                          'created_at': '2026-01-01T00:00:01Z',
+                          'item_id': 'item', 'workspace_id': 'workspace'}]
         self.head = 'a' * 40
         self.branch = 'task-1-wip'
         self.dirty = ''
@@ -38,7 +40,7 @@ class ParkingTests(unittest.TestCase):
                    patch.object(threads, 'pad', side_effect=lambda *a: self.pads.append(a)),
                    patch.object(parking, 'request', side_effect=self.native),
                    patch.object(parking, 'run', side_effect=self.git),
-                   patch.object(parking, 'json_run', side_effect=lambda *a: self.comments)]
+                   patch.object(parking, 'json_run', side_effect=self.pad_read)]
         for mock in patches:
             mock.start()
             self.addCleanup(mock.stop)
@@ -54,6 +56,11 @@ class ParkingTests(unittest.TestCase):
         self.sent.append(args)
         return {'message': {'id': 'park-message'}}
 
+    def pad_read(self, argv, cwd):
+        self.assertEqual(argv[:4], ['pad', '--workspace', 'scratch', 'item'])
+        self.assertEqual(argv[5:], ['TASK-1', '--format', 'json'])
+        return {'comments': self.comments, 'show': self.item}[argv[4]]
+
     def git(self, argv, cwd, *, text=True):
         self.assertEqual(cwd, self.slot)
         self.commands.append(argv)
@@ -61,6 +68,8 @@ class ParkingTests(unittest.TestCase):
             return self.slot
         if argv[1:3] == ['status', '--porcelain']:
             return self.dirty
+        if argv[1:] == ['ls-files', '-v', '-z']:
+            return b'H tracked file\0'
         if argv[1:] == ['ls-files', '--others', '--exclude-standard', '-z']:
             return os.fsencode(self.untracked)
         if argv[1:] == ['branch', '--show-current']:
@@ -114,9 +123,12 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
 
     def test_invalid_resume_notes_refuse(self):
-        for comments in ([], [{'id': 'wrong', 'body': 'Resume work', 'created_at': '2026-01-01T00:00:01Z'}],
-                         [{'id': 'resume', 'body': '  ', 'created_at': '2026-01-01T00:00:01Z'}],
-                         [{'id': 'resume', 'body': 'Resume work', 'created_at': '2026-01-01T00:00:00Z'}]):
+        note = self.comments[0]
+        other = dict(note, id='other')
+        for comments in ([], [other], [dict(note, body='  '), other],
+                         [dict(note, created_at='2026-01-01T00:00:00Z'), other],
+                         [dict(note, item_id='other-item'), other],
+                         [dict(note, workspace_id='other-workspace'), other]):
             self.comments = comments
             with self.assertRaisesRegex(ValueError, 'resume-note'):
                 self.park()

@@ -568,6 +568,36 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already used'):
             threads.reopen(self.c, 'TASK-1', 'msg_approval')
 
+    def test_typed_report_validates_head_on_the_attempt_selected_after_reopen(self):
+        ref = 'TASK-1'
+        old = threads.reopen(self.c, ref, 'first-approval')
+        lock = state.lock
+        head = 'a' * 40
+
+        @contextlib.contextmanager
+        def reopen_before_question_lock(c, name, **kwargs):
+            nonlocal head
+            if kwargs.get('operation') == 'thread question/report':
+                threads.result(c, ref, 'first continuation complete')
+                threads.reopen(c, ref, 'second-approval')
+                head = 'b' * 40
+            with lock(c, name, **kwargs):
+                yield
+
+        def git(argv, cwd):
+            return head if argv[1:] == ['rev-parse', 'HEAD'] else 'task-1'
+
+        with patch.object(state, 'lock', side_effect=reopen_before_question_lock), \
+                patch.object(threads, 'run', side_effect=git):
+            with self.assertRaisesRegex(ValueError, 'differs from current task slot HEAD'):
+                threads.report(self.c, ref, 'release_ready', 91, 'a' * 40, 'Release first continuation')
+
+        self.assertFalse(any('question' == args[args.index('--type') + 1] for args in self.sent))
+        with patch.object(threads, 'run', side_effect=git):
+            report = threads.report(self.c, ref, 'release_ready', 91, head, 'Release second continuation')
+        self.assertFalse(report['thread_id'].startswith(old['thread_id'] + '/'))
+        self.assertEqual(report['payload']['fleet_report']['head'], head)
+
     def test_reopen_refuses_unsettled_or_missing_authorization(self):
         with self.assertRaisesRegex(ValueError, 'authorization'):
             threads.reopen(self.c, 'TASK-1', ' ')
