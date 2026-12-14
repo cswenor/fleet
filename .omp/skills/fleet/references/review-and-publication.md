@@ -14,10 +14,8 @@ The target supplies the recipe, project policy, overlay and
 [shared Fleet review policy](review-policy.md). Review reads raw blobs
 (symlinks as text, no submodule traversal). Discovery is off; use readable,
 non-symlinked host skills at the listed paths or fall back to the prompt.
-Diffs require Git 2.41+ (`--attr-source`) and `file`. The pinned target supplies
-[the diff helper](review-diff.bash) and attributes. Changed `.gitattributes`
-and NUL-free deletions identified as text get text diffs.
-Refuse a UTF-8 BOM at the start of target `.gitattributes`:
+Diffs require Git 2.41+ (`--attr-source`). Use target attributes but render changed
+`.gitattributes` as text. Refuse a UTF-8 BOM at the start of target `.gitattributes`:
 Git can ignore its first rule. Ambient attributes are out of contract.
 
 ```sh
@@ -91,10 +89,11 @@ REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
       fi
     done
 ) &&
-review_git show "$TARGET_COMMIT:.omp/skills/fleet/references/review-diff.bash" > "$REVIEW_DIR/review-diff.bash" &&
-source "$REVIEW_DIR/review-diff.bash" &&
-review_prepare_diff &&
-review_diff --stat --patch > "$REVIEW_DIR/diff.patch" &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
+{
+  review_git "${REVIEW_DIFF[@]}" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
+  review_git "${REVIEW_DIFF[@]}" --text "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
+} > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
   review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |

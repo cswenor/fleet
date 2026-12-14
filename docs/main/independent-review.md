@@ -36,10 +36,9 @@ runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
-Diffs require Git 2.41+ (`--attr-source`) and `file`. The pinned target supplies
-[the diff helper](../../.omp/skills/fleet/references/review-diff.bash) and attributes.
-Changed `.gitattributes` and NUL-free deletions identified as text get text diffs.
-Review refuses a UTF-8 BOM at the start of any target `.gitattributes`:
+Review diffs require Git 2.41+ (`--attr-source`). Use the pinned target's
+committed attributes, except that changed `.gitattributes` always get a text
+diff. Review refuses a UTF-8 BOM at the start of any target `.gitattributes`:
 Git can silently ignore its first rule. Ambient attributes (`.git/info/attributes`,
 `core.attributesFile`, system attributes) are out of contract.
 
@@ -115,9 +114,11 @@ REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
       fi
     done
 ) &&
-review_git show "$TARGET_COMMIT:.omp/skills/fleet/references/review-diff.bash" > "$REVIEW_DIR/review-diff.bash" &&
-source "$REVIEW_DIR/review-diff.bash" &&
-review_prepare_diff &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+review_diff() {
+  review_git "${REVIEW_DIFF[@]}" "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
+  review_git "${REVIEW_DIFF[@]}" --text "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
+} &&
 review_diff --stat --patch > "$REVIEW_DIR/diff.patch" &&
 REVIEW_FILE_COUNT=$(
   set -o pipefail
