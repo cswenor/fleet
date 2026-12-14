@@ -46,7 +46,7 @@ class ReviewOriginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.check_origin_guard(Path(directory), block, ('bash',))
 
-    def test_fetch_uses_verified_url_after_origin_retarget(self):
+    def test_fetch_and_acceptance_use_verified_url_after_origin_retarget(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language)
@@ -138,10 +138,41 @@ class ReviewOriginTests(unittest.TestCase):
         review_input = {'target_repo': 'owner/project', 'pr_number': 1, 'head_sha': head,
                         'target_branch': 'main', 'target_sha': target, 'base_sha': target}
         self.assertEqual(json.loads((artifacts / 'review-input.json').read_text()), review_input)
-        if recipe == PORTABLE_RECIPE:
-            self.check_publication(consumer, git, env, artifacts, review_input)
 
-    def check_publication(self, consumer, git, env, artifacts, review_input):
+        acceptance = self.recipe_block(consumer / recipe, language, index=2)
+        env['REVIEW_DIR'] = str(artifacts)
+        shells = ('bash', 'zsh') if recipe == PORTABLE_RECIPE else ('bash',)
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='unchanged'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        git('switch', '-q', 'main')
+        (consumer / 'target-only.txt').write_text('target advanced\n')
+        git('add', 'target-only.txt')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Unrelated target change')
+        newer = git('rev-parse', 'HEAD')
+        git('switch', '-q', 'change')
+        self.assertEqual(git('merge-base', newer, head), target)
+        self.assertEqual(git('diff', '--name-only', target, newer), 'target-only.txt')
+        # GitHub's PR baseRefOid still describes the old tip; Git sees the advance.
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='advanced'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Withhold review acceptance', result.stderr)
+
+        if recipe == PORTABLE_RECIPE:
+            self.check_publication(consumer, env, artifacts, review_input, newer)
+
+    def check_publication(self, consumer, env, artifacts, review_input, newer):
         guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
         target = review_input['target_sha']
         head = review_input['head_sha']
@@ -169,8 +200,6 @@ class ReviewOriginTests(unittest.TestCase):
         block = cli + guard
         pr = {'url': 'https://github.com/owner/project/pull/1', 'headRefOid': head,
               'baseRef': {'name': 'main', 'target': {'oid': target}}}
-        newer = git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
-                    'commit-tree', f'{target}^{{tree}}', '-p', target, '-m', 'Advance main')
         cases = (
             ('unchanged', {}, {}, {}, True),
             ('retarget at same tip', {'baseRef': pr['baseRef'] | {'name': 'release'}}, {}, {}, False),
@@ -212,8 +241,8 @@ class ReviewOriginTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
 
     @staticmethod
-    def recipe_block(path, language):
-        _, block = path.read_text().split(f'```{language}\n', 1)
+    def recipe_block(path, language, index=1):
+        block = path.read_text().split(f'```{language}\n')[index]
         return block.split('\n```', 1)[0]
 
     def check_origin_guard(self, consumer, block, shells):

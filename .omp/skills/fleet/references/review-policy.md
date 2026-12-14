@@ -27,10 +27,12 @@ and private JSONL, observed model and effort, verdict and findings/resolutions.
 Verify a successful run, no fallback, model/effort change, advice or delegation,
 and successful tool results for the required reads (including any listed
 applicable skills). A listing, failed call or partial read is not coverage.
-Before accepting the verdict, recheck PR identity, target, head, merge base and
-policy/overlay against the live target. Rerun review if the pinned inputs no
-longer match. Keep private logs out of Pad and GitHub. Final-head CI and any
-project publication gate remain independent of the review verdict.
+Before accepting the verdict, recheck PR identity, target branch and tip, head,
+merge base and policy/overlay. The target SHA is a pinned input: if the live
+tip differs, rerun review pinned to the new tip. New target commits can change
+the merged result even when the merge base and policy blobs are unchanged.
+Rerun review if any other pinned input changes. Keep private logs out of Pad
+and GitHub. Final-head CI and any project publication gate remain independent.
 
 ## Findings and verdicts
 

@@ -167,19 +167,31 @@ Resolve blocking findings and re-review the new head.
 Before accepting a verdict, match the intended repository, PR number and head
 to the artifact directory and its `review-input.json`. Run
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
-and match the live PR URL, target branch and head to that record. Get the
-current target commit from the fetch below; `baseRefOid` can lag the target tip.
-In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
-Fetch the target using the URL saved in `origin-url` in the private review
-directory, not the current `origin`. Use `review_git` throughout and refuse if
-`review_git ls-remote --get-url "$url"` fails or returns a different URL.
-Verify the merge base and re-resolve the policy path list. Require the same
-paths. Compare
-`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` for `TARGET_COMMIT` and the
-freshly fetched commit, for the overlay (`.omp/unadvised-review.yml`) and each
-path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value changed; do not accept
-the verdict if the recheck fails. A changed PR head also requires fresh CI.
+and match the live PR URL, target branch and head to that record. Set `REVIEW_DIR`
+to that artifact directory. Check the live target SHA via the saved URL, not
+the current `origin` or the potentially stale PR `baseRefOid`:
+
+```sh
+(
+  review_git() { command git --no-replace-objects "$@"; }
+  url=$(cat "${REVIEW_DIR:?}/origin-url") &&
+  resolved=$(review_git ls-remote --get-url "$url") &&
+  test "$resolved" = "$url" &&
+  branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
+  tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
+  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip.' >&2
+    exit 1
+  }
+)
+```
+
+A moved target tip requires a fresh review pinned to the new SHA even when
+the merge base and policy blobs are unchanged: the merged result can differ.
+A matching tip pins the overlay and policy blobs. Verify the recorded merge
+base and re-resolve the same policy path list. Do not accept if any recheck
+fails. A changed PR head also requires fresh CI.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow

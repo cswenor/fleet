@@ -218,19 +218,31 @@ head to the private directory name and `review-input.json` written before omp.
 Match all six input fields to `review-receipt.json` beside it. Run the same
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
 lookup again and match the live PR URL, target branch and head to the receipt.
-Get the current target commit from the fetch below; `baseRefOid` can lag the tip.
-In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
-Fetch the target using the URL saved in `origin-url` beside the receipt, not
-the current `origin`. Use `review_git` throughout and refuse if
-`review_git ls-remote --get-url "$url"` fails or returns a different URL.
-Verify the merge base equals the receipt's base SHA and re-resolve the
-applicable policy paths against the receipt's list. Compare
-`review_git --literal-pathspecs ls-tree --full-tree COMMIT -- PATH` at the
-recorded target SHA and the freshly fetched commit for the recorded overlay
-source and each policy path. A successful empty result means absent; addition
-or removal counts as a change. Rerun review if any value or path set changed;
-do not accept the verdict if the recheck fails. A changed PR head also requires
-fresh CI.
+Set `REVIEW_DIR` to the directory containing both records. Check the live
+target SHA via the saved URL, not the current `origin` or the potentially
+stale PR `baseRefOid`:
+
+```bash
+(
+  review_git() { command git --no-replace-objects "$@"; }
+  url=$(cat "${REVIEW_DIR:?}/origin-url") &&
+  resolved=$(review_git ls-remote --get-url "$url") &&
+  test "$resolved" = "$url" &&
+  branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
+  tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
+  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip.' >&2
+    exit 1
+  }
+)
+```
+
+A moved target tip requires a fresh review pinned to the new SHA even when
+the merge base and policy blobs are unchanged: the merged result can differ.
+A matching tip pins the overlay and policy blobs. Verify the receipt's merge
+base and re-resolve the applicable policy paths against its list. Do not
+accept if any recheck fails. A changed PR head also requires fresh CI.
 For Fleet's manual GO, finish with the [live base and head guard](auto-merge.md#fleet-manual-publication).
 It matches the live `main` tip, the PR's target branch and its head to the receipt.
 Record session ID, target branch and commit, review base and head,

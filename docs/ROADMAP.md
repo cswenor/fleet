@@ -255,6 +255,10 @@ review recipes record the PR and head in the private artifact directory
 before review starts. Fleet keeps its existing exact-head Main GO and merge
 command; consumer re-sync is Main-owned.
 
+**TASK-412:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+pins the exact target tip. Both acceptance recipes reject a moved tip even when
+the merge base and policy blobs are unchanged. Consumer re-sync is Main-owned.
+
 **TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
 can be stranded by a coordinator Run handoff. The runbook documents how to
 pause, drain and transfer safely; reply matching is unchanged. TASK-346
