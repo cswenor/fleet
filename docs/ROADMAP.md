@@ -130,12 +130,16 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
+confirmed defects in byte-vendored Fleet files are filed with Fleet. The
+consumer's pinned baseline determines the verdict class: a material defect
+newly imported by the update blocks it, even when Fleet owns the fix.
+Consumer re-sync is Main-owned.
+
 **TASK-415:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
 requires the PR head to contain the pinned target tip so reviewers see callers
 added on the target. Both recipes verify ancestry at review and acceptance;
-manual merge rechecks it. Verified upstream-only defects in byte-vendored
-Fleet files are filed with Fleet and do not change verdict eligibility.
-Consumer re-sync is Main-owned.
+manual merge rechecks it.
 
 **TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 documents that a clean branch switch or commit during the evidence reads can

@@ -51,12 +51,17 @@ reachable by the PR. Cite evidence from the pinned baseline, not just an
 unchanged line, and suggest a follow-up for each. The builder files each as a
 Pad task and records the refs with the review evidence before requesting GO.
 
-In adopting projects, classify defects confined to byte-identical vendored
-Fleet files as **UPSTREAM / PRE-EXISTING**. Verify the match against the pinned
-upstream version, cite it and file the follow-up in Fleet's Pad workspace.
-Consumer modifications, misconfiguration, or behavior introduced by the
-consumer's integration still use ordinary attribution. Upstream-only
-findings yield `BASELINE-ONLY`, not an exception to publication gates.
+In adopting projects, Fleet owns defects confined to byte-identical vendored
+Fleet files. Verify and cite the match against the pinned upstream version;
+file the defect in Fleet's Pad workspace regardless of its verdict class.
+The byte match proves ownership, not that the consumer already had the defect.
+Classify against the consumer's previously vendored copy at the pinned merge
+base: **PRE-EXISTING** only if the same defect was already reachable there and
+the PR does not worsen it; **INTRODUCED** if the update imports, worsens, or
+makes a qualifying defect newly reachable. An INTRODUCED finding blocks the
+update; keep the prior Fleet pin until a fix is available or cite an enforced
+project control that makes the defect unreachable. Consumer modifications,
+misconfiguration and integration defects still use ordinary attribution.
 
 Classify below-bar, speculative and out-of-contract concerns as non-blocking
 **FOLLOW-UP**; list concerns with only out-of-model triggers under **Out of
