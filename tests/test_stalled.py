@@ -1,9 +1,22 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import health, state, supervisor
+from fleet import cli, health, snapshot, state, supervisor
+
+
+def failed_check(id=87):
+    return {'id': id, 'name': 'CI', 'conclusion': 'failure',
+            'completed_at': '1970-01-01T00:02:40Z'}
+
+
+def open_pr(*checks):
+    return {'number': 7, 'state': 'open', 'branch': 'task-61', 'head': 'sha',
+            'head_in_project': True, 'checks': list(checks), 'url': 'https://example/pr/7',
+            'comments': [], 'reviews': []}
 
 
 class StalledTests(unittest.TestCase):
@@ -24,6 +37,8 @@ class StalledTests(unittest.TestCase):
                        'session_dir': str(self.logs), 'resolved_model': 'provider/model'}
         state.write(self.c, 'launches', {'/slot': self.record})
         self.ui = 'working'
+        self.branch = 'task-61'
+        self.omitted_hosts = ()
         self.log(100)
 
     def log(self, second):
@@ -36,11 +51,14 @@ class StalledTests(unittest.TestCase):
 
     def native(self, c, *args):
         if args[:2] == ('worktree', 'list'):
-            return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'branch': 'task-61'}]}
+            return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'branch': self.branch}],
+                    'hostScope': {'omittedHostIds': self.omitted_hosts}}
         if args[:2] == ('terminal', 'list'):
             return {'terminals': [self.terminal]}
         if args[:2] == ('orchestration', 'run-current'):
             return {'run': None}
+        if self.ui == 'unavailable':
+            raise RuntimeError('terminal temporarily unavailable')
         glyph = 'π' if self.ui == 'idle' else '⠙ 30s'
         gear = ' ⚙ 1' if self.ui == 'background' else ''
         return {'terminal': {'tail': [f' {glyph} > ◑ model >{gear}', '╰─']}}
@@ -48,6 +66,113 @@ class StalledTests(unittest.TestCase):
     def collect(self, now=200):
         with patch.object(health, 'orca', side_effect=self.native):
             return health.collect(self.c, now)
+
+    def serve(self, pr, *, now=200, fail=False):
+        self.c.update({'repo': 'owner/scratch', 'hooks': {},
+                       'disk': {'path': self.tmp.name, 'min_free_gb': 0},
+                       'status': {'url': '', 'token_env': ''}, 'interval_seconds': 60})
+        self.c['coordinator'].update(run='scratch', wake=False, builder_wake=False)
+        sent = []
+
+        def send(_, event, recipient):
+            if 'Builder stalled:' in event['subject']:
+                if fail:
+                    raise ValueError('injected delivery failure')
+                sent.append(event)
+            return {'id': 'accepted'}
+
+        with (patch('sys.argv', ['fleet', 'serve', '--once']),
+              patch.object(cli, 'load', return_value=self.c),
+              patch.object(health, 'orca', side_effect=self.native),
+              patch.object(health, 'coordinator', return_value={'state': 'up', 'terminal': 'main'}),
+              patch.object(snapshot, '_github', return_value={
+                  'repo_id': 123, 'prs': [pr], 'merge_group_runs': []},
+                  side_effect=ValueError('unavailable') if pr is None else None),
+              patch.object(snapshot.quota, 'collect', return_value={'known': True, 'may_start': True}),
+              patch.object(supervisor.time, 'time', return_value=now),
+              patch.object(supervisor, 'enqueue', side_effect=send),
+              redirect_stdout(StringIO())):
+            self.assertEqual(cli.main(), 0)
+        return sent
+
+    def pending_stalls(self):
+        return [e for e in state.read(self.c, 'supervisor')['pending']
+                if 'Builder stalled:' in e['subject']]
+
+    def test_serve_retains_retry_through_partial_inventory_and_collection_failures(self):
+        self.ui = 'idle'
+        pr = open_pr(failed_check())
+        self.serve(pr, fail=True)
+        queued, = self.pending_stalls()
+        # A visible original owner plus an omitted host is still partial.
+        self.omitted_hosts = ('possible-competing-owner',)
+        self.assertEqual(self.serve({**pr, 'state': 'closed'}), [])
+        self.assertEqual(self.pending_stalls(), [queued])
+        self.omitted_hosts = ()
+        self.assertEqual(self.serve(None), [])
+        self.ui = 'unavailable'
+        self.assertEqual(self.serve(pr), [])
+        self.ui = 'idle'
+        state.write(self.c, 'launches', {})
+        self.assertEqual(self.serve(pr), [])
+        self.assertEqual(self.pending_stalls(), [queued])
+        state.write(self.c, 'launches', {'/slot': self.record})
+        self.assertEqual(self.serve(pr), [queued])
+        self.assertEqual(self.pending_stalls(), [])
+
+    def test_serve_same_head_reopens_after_obsolete_retry_is_dropped(self):
+        self.ui = 'idle'
+        pr = open_pr(failed_check())
+        self.serve(pr, fail=True)
+        queued, = self.pending_stalls()
+        self.assertEqual(self.serve({**pr, 'state': 'closed'}), [])
+        self.assertEqual(self.pending_stalls(), [])
+        reopened, = self.serve(pr)
+        self.assertNotEqual(reopened['key'], queued['key'])
+
+    def test_serve_drops_obsolete_check_without_retiring_newer_signature(self):
+        self.ui = 'idle'
+        first, second = failed_check(), {**failed_check(88), 'name': 'Lint'}
+        self.serve(open_pr(first), fail=True)
+        self.serve(open_pr(first, second), fail=True)
+        older, newer = self.pending_stalls()
+        self.ui = 'background'
+        sent, = self.serve(open_pr({**first, 'conclusion': 'success'}, second))
+        self.assertEqual(sent, newer)
+        ledger = state.read(self.c, 'supervisor')
+        key = older['key'].rsplit(':', 1)[0]
+        self.assertEqual(ledger['active_alerts'][key], supervisor.event_signature(newer))
+
+    def test_serve_drops_retry_when_builder_changes_branch(self):
+        self.ui = 'idle'
+        pr = open_pr(failed_check())
+        self.serve(pr, fail=True)
+        self.branch = 'task-62'
+        self.assertEqual(self.serve(pr), [])
+        self.assertEqual(self.pending_stalls(), [])
+
+    def test_serve_drops_retry_when_another_launch_owns_branch(self):
+        self.ui = 'idle'
+        pr = open_pr(failed_check())
+        self.serve(pr, fail=True)
+        queued, = self.pending_stalls()
+        self.terminal['incarnationId'] = 'replacement'
+        state.write(self.c, 'launches', {'/slot': {
+            **self.record, 'id': 'new-launch', 'terminal_incarnation_id': 'replacement'}})
+        sent, = self.serve(pr)
+        self.assertNotEqual(sent['key'], queued['key'])
+        self.assertEqual(sent['occurrence'][2], 'new-launch')
+        self.assertEqual(self.pending_stalls(), [])
+
+    def test_serve_retains_independent_stall_proven_during_delivery_failure(self):
+        self.c['builder']['stall_minutes'] = 2
+        pr = open_pr(failed_check())
+        self.serve(pr, now=200, fail=True)
+        self.serve(pr, now=221, fail=True)
+        self.ui = 'unavailable'
+        sent, = self.serve({**pr, 'head': 'new'}, now=222)
+        self.assertIn('Builder stalled:', sent['subject'])
+        self.assertEqual(self.pending_stalls(), [])
 
     def test_spinner_output_does_not_count_as_progress(self):
         b = self.collect()['builders'][0]

@@ -62,6 +62,12 @@ either rule. Spinner output alone is not progress. Unknown launch/log evidence
 reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
 UI before deciding. No lane input, Esc or automatic restart is authorized.
 
+Legacy delivery rechecks newly queued CI-only stall retries against the current
+owner, branch and checks. Missing evidence, including partially visible hosts,
+defers delivery; confirmed obsolescence clears only that notice's debounce so a
+same-head reopened PR can alert again. Older notices without retry evidence and
+stalls independently observed from working UI keep the ordinary retry policy.
+
 `builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
 new notices). The current launch's JSONL supplies `progress.assistant_turns`;
 missing, unreadable, ambiguous or incomplete evidence waits for a later read.

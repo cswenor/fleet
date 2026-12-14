@@ -416,16 +416,23 @@ def add_pr_stalls(c, inventory, github, now):
         if not progress or builder.get('ui_state') not in ('working', 'idle', 'draft'):
             continue
         failures = []
-        for check in failed_checks:
+        for check in builder['owned_prs'][-1]['failure_events']:
             try:
                 finished = _event_time(check['completed_at'])
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
             if (progress['last_event_at'] <= finished <= now
                     and now - finished >= c['builder'].get('stall_after_ci_minutes', 20) * 60):
-                failures.append(check['name'])
-        if failures and 'stalled' not in builder['flags']:
+                failures.append(check)
+        if not failures:
+            continue
+        if 'stalled' not in builder['flags']:
             builder['flags'].append('stalled')
+            builder['ci_stall_prs'] = []
+        # A stall already observed from working UI is independent of CI.
+        if 'ci_stall_prs' in builder:
+            builder['ci_stall_prs'].append({'number': pr['number'], 'head': pr.get('head'),
+                                            'failures': failures})
 
 
 def _log_pane(terminal, by_id, slots, lane_errors):
@@ -464,7 +471,8 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     logged = c.get('lane_log') == 'log'
-    if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
+    omitted_hosts = any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals))
+    if logged and omitted_hosts:
         raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
@@ -546,6 +554,8 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
         result['panes'] = panes
         if lane_errors:
             result['lane_errors'] = lane_errors
+    elif omitted_hosts:
+        result['ownership_partial'] = True
     return result
 
 

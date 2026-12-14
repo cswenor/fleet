@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-405:** Legacy [CI stall retries](main/supervisor-health.md#health-signals-and-wake-delivery)
+wait for current ownership and check evidence, discard positively obsolete
+notices without suppressing a recurrence, and retain independently observed
+no-progress stalls. No new GitHub or Orca collection calls.
+
 **TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
 how to restore Main delivery after a hook failure. Behavior is unchanged;
 TASK-428 tracks durable independent hook retries.
