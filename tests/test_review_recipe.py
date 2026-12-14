@@ -12,6 +12,7 @@ import unittest
 
 PORTABLE_RECIPE = Path('.omp/skills/fleet/references/review-and-publication.md')
 MANUAL_RECIPE = Path('docs/main/independent-review.md')
+ATTR_HELPER = PORTABLE_RECIPE.with_name('review-attr-source.sh')
 MANUAL_MERGE = PORTABLE_RECIPE.with_name('manual-publication.md')
 FLEET_MERGE = Path('docs/main/auto-merge.md')
 FLEET_ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +69,18 @@ class ReviewOriginTests(unittest.TestCase):
                 with self.subTest(recipe=recipe, path=path), tempfile.TemporaryDirectory() as directory:
                     self.check_fetch(Path(directory), recipe, language, candidate_bom=path)
 
+    def test_review_refuses_unapproved_or_unspecified_target_before_fetch(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            for authorized in ('main', ''):
+                with self.subTest(recipe=recipe, authorized=authorized), tempfile.TemporaryDirectory() as directory:
+                    self.check_fetch(Path(directory), recipe, language,
+                                     authorized=authorized, pr_target='change' if authorized else 'main')
+
+    def test_review_refuses_changed_target_helper(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, helper_changed=True)
+
     def test_fetch_refuses_second_url_rewrite(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
@@ -94,13 +107,15 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
 
     def check_fetch(self, scratch, recipe, language, *, rewrite=False,
-                    narrow_attributes=False, target_bom=False, candidate_bom=None):
+                    narrow_attributes=False, target_bom=False, candidate_bom=None,
+                    authorized='main', pr_target='main', helper_changed=False):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
         env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
                'TMPDIR': str(scratch / 'reviews'), 'REVIEW_REPO': 'owner/project',
-               'PR_NUMBER': '1', 'GIT_LITERAL_PATHSPECS': '1'}
+               'PR_NUMBER': '1', 'GIT_LITERAL_PATHSPECS': '1',
+               'REVIEW_TARGET_BRANCH': authorized}
 
         def git(*args):
             return subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
@@ -109,7 +124,7 @@ class ReviewOriginTests(unittest.TestCase):
         if recipe == PORTABLE_RECIPE:
             shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
         for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
-                     PORTABLE_RECIPE.parent / 'review-attr-source.sh', Path('.omp/unadvised-review.yml')):
+                     ATTR_HELPER, Path('.omp/unadvised-review.yml')):
             dest = consumer / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(FLEET_ROOT / path, dest)
@@ -142,6 +157,11 @@ class ReviewOriginTests(unittest.TestCase):
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Target policy')
         env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
+        if helper_changed:
+            with (consumer / ATTR_HELPER).open('a') as helper:
+                helper.write('\n# Helper revision changed after recipe extraction.\n')
+            git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+                'commit', '-qam', 'Update only the target helper')
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
         (consumer / '.gitattributes').write_text(candidate_rule)
@@ -171,16 +191,17 @@ class ReviewOriginTests(unittest.TestCase):
             '#!/bin/sh\n'
             'test "$1" = git@github.com && test "$2" = "git-upload-pack \'/owner/project.git\'" '
             '|| { echo "unexpected SSH destination" >&2; exit 1; }\n'
+            ': > "$REVIEW_FETCH_LOG"\n'
             'exec git upload-pack "$REVIEW_SOURCE"\n'
         )
         ssh.chmod(0o700)
         env.update(GIT_SSH_COMMAND=shlex.quote(str(ssh)), GIT_SSH_VARIANT='simple',
-                   REVIEW_SOURCE=str(consumer))
+                   REVIEW_SOURCE=str(consumer), REVIEW_FETCH_LOG=str(scratch / 'fetched'))
 
         # In the success case, change origin at the PR lookup after validation.
         head = git('rev-parse', 'HEAD')
-        pr = {'url': 'https://github.com/owner/project/pull/1', 'baseRefName': 'main',
-              'baseRefOid': git('rev-parse', 'main'), 'headRefOid': head}
+        pr = {'url': 'https://github.com/owner/project/pull/1', 'baseRefName': pr_target,
+              'baseRefOid': git('rev-parse', pr_target), 'headRefOid': head}
         retarget = '' if rewrite else f'  git remote set-url origin {retargeted} &&\n'
         lookup = '''gh() {
   test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,baseRefOid,headRefOid' ||
@@ -196,6 +217,16 @@ class ReviewOriginTests(unittest.TestCase):
                                   cwd=consumer, env=env, capture_output=True, text=True)
 
         result = prepare_review()
+        if not authorized or authorized != pr_target:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('PR base must match the authorized REVIEW_TARGET_BRANCH', result.stderr)
+            self.assertFalse((scratch / 'fetched').exists())
+            return
+        if helper_changed:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Target attribute helper changed', result.stderr)
+            self.assertFalse(any((scratch / 'reviews').glob('*/review-attr-source.sh')))
+            return
         if rewrite:
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('Git rewrites the verified review URL', result.stderr)

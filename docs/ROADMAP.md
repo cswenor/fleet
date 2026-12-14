@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-470:** Both review recipes require the project-authorized target branch
+before fetching. They run the attribute helper from the recipe's fetched
+commit only if it matches the live pinned target's copy. Consumer re-sync is
+Main-owned.
+
 **TASK-449 / [Fleet #215](https://github.com/cswenor/fleet/pull/215):**
 [Legacy Fleet](main/installation.md#install-production-and-reporting) supports
 one active private config per repository. Findings requiring two configs against
