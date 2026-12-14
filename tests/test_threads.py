@@ -715,6 +715,26 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already requested'):
             threads.ready(self.c, 'TASK-2')
 
+    def test_cli_first_merged_needs_next_requires_launch_pad_identity(self):
+        argv = ['fleet', 'thread', 'needs-next', 'TASK-1']
+        before = state.read(self.c, 'threads-TASK-1')
+        old_launch = {k: v for k, v in self.launch.items() if not k.startswith('pad_')}
+        for launch, item_id, error in (
+                (self.launch, 'replacement', 'current Pad item does not match'),
+                (old_launch, 'TASK-1', 'legacy launch has no Pad identity; ask Main')):
+            with self.subTest(error=error):
+                state.write(self.c, 'launches', {self.temp.name: launch})
+                with (patch.object(threads, 'json_run', return_value={'workspace_id': 'workspace', 'id': item_id}),
+                      patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv),
+                      contextlib.redirect_stderr(io.StringIO()) as err,
+                      contextlib.redirect_stdout(io.StringIO())):
+                    self.assertEqual(cli.main(), 2, err.getvalue())
+                self.assertIn(error, err.getvalue())
+                self.assertEqual(state.read(self.c, 'needs-next', {}), {})
+                self.assertEqual(state.read(self.c, 'threads-TASK-1'), before)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pads, [])
+
     def test_needs_next_requires_actual_queue_merge_not_auto_merge_arming(self):
         from fleet import restart
         self.c.update(repo='owner/project',
