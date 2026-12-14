@@ -34,16 +34,115 @@ class LaneCutoverTests(unittest.TestCase):
         state.write(self.c, 'stops', {'old': {'ref': 'TASK-1', 'token': 'old-stop'}})
         state.write(self.c, 'parks', {'older': {'slot': self.left, 'resume_note': 'pad-note'}})
 
-    def claims(self, pad_ref='TASK-9'):
+    def claims(self, pad_ref='TASK-9', **options):
         with patch.object(lane_cutover.steering, '_main', return_value='main'):
-            return lane_cutover.claims(self.c, pad_ref=pad_ref)
+            return lane_cutover.claims(self.c, pad_ref=pad_ref, **options)
 
     def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad',
-               *, digest=None, pad_ref='TASK-9'):
+               *, digest=None, pad_ref='TASK-9', **options):
         with (patch.object(lane_cutover.steering, '_main', return_value='main'),
               patch.object(lane_cutover.health, 'collect', return_value=self.inventory)):
-            return lane_cutover.attest(self.c, self.claims()['claim_digest'] if digest is None else digest,
-                                      evidence, pad_ref=pad_ref)
+            reviewed = self.claims(**options)['claim_digest'] if digest is None else digest
+            return lane_cutover.attest(self.c, reviewed, evidence, pad_ref=pad_ref, **options)
+
+    def former_launch(self):
+        former = str(self.root / 'former')
+        launch = {**self.launch, 'id': 'former-launch', 'terminal': 'former-pane',
+                  'terminal_incarnation_id': 'former-incarnation', 'worktree': {'path': former}}
+        state.write(self.c, 'launches', {self.left: self.launch, former: launch})
+        return former, launch
+
+    def test_former_dispositions_bind_history_without_importing_lanes(self):
+        former, launch = self.former_launch()
+        old_id = 'former-successor'
+        reconciliations = {'current': self.reconciliation,
+                           old_id: {'slot': former, 'launch_id': old_id}}
+        state.write(self.c, 'reconciliations', reconciliations)
+        state.write(self.c, 'retirements', {former: {
+            'stage': 'launched', 'launch_id': 'predecessor', 'next_launch_id': old_id}})
+        state.write(self.c, 'launch-preparations', {former: {'stage': 'launched', 'session_id': 'session'}})
+        exited = (former, launch['id'], 'EXITED-ATTESTED', 'Observed the exact OMP process exit')
+        reconciled = (former, old_id, 'RECONCILED', 'Exact reconciliation in legacy receipts')
+        with self.assertRaisesRegex(ValueError, 'unconfigured slots'):
+            self.claims()
+        with self.assertRaisesRegex(ValueError, 'requires dispositions for .*former-successor'):
+            self.claims(former_slots=[exited])
+        with self.assertRaisesRegex(ValueError, 'no exact reconciliation'):
+            self.claims(former_slots=[exited[:2] + reconciled[2:], reconciled])
+        with self.assertRaisesRegex(ValueError, 'not a former slot'):
+            self.claims(former_slots=[exited, reconciled, (self.left, 'current', *reconciled[2:])])
+        reviewed = self.claims(former_slots=[reconciled, exited])
+        self.assertEqual(reviewed['retired_slots'][former]['claims']['launches']['id'], launch['id'])
+        changed = exited[:3] + ('Different exit evidence',)
+        with self.assertRaisesRegex(ValueError, 'claim digest changed'):
+            self.attest(digest=reviewed['claim_digest'], former_slots=[reconciled, changed])
+        receipt = self.attest(digest=reviewed['claim_digest'], former_slots=[exited, reconciled])
+        self.assertEqual(receipt['retired_slots'][former], {
+            old_id: {'method': reconciled[2], 'evidence': reconciled[3]},
+            launch['id']: {'method': exited[2], 'evidence': exited[3]},
+        })
+        for change in ('missing receipt', 'changed source', 'changed disposition', 'exact'):
+            with self.subTest(change=change):
+                scratch = self.root / change
+                shutil.copytree(self.c['_state'], scratch)
+                config = {**self.c, '_state': scratch}
+                if change == 'exact':
+                    self.assertEqual(lane_import.import_legacy(self.c, scratch),
+                                     {slot: {'phase': 'FREE', 'seq': 1} for slot in self.slots})
+                    self.assertFalse((scratch / (state.slot_key(former) + '.jsonl')).exists())
+                    continue
+                if change == 'missing receipt':
+                    (scratch / 'lane-cutover.json').unlink()
+                elif change == 'changed source':
+                    state.write(config, 'launches', {self.left: self.launch, former: {**launch, 'at': 42}})
+                else:
+                    copied = state.read(config, 'lane-cutover')
+                    copied['retired_slots'][former][launch['id']]['evidence'] = changed[3]
+                    state.write(config, 'lane-cutover', copied)
+                with self.assertRaisesRegex(ValueError, 'unconfigured slots|matching cutover attestation'):
+                    lane_import.import_legacy(self.c, scratch)
+                self.assertFalse(list(scratch.glob('slot-*.jsonl')))
+        self.assertEqual(state.read(self.c, 'reconciliations'), reconciliations)
+
+    def test_former_disposition_cannot_clear_other_ownership_or_pending_input(self):
+        former, launch = self.former_launch()
+        options = {'former_slots': [(former, launch['id'], 'EXITED-ATTESTED', 'Exact process exit')]}
+        for name, value, reason in (
+                ('launch-preparations', {former: {'stage': 'launch-attempted'}}, 'native input'),
+                ('retirements', {former: {'stage': 'exit-attempted'}}, 'native input'),
+                ('retirements', {former: {'stage': 'launch-attempted'}}, 'native input'),
+                ('retirements', {former: {'stage': 'shell-verified',
+                                          'residue_cleanup': {'stage': 'input-attempted'}}}, 'native input'),
+                ('launches', {former: {**launch, 'terminal': None}}, 'unknown launch ownership'),
+                ('supervisor', {'governor': {'active': {'path': former}}}, 'active legacy PARK'),
+                ('reconciliations', {}, 'unresolved legacy launch')):
+            with self.subTest(name=name, reason=reason):
+                previous = state.read(self.c, name, {})
+                state.write(self.c, name, value)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.attest(**options)
+                self.assertIsNone(state.read(self.c, 'lane-cutover'))
+                state.write(self.c, name, previous)
+
+    def test_former_pane_withholds_even_when_reparented(self):
+        former, launch = self.former_launch()
+        options = {'former_slots': [(former, launch['id'], 'EXITED-ATTESTED', 'Exact process exit')]}
+        reviewed = self.claims(**options)
+        trees = [{'path': slot, 'id': slot, 'repoId': self.c['orca_repo_id']}
+                 for slot in [*self.slots, former]]
+        for pane in (
+                {'handle': 'new-pane', 'worktreeId': former, 'worktreePath': former},
+                {'handle': launch['terminal'], 'worktreeId': None, 'worktreePath': None},
+                {'handle': 'restored-pane', 'worktreeId': None, 'worktreePath': None,
+                 'incarnationId': launch['terminal_incarnation_id']}):
+            with (self.subTest(pane=pane),
+                  patch.object(lane_cutover.steering, '_main', return_value='main'),
+                  patch.object(lane_cutover.health, 'orca', side_effect=[
+                      {'worktrees': trees}, {'terminals': [pane]}])):
+                with self.assertRaisesRegex(ValueError, 'former lane inventory'):
+                    lane_cutover.attest(self.c, reviewed['claim_digest'], 'STOP old PARK older disposed',
+                                       pad_ref='TASK-9', **options)
+        self.assertIsNone(state.read(self.c, 'lane-cutover'))
 
     def test_exact_disposition_imports_free_without_rewriting_history(self):
         stops = state.read(self.c, 'stops')

@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-458:** Legacy [lane cutover](main/lane-cutover.md#former-slots)
+accepts exact reconciled or Main-attested exits for unconfigured former slots.
+Attestation records them as retired history; only configured slots are imported.
+
 **TASK-449:** [Legacy Fleet](main/installation.md#install-production-and-reporting)
 supports one active private config per repository. Findings that require
 different configs against the same live legacy state are non-blocking FOLLOW-UP

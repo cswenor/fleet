@@ -18,9 +18,11 @@ ATTESTATION = 'lane-cutover'
 ATTESTATION_VERSION = 2
 
 
-def _claim_digest(c, sources, pad_ref):
+def _claim_digest(c, sources, pad_ref, retired_slots=None):
     scope = [c['repo'], c.get('orca_repo_id'), c.get('pad_workspace'), pad_ref,
              sorted(set(c['builder']['slots'])), sources]
+    if retired_slots:
+        scope.append(retired_slots)
     return sha256(json.dumps(scope, sort_keys=True).encode('ascii')).hexdigest()
 
 
@@ -150,6 +152,71 @@ def _unknown_slots(sources, slots):
     return unknown
 
 
+def _check_former_slots(sources, slots, retired):
+    """Validate all former-slot dispositions and return their recorded pane identities."""
+    unknown = _unknown_slots(sources, slots)
+    if missing := unknown - retired.keys():
+        raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(missing))}; '
+                         'supply exact --former-slot dispositions')
+    if extra := retired.keys() - unknown:
+        raise ValueError(f'not a former slot with legacy claims: {", ".join(sorted(extra))}')
+
+    handles, incarnations = set(), set()
+    pointer = sources['last-launch']
+    reconciliations = sources['reconciliations']
+    for slot, dispositions in retired.items():
+        launch = sources['launches'].get(slot, {})
+        launches = [row for row in (launch, pointer if _declared_slot(pointer) == slot else {}) if row]
+        prep = sources['launch-preparations'].get(slot, {})
+        retirement = sources['retirements'].get(slot, {})
+        cleanup = retirement.get('residue_cleanup')
+        if ((prep and prep.get('stage') not in ('prepared', 'launched'))
+                or (retirement and retirement.get('stage') not in ('shell-verified', 'launched'))
+                or (cleanup is not None and (not isinstance(cleanup, dict)
+                                             or cleanup.get('stage') != 'clean-prompt-verified'))):
+            raise ValueError(f'cutover withheld: pending or unknown native input for former slot {slot}')
+
+        def reconciled(launch_id):
+            row = reconciliations.get(launch_id, {})
+            return row.get('slot') == slot and row.get('launch_id') == launch_id
+
+        ids = set()
+        for row in launches:
+            if (not _text(row.get('id')) or (row.get('worktree') or {}).get('path') != slot
+                    or not _text(row.get('terminal'))):
+                raise ValueError(f'cutover withheld: unknown launch ownership for former slot {slot}')
+            ids.add(row['id'])
+        if prep.get('stage') == 'launched' and (
+                not launches or prep.get('session_id')
+                and not any(prep['session_id'] == row.get('session_id') for row in launches)):
+            raise ValueError(f'cutover withheld: unmatched launched preparation for former slot {slot}')
+        if retirement.get('stage') == 'launched':
+            successor = retirement.get('next_launch_id')
+            if not _text(successor):
+                raise ValueError(f'cutover withheld: unknown replacement launch for former slot {slot}')
+            ids.add(successor)
+        if not ids:
+            ids = {key for key in reconciliations if reconciled(key)}
+        if not ids or not isinstance(dispositions, dict) or ids != dispositions.keys():
+            expected = ', '.join(sorted(ids)) or 'no exact launch identity found'
+            raise ValueError(f'cutover withheld: former slot {slot} requires dispositions for {expected}')
+        for launch_id, disposition in dispositions.items():
+            if not isinstance(disposition, dict) or disposition.keys() != {'method', 'evidence'}:
+                raise ValueError(f'invalid former slot disposition for {slot} launch {launch_id}')
+            method, evidence = disposition['method'], disposition['evidence']
+            if (method not in ('RECONCILED', 'EXITED-ATTESTED') or not _text(evidence)
+                    or not evidence.isprintable()):
+                raise ValueError(f'invalid former slot disposition for {slot} launch {launch_id}')
+            if method == 'RECONCILED' and not reconciled(launch_id):
+                raise ValueError(f'cutover withheld: no exact reconciliation for {slot} launch {launch_id}')
+        for row in (*launches, prep, retirement):
+            if _text(row.get('terminal')):
+                handles.add(row['terminal'])
+            if _text(row.get('terminal_incarnation_id')):
+                incarnations.add(row['terminal_incarnation_id'])
+    return handles, incarnations
+
+
 def _collect(sources, slot, slots):
     rows = {name: sources[name].get(slot, {}) for name in _SLOT_FILES}
     pointer = sources['last-launch']
@@ -264,14 +331,18 @@ def import_legacy(c, scratch_dir):
         sources = _read_sources(scratch)
     except (OSError, ValueError, RecursionError) as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
-    if unknown := _unknown_slots(sources, slots):
-        raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(unknown))}')
     attestation = _read_attestation(scratch)
+    retired = attestation.get('retired_slots', {})
+    if not isinstance(retired, dict):
+        raise ValueError('invalid retired_slots in cutover attestation')
+    _check_former_slots(sources, slots, retired)
     released = (type(attestation.get('version')) is int and attestation['version'] == ATTESTATION_VERSION
                 and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
                 and _pad_ref(attestation.get('pad_ref')) and _text(attestation.get('pad_workspace'))
                 and attestation['pad_workspace'] == c.get('pad_workspace')
-                and attestation.get('claim_digest') == _claim_digest(c, sources, attestation['pad_ref']))
+                and attestation.get('claim_digest') == _claim_digest(c, sources, attestation['pad_ref'], retired))
+    if retired and (not released or sources['supervisor']):
+        raise ValueError('former slot import requires a matching cutover attestation with no active legacy PARK')
     c = {**c, '_state': scratch}
     result = {}
     for slot in slots:
