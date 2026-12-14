@@ -104,18 +104,19 @@ Main before switching. Admission rules are unchanged.
 
 ### Check live builder health before starting another lane
 
-Immediately before `launch`, `restart` or `relaunch`, run
+Immediately before a legacy `launch`, `restart` or `relaunch`, run
 `fleet --config ~/.config/fleet/fleet.yml status` and check the existing live
 builders for `wrong_model`. If present, withhold the start and verify the
 flagged builder's current launch and observed provider. Resume only after fresh
 health evidence resolves the mismatch. A passing proposal or quota check does not
 clear the flag. Legacy `launch`, `restart` and `relaunch` also check it in their
-admission snapshots. Neither check is atomic with dispatch or authorizes PARK or STOP.
+admission snapshots. These checks do not authorize PARK or STOP.
 
-Legacy launch (including the launch after a guarded restart) rechecks quota
-report age after the final external observation, before recording dispatch
-intent and sending builder input. An expired report withholds input. Passing
-does not guarantee freshness at write time.
+After preparation, legacy launch (including after a guarded restart) rereads
+current builders' journals, including accepted launches still starting, and
+checks quota report age. An observed provider mismatch or expired report
+withholds dispatch before Fleet sends builder input. These checks are not
+atomic with dispatch.
 
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2

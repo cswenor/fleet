@@ -711,6 +711,46 @@ def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
     return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
 
 
+def _require_legacy_dispatch_providers(c, inventory):
+    # Input acceptance can precede startup. Keep exact ready-looking panes in
+    # scope: their accepted sessions may have started since the final snapshot.
+    builders = [b for b in inventory['builders'] if b.get('launch_id')]
+    if not builders:
+        return
+    launches = state.read(c, 'launches', {})
+    pending = snapshot.pending_dispatches(c)
+    retirements = state.read(c, 'retirements', {})
+    reconciled = state.read(c, 'reconciliations', {})
+    for b in builders:
+        path = b['path']
+        record = launches.get(path, {})
+        incarnation = b.get('incarnation_id')
+        if (not incarnation or path in pending or
+                (b['launch_id'], b['terminal'], incarnation) !=
+                (record.get('id'), record.get('terminal'), record.get('terminal_incarnation_id')) or
+                dispatcher._launch_exit_recorded(record, path, retirements, reconciled)):
+            continue
+        expected, observed = health._admission_models(path, record)
+        if not isinstance(expected, str) or not isinstance(observed, str):
+            continue
+        expected_provider, _, expected_model = expected.partition('/')
+        observed_provider, _, observed_model = observed.partition('/')
+        if (expected_provider and expected_model and observed_provider and observed_model
+                and expected_provider != observed_provider):
+            if not health.active(b):
+                # Rule out an old journal left by a manual exit. Sample the
+                # same pane after observing the mismatch, not before.
+                terminal = orca(c, 'terminal', 'show', '--terminal', b['terminal'])['terminal']
+                screen = orca(c, 'terminal', 'read', '--terminal', b['terminal'], '--screen')['terminal']
+                if (terminal.get('incarnationId') == incarnation
+                        and terminal.get('worktreeId') == b['worktree']
+                        and terminal.get('connected') and terminal.get('writable')
+                        and not terminal.get('orphaned') and health.shell_ready(screen)):
+                    continue
+            raise ValueError(f'launch withheld: {path}: wrong_model: quota unknown '
+                             f'(observed provider {observed_provider}, expected {expected_provider})')
+
+
 def _require_fresh_dispatch_quota(c, quota_snapshot):
     now = time.time()
     for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
@@ -1140,12 +1180,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             reason = 'ready_unbound_shell'
         elif skipped:
             reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-        # All external observations are complete. Refuse before recording a
-        # dispatch intent so an expired report cannot leave an ambiguous launch.
+        # Recheck journals before intent; any confirming pane read must finish
+        # before the quota report age is checked.
+        preparations = state.read(c, 'launch-preparations', {})
+        _require_legacy_dispatch_providers(c, fresh['inventory'])
         _require_fresh_dispatch_quota(c, fresh)
         preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
                            session_id=session_id)
-        preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)
         if handle is not None:

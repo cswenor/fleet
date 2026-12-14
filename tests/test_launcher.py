@@ -515,6 +515,87 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(launch_at(expires)['terminal'], 'old-shell')
         self.assertEqual(self.sent, ['old-shell'])
 
+    def test_legacy_dispatch_rechecks_provider_after_final_snapshot(self):
+        other = self.s['inventory']['builders'][1]
+        other.update(incarnation_id='other-inc', launch_id='other-launch')
+        session_dir = Path(self.directory.name) / 'other-session'
+        session_dir.mkdir()
+        session_id = 'e125db83-b44d-42a0-b2f6-06f70795cbb1'
+        journal = session_dir / f'2026-11-11T04-31-47-000Z_{session_id}.jsonl'
+        receipt = {'id': other['launch_id'], 'ref': 'TASK-456',
+                   'worktree': {'path': other['path'], 'id': other['worktree']},
+                   'terminal': other['terminal'], 'terminal_incarnation_id': other['incarnation_id'],
+                   'session_dir': str(session_dir), 'session_id': session_id,
+                   'resolved_model': 'provider/model'}
+        header = {'type': 'session', 'id': session_id, 'cwd': other['path']}
+        change = {'type': 'model_change', 'resolvedModelIsFallback': False}
+        start = json.dumps(header) + '\n'
+        wrong = json.dumps(dict(change, model='alternate/model')) + '\n'
+        same = json.dumps(dict(change, model='provider/other-model')) + '\n'
+
+        for label, tail, retired, late_screen, refused in (
+                ('wrong provider with partial tail', wrong + '{"type":', False, None, True),
+                ('same provider', same, False, None, False),
+                ('unobserved provider', wrong.rstrip('\n'), False, None, False),
+                ('retired launch', wrong, True, None, False),
+                ('startup after a ready snapshot', wrong, False, ' π > ◕ Builder >', True),
+                ('old journal after manual exit', wrong, False, 'user@host:~/other$ ', False)):
+            with self.subTest(label=label):
+                other['shell_ready'] = late_screen is not None
+                self.c['_state'] = str(session_dir / label)
+                state.write(self.c, 'launches', {other['path']: receipt})
+                if retired:
+                    state.write(self.c, 'retirements', {other['path']: {
+                        'launch_id': receipt['id'], 'terminal': receipt['terminal'],
+                        'terminal_incarnation_id': receipt['terminal_incarnation_id'],
+                        'stage': 'shell-verified'}})
+                self.sent.clear()
+                self.prompt = 'user@host:~/slot$ '
+                self.calls.clear()
+                journal.write_text(start + (wrong if label == 'old journal after manual exit' else ''))
+                initial_journal = journal.read_text()
+                reset_probe = self.reset_probe
+                native = self.orca
+                snapshots = []
+
+                def collect(_c, *, quota_timestamps=False):
+                    self.assertEqual(journal.read_text(), initial_journal)
+                    snapshots.append(quota_timestamps)
+                    return self.s
+
+                def finish_preparation(*args, **kwargs):
+                    if args[0][1:] != ['--version'] and initial_journal == start:
+                        with journal.open('a') as stream:
+                            stream.write(tail)
+                    return reset_probe(*args, **kwargs)
+
+                def showing(c, *args):
+                    if args[:4] == ('terminal', 'show', '--terminal', other['terminal']):
+                        return {'terminal': {'incarnationId': other['incarnation_id'],
+                                             'worktreeId': other['worktree'],
+                                             'connected': True, 'writable': True}}
+                    if args[:4] == ('terminal', 'read', '--terminal', other['terminal']):
+                        return {'terminal': {'tail': [late_screen]}}
+                    return native(c, *args)
+
+                with (patch.object(self, 'reset_probe', side_effect=finish_preparation),
+                      patch.object(self, 'orca', side_effect=showing)):
+                    if refused:
+                        with self.assertRaisesRegex(ValueError, 'wrong_model: quota unknown.*alternate'):
+                            self.launch(snapshots=collect)
+                        self.assertEqual(self.sent, [])
+                        self.assertFalse(any(args[:2] in (('terminal', 'send'), ('terminal', 'create'))
+                                             for args in self.calls))
+                        self.assertEqual(state.read(self.c, 'last-launch', {}), {})
+                        preparation = state.read(self.c, 'launch-preparations')[self.slot]
+                        self.assertEqual(preparation['safe_state'], 'no-builder-input-sent')
+                        self.assertNotIn('session_id', preparation)
+                        self.assertEqual(snapshot.pending_dispatches(self.c), {})
+                    else:
+                        self.assertEqual(self.launch(snapshots=collect)['terminal'], 'old-shell')
+                        self.assertEqual(self.sent, ['old-shell'])
+                self.assertEqual(snapshots, [False, True])
+
     def test_log_launch_rechecks_final_report_age_after_native_reads(self):
         path = self._log_mode()
         seed = path.read_bytes()

@@ -337,6 +337,49 @@ def _launch(c, terminal, slot):
     return None
 
 
+def _expected_model(record):
+    expected_model = record.get('resolved_model')
+    if not expected_model and record.get('overlay'):
+        try:
+            overlay = yaml.safe_load(Path(record['overlay']).read_text())
+            models = overlay['compaction']['modelThresholds']
+            if isinstance(models, dict) and len(models) == 1:
+                return next(iter(models))
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+            pass
+    return expected_model
+
+
+def _admission_models(slot, record):
+    """Read the exact journal's last complete model observation for admission only."""
+    if not record.get('session_dir'):
+        return None, None
+    session_id = record.get('session_id')
+    try:
+        logs = list(Path(record['session_dir']).glob('*.jsonl'))
+        if len(logs) != 1 or (session_id and not logs[0].name.endswith(f'_{session_id}.jsonl')):
+            return None, None
+        seen_header = False
+        model = None
+        with logs[0].open('rb') as stream:
+            for line in stream:
+                if not line.endswith(b'\n'):
+                    break
+                event = json.loads(line)
+                if event.get('type') == 'session':
+                    if (seen_header or event.get('cwd') != slot
+                            or (session_id and event.get('id') != session_id)):
+                        return None, None
+                    seen_header = True
+                elif event.get('type') == 'model_change' and seen_header:
+                    model = event.get('model')
+        if model:
+            return _expected_model(record), model
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None, None
+
+
 def _progress(c, terminal, slot, now, *, launch=None):
     """Require the authoritative launch and one complete, slot-bound session."""
     try:
@@ -377,15 +420,7 @@ def _progress(c, terminal, slot, now, *, launch=None):
         # appended during those reads are healthy, not future-dated corruption.
         if newest > max(now, time.time()):
             raise ValueError('future event timestamp')
-        expected_model = record.get('resolved_model')
-        if not expected_model and record.get('overlay'):
-            try:
-                overlay = yaml.safe_load(Path(record['overlay']).read_text())
-                models = overlay['compaction']['modelThresholds']
-                if isinstance(models, dict) and len(models) == 1:
-                    expected_model = next(iter(models))
-            except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
-                pass
+        expected_model = _expected_model(record)
         return {'last_event_at': newest, 'event_age_seconds': max(0, int(now - newest)),
                 'assistant_turns': assistant_turns,
                 'launch_id': record['id'], 'task': record.get('ref'),

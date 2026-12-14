@@ -137,6 +137,10 @@ in [Fleet's review scope](main/independent-review.md#threat-model); consuming
 projects retain their pinned scope. Runtime behavior and existing safeguards
 are unchanged.
 
+**TASK-388:** Legacy [launch admission](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
+withholds dispatch when an exact active builder records a provider mismatch
+during preparation. Quota/PARK and disposable log mode are unchanged.
+
 **TASK-421:** For [unbound legacy investigations](main/retire-builders.md#unbound-legacy-investigation),
 Main uses verified manual exit and reconcile, not Pad status-only restart.
 This is operator guidance; CLI behavior is unchanged.
