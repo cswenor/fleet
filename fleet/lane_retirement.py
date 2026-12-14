@@ -194,7 +194,7 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             raise ValueError('retire cannot target the coordinator terminal')
         # Resolve all completion evidence before proving the composer is idle.
         completion = _completion(c, lane, pr, attestation=attestation)
-        if c.get('publication', {}).get('mode') == 'auto_merge':
+        if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
             _require_publication_quiescent(c, lane)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)

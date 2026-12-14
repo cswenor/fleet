@@ -429,6 +429,33 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
                        expected_seq=lane.seq)
 
+    def test_park_retire_still_checks_recorded_auto_merge_after_switch_to_manual(self):
+        bindings = {**self.fold().request, 'auto_merge': True}
+        self.journal.unlink()
+        self.start(bindings)
+        self.record_park()
+        self.c['publication'] = {'mode': 'manual'}
+        initial = self.journal.read_bytes()
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        head = 'a' * 40
+        pull = {'number': 42, 'state': 'open', 'auto_merge': {},
+                'base': {'repo': repo}, 'head': {'ref': 'task', 'repo': repo, 'sha': head}}
+        with (patch.object(lane_retirement, 'gh', side_effect=[repo, [[pull]]] * 3),
+              patch.object(lane_retirement.github, '_pr_queue') as queue):
+            with self.assertRaisesRegex(ValueError, 'native auto-merge armed'):
+                self.retire(pr=None)
+            self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+
+            pull['auto_merge'] = None
+            queue.return_value = (head, {'id': 'queued'})
+            with self.assertRaisesRegex(ValueError, 'native merge queue'):
+                self.retire(pr=None)
+            self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+
+            queue.return_value = (head, None)
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['kind'], 'park')
+
     def test_park_retire_refuses_mismatched_receipt(self):
         self.record_park(note='different-note')
         with self.assertRaisesRegex(ValueError, 'exact recorded PARK receipt'):

@@ -375,9 +375,11 @@ incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
 and the single `/exit` submission. Keep the pane quiescent during retirement.
 Main coordinates with task editors: do not change the Pad status while `retire` runs.
-For `publication.mode: auto_merge`, before idle proof and intent, Fleet also
-checks every open PR from the recorded task branch into the recorded repository,
-regardless of target branch. Native auto-merge and queue membership must both
+If the launch recorded `auto_merge` or the current config selects it, Fleet also
+checks every open PR from the recorded task branch into the recorded repository
+before idle proof and intent, regardless of target branch. Switching to manual
+does not clear the launch's requirement. Older launch records without the
+setting use current config. Native auto-merge and queue membership must both
 be absent. Armed, queued or unavailable evidence withholds retirement without
 input, including for PARK and both attestation paths. Disarm/dequeue or restore
 GitHub visibility before retrying. Keep publication quiescent through

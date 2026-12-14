@@ -1075,6 +1075,7 @@ class RestartTests(unittest.TestCase):
 
             result = self.launch(preparation=prepare)
         self.assertEqual((result['phase'], self.created), ('STARTED', 1))
+        self.assertIs(lanelog.read_snapshot(self.c, self.slot).request['auto_merge'], True)
 
     def test_log_launch_assigns_the_task_without_promising_unavailable_lifecycle_commands(self):
         self._log_mode()

@@ -720,7 +720,7 @@ class ReviewBotTests(unittest.TestCase):
         self.raw['lane_log'] = 'log'
         c = self.load()
         plan = initialize(c, github=github)
-        blocker = 'Log-mode builder launches require manual publication'
+        blocker = 'Log-mode init does not activate publication'
         self.assertEqual(plan['bootstrap_blockers'], [])
         self.assertIn(blocker, plan['publication_blockers'])
         with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
