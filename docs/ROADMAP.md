@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+documents that a clean branch switch or commit during the evidence reads can
+invalidate the reported checkout. TASK-416 tracks the revalidation fix.
+
 **TASK-413:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 refuses tracked edits saved while checking the remote head or Pad resume note.
 
