@@ -54,11 +54,24 @@ This does not permit builders to create extra worktrees or remove any worktree.
 `stalled` is urgent by default: working UI without a new canonical session JSONL
 event for `builder.stall_minutes` (60), or an owned open PR's terminal failed/
 cancelled CI older than `builder.stall_after_ci_minutes` (20) with no later event
-in working/idle/draft UI. Both thresholds are per-project config. Background UI
+in working/idle/draft UI. CI counts only when the PR head is from the project
+repository; a matching fork branch or unknown head repository does not count.
+Both thresholds are per-project config. Background UI
 (live async-job ⚙ indicator) counts as progress and never raises stalled under
 either rule. Spinner output alone is not progress. Unknown launch/log evidence
 reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
 UI before deciding. No lane input, Esc or automatic restart is authorized.
+
+A retried legacy CI stall notice can describe an old observation. Before acting:
+- Use `fleet --config CONFIG status --json` to confirm the same live launch still
+  owns the PR branch.
+- Check GitHub for the open PR's current head and the failing check on that head.
+- Check the current launch's canonical session JSONL for an event after the
+  failure. Later progress invalidates the CI stall; assess any independent
+  no-progress stall separately.
+
+If the owner, branch, CI or JSONL evidence cannot be confirmed, wait for a fresh
+observation. The queued notice alone does not establish a current stall.
 
 `builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
 new notices). The current launch's JSONL supplies `progress.assistant_turns`;
@@ -111,13 +124,22 @@ any input. Peeking never delivers or acknowledges mail. No builder input,
 screenless idle inference, automatic restart or deployment permission is added.
 Both attempt history and unwakeable-set signatures retain their latest 200 entries.
 
+For Main and builder wakes, Fleet saves any reported uncertain request ID and
+looks it up once without sending input again. Only completed acceptance for the
+same terminal incarnation counts as sent, not as a started turn. An inconclusive
+lookup leaves the existing cooldown and builder deduplication in place.
+
 TASK-101 adds `coordinator.builder_wake` (boolean, default true), independent of
 Main wake. Each cycle reads only current open primary/carried attempts and
 matches native status mail to the pending question's unique subthread,
 configured Main terminal/Run, builder recipient and exact `Re:` subject.
-Before one fixed reminder + Enter, prove the launch worktree/incarnation,
-unbound builder identity and the same exact-pane idle/empty composer as Main.
-No draft, working/background, dialog, unavailable screen or unknown proof inputs.
+ Before one fixed reminder + Enter, prove the launch worktree/incarnation,
+ unbound builder identity and the same exact-pane idle/empty composer as Main.
+ A legacy replacement dispatch without exact per-slot acceptance blocks wake,
+ even when the new omp reuses the same pane. A matching reply to the older
+ attempt follows the delayed Main-only notice below; it never prompts the
+ replacement. No draft, working/background, dialog, unavailable screen or
+ unknown proof inputs.
 The private `supervisor.json` → `builder_wakes` journal precedes input; one
 attempt per question/reply pair survives ambiguous sends without retry for that
 launch. Different decisions also honor `wake_cooldown_seconds`. After
@@ -141,7 +163,7 @@ take a slot lease; their existing lock behavior is unchanged.
 Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
 terminal decision lease is nonblocking for wake: an active wait skips that cycle.
 It spans proof/journaling/send and is released immediately after native send,
-before persisting the result. `thread wait` acquires it with a 15-second bound
+before receipt lookup or persisting the result. `thread wait` acquires it with a 15-second bound
 and retryable thread-busy diagnostics. Thus a decision cannot return and resume
 builder work between the final authority check and wake input. Read-only steering
 checks do not need the decision lease.
@@ -166,7 +188,12 @@ Urgent supervisor relays use native type `question` and subject prefix
 idle, wrong-model, stray-worktree, merge-group failure and PR-stuck conditions;
 `[]` disables upgrades. `urgent.pr_stuck_minutes` defaults to 45; the persisted
 timer starts at first observation and resets on state/head/merge-state/check/
-review progress, not comments or `updated_at`. Routine relays remain `status`.
+review progress, not comments or `updated_at`. On GitHub.com a different
+repository ID or a legacy timer without an ID starts a fresh interval. On
+upgrade, an ID-less legacy timer can start one new inactivity episode for the
+same stalled PR. It cannot notify before the full interval; normal urgency
+upgrades apply afterward. Retry behavior for notices already queued is
+unchanged. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 

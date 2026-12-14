@@ -1,4 +1,6 @@
 import copy
+from http.client import BadStatusLine
+import io
 import json
 import os
 from pathlib import Path
@@ -9,7 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from fleet import commands, github_api, github_auth, github_usage, snapshot
+from fleet import commands, critical_path, github_api, github_auth, github_usage, snapshot, state, watcher
+from fleet.review_bot_api import APIError, GitHub
+from test_initial_events import history, pull
 
 
 class ReadAuthTests(unittest.TestCase):
@@ -30,9 +34,9 @@ class ReadAuthTests(unittest.TestCase):
                              'permissions': {'contents': 'write', 'issues': 'write', 'metadata': 'read',
                                              'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
                                              'actions': 'read', 'merge_queues': 'read'}}
-        self.repositories = {'total_count': 1, 'repositories': [{'full_name': 'owner/repo'}]}
+        self.repositories = {'total_count': 1, 'repositories': [{'id': 1234, 'full_name': 'owner/repo'}]}
         self.scope = Mock()
-        self.scope.request.side_effect = lambda method, path: self.repositories if method == 'GET' else None
+        self.scope.request.side_effect = lambda method, path, **kw: self.repositories if method == 'GET' else None
         for target, kwargs in [
                 ('fleet.github_auth.read_environment', {'return_value': self.values}),
                 ('fleet.github_auth.app_client', {'return_value': self.client}),
@@ -45,28 +49,124 @@ class ReadAuthTests(unittest.TestCase):
             if target.endswith('time.time'):
                 self.clock = started
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, *, timeout):
         if method == 'GET':
             return self.installation
         self.issued += 1
         expiry = datetime.fromtimestamp(self.clock.return_value + 3600, timezone.utc).isoformat()
         return {'token': f'ghs_app_{self.issued}', 'expires_at': expiry}
 
-    def test_cached_token_expires_and_refreshes_with_read_only_permissions(self):
+    def test_cached_token_expires_and_refreshes_with_single_repo_read_scope(self):
         env, auth = github_auth.resolve(self.c)
         self.assertEqual(env['GH_TOKEN'], 'ghs_app_2')
         self.assertEqual(env['GITHUB_TOKEN'], 'ghs_app_2')
         self.assertEqual(auth, {'kind': 'app_installation', 'installation_id': 42})
         self.assertEqual(github_auth.resolve(self.c)[0]['GH_TOKEN'], 'ghs_app_2')
         self.assertEqual(self.issued, 2)
-        self.assertEqual(self.client.request.call_args.args[2],
-                         {'permissions': {'contents': 'read', 'issues': 'read', 'metadata': 'read',
-                                          'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
-                                          'actions': 'read', 'merge_queues': 'read'}})
+        expected = {'repository_ids': [1234],
+                    'permissions': {'contents': 'read', 'issues': 'read', 'metadata': 'read',
+                                    'pull_requests': 'read', 'checks': 'read', 'statuses': 'read',
+                                    'actions': 'read', 'merge_queues': 'read'}}
+        self.assertEqual(self.client.request.call_args.args[2], expected)
         self.clock.return_value = 4540
         self.assertEqual(github_auth.resolve(self.c)[0]['GH_TOKEN'], 'ghs_app_4')
         self.assertEqual(self.issued, 4)
+        self.assertEqual(self.client.request.call_args.args[2], expected)
         self.scope.request.assert_any_call('DELETE', '/installation/token')
+
+    def test_unresolved_repo_id_does_not_mint_read_token(self):
+        rows = self.repositories['repositories']
+        for fields in ({}, {'id': '1234'}, {'id': True}, {'id': 0}):
+            with self.subTest(fields=fields):
+                rows[0] = {'full_name': 'owner/repo', **fields}
+                self.issued = 0
+                self.scope.request.reset_mock()
+                self.assertIsNone(github_auth.resolve(self.c)[0])
+                self.assertEqual(self.issued, 1)
+                self.scope.request.assert_any_call('DELETE', '/installation/token')
+
+    def test_rejected_scoped_mint_does_not_fall_back_to_stock_watch_reads(self):
+        def reject_read_mint(method, path, body=None, *, timeout):
+            if method == 'POST' and body:
+                raise APIError(422)
+            return self.request(method, path, body, timeout=timeout)
+
+        self.client.request.side_effect = reject_read_mint
+        with patch.object(commands, '_execute') as gh:
+            result = watcher.watch(self.c, 7, timeout=2)
+        self.assertEqual(result, {'pr': 7, 'event': 'snapshot_unavailable',
+                                  'reason': 'repo_identity_unavailable'})
+        gh.assert_not_called()
+
+    def test_watch_deadline_in_cold_auth_and_renewal(self):
+        for slow in ('lookup', 'probe_mint', 'scope', 'read_mint', 'renewal', None):
+            with self.subTest(slow=slow):
+                github_auth._TOKENS.clear()
+                self.issued = 0
+                self.clock.return_value = 1000
+                now = 1000
+                budget = 120 if slow is None else 2
+                end = now + budget
+                revoked = []
+
+                def auth_request(method, path, body=None, *, timeout):
+                    nonlocal now
+                    step = 'lookup' if method == 'GET' else 'read_mint' if body else 'probe_mint'
+                    self.assertEqual(timeout, min(30, end - now))
+                    if slow == step or (slow == 'renewal' and self.issued == 3):
+                        now += timeout
+                        if step == 'lookup':
+                            raise APIError()
+                    else:
+                        now += 0.125
+                    return self.request(method, path, body, timeout=timeout)
+
+                def installation_client(token, **kw):
+                    def open_request(request, *, timeout):
+                        nonlocal now
+                        if request.method == 'DELETE':
+                            revoked.append((token, timeout))
+                            if now >= end and slow == 'read_mint':
+                                raise BadStatusLine('HTTP/')
+                            return io.BytesIO()
+                        self.assertEqual(timeout, min(30, end - now))
+                        now += timeout if slow == 'scope' else 0.125
+                        return io.BytesIO(json.dumps(self.repositories).encode())
+                    client = GitHub(token, **kw)
+                    client.opener = Mock(open=open_request)
+                    return client
+
+                def collect(c, *args, **kw):
+                    nonlocal now
+                    if slow == 'renewal':
+                        self.clock.return_value = 4540
+                        now = end - 0.5
+                        commands.gh(c, 'api', 'repos/owner/repo/pulls/7')
+                        self.fail('expired renewal started a PR data read')
+                    return history(pull(state='merged'))
+
+                self.client.request.side_effect = auth_request
+                with patch.object(github_auth.time, 'monotonic', side_effect=lambda: now), \
+                        patch.object(github_auth, 'GitHub', side_effect=installation_client), \
+                        patch.object(watcher.github, 'collect', side_effect=collect), \
+                        patch.object(commands, '_execute', return_value=subprocess.CompletedProcess(
+                            [], 0, 'HTTP/2 200\n\n{"id": 1234}', '')) as gh:
+                    result = watcher.watch(self.c, 7, timeout=budget)
+                if slow is None:
+                    self.assertEqual(result['event'], 'merged')
+                    gh.assert_called_once()
+                    self.assertEqual(gh.call_args.kwargs['env']['GH_TOKEN'], 'ghs_app_2')
+                else:
+                    self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
+                    self.assertEqual(gh.call_count, int(slow == 'renewal'))
+                    self.assertEqual(list(github_auth._TOKENS.values()), (
+                        [('ghs_app_2', 4600)] if slow == 'renewal' else []))
+                expected = {'lookup': [], 'probe_mint': ['ghs_app_1'], 'scope': ['ghs_app_1'],
+                            'read_mint': ['ghs_app_1', 'ghs_app_2'],
+                            'renewal': ['ghs_app_1', 'ghs_app_3', 'ghs_app_4'], None: ['ghs_app_1']}
+                self.assertEqual([token for token, _ in revoked], expected[slow])
+                if slow not in ('lookup', None):
+                    self.assertEqual(revoked[-1][1], 1)
 
     def test_installation_boundaries_and_errors_fall_back_without_secret_details(self):
         for field, value in [('id', 99), ('app_id', 9), ('repository_selection', 'all'),
@@ -154,11 +254,24 @@ if os.environ.get('GH_DEBUG') == 'api':
     def test_unusable_expiry_never_enters_token_cache(self):
         for expires in (None, 123, 'invalid', '1970-01-01T00:00:01Z'):
             with self.subTest(expires=expires):
-                self.client.request.side_effect = lambda method, path, body=None: (
+                self.client.request.side_effect = lambda method, path, body=None, **kw: (
                     self.installation if method == 'GET' else
                     {'token': 'ghs_too_old', 'expires_at': expires})
                 self.assertIsNone(github_auth.resolve(self.c)[0])
                 self.assertFalse(github_auth._TOKENS)
+
+    def test_critical_path_can_remove_with_stock_auth_when_app_loses_access(self):
+        self.c['coordinator'] = {'terminal': 'main'}
+        del self.installation['permissions']['statuses']
+        state.write(self.c, 'snapshot', {
+            'repo': self.c['repo'], 'generated_at': 1000, 'github': {'repo_id': 123},
+            'collection': {'started_at': 1000, 'finished_at': 1000, 'period_seconds': 60}})
+        state.write(self.c, 'critical-path', {'repo_id': 123, 'prs': [1, 2]})
+        stdout = 'HTTP/2 200 OK\r\n\r\n{"id":123,"url":"https://api.github.com/repos/owner/repo"}'
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(commands, '_execute', return_value=subprocess.CompletedProcess([], 0, stdout, ''))):
+            self.assertEqual(critical_path.manage(self.c, 'remove', 1), [2])
+        self.assertEqual(state.read(self.c, 'critical-path', None), {'repo_id': 123, 'prs': [2]})
 
     def test_missing_required_grants_name_permissions_and_fall_back_before_collection(self):
         del self.installation['permissions']['statuses']

@@ -185,14 +185,16 @@ def verify_installation(c, role, client):
     return installation['id']
 
 
-def verify_repository_scope(client, repo):
-    repositories = client.request('GET', '/installation/repositories?per_page=100')
+def verify_repository_scope(client, repo, *, timeout=None):
+    options = {} if timeout is None else {'timeout': timeout}
+    repositories = client.request('GET', '/installation/repositories?per_page=100', **options)
     rows = repositories.get('repositories', []) if isinstance(repositories, dict) else []
     if (not isinstance(repositories, dict) or repositories.get('total_count') != 1
             or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
             or not isinstance(rows[0].get('full_name'), str)
             or rows[0].get('full_name', '').lower() != repo.lower()):
         raise ValueError('App installation must select ONLY this repository')
+    return rows[0].get('id')
 
 
 def _hold_label(github, root, name, *, create=False, reviewed_action=None):

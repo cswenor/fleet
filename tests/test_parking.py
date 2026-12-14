@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import parking, restart, state, threads
+from fleet import mailbox, parking, restart, state, threads
 
 
 class ParkingTests(unittest.TestCase):
@@ -14,6 +14,7 @@ class ParkingTests(unittest.TestCase):
         self.c = {'_state': self.slot, 'root': self.slot, 'pad_workspace': 'scratch',
                   'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'}}
         self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder',
+                       'pad_workspace': 'scratch', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                        'at': 1767225600, 'terminal_incarnation_id': 'incarnation',
                        'worktree': {'id': 'tree', 'path': self.slot}}
         self.attempt = {'attempt_id': 'launch', 'terminal': 'builder', 'slot': self.slot,
@@ -22,8 +23,10 @@ class ParkingTests(unittest.TestCase):
         state.write(self.c, 'launches', {self.slot: self.launch})
         self.terminal = {'handle': 'builder', 'incarnationId': 'incarnation', 'worktreeId': 'tree',
                          'connected': True, 'writable': True, 'orphaned': False}
+        self.item = {'id': 'item', 'workspace_id': 'workspace'}
         self.comments = [{'id': 'resume', 'body': 'Resume the remaining CLI changes from this WIP.',
-                          'created_at': '2026-01-01T00:00:01Z'}]
+                          'created_at': '2026-01-01T00:00:01Z',
+                          'item_id': 'item', 'workspace_id': 'workspace'}]
         self.head = 'a' * 40
         self.branch = 'task-1-wip'
         self.dirty = ''
@@ -38,7 +41,7 @@ class ParkingTests(unittest.TestCase):
                    patch.object(threads, 'pad', side_effect=lambda *a: self.pads.append(a)),
                    patch.object(parking, 'request', side_effect=self.native),
                    patch.object(parking, 'run', side_effect=self.git),
-                   patch.object(parking, 'json_run', side_effect=lambda *a: self.comments)]
+                   patch.object(parking, 'json_run', side_effect=self.pad_read)]
         for mock in patches:
             mock.start()
             self.addCleanup(mock.stop)
@@ -54,13 +57,22 @@ class ParkingTests(unittest.TestCase):
         self.sent.append(args)
         return {'message': {'id': 'park-message'}}
 
-    def git(self, argv, cwd, *, text=True):
+    def pad_read(self, argv, cwd):
+        self.assertEqual(argv[:4], ['pad', '--workspace', 'scratch', 'item'])
+        self.assertEqual(argv[5:], ['TASK-1', '--format', 'json'])
+        return {'comments': self.comments, 'show': self.item}[argv[4]]
+
+    def git(self, argv, cwd, *, text=True, env=None):
         self.assertEqual(cwd, self.slot)
         self.commands.append(argv)
         if argv[1:] == ['rev-parse', '--show-toplevel']:
             return self.slot
         if argv[1:3] == ['status', '--porcelain']:
             return self.dirty
+        if argv[1:] == ['config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout']:
+            return 'false'
+        if argv[1:] == ['ls-files', '-v', '-z']:
+            return b'H tracked file\0'
         if argv[1:] == ['ls-files', '--others', '--exclude-standard', '-z']:
             return os.fsencode(self.untracked)
         if argv[1:] == ['branch', '--show-current']:
@@ -113,10 +125,55 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(receipt['branch'], self.branch)
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
 
+    def test_same_ref_in_other_workspace_cannot_park_or_replay(self):
+        other = dict(self.c, pad_workspace='other')
+        other_item = {'id': 'other-item', 'workspace_id': 'other-workspace'}
+        other_note = dict(self.comments[0], id='other-resume', item_id=other_item['id'],
+                          workspace_id=other_item['workspace_id'])
+
+        def pad_read(argv, cwd):
+            if argv[2] == 'other':
+                return [other_note] if argv[4] == 'comments' else other_item
+            return self.pad_read(argv, cwd)
+
+        with patch.object(parking, 'json_run', side_effect=pad_read):
+            with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+                parking.parked(other, 'TASK-1', other_note['id'])
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'parks', {}), {})
+            receipt = self.park()
+            with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+                parking.parked(other, 'TASK-1', 'resume')
+            self.assertIsNone(parking.completion(other, 'TASK-1', self.launch))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
+
+    def test_current_item_and_note_cannot_replace_launch_identity(self):
+        for key, note_key in (('id', 'item_id'), ('workspace_id', 'workspace_id')):
+            with self.subTest(key=key), \
+                    patch.dict(self.item, {key: 'replacement'}), \
+                    patch.dict(self.comments[0], {note_key: 'replacement'}):
+                with self.assertRaisesRegex(ValueError, 'current Pad item does not match'):
+                    self.park()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pads, [])
+        self.assertEqual(state.read(self.c, 'parks', {}), {})
+
+    def test_pre_upgrade_launch_cannot_infer_identity_from_valid_note(self):
+        launch = {key: value for key, value in self.launch.items() if not key.startswith('pad_')}
+        state.write(self.c, 'launches', {self.slot: launch})
+        with self.assertRaisesRegex(ValueError, 'legacy launch has no Pad identity'):
+            self.park()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'parks', {}), {})
+
     def test_invalid_resume_notes_refuse(self):
-        for comments in ([], [{'id': 'wrong', 'body': 'Resume work', 'created_at': '2026-01-01T00:00:01Z'}],
-                         [{'id': 'resume', 'body': '  ', 'created_at': '2026-01-01T00:00:01Z'}],
-                         [{'id': 'resume', 'body': 'Resume work', 'created_at': '2026-01-01T00:00:00Z'}]):
+        note = self.comments[0]
+        other = dict(note, id='other')
+        for comments in ([], [other], [dict(note, body='  '), other],
+                         [dict(note, created_at='2026-01-01T00:00:00Z'), other],
+                         [dict(note, item_id='other-item'), other],
+                         [dict(note, workspace_id='other-workspace'), other]):
             self.comments = comments
             with self.assertRaisesRegex(ValueError, 'resume-note'):
                 self.park()
@@ -149,11 +206,33 @@ class ParkingTests(unittest.TestCase):
             self.park()
         self.assertEqual(self.sent, [])
 
+    def test_park_recovers_original_native_receipt_and_settles_once(self):
+        def native(c, verb, *args):
+            if verb == 'send':
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='park-request')
+            self.assertEqual((verb, args), ('request-show', ('--request', 'park-request')))
+            receipt = state.read(c, 'parks')['launch']
+            self.assertEqual(receipt['request_id'], 'park-request')
+            self.assertNotIn('message_id', receipt)
+            return {'requestId': 'park-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'msg_original_park'}}}
+
+        with patch.object(parking, 'request', side_effect=native) as transport:
+            receipt = self.park()
+            self.assertEqual(self.park(), receipt)
+        self.assertEqual([call.args[1] for call in transport.call_args_list], ['send', 'request-show'])
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park']['message_id'], 'msg_original_park')
+        self.assertIn('Park report: msg_original_park', self.pads[0][-1])
+
     def test_pad_failure_retries_known_message_only(self):
         with patch.object(threads, 'pad', side_effect=ValueError('Pad unavailable')):
             with self.assertRaisesRegex(ValueError, 'Pad unavailable'):
                 self.park()
         self.assertIsNone(parking.completion(self.c, 'TASK-1', self.launch))
+        with patch.dict(self.item, id='replacement'):
+            with self.assertRaisesRegex(ValueError, 'current Pad item does not match'):
+                self.park()
+        self.assertEqual(self.pads, [])
         receipt = self.park()
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(receipt['recorded'])
@@ -171,7 +250,7 @@ class ParkingTests(unittest.TestCase):
 
     def test_same_ref_without_park_or_merge_refuses(self):
         with patch.object(restart, '_merged_prs', return_value=[]), \
-                patch.object(restart, 'json_run', return_value={'fields': {'status': 'done'}}):
+                patch.object(restart, 'json_run', return_value={**self.item, 'fields': {'status': 'done'}}):
             with self.assertRaisesRegex(ValueError, 'no merged PR'):
                 restart._completion(self.c, 'TASK-1', 'TASK-1', self.launch)
 

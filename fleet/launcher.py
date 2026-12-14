@@ -6,13 +6,17 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
+from uuid import uuid4
 import yaml
-from . import dispatcher, health, publication as publication_guard, snapshot, state
-from .commands import CommandError, gh, orca, run
+from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
+from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
-from .service_env import LOADER_ENV_KEYS, check_saved_resets, service_path
+from .mailbox import terminal_send_with_receipt
+from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
+                          require_descriptor_exec, require_session_id_support)
 
 
 def resolve_model(c, ref, *, model=None, thinking=None, item=None):
@@ -176,17 +180,248 @@ def _tracked(slot):
     return sorted(paths)
 
 
-def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False):
-    """Check preparation without switching a live session's branch during preflight."""
+def _file_id(info):
+    return info.st_dev, info.st_ino
+
+
+def _next_piece_target_conflicts(slot, entries, tracked):
+    """Resolve target spellings on the lane filesystem, one component at a time."""
+    parents = {b'': _file_id(os.lstat(slot))}
+    leaves, collapsed = set(), set()
+    # ls-tree lists each tree before its children. Only descend on disk
+    # through actual directories, never a symlink in place of a target tree.
+    for entry in entries.split(b'\0'):
+        if not entry:
+            continue
+        metadata, path = entry.split(b'\t', 1)
+        if path in tracked:
+            continue  # Clean tracked leaves are not user-path collisions.
+        parent = path.rpartition(b'/')[0]
+        if parent not in parents:
+            continue
+        try:
+            info = os.lstat(os.path.join(slot, path))
+        except FileNotFoundError:
+            continue
+        identity = _file_id(info)
+        if not stat.S_ISDIR(info.st_mode):
+            # A different spelling may name this same entry. Same-directory
+            # hard links can conservatively cause a refusal, never a pass.
+            leaves.add((parents[parent], identity))
+        elif metadata.startswith(b'040000 '):
+            parents[path] = identity
+        else:
+            collapsed.add(identity)
+    return leaves, collapsed
+
+
+def _check_next_piece_worktree(slot, destination, *, check_collisions):
+    reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
+    tracked = set()
+    for tree in ('HEAD', destination):
+        args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
+        entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
+        if re.search(rb'(?:^|\x00)160000 ', entries):
+            raise ValueError(reason)
+        if check_collisions and tree == 'HEAD':
+            tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
+    slot = os.fsencode(slot)
+    leaves, collapsed = _next_piece_target_conflicts(slot, entries, tracked) if check_collisions else (set(), set())
+
+    # A previous checkout can leave a populated submodule behind even when
+    # neither tree has its gitlink. In the worktree it is a nested repository.
+    def unreadable(exc):
+        raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
+
+    collisions, blocked_dirs = [], set()
+    for root, directories, files in os.walk(slot, onerror=unreadable):
+        if root == slot:
+            if b'.git' in directories:
+                directories.remove(b'.git')
+        elif b'.git' in directories or b'.git' in files:
+            raise ValueError(reason)
+        if not (leaves or collapsed) or len(collisions) == 50:
+            continue
+
+        root_id = _file_id(os.lstat(root))
+        blocked = os.path.dirname(root) in blocked_dirs or root_id in collapsed
+        relative = root[len(slot) + 1:]
+        if blocked:
+            if not directories and not files:
+                # A switch can erase an empty directory and its metadata too.
+                collisions.append(repr(os.fsdecode(relative)))
+                continue
+            blocked_dirs.add(root)
+        elif not leaves:
+            continue
+        # Include ignored and special files (which ls-files can omit), and
+        # symlinks to directories (which os.walk puts in the directory list).
+        files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
+        prefix = relative + b'/' if relative else b''
+        for name in files:
+            path = prefix + name
+            if path in tracked:
+                continue
+            if blocked or (root_id, _file_id(os.lstat(os.path.join(root, name)))) in leaves:
+                collisions.append(repr(os.fsdecode(path)))
+                if len(collisions) == 50:
+                    break
+    if collisions:
+        raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
+                         '(up to 50 shown): ' + ', '.join(collisions) +
+                         '; move conflicting paths aside and retry')
+
+
+def _check_next_piece_origin(c, slot):
+    slug = re.escape(c['repo'].encode('utf-8'))
+    canonical = re.compile(rb'(?:https://github\.com/|git@github\.com:)'
+                           rb'(?i:' + slug + rb')(?:\.git)?')
+    fetch = run(['git', 'remote', 'get-url', 'origin'], slot, text=False).removesuffix(b'\n')
+    if not canonical.fullmatch(fetch):
+        raise ValueError('next-piece preparation requires a canonical GitHub fetch URL for lane origin')
+    push = run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], slot, text=False).removesuffix(b'\n')
+    if not canonical.fullmatch(push):
+        raise ValueError('next-piece preparation requires one canonical GitHub push URL for lane origin')
+
+
+def _require_github_main(c, repo_id, destination):
+    owner, name = c['repo'].split('/', 1)
+    query = ('query($owner: String!, $name: String!) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
+             ' databaseId ref(qualifiedName: "refs/heads/main") { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}')
+    remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('next-piece preparation requires the GitHub repository ID from the merged PR')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != 'main'
+            or (ref.get('target') or {}).get('oid') != destination):
+        raise ValueError('next-piece fetched main does not match the configured GitHub repository main; '
+                         'check lane origin and retry')
+
+
+def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
+    overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
+                 if key in os.environ]
+    if overrides:
+        raise ValueError('next-piece preparation refuses Git environment overrides: ' + ', '.join(overrides))
+    worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
+    if Path(worktree).resolve() != Path(slot).resolve():
+        raise ValueError('next-piece Git worktree is not the configured lane')
+    repo_id = candidates[0].get('main_repo_id')
+    if (type(repo_id) is not int or repo_id < 1
+            or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
+        raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
+    _check_next_piece_origin(c, slot)
+    replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
+    grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
+    if replacements or os.path.lexists(os.path.join(slot, grafts)):
+        raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
+    multiple = len(candidates) > 1
+    if multiple and git_has_promisor_remote(slot):
+        raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
+    pins = state.read(c, 'piece-branches', {})
+    pin = pins.get(slot, {})
+    destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
+                   and pin.get('branch') == branch else None)
+    ref = 'refs/heads/' + branch
+    existing = run(['git', 'for-each-ref', '--format=%(refname) %(objectname)', ref], slot).strip()
+    if existing and (not destination or existing != f'{ref} {destination}'):
+        raise ValueError(f'launch withheld: next-piece branch already exists outside its pinned base: {branch}')
+    if not existing and run(['git', 'ls-remote', '--heads', 'origin', ref], slot).strip():
+        raise ValueError(f'launch withheld: next-piece branch already exists on origin: {branch}')
+    if not destination:
+        # A narrow fetch refspec can leave origin/main stale. FETCH_HEAD can
+        # belong to a concurrent fetch in the same checkout.
+        temporary = 'refs/fleet/next-piece/' + str(uuid4())
+        run(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
+             'origin', 'refs/heads/main:' + temporary], slot)
+        try:
+            destination = run(['git', 'rev-parse', '--verify', temporary + '^{commit}'], slot).strip()
+        finally:
+            run(['git', 'update-ref', '-d', temporary], slot)
+        _require_github_main(c, repo_id, destination)
+    unreachable = 'launch withheld: next-piece merge commit is not reachable from fetched main'
+    if multiple:
+        allow_fallback = run(['git', 'rev-parse', '--is-shallow-repository'], slot).strip() == 'false'
+        for proof in candidates:
+            if git_is_ancestor(proof['main_merge'], destination, slot):
+                break
+            if not allow_fallback:
+                raise ValueError('next-piece fallback requires non-shallow Git history; deepen the lane and retry')
+        else:
+            raise ValueError(unreachable)
+    else:
+        proof = candidates[0]
+        try:
+            run(['git', 'merge-base', '--is-ancestor', proof['main_merge'], destination],
+                slot, require_silent_stderr=True)
+        except CommandError as exc:
+            raise ValueError(unreachable) from exc
+    _check_next_piece_worktree(slot, destination, check_collisions=current != branch)
+    if current != branch:
+        run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
+    if c.get('builder', {}).get('rules_file'):
+        _rules_after_checkout(c, slot, destination)
+    if dry_run:
+        return proof
+    if not existing:
+        pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
+        state.write(c, 'piece-branches', pins)
+        fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', '-c', branch, destination], slot)
+    elif current != branch:
+        run(['git', 'switch', '--no-recurse-submodules', '--no-overwrite-ignore', branch], slot)
+    if current != branch and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+        raise ValueError('launch withheld: next-piece checkout left uncommitted tracked work')
+    if (run(['git', 'symbolic-ref', 'HEAD'], slot).strip() != ref
+            or run(['git', 'rev-parse', 'HEAD'], slot).strip() != destination):
+        raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
+
+
+def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
+                    next_piece_branch=None, next_piece_candidates=()):
+    """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
-    previous = state.read(c, 'launches', {}).get(slot, {})
+    previous = (state.read(c, 'launches', {}).get(slot, {})
+                if c.get('lane_log') != 'log' else {})
     same_ref = previous.get('ref') == ref
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
     if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
+    if same_ref and not dry_run:
+        # Launch admission already proved the old session no longer owns the
+        # slot, including recovery through an exact Main reconciliation.
+        retirement = state.read(c, 'retirements', {}).get(slot, {})
+        if retirement.get('launch_id') == previous.get('id') and retirement.get('next_ref') == ref:
+            next_piece_branch = retirement.get('next_piece_branch')
+            next_piece_candidates = (retirement.get('completion', {}),)
+            if next_piece_branch:
+                resolution = state.read(c, 'reconciliations', {}).get(previous['id'], {})
+                if (resolution.get('slot') == slot and resolution.get('launch_id') == previous['id']
+                        and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
+                    next_piece_branch = None
+    if next_piece_branch:
+        if previous['id'] in state.read(c, 'parks', {}):
+            raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
+        for proof in next_piece_candidates:
+            if 'pad_workspace' not in proof:
+                raise ValueError('fresh-piece plan has no Pad identity; Main must reconcile --clear-fresh-plan')
+            legacy_pad.check_primary(c, proof, item)
+        selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
+                                       next_piece_candidates, dry_run=dry_run)
+        # Published ignore rules determine what the fresh builder can see.
+        return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
+    # Ordinary launches retain the inventory from before preparation can hide files.
+    inventory = None if dry_run else _untracked(slot)
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -194,7 +429,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
-        return current
+        return current, inventory, None
     run(['git', 'fetch', '--prune', 'origin'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
@@ -226,96 +461,417 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             owner = run(['git', 'for-each-ref', '--format=%(worktreepath)', local], slot).strip()
             if owner and Path(owner).resolve() != Path(slot).resolve():
                 raise ValueError('launch withheld: task branch is checked out in another worktree')
+        destination = target or 'refs/remotes/origin/main'
+        if target != local:
+            # Even a fully qualified name can match Git's fallback ref namespaces.
+            kind = 'main tracking ref' if target is None else 'remote task ref'
+            reason = f'launch withheld: {kind} is missing or ambiguous: {destination}'
+            try:
+                resolved = run(['git', '-c', 'core.warnAmbiguousRefs=true', 'rev-parse',
+                                '--verify', '--symbolic-full-name', destination],
+                               slot, require_silent_stderr=True).strip()
+            except CommandError as exc:
+                raise ValueError(reason) from exc
+            if resolved != destination:
+                raise ValueError(reason)
         if target and run(['git', 'rev-list', target, '--not', '--remotes=origin'], slot).strip():
             raise ValueError('launch withheld: existing task branch has unpushed work')
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        destination = target or 'origin/main'
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
         if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, 'origin/main'], slot)
+            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
             break
         if local in refs:
             run(['git', 'switch', branch], slot)
         else:
-            run(['git', 'switch', '--track', '-c', branch, 'origin/' + branch], slot)
+            run(['git', 'switch', '--track', '-c', branch, remote], slot)
         break
-    return branch
+    return branch, inventory, None
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False):
+def _imported_lane(c, log, path):
+    folded = log.snapshot()
+    if not folded.imported:
+        raise ValueError(f'launch withheld: slot {path} has no committed lane import')
+    if reason := lanelog._cutover_workspace_error(c, folded):
+        raise ValueError(f'launch withheld: {path}: {reason}')
+    return folded
+
+
+def _lane_admission(c, ref, requested, *, selected=None, writer=None):
+    """Classify every configured lane; never count a missing or busy log as free."""
+    folds = {}
+    for path in c['builder']['slots']:
+        if Path(path).resolve() != Path(path):
+            raise ValueError(f'launch withheld: slot path is no longer canonical: {path}')
+        try:
+            if path == selected:
+                folds[path] = _imported_lane(c, writer, path)
+            else:
+                with lanelog.locked(c, path, existing=True) as other:
+                    folds[path] = _imported_lane(c, other, path)
+        except FileNotFoundError:
+            raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
+    if requested is not None and folds[requested].phase != 'FREE':
+        raise ValueError(f'launch withheld: slot {requested} is {folds[requested].phase}')
+    if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
+           for f in folds.values()):
+        raise ValueError('launch withheld: a lane has unresolved ownership or native input')
+    if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
+        raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
+                               for lane in folds.values()):
+        raise ValueError('launch withheld: select a different task after log-mode retirement')
+    if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
+        raise ValueError('launch withheld: builder cap reached in the lane log')
+    return folds
+
+
+def _veto_unowned_panes(inventory, folds):
+    seen = set()
+    for pane in inventory.get('panes', []):
+        path = pane['path']
+        if path not in folds:
+            continue
+        lane = folds[path]
+        if (path in seen or lane.phase == 'FREE' or not lane.terminal or not lane.incarnation or
+                pane['terminal'] != lane.terminal or pane.get('incarnation_id') != lane.incarnation):
+            raise ValueError(f'launch withheld: unjournaled or ambiguous pane in slot {path}')
+        seen.add(path)
+
+
+def _exact_tree(inventory, path):
+    trees = inventory['worktrees']
+    matches = [w for w in trees if w['path'] == path]
+    if (len(matches) != 1 or not matches[0].get('id') or
+            sum(w['id'] == matches[0]['id'] for w in trees) != 1):
+        raise ValueError('slot must map to exactly one Orca worktree')
+    return matches[0]
+
+
+def _require_log_launch_mode(c):
+    if c.get('publication', {}).get('mode', 'manual') != 'manual':
+        raise ValueError('auto-merge launch is unavailable in disposable log mode')
+    require_descriptor_exec()
+
+
+def _log_main_refusal(main):
+    status = main.get('state')
+    return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
+
+
+def _legacy_snapshot_admission(c, s, slot):
+    reasons = snapshot.may_start(c, s)['reasons']
+    for builder in s.get('inventory', {}).get('builders', []):
+        if not health.active(builder):
+            continue
+        if slot is not None and builder['path'] == slot:
+            reason = 'slot has a live or unconfirmed omp session; finish it first'
+            if reason not in reasons:
+                reasons.append(reason)
+        if 'wrong_model' in builder.get('flags', ()):
+            reasons.append(f"{builder['path']} has an active builder flagged wrong_model")
+    return {'may_start': not reasons, 'reasons': reasons}
+
+
+def _log_snapshot_admission(c, s, *, with_quota=True):
+    reasons = snapshot.may_start(c, s, with_quota=with_quota)['reasons']
+    if not s.get('inventory'):
+        reasons.append('Orca inventory unavailable')
+    if reason := _log_main_refusal(s.get('coordinator', {})):
+        reasons.append(reason)
+    return {'may_start': not reasons, 'reasons': reasons}
+
+
+def _require_log_main(c):
+    from .mailbox import _binding
+
+    before = health.coordinator(c, require_current_agent=True)
+    if reason := _log_main_refusal(before):
+        raise ValueError('launch withheld: ' + reason)
+    main = c['coordinator']
+    try:
+        bound = orca(c, 'orchestration', 'run-current', '--from', main['terminal'])
+        _binding(bound.get('run'), main['run'], main['terminal'])
+    except CommandError as error:
+        raise ValueError('launch withheld: configured Main Run binding unproven: ' + str(error)) from error
+    after = health.coordinator(c, require_current_agent=True)
+    if reason := _log_main_refusal(after):
+        raise ValueError('launch withheld: ' + reason)
+    if not before.get('incarnation_id') or before['incarnation_id'] != after.get('incarnation_id'):
+        raise ValueError('launch withheld: configured Main incarnation changed or unproven')
+
+
+def _log_project_admission(c, s, *, with_quota=True):
+    """Apply shared project gates; next checks the candidate quota separately."""
+    admission = _log_snapshot_admission(c, s, with_quota=with_quota)
+    if not admission['may_start']:
+        raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+    repo_id = s.get('github', {}).get('repo_id')
+    if type(repo_id) is not int or repo_id < 1:
+        raise ValueError('launch withheld: GitHub repository ID unavailable')
+    _require_log_main(c)
+    return repo_id
+
+
+def _log_slot_admission(c, inventory, folds, requested):
+    _veto_unowned_panes(inventory, folds)
+    chosen = requested or next((path for path, lane in folds.items()
+                                if lane.phase == 'FREE' and Path(path).is_dir()), None)
+    if not chosen or not Path(chosen).is_dir():
+        raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+    _exact_tree(inventory, chosen)
+    if folds[chosen].released_completion is not None:
+        from .steering import _main_terminal
+        _main_terminal(c, operation='launch into a retired slot')
+    return chosen
+
+
+def log_proposal_preflight(c):
+    """Verify Main liveness and the non-quota gates before sampling providers."""
+    _require_log_launch_mode(c)
+    s = snapshot.collect(c, with_quota=False)
+    _log_project_admission(c, s, with_quota=False)
+
+
+def log_proposal_lanes(c):
+    inventory = health.collect(c)
+    if inventory.get('errors'):
+        raise ValueError('terminal health incomplete')
+    with state.lock(c, 'lane-admission', track_holder=False):
+        folds = _lane_admission(c, None, None)
+        _veto_unowned_panes(inventory, folds)
+    slots = []
+    for path, lane in folds.items():
+        reasons = []
+        if lane.phase != 'FREE':
+            reasons.append('slot is ' + lane.phase)
+        elif not Path(path).is_dir():
+            reasons.append('slot directory is missing')
+        else:
+            try:
+                _exact_tree(inventory, path)
+            except ValueError as error:
+                reasons.append(str(error))
+        slots.append({'path': path, 'reasons': reasons})
+    return folds, slots
+
+
+def log_may_start(c):
+    """Check current project admission without a task, branch prep or reservation."""
+    s = {}
+    try:
+        _require_log_launch_mode(c)
+        s = snapshot.collect(c)
+        _log_project_admission(c, s)
+        inventory = health.collect(c)
+        # Match the reservation boundary: observe folds after the slow native
+        # and network reads, and don't wait on slot leases under this lock.
+        with state.lock(c, 'lane-admission', track_holder=False):
+            folds = _lane_admission(c, None, None)
+            _log_slot_admission(c, inventory, folds, None)
+    except (ValueError, CommandError, OSError) as error:
+        result = {'may_start': False, 'reasons': [str(error).removeprefix('launch withheld: ')]}
+    else:
+        result = {'may_start': True, 'reasons': []}
+    return result, s.get('github_requests', {})
+
+
+def _observe_startup(fold, slot, session_dir, *, wait_seconds=20):
+    # Stock OMP can emit a session timestamp before its journal reaches disk.
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            journals = tuple(session_dir.glob('*.jsonl'))
+            if len(journals) > 1:
+                reason = 'multiple startup journals'
+                break
+            if journals:
+                path = journals[0]
+                fd = state.open_private_regular(path, os.O_RDONLY)
+                with os.fdopen(fd, 'rb') as records:
+                    observation = lanelog._launch_startup_evidence(fold, slot, path.name, records)
+                if observation[0] == 'started':
+                    return observation
+            else:
+                observation = lanelog._launch_startup_evidence(fold, slot, None, ())
+        except (OSError, ValueError):
+            reason = 'startup journal unavailable'
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return observation
+        time.sleep(min(remaining, 0.1))
+    return 'startup_unconfirmed', {**lanelog._launch_observation(fold), 'reason': reason}
+
+
+def _require_fresh_dispatch_quota(c, quota_snapshot):
+    now = time.time()
+    for key in ('quota', 'real_quota') if c.get('_drill_usage_file') else ('quota',):
+        report = quota_snapshot[key]
+        if not 0 <= now - report['fetched_at'] <= c['quota']['max_age_seconds']:
+            prefix = 'real quota: ' if key == 'real_quota' else ''
+            raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
+
+
+def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
+                     command, item, repo_id, *, quota_snapshot):
+    path = w['path']
+    intent = {'mode': 'create', 'slot': state.slot_key(path),
+              'session_id': session_id, 'worktree': w['id']}
+    request = {'argv': argv, 'journal_dir': str(session_dir), 'worktree': w['id'],
+               'branch': w['branch'], 'repo': c['repo'], 'repo_id': repo_id,
+               'pad_workspace': c['pad_workspace'], 'pty_process': 'exec-omp',
+               'run': c['coordinator']['run'],
+               'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
+               'authority': {'executable': argv[0], 'file_identity': executable_id}}
+    # Only the admission scan and reservation need the project lock. The exact
+    # slot lease survives independently through native dispatch and startup.
+    with state.lock(c, 'lane-admission', track_holder=False):
+        folds = _lane_admission(c, ref, path, selected=path, writer=log)
+        _veto_unowned_panes(inventory, folds)
+        # Recheck the already-admitted reports before the first journal write.
+        # Nothing external runs between this check and the dispatch intent.
+        _require_fresh_dispatch_quota(c, quota_snapshot)
+        reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
+                                          'request': request}, expected_seq=folds[path].seq)
+    pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
+    try:
+        result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
+                      '--command', command)
+    except (CommandError, OSError) as exc:
+        raise ValueError(f'launch {nonce} dispatch acceptance unknown ({type(exc).__name__}); '
+                         'inspect the lane log; do not retry') from None
+    acceptance = lanelog._native_launch_acceptance(pending, result)
+    if acceptance is None:
+        raise ValueError(f'launch {nonce} dispatch reply does not match its intent; '
+                         'inspect the lane log; do not retry')
+    accepted = log.append('dispatch_accepted', acceptance, expected_seq=pending.seq)
+    kind, evidence = _observe_startup(accepted, path, session_dir)
+    observed = log.append(kind, evidence, expected_seq=accepted.seq)
+    if observed.phase != 'STARTED':
+        raise ValueError(f'launch {nonce} accepted but startup unconfirmed: {observed.reason}; '
+                         'inspect the lane log; do not retry')
+    return observed
+
+
+def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
+           _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
-    if c.get('publication', {}).get('mode') == 'auto_merge':
+    logged = c.get('lane_log') == 'log'
+    if logged:
+        _require_log_launch_mode(c)
+    elif c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])
-    with nullcontext() if _locked else state.lock(c, 'launcher', operation='launch'), ExitStack() as lease, _preparation_receipt(c, ref) as preparation:
+    if logged:
+        if _locked:
+            raise ValueError('guarded replacement is not available in log mode')
+        from .steering import _main_terminal
+        _main_terminal(c, operation='log-mode launch')
+        lock = state.lock(c, f'launch-ref-{ref}', track_holder=False)
+    else:
+        lock = nullcontext() if _locked else state.lock(c, 'launcher', operation='launch')
+    prepare = nullcontext({}) if logged else _preparation_receipt(c, ref)
+    with lock, ExitStack() as lease, prepare as preparation:
         preparation_started_at = time.time()
+        log = None
+        if slot and logged and str(Path(slot).expanduser()) != str(Path(slot).expanduser().resolve()):
+            raise ValueError('log mode requires the exact canonical slot path')
         if slot:
             slot = str(Path(slot).expanduser().resolve())
             if slot not in c['builder']['slots']:
                 raise ValueError('requested slot is not in builder.slots')
-            if not _locked:
+            if not _locked and not logged:
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
+            if pending := snapshot.pending_dispatches(c).get(slot):
+                raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
+        folds = _lane_admission(c, ref, slot) if logged else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c)
         inventory = s.get('inventory', {})
-        occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
         slots = c['builder']['slots']
-        chosen = str(Path(slot).expanduser().resolve()) if slot else next(
-            (p for p in slots if p not in occupied and Path(p).is_dir()
-             and not dispatcher.receipt_reasons(c, inventory, p)), None)
-        if chosen and chosen not in slots:
-            raise ValueError('requested slot is not in builder.slots')
-        admission = snapshot.may_start(c, s)
-        if s.get('inventory') and not s['inventory'].get('errors'):
-            requested = chosen
-            admission['reasons'].extend(dispatcher.duplicate_reasons(
-                ref, dispatcher.assignments(c, s['inventory']), requested))
-            if requested in c['builder']['slots']:
-                if any(b['path'] == requested and health.active(b) for b in s['inventory']['builders']):
-                    admission['reasons'].append('slot has a live or unconfirmed omp session; finish it first')
-                admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, requested))
-            admission['may_start'] = not admission['reasons']
-        if not admission['may_start']:
-            raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
-        orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
-        orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
-        if chosen in occupied:
-            raise ValueError('slot has a live or unconfirmed omp session; finish it first')
+        if logged:
+            repo_id = _log_project_admission(c, s)
+            chosen = _log_slot_admission(c, inventory, folds, slot)
+        else:
+            occupied = {b['path'] for b in inventory.get('builders', []) if health.active(b)}
+            chosen = str(Path(slot).expanduser().resolve()) if slot else next(
+                (p for p in slots if p not in occupied and Path(p).is_dir()
+                 and not dispatcher.receipt_reasons(c, inventory, p)), None)
+            if chosen and chosen not in slots:
+                raise ValueError('requested slot is not in builder.slots')
+            admission = _legacy_snapshot_admission(c, s, chosen)
+            if inventory and not inventory.get('errors'):
+                admission['reasons'].extend(dispatcher.duplicate_reasons(
+                    ref, dispatcher.assignments(c, inventory), chosen))
+                if chosen in slots:
+                    admission['reasons'].extend(dispatcher.receipt_reasons(c, inventory, chosen))
+            if admission['reasons']:
+                raise ValueError('launch withheld: ' + '; '.join(admission['reasons']))
+            orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
+            orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
         item = dispatcher.check_launch(c, ref, inventory, chosen)
+        if not logged:
+            pad_identity = legacy_pad.capture(c, item)
         existing = chosen is not None and Path(chosen).is_dir()
-        if not _locked and chosen and not slot:
+        if logged:
+            if not existing:
+                raise ValueError('log mode requires an existing Orca worktree in the configured slot')
+            log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
+            if Path(chosen).resolve() != Path(chosen):
+                raise ValueError('slot path changed before preparation; launch withheld')
+            current = _imported_lane(c, log, chosen)
+            if current.phase != 'FREE':
+                raise ValueError(f'launch withheld: slot {chosen} is {current.phase}')
+            if current.seq != folds[chosen].seq:
+                raise ValueError('launch withheld: slot sequence changed during admission')
+        elif not _locked and chosen and not slot:
             lease.enter_context(state.slot_lock(c, chosen, wait_seconds=15, operation='launch'))
         shells = []
         skipped = []
         if existing:
-            matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
-            if len(matches) != 1:
-                raise ValueError('slot must map to exactly one Orca worktree')
-            w = matches[0]
-            ready_shells = [b for b in inventory['builders'] if b['path'] == chosen and b['connected'] and b.get('shell_ready')]
-            for shell in ready_shells:
-                binding = shell.get('binding', {'state': 'unknown', 'run_id': None})
-                if binding['state'] == 'none':
-                    shells.append(shell)
-                else:
-                    skipped.append({'terminal': shell['terminal'], 'binding': binding})
-            if len(shells) > 1:
-                raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
+            if logged:
+                native = health.collect(c)
+                folds[chosen] = current
+                _veto_unowned_panes(native, folds)
+                w = _exact_tree(native, chosen)
+                if w['id'] != _exact_tree(inventory, chosen)['id']:
+                    raise ValueError('slot worktree identity changed before preparation; launch withheld')
+                if Path(chosen).resolve() != Path(chosen):
+                    raise ValueError('slot path changed before preparation; launch withheld')
+            else:
+                matches = [w for w in inventory['worktrees'] if w['path'] == chosen]
+                if len(matches) != 1:
+                    raise ValueError('slot must map to exactly one Orca worktree')
+                w = matches[0]
+                ready_shells = [b for b in inventory['builders'] if b['path'] == chosen and b['connected'] and b.get('shell_ready')]
+                for shell in ready_shells:
+                    binding = shell.get('binding', {'state': 'unknown', 'run_id': None})
+                    if binding['state'] == 'none':
+                        shells.append(shell)
+                    else:
+                        skipped.append({'terminal': shell['terminal'], 'binding': binding})
+                if len(shells) > 1:
+                    raise ValueError('slot has multiple ready shells; refusing ambiguous terminal reuse')
         else:
             # Creation only when an explicitly configured slot path is absent. Name must match.
-            missing = chosen or next((p for p in slots if not Path(p).exists()), None)
+            pending = snapshot.pending_dispatches(c)
+            missing = chosen or next((p for p in slots if p not in pending and not Path(p).exists()), None)
             if not missing:
-                raise ValueError('no free configured slot')
+                reasons = ['no free configured slot']
+                reasons.extend(snapshot.dispatch_reason(path, row) for path, row in sorted(pending.items()))
+                raise ValueError('; '.join(reasons))
             if not _locked and not chosen:
                 lease.enter_context(state.slot_lock(c, missing, wait_seconds=15, operation='launch'))
             preparation.update(slot=missing, stage='preparation-attempted', action='worktree-create')
@@ -332,26 +888,43 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        untracked_files, untracked_count = _untracked(w['path'])
-        branch = _prepare_branch(c, ref, item, w['path'], **(
-            {'keep_uncommitted': True} if _keep_uncommitted else {}))
+        branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        fresh = snapshot.collect(c)
-        admission = snapshot.may_start(c, fresh)
+        if piece_repo_id is not None:
+            # Checkout can activate branch-dependent Git configuration.
+            _check_next_piece_origin(c, w['path'])
+        if logged:
+            executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
+        else:
+            executable = _replacement_omp or require_session_id_support(cwd=w['path'])
+        fresh = snapshot.collect(c, quota_timestamps=True)
+        admission = (_log_snapshot_admission(c, fresh) if logged
+                     else _legacy_snapshot_admission(c, fresh, w['path']))
         preparation['admission'] = admission
         if not admission['may_start']:
             raise ValueError('launch withheld after preparation: ' + '; '.join(admission['reasons']))
-        if any(b['path'] == w['path'] and health.active(b) for b in fresh['inventory']['builders']):
-            raise ValueError('slot has a live or unconfirmed omp session; launch withheld')
-        if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
-            raise ValueError('slot terminal incarnation is unknown; launch withheld')
-        before = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in inventory['builders'] if b['path'] == w['path'])
-        after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
-        if before != after:
-            raise ValueError('slot terminal identity changed during preparation; launch withheld')
-        dispatcher.check_launch(c, ref, fresh['inventory'], w['path'])
+        if logged:
+            if fresh.get('github', {}).get('repo_id') != repo_id:
+                raise ValueError('launch withheld: GitHub repository identity changed during preparation')
+            if _exact_tree(fresh['inventory'], chosen)['id'] != w['id']:
+                raise ValueError('slot worktree identity changed during preparation; launch withheld')
+        else:
+            if piece_repo_id is not None and fresh.get('github', {}).get('repo_id') != piece_repo_id:
+                raise ValueError('launch withheld: final admission did not verify the next-piece GitHub repository ID')
+            if any(not b.get('incarnation_id') for b in fresh['inventory']['builders'] if b['path'] == w['path']):
+                raise ValueError('slot terminal incarnation is unknown; launch withheld')
+            before = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in inventory['builders'] if b['path'] == w['path'])
+            after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
+            if before != after:
+                raise ValueError('slot terminal identity changed during preparation; launch withheld')
+        # Reuse the final eligibility read for the plan and item checks.
+        item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
+                                       expected_plan=c['_model_selection']['plan_ref'])
+        if not logged and legacy_pad.capture(c, item) != pad_identity:
+            raise ValueError('launch withheld: Pad workspace or item changed during preparation')
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():
@@ -387,6 +960,29 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         publish_instruction = (
             'Publish through the auto-merge release policy below, not project self-merge rules.'
             if auto_merge else 'Self-publish according to project rules.')
+        decision_wait = (
+            f'Supervisor wake is unavailable in disposable log mode. A native Orca reply may wake you, but enqueue is not proof of wake. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions.'
+            if logged else
+            f'After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.')
+        continuation = (
+            'Log-mode thread reopen is unavailable; consult Main before settling if more decisions are needed.'
+            if logged else
+            f'If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same --config as thread open; never fall back to direct Run questions.')
+        stop_instruction = (
+            'Emergency STOP and automatic replacement are unavailable in disposable log mode; do not inject terminal input.'
+            if logged else
+            f'If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.')
+        pr_option = ' [--pr N]' if logged else ''
+        log_instructions = (
+            'Disposable log mode: if thread open reports a busy slot, retry at the next bounded checkpoint; do not work until open succeeds. '
+            'Main verifies watch-pr prerequisites before assigning disposable PR work. If github.read_auth is configured, its App must resolve and successfully look up the repository ID; snapshots cannot substitute for that lookup. '
+            'Without a configured App, require successful stock repository-ID lookup and continuously refreshed matching supervisor snapshots. Otherwise do investigation only; do not open a PR. '
+            'For merged work pass --pr N with ready or needs-next; omit it only for Pad-done investigation completion. '
+            f'For ready, the handoff must begin "{ref} handoff: Next-Action:" at least 60 seconds after the merge or investigation handoff boundary. '
+            f'For PARK, start the resume note with "{ref} resume: Next-Action:" and run parked without first settling a result. '
+            'PARKED uses its own receipt, not ready or needs-next. These log-mode instructions supersede incompatible project footer steps.\n'
+            if logged else '')
+        no_pr_retirement = '' if logged else ' Main-recorded exact-launch no-PR retirement evidence also qualifies.'
         prompt = f'''Pad-Ref: {ref}
 Fresh builder session for {c['repo']} in {w['path']}. Read {rules} first.
 {c['_model_selection']['model_description']}
@@ -395,48 +991,64 @@ Prepared task branch: {branch}. Publish this task from this branch.
 {preserved_notice}Run pad --workspace {shlex.quote(c['pad_workspace'])} item show {ref}; read all handoff comments and continue the exact task.
 Never create extra git worktrees. {publish_instruction}
 Open the durable task thread before working: {thread_command}
-Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
+{log_instructions}Never bind this builder terminal to an orchestration Run. Keep terminal identity for thread replies and inbox delivery.
 Use the following durable command only for ordinary progress/PARK reports, not decisions or FRESH-READY; never use terminal input:
 {shlex.quote(c['orca'])} orchestration send --to run:{c['coordinator']['run']} --type status --subject "{ref}: report" --body "<evidence and outcome>"
 Decision requests use EXACTLY ONE channel: fleet thread question {ref}, with the same --config as thread open. It sends the native type question to run:{c['coordinator']['run']} itself; NEVER also send a direct orca send/ask/question for the same decision. Follow-ups use reply/status in the same pending native subthread, not a new direct question. Use fleet thread wait {ref} --timeout 600 for replies and fleet thread result {ref} for the final outcome, with the same --config. Ordinary direct reports use --type status only.
-After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.
+{decision_wait}
 For release-ready, review, CI-failure or result reports that need Main action, use fleet --config CONFIG thread report {ref} --kind release_ready|review_request|ci_failed|result --pr N --head FULL_SHA "text" (choose one kind; same config as thread open). This sends one typed question, not an ordinary status; await its reply with thread wait. Do not also send thread question or a direct question for the same ask. Typed result asks do not settle the task; thread result remains the final settlement.
-If Main authorizes continuing after thread result, run fleet --config CONFIG thread reopen {ref} --authorized-by MSG_ID [--reason TEXT] before any new question, using the same config as thread open; never fall back to direct Run questions.
-After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
-Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref). Main-recorded exact-launch no-PR retirement evidence also qualifies. Never claim a PR was published; all publication and idle/session/ownership guards remain.
-FRESH-READY sends a native question requesting Main's launch ruling and wakes its decision-filtered wait. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
-If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command} as your last lane action and end your turn. It verifies a new merged PR after launch or an explicit pushed-WIP park completion, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
+{continuation}
+After merge and a later concrete next-piece handoff, settle the primary thread with thread result. Then make {ready_command}{pr_option} [--body TEXT] your last lane action and stop; replace NEXT with the next ref. This is the only FRESH-READY channel, never raw orca send. It requires work merged after this launch and a concrete handoff after that merge, including for the same ref; inherited boundaries and Pad done alone are insufficient. The idempotent ready receipt records the native message ID and its Pad comment; ambiguous sends forbid duplicates. Ready reports do not schedule launches: Main approves the fresh launch.
+Investigation-only exception: mark the canonical thread result with a standalone `No-PR: reason` line and set the finished Pad task done. A settled exact-launch result after launch then qualifies ready/needs-next without a PR; ready still requires a concrete handoff on NEXT strictly after settlement (including same-ref).{no_pr_retirement} Never claim a PR was published; all publication and idle/session/ownership guards remain.
+FRESH-READY sends a native question requesting Main's launch ruling{' (enqueue only, no automatic wake)' if logged else ' and wakes its decision-filtered wait'}. Main replies in that native thread; stop after sending, without waiting for that reply. Existing sent ready receipts remain valid; never resend on upgrade.
+If the task is complete but no concrete next ref exists, settle with thread result, then use {needs_next_command}{pr_option} as your last lane action and end your turn. It verifies {'an exact new merge or settled investigation' if logged else 'a new merged PR after launch or an explicit pushed-WIP park completion'}, sends one NEEDS-NEXT-REF question to Main, and never schedules a launch. Do not substitute a status report.
 After a successful ready report, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path.
-An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 600 armed as an async background command with the same --config as thread open. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility. Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
-Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. Fresh supervisor snapshots serve watches without GitHub calls; --debug shows source/fallback reason and counters.
-Run anything that can exceed a few minutes (test suites, evals, profilers) as an async background job with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. The long job itself may run longer than 600 seconds; EVERY foreground/background inbox or CI wait segment, including wait-tool calls and watch-pr timeouts, MUST be at most 600 seconds (10 minutes). Bound each wait, not total job runtime. On a background job timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit job timeout is the hang detector.
+An inbox send is durable enqueue, NOT a guaranteed new agent turn. While you own an open PR, MUST keep fleet watch-pr PR --timeout 540 armed as a background job with a separate Bash tool `timeout` of 600 seconds and the same --config as thread open. On omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`. If the effective Bash tool cap is below 600 seconds, round it down to a whole-second deadline and set the watch's `--timeout` to that deadline minus 60 if the result is at least 30, otherwise half the deadline rounded down (minimum 1); if the deadline is below 2 seconds, resolve the tool limit before starting. Process each event and the steering checkpoint below before re-arming after every completion (including timeout/error) until merged or closed. Exception: event superseded means a newer watch owns the same repo/PR/terminal; do not re-arm the older job. {'Automatic PR relays are disabled in disposable log mode; use watch-pr for builder visibility.' if logged else 'PR/check/comment/review/merge-group relays go to Main only; watch-pr retains builder visibility.'} Never rely on retired pr-wait.sh scripts or single-workflow gh run watch alone; never poll with model turns.
+Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. After the one-time GitHub repository ID lookup, matching fresh supervisor snapshots need no PR requests; --debug shows source/fallback reason and poll counters.
+Run anything that can exceed a few minutes (test suites, evals, profilers) as a background job (in the Bash tool on omp 19.4.10 or later, start it with `cmd &` instead of the removed `async` flag; on older omp, use `async`) with an explicit timeout sized to the expected runtime plus margin, and process its completion when it wakes you. The long job itself may run longer than 600 seconds; EVERY foreground/background inbox or CI wait segment, including wait-tool calls and watch-pr timeouts, MUST be at most 600 seconds (10 minutes). Bound each wait, not total job runtime. On a background job timeout or no progress, inspect (output size, stack/py-spy, logs) before re-running; a timeout is evidence, not a retry signal. Background jobs are exempt from the stalled alert, so the explicit job timeout is the hang detector.
 Between EVERY wait segment and at natural work checkpoints, run: {check_command}
 This returns one JSON object per pending Fleet-managed steering message per line (empty output means none), scoped to your current launch/attempt; reading does NOT acknowledge it. Process each message BEFORE acknowledging its token with: {check_command} --ack TOKEN
 On exit 4 / "launcher busy", retry later (about 60s); never loop tightly. Normal thread check does not take the launcher lock. If acknowledgement reports "launch changed; re-run check", inspect the current launch with a fresh check; never reuse a stale token.
 If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lock was busy for 5s; retry later, never tightly. Read-only check never takes that lock.
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
-If Main uses the sanctioned emergency `fleet thread stop {ref} --reason TEXT`, process its journaled STOP through {check_command} before acknowledging the token. Do not resume interrupted work unless Main tells you to. Normal steering and PARK remain cooperative; builders never interrupt other lanes.
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session. This replaces older raw-status-only PARK instructions in a project footer.
+{stop_instruction}
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'Main may retire the idle lane and launch a different eligible ref into it; there is no special PARK resume.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 '''
+        verdicts = c.get('review', {}).get('accepted_verdicts')
+        baseline_allowed = verdicts is not None and 'BASELINE-ONLY' in verdicts
+        if verdicts is not None:
+            prompt += f'''
+INDEPENDENT REVIEW GATE — accepted exact-head verdicts: {', '.join(verdicts)}.
+This list is set at launch. Honor any narrower verdict policy communicated by Main.
+Before publishing, requesting RELEASE or arming, require a verdict allowed both by this list and by the pinned target review policy for that action. If either disallows it, do not proceed. Post the accepted verdict with the full exact head SHA on the PR.
+'''
+            if baseline_allowed:
+                prompt += '''BASELINE-ONLY is not PASS: there must be no INTRODUCED findings, and every remaining finding must be confirmed PRE-EXISTING on the pinned base, filed on Pad and listed with its Pad ref in the PR body.
+'''
+            prompt += '''Required green CI and, where used, the configured Review App's approval still apply to the exact head before merge. Follow the project's publication and release rules.
+'''
         if auto_merge:
+            verdict = 'accepted verdict' if baseline_allowed else 'PASS'
+            accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')
             if release == 'none':
-                release_policy = f'''After independent review of the final current head, post its PASS with the full exact head SHA on the PR. Immediately after that exact-head PASS is posted, the builder must arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
+                release_policy = f'''After independent review of the final current head, post its {verdict} with the full exact head SHA on the PR. Immediately after that exact-head {verdict} is posted, the builder must arm with {arm_command}, without waiting for CI or the configured Review App to finish. Do not send a release_ready report, request Main RELEASE, or wait for a Main release ruling; publication.release=none overrides those release/report waits, not ordinary task decisions or steering.
 GitHub itself must enforce the configured Review App's exact-head APPROVE, App-bound app-approval (which subsumes codex-review in native queue mode; non-queue mode also requires codex-review), and producer-bound required CI through the configured required rules before actual merge. Arming is not approval or proof those gates passed; pending CI/App gates are expected when arming. Respect the configured hold label and any veto: do not arm while either is present, never alter the hold label, and never bypass required rules.
-Record the actual actor who armed auto-merge on Pad with the PR/full head SHA and the posted independent PASS evidence.'''
+Record the actual actor who armed auto-merge on Pad with the PR/full head SHA and the posted independent {verdict} evidence.'''
             else:
-                release_policy = f'''After independent review and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
+                release_policy = f'''After independent review{accepted} and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
 Main must verify the configured GitHub App's successful check on the exact current head and its exact-head APPROVE evidence, green required CI, and no configured hold label or veto. Only Main may issue RELEASE for that exact PR/head; MERGE GO is not authorization in this mode.
 Only after that exact-head Main RELEASE, the builder or Main may arm with {arm_command}. Record the actual actor who armed auto-merge on Pad with the PR/head and release evidence.
-Any push invalidates the release; obtain fresh independent review, green CI and Main RELEASE for the new head before arming again.'''
+Any push invalidates the release; obtain fresh independent review{accepted}, green CI and Main RELEASE for the new head before arming again.'''
+            review_exception = '; does not override the pinned target review policy on verdict eligibility' if verdicts is not None else ''
             prompt += f'''
-PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions):
+PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the rules file, appended footer, handoff comments and earlier self-publish/merge instructions{review_exception}):
 Configured review GitHub App slug: {json.dumps(publication['review_app'])}; hold label: {json.dumps(publication.get('hold_label', 'hold'))}; merge method: {publication.get('merge_method', 'squash')}; effective publication.release: {release}.
 {release_policy}
 Arming MUST use the guarded Fleet command above; it revalidates live operator-visible protection and uses only the separate Builder App token. Never substitute raw GitHub auto-merge commands, direct-merge, --admin, project footer bypasses, or add/remove/change the hold label.
-Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its PASS with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.
+Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.
 Auto-merge armed or queued is not completion. Keep watch-pr armed and process events until the PR is actually merged or closed; only that observed terminal outcome completes the publication watch, and a closed-unmerged PR must be reported as such, never as merged.
 '''
         path = state.directory(c)
@@ -463,29 +1075,49 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
         overlay.chmod(0o600)
         # Both invocations run in the lane, where empty and relative entries are unsafe.
-        probe_env = {**os.environ, 'PATH': service_path()}
-        loader = []
-        for key in LOADER_ENV_KEYS:
-            value = probe_env.pop(key, '')
-            # glibc also treats semicolons as separators in LD_LIBRARY_PATH.
-            entries = (re.split('[:;]', value) if key == 'LD_LIBRARY_PATH' and sys.platform == 'linux'
-                       else value.split(':'))
-            if absolute := ':'.join(entry for entry in entries if os.path.isabs(entry)):
-                probe_env[key] = absolute
-                loader.append(f'{key}={shlex.quote(absolute)} ')
-        check_saved_resets(overlay, cwd=w['path'], env=probe_env)
+        probe_env = builder_environment()
+        loader = ''.join(f'{key}={shlex.quote(probe_env[key])} '
+                         for key in LOADER_ENV_KEYS if key in probe_env)
+        if logged:
+            with pin_executable(executable, executable_id) as fd:
+                check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable,
+                                   executable_fd=fd)
+        else:
+            check_saved_resets(overlay, cwd=w['path'], env=probe_env, executable=executable)
         prompt_path.write_text(prompt)
         prompt_path.chmod(0o600)
         session_dir = path / ('sessions-' + nonce)
         session_dir.mkdir(mode=0o700)
-        argv = ['omp', '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
-                '--session-dir', str(session_dir), '@' + str(prompt_path)]
+        session_id = str(uuid4())
+        argv = [executable, '--model', b['model'], '--thinking', b['thinking'], '--config', str(overlay),
+                '--session-dir', str(session_dir), '--session-id', session_id, '@' + str(prompt_path)]
+        bootstrap = (['--exec-pinned-builder', json.dumps(executable_id)] if logged else ['--exec-builder'])
         invocation = shlex.join(
             [sys.executable, '-I', str(Path(__file__).with_name('service_env.py').resolve()),
-             '--exec-builder', *argv])
-        # Clear old exports for this child only, then supply the filtered values.
-        command = (f'cd -- {shlex.quote(w["path"])} && '
-                   f'(unset {" ".join(LOADER_ENV_KEYS)} && {"".join(loader)}exec {invocation})')
+             *bootstrap, *argv])
+        cwd = f'cd -- {shlex.quote(w["path"])} && '
+        clean_exec = f'unset {" ".join(LOADER_ENV_KEYS)} && {loader}exec {invocation}'
+        # A log-mode create replaces the PTY's original shell. Legacy reuse
+        # still runs in a subshell so the operator gets their shell back.
+        command = cwd + (clean_exec if logged else f'({clean_exec})')
+        if logged:
+            # Finish the slower Main proof before sampling native lane
+            # membership for the local reservation.
+            _require_log_main(c)
+            native = health.collect(c)
+            if _exact_tree(native, chosen)['id'] != w['id']:
+                raise ValueError('slot worktree identity changed during preparation; launch withheld')
+            outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
+                                       session_dir, executable_id, command, item, repo_id,
+                                       quota_snapshot=fresh)
+            orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
+                 'in-progress', '--comment', ref + ': fresh pinned builder launched')
+            if c['hooks'].get('after_launch'):
+                run(c['hooks']['after_launch'], w['path'])
+            return {'id': outcome.launch_id, 'ref': ref, 'branch': branch, 'worktree': w,
+                    'terminal': outcome.terminal, 'terminal_incarnation_id': outcome.incarnation,
+                    'session_id': outcome.session_id, 'session_dir': str(session_dir),
+                    'phase': outcome.phase, 'seq': outcome.seq}
         handle = None
         terminal = None
         reason = 'no_ready_shell'
@@ -504,24 +1136,33 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 handle = candidate
             else:
                 skipped.append({'terminal': candidate, 'binding': binding})
-        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at)
+        if handle is not None:
+            reason = 'ready_unbound_shell'
+        elif skipped:
+            reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
+        # All external observations are complete. Refuse before recording a
+        # dispatch intent so an expired report cannot leave an ambiguous launch.
+        _require_fresh_dispatch_quota(c, fresh)
+        preparation.update(ref=ref, stage='launch-attempted', started_at=preparation_started_at,
+                           session_id=session_id)
         preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)
         if handle is not None:
-            reason = 'ready_unbound_shell'
-            result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', command, '--enter')
+            result = terminal_send_with_receipt(
+                orca, c, preparation, lambda: state.write(c, 'launch-preparations', preparations),
+                handle, terminal['incarnationId'], command)
         else:
-            if skipped:
-                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder', '--command', command)
+            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'],
+                          '--title', ref + ' builder', '--command', command)
         # Persist receipt before any subsequent operation: failure is never permission to relaunch.
         receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
+                   **pad_identity,
                    'terminal': handle if handle is not None else result['terminal']['handle'],
                    'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
                    'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
                                           'reason': reason, 'skipped_terminals': skipped},
-                   'session_dir': str(session_dir),
+                   'session_dir': str(session_dir), 'session_id': session_id,
                    'argv': argv, **c['_model_selection'],
                    'orca_status_extension': b.get('orca_status_extension'),
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,

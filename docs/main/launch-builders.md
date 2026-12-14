@@ -5,20 +5,34 @@
 Run `fleet --config ~/.config/fleet/fleet.yml next --json` for a read-only
 Main-confirmed proposal. Owner decided **no automatic starts** on TASK-12.
 The query uses workspace-schema not-started tasks under their nearest active PLAN,
-incoming blockers in schema terminal states, Pad priority then oldest creation,
-and verified free shells; it lists exclusions for task status, dependencies,
-lane/receipt claims, occupancy and admission.
+incoming blockers in schema terminal states, then Pad priority and oldest
+creation time. [Slot eligibility](../../README.md#main-confirmed-ready-queue)
+uses verified free shells in legacy mode and vacant imported lanes in log mode.
+The query lists task, dependency, lane and admission exclusions.
 Pad `project ready` currently returns in-progress work instead of the open queue.
 Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
 The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
-admission under its lock; `restart` retains its separate retirement requirements.
+admission under its lock. If the nearest Pad PLAN changed after model selection,
+launch withholds builder input; retry to select the new plan's model and quota
+provider. This also applies to the launch after a guarded `restart`; if the old
+session has already exited, recover with `fleet launch`, not another restart.
 Unresolved receipts withhold the entire slot, including different-task launches.
+Use exactly one private Fleet config per repository; reconcile unresolved
+launches before removing their slots from it.
 Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-Only for positively observed manual retirement, Main may run
+For positively observed manual retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
-from its configured terminal; live/unknown/incomplete health refuses. This
-records evidence, never infers exit from missing terminals or stops processes.
+from its configured terminal; live/unknown/incomplete health refuses. For an
+[unresolved legacy dispatch](../../README.md#main-confirmed-ready-queue), use the reported
+dispatch ID only after verifying the dispatch cannot take effect. Reconcile
+records evidence; it never infers exit from missing terminals or stops processes.
+
+On reuse of a ready shell, Fleet can recover lost input acceptance from one
+read-only Orca receipt lookup. The receipt must name the same terminal and
+process incarnation; it does not prove a builder turn started. Missing or
+inconclusive receipts still require reconciliation. Fleet never reissues the
+send. Terminal creation is unchanged.
 
 ```text
 Pad-Ref: TASK-N
@@ -34,14 +48,32 @@ independent read-only unadvised Sol review then final-head green CI, small PR.
 
 Check slot state and preserve user work. Same-ref recovery (last launch ref or
 current task-branch ref matches) keeps the exact branch and committed/unpushed WIP,
-without fetch or switch. Tracked/staged changes withhold launch. Untracked user
+without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
+Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
 and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
+Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
+URL (`git remote get-url origin`) must name the configured GitHub.com
+repository. Do not define a fetch group named `origin` (`remotes.origin`):
+Git can select that group instead of the remote when Fleet fetches.
+Before ordinary different-ref preparation, check `git config --get-all remote.origin.fetch`.
+The refspecs must map `refs/heads/main` to `refs/remotes/origin/main`, with no
+negative refspec excluding `main`. The default clone mapping
+`+refs/heads/*:refs/remotes/origin/*` covers it. Otherwise a successful fetch
+can leave `origin/main` stale and Fleet can create a task branch from it.
+Correct the lane's mapping before launch, when no Fleet command is running.
+These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
-`task-<n>-<title-slug>` from `origin/main` (or reuses
+`task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
+Do not run Git commands or edit files in a lane worktree while `fleet launch`,
+`fleet restart`, or `fleet retire` runs. Violations are out of contract and
+classified as FOLLOW-UP in review.
+
+During those commands, keep the lane's remotes and other shared Git
+configuration unchanged from every checkout.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
@@ -49,11 +81,41 @@ states refuse, including stale working screens; never inject Esc or /exit into
 a live builder. No third lane or stash. At most two active builders.
 
 Before writing a Pad handoff or PARK resume note, reconcile `git status`, live
-jobs and actual exit codes. Keep the handoff declaration on line one, including
-`TASK-N brief: <next piece>` when using Main's same-ref restart brief. Put the
-reconciled facts and first concrete action below it. Add short **Choices**,
+jobs and actual exit codes. For a merge-based same-ref restart, use
+`TASK-N handoff: Next-Action: Add the resume regression test` on line one, with
+the actual finished ref and next action. Put the reconciled facts below it.
+Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
+
+If a task moved branches before PARK, use the [launch-branch workaround](../../.omp/skills/fleet/references/quota-and-park.md).
+Name the intended resume branch and its verified pushed commit in the Pad
+handoff. This does not override `fleet launch`. The next builder opens the task
+thread on the prepared branch before any manual checkout, then verifies the
+branch and commit named in the handoff. Carry the WIP onto the prepared branch
+for ordinary PR completion. In disposable log mode, the final PR head's
+committer timestamp and the merge timestamp must each be at least 60 seconds
+after accepted dispatch; waiting to merge an inherited head is not enough.
+If a disposable log-mode PR must merge from a different branch, plan
+[Main-attested retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+before switching; ordinary `ready --pr` and `needs-next --pr` cannot report
+that merge. If attestation is unavailable, stop and resolve the checkout with
+Main before switching. Admission rules are unchanged.
+
+### Check live builder health before starting another lane
+
+Immediately before `launch`, `restart` or `relaunch`, run
+`fleet --config ~/.config/fleet/fleet.yml status` and check the existing live
+builders for `wrong_model`. If present, withhold the start and verify the
+flagged builder's current launch and observed provider. Resume only after fresh
+health evidence resolves the mismatch. A passing proposal or quota check does not
+clear the flag. Legacy `launch`, `restart` and `relaunch` also check it in their
+admission snapshots. Neither check is atomic with dispatch or authorizes PARK or STOP.
+
+Legacy launch (including the launch after a guarded restart) rechecks quota
+report age after the final external observation, before recording dispatch
+intent and sending builder input. An expired report withholds input. Passing
+does not guarantee freshness at write time.
 
 ```sh
 fleet --config ~/.config/fleet/fleet.yml launch TASK-N --slot /home/dev/orca/workspaces/fleet/fleet-lane2
@@ -88,6 +150,11 @@ tracked WIP was preserved, normal `launch` still refuses dirt: coordinate recove
 without discarding or stashing it. Paired `--model`/`--thinking` flags use the
 same one-shot allowlist and nearest-PLAN precedence as launch/restart.
 
+
+### Review Bot tasks from a Fleet lane
+
+Follow the [cross-repo bot runbook](cross-repo-bot.md) for Main-briefed
+manual log-mode work in Fleet Review Bot.
 
 ### Per-launch builder model selection (TASK-121)
 
@@ -154,6 +221,11 @@ no-PR proof and no report. Neither path requires a next-ref handoff; the
 supervisor question replaces generic idle/missing-ready relays for proven lanes.
 Blocked/stalled/unknown observations retain their existing health treatment.
 Neither path dispatches or authorizes a fresh launch.
+
+For a disposable `lane_log: log` probe, see the
+[log-mode thread commands](task-threads.md#builder-task-threads). Pass `--pr N`
+to `ready` or `needs-next` for merged work; these commands do not launch a
+successor.
 
 Fresh independent read-only unadvised Sol medium reviewer is gate one for every
 PR; record reviewer/session/final-head findings. Fleet has no review bot: final

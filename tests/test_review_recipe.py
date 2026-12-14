@@ -1,0 +1,345 @@
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+PORTABLE_RECIPE = Path('.omp/skills/fleet/references/review-and-publication.md')
+MANUAL_RECIPE = Path('docs/main/independent-review.md')
+MANUAL_MERGE = PORTABLE_RECIPE.with_name('manual-publication.md')
+FLEET_MERGE = Path('docs/main/auto-merge.md')
+FLEET_ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReviewOriginTests(unittest.TestCase):
+    def test_documented_pr_lookups_and_fetches(self):
+        required_fields = {'url', 'baseRefName', 'baseRefOid', 'headRefOid'}
+        recipes = sorted((FLEET_ROOT / PORTABLE_RECIPE.parent).glob('*.md'))
+        for path in (*recipes, FLEET_ROOT / MANUAL_RECIPE):
+            text = path.read_text().replace('\\\n', ' ')
+            for lookup in re.findall(r'\bgh\s+pr\s+view\b[^`\n;&)]*', text):
+                with self.subTest(path=path.name, lookup=lookup):
+                    fields = re.search(r'\s--json[ =]+["\']?([\w,]+)', lookup)
+                    self.assertIsNotNone(fields, 'PR lookup must expose review evidence')
+                    self.assertLessEqual(required_fields, set(fields[1].split(',')))
+            for fetch in re.findall(r'\b(?:git|review_git)(?:\s+--no-replace-objects)?\s+fetch'
+                                    r'(?:\s+--?[\w=-]+)*\s+(["\']?[\w$./-]+)', text):
+                with self.subTest(path=path.name, remote=fetch):
+                    self.assertNotEqual(fetch.strip('"\'`'), 'origin')
+
+    def test_portable_origin_guard_in_bash_and_zsh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            consumer = Path(directory)
+            shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
+            block = self.recipe_block(consumer / PORTABLE_RECIPE, 'sh')
+            self.check_origin_guard(consumer, block, ('bash', 'zsh'))
+
+    def test_manual_recipe_in_bash(self):
+        block = self.recipe_block(FLEET_ROOT / MANUAL_RECIPE, 'bash')
+        syntax = subprocess.run(['bash', '-n'], input=block, capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            self.check_origin_guard(Path(directory), block, ('bash',))
+
+    def test_fetch_and_acceptance_use_verified_url_after_origin_retarget(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language)
+
+    def test_fetch_refuses_second_url_rewrite(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, rewrite=True)
+
+    def check_fetch(self, scratch, recipe, language, *, rewrite=False):
+        consumer = scratch / 'consumer'
+        consumer.mkdir()
+        (scratch / 'reviews').mkdir()
+        env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'TMPDIR': str(scratch / 'reviews'), 'REVIEW_REPO': 'owner/project',
+               'PR_NUMBER': '1'}
+
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        if recipe == PORTABLE_RECIPE:
+            shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
+        for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
+                     Path('.omp/unadvised-review.yml')):
+            dest = consumer / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(FLEET_ROOT / path, dest)
+        if recipe == MANUAL_RECIPE:
+            receipt_writer = Path('scripts/write_review_receipt.py')
+            (consumer / receipt_writer.parent).mkdir()
+            shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
+
+        git('init', '-q', '--initial-branch=main')
+        git('add', '.')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Target policy')
+        env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
+        git('switch', '-qc', 'change')
+        (consumer / 'change.txt').write_text('candidate change\n')
+        git('add', 'change.txt')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Proposed change')
+        verified = 'ssh://git@github.com/owner/project.git'
+        retargeted = 'ssh://git@retarget.invalid/fork/project.git'
+        git('remote', 'add', 'origin', 'shortcut:project' if rewrite else verified)
+        if rewrite:
+            git('config', f'url.{verified}.insteadOf', 'shortcut:project')
+            git('config', f'url.{retargeted}.insteadOf', verified)
+
+        # Serve Git's real upload-pack locally without changing how Git resolves URLs.
+        ssh = scratch / 'ssh'
+        ssh.write_text(
+            '#!/bin/sh\n'
+            'test "$1" = git@github.com && test "$2" = "git-upload-pack \'/owner/project.git\'" '
+            '|| { echo "unexpected SSH destination" >&2; exit 1; }\n'
+            'exec git upload-pack "$REVIEW_SOURCE"\n'
+        )
+        ssh.chmod(0o700)
+        env.update(GIT_SSH_COMMAND=shlex.quote(str(ssh)), GIT_SSH_VARIANT='simple',
+                   REVIEW_SOURCE=str(consumer))
+
+        # In the success case, change origin at the PR lookup after validation.
+        head = git('rev-parse', 'HEAD')
+        pr = {'url': 'https://github.com/owner/project/pull/1', 'baseRefName': 'main',
+              'baseRefOid': git('rev-parse', 'main'), 'headRefOid': head}
+        retarget = '' if rewrite else f'  git remote set-url origin {retargeted} &&\n'
+        lookup = '''gh() {
+  test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,baseRefOid,headRefOid' ||
+    return 99
+''' + retarget + '  printf "%s\\n" "$LIVE_PR"\n}\n'
+        env.update(GH_HOST='elsewhere.invalid', LIVE_PR=json.dumps(pr))
+        block = self.recipe_block(consumer / recipe, language)
+        prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
+ 
+        def prepare_review():
+            return subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
+                                  cwd=consumer, env=env, capture_output=True, text=True)
+
+        result = prepare_review()
+        if rewrite:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Git rewrites the verified review URL', result.stderr)
+            self.assertNotIn('unexpected SSH destination', result.stderr)
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        artifacts = Path(result.stdout.strip())
+        self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
+        self.assertIn('+candidate change', (artifacts / 'diff.patch').read_text())
+        self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
+        self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
+        target = env['REVIEW_RECIPE_COMMIT']
+        review_input = {'target_repo': 'owner/project', 'pr_number': 1, 'head_sha': head,
+                        'target_branch': 'main', 'target_sha': target, 'base_sha': target}
+        self.assertEqual(json.loads((artifacts / 'review-input.json').read_text()), review_input)
+
+        acceptance = self.recipe_block(consumer / recipe, language, index=2)
+        env['REVIEW_DIR'] = str(artifacts)
+        shells = ('bash', 'zsh') if recipe == PORTABLE_RECIPE else ('bash',)
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='unchanged'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        git('switch', '-q', 'main')
+        (consumer / 'target-only.txt').write_text('target advanced\n')
+        git('add', 'target-only.txt')
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'commit', '-qm', 'Unrelated target change')
+        newer = git('rev-parse', 'HEAD')
+        git('switch', '-q', 'change')
+        self.assertEqual(git('merge-base', newer, head), target)
+        self.assertEqual(git('diff', '--name-only', target, newer), 'target-only.txt')
+        # GitHub's PR baseRefOid still describes the old tip; Git sees the advance.
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='advanced'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Withhold review acceptance', result.stderr)
+
+        # A fresh attempt sees the actual advanced tip, despite the stale PR baseRefOid.
+        git('remote', 'set-url', 'origin', verified)
+        with self.subTest(target='diverged at review start'):
+            stale = prepare_review()
+            self.assertEqual(stale.returncode, 1, stale.stderr)
+            self.assertIn('Review head must contain the pinned target tip', stale.stderr)
+
+        # Older recipes could issue this record. The live tip matches, but the
+        # reviewed tree is missing the target-only caller.
+        legacy = review_input | {'target_sha': newer}
+        record = artifacts / 'review-input.json'
+        record.write_text(json.dumps(legacy))
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='legacy divergent review'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Withhold review acceptance', result.stderr)
+        record.write_text(json.dumps(review_input))
+
+        if recipe == PORTABLE_RECIPE:
+            self.check_publication(consumer, env, artifacts, review_input, newer)
+        else:
+            self.check_fleet_publication(consumer, env, artifacts, review_input, newer)
+
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'merge', '--no-edit', 'main')
+        env['LIVE_PR'] = json.dumps(pr | {'headRefOid': git('rev-parse', 'HEAD')})
+        git('remote', 'set-url', 'origin', verified)
+        updated = prepare_review()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        updated_artifacts = Path(updated.stdout.strip())
+        self.assertEqual((updated_artifacts / 'tree/target-only.txt').read_text(), 'target advanced\n')
+        self.assertNotIn('target-only.txt', (updated_artifacts / 'diff.patch').read_text())
+        result = subprocess.run(['bash', '-c', acceptance], cwd=consumer,
+                                env=env | {'REVIEW_DIR': str(updated_artifacts)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def check_fleet_publication(self, consumer, env, artifacts, review_input, newer):
+        guard = self.recipe_block(FLEET_ROOT / FLEET_MERGE, 'bash')
+        receipt = artifacts / 'review-receipt.json'
+        for tip, expected in ((review_input['target_sha'], 0), (newer, 1)):
+            with self.subTest(fleet_publication_tip=tip):
+                receipt.write_text(json.dumps(review_input | {
+                    'target_repo': 'cswenor/fleet', 'target_sha': tip, 'session_id': 'accepted-review',
+                }))
+                live = {'headRefOid': review_input['head_sha'],
+                        'baseRef': {'name': 'main', 'target': {'oid': tip}}}
+                result = subprocess.run(
+                    ['bash', '-c', 'gh() { printf "%s\\n" "$LIVE_PR"; }\n' + guard + '\ncheck_manual_pr'],
+                    cwd=consumer, env=env | {'GATED_HEAD': review_input['head_sha'], 'GATED_BASE': tip,
+                                             'GATED_SESSION': 'accepted-review', 'LIVE_PR': json.dumps(live),
+                                             'REVIEW_RECEIPT': str(receipt)},
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn('Withhold publication', result.stderr)
+
+    def check_publication(self, consumer, env, artifacts, review_input, newer):
+        guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
+        target = review_input['target_sha']
+        head = review_input['head_sha']
+        env.update(REVIEW_DIR=str(artifacts), GATED_HEAD=head, GATED_BASE=target,
+                   GATED_TARGET='main', GATED_SESSION='accepted-review')
+        journal = artifacts / 'session/reviewer.jsonl'
+        journal.write_text('{"type":"title"}\n{"type":"session","id":"accepted-review"}\n')
+        # Observe the final command without sending a GitHub mutation.
+        cli = r'''gh() {
+  case "$1 $2" in
+    'api --hostname')
+      test "$GH_HOST/$*" = "github.com/api --hostname github.com --method PUT repos/owner/project/pulls/1/merge -f sha=$GATED_HEAD -f merge_method=squash" ||
+        return 99
+      printf '%s\n' "$MERGE_RESPONSE"
+      return "$MERGE_EXIT" ;;
+    'api graphql')
+      test "$GH_HOST/$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10}" = \
+        'github.com/api graphql --hostname github.com -f owner=owner -f name=project -F pr=1' ||
+        return 99
+      printf '%s\n' "$LIVE_PR" ;;
+    *) return 99 ;;
+  esac
+}
+'''
+        block = cli + guard
+        pr = {'url': 'https://github.com/owner/project/pull/1', 'headRefOid': head,
+              'baseRef': {'name': 'main', 'target': {'oid': target}}}
+        cases = (
+            ('unchanged', {}, {}, {}, True),
+            ('retarget at same tip', {'baseRef': pr['baseRef'] | {'name': 'release'}}, {}, {}, False),
+            ('new head', {'headRefOid': target}, {}, {}, False),
+            ('wrong live PR', {'url': pr['url'] + '0'}, {}, {}, False),
+            ('overlapping receipt from another repo', {}, {'target_repo': 'other/project'}, {}, False),
+            ('other PR and review at the same head', {'url': pr['url'][:-1] + '2'},
+             {'pr_number': 2}, {}, False),
+            ('GO from another session for the same PR and head', {}, {},
+             {'GATED_SESSION': 'other-review'}, False),
+            ('wrong merge base', {}, {'base_sha': head}, {}, False),
+            ('target advanced with unchanged policy and merge base',
+             {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, False),
+            ('legacy divergent review matching current target',
+             {'baseRef': {'name': 'main', 'target': {'oid': newer}}},
+             {'target_sha': newer}, {'GATED_BASE': newer}, False),
+        )
+        for name, live_changes, receipt_changes, go_changes, merges in cases:
+            with self.subTest(case=name):
+                (artifacts / 'review-input.json').write_text(json.dumps(review_input | receipt_changes))
+                result = subprocess.run(['bash', '-c', block], cwd=consumer,
+                                        env={**env, **go_changes, 'LIVE_PR': json.dumps(pr | live_changes),
+                                             'MERGE_RESPONSE': '{"merged":true}', 'MERGE_EXIT': '0'},
+                                        capture_output=True, text=True)
+                if merges:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'merged': True})
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('Withhold publication', result.stderr)
+                    self.assertEqual(result.stdout, '')
+
+        (artifacts / 'review-input.json').write_text(json.dumps(review_input))
+        for response, api_exit in (('{"merged":false,"message":"Refused by GitHub"}', '0'),
+                                   ('{"merged":true}', '1')):
+            with self.subTest(response=response, api_exit=api_exit):
+                result = subprocess.run(['bash', '-c', block], cwd=consumer,
+                                        env={**env, 'LIVE_PR': json.dumps(pr),
+                                             'MERGE_RESPONSE': response, 'MERGE_EXIT': api_exit},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+
+    @staticmethod
+    def recipe_block(path, language, index=1):
+        block = path.read_text().split(f'```{language}\n')[index]
+        return block.split('\n```', 1)[0]
+
+    def check_origin_guard(self, consumer, block, shells):
+        cases = {
+            'https://github.com/Owner/Project.git': True,
+            'git@github.com:Owner/Project': True,
+            'ssh://git@github.com/Owner/Project.git': True,
+            'ssh://git@ssh.github.com:443/Owner/Project.git': True,
+            'https://github.com/Fork/Project.git': False,
+            'https://other.example/Owner/Project.git': False,
+            'https://github.com/Owner/Project/extra.git': False,
+        }
+        guard = block.split('\nREVIEW_PR=', 1)[0] + '\n:'
+        env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+               'REVIEW_REPO': 'owner/project'}
+
+        def git(*args):
+            subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
+                           capture_output=True)
+
+        git('init', '-q')
+        git('remote', 'add', 'origin', next(iter(cases)))
+        for shell in shells:
+            with self.subTest(shell=shell):
+                if shell == 'zsh' and sys.platform != 'darwin' and not shutil.which(shell):
+                    self.skipTest('zsh is required on macOS CI, optional off macOS')
+                for origin, match in cases.items():
+                    with self.subTest(origin=origin):
+                        git('remote', 'set-url', 'origin', origin)
+                        result = subprocess.run([shell, '-c', guard], cwd=consumer, env=env,
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0 if match else 1, result.stderr)
+                        if not match:
+                            self.assertIn('Review origin does not match', result.stderr)

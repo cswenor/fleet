@@ -1,0 +1,584 @@
+"""Disposable task thread receipts; only the lane fold grants ownership."""
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import time
+from uuid import uuid4
+
+from . import lane_completion, lanelog, restart, state, steering, threads
+from .commands import CommandError, gh, json_run, orca, run
+from .launcher import resolve_model
+from .mailbox import NativeProcessNotStarted, request, send_with_receipt
+
+
+_COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
+             'result', 'ready', 'needs-next', 'parked')
+
+
+def _io_timeout():
+    return 60
+
+
+def _live(c, lane, slot, *, timeout=_io_timeout):
+    row = orca(c, 'terminal', 'show', '--terminal', lane.terminal, timeout=timeout())['terminal']
+    launch = lane.request
+    if (row.get('handle') != lane.terminal or row.get('incarnationId') != lane.incarnation
+            or row.get('worktreePath') != slot or row.get('worktreeId') != launch['worktree']
+            or row.get('connected') is not True or row.get('writable') is not True or row.get('orphaned')):
+        raise ValueError('thread terminal ownership is unknown or changed')
+    threads._require_unbound(c, lane.terminal, timeout=timeout())
+    authority, argv = launch['authority'], launch['argv']
+    identity = authority.get('file_identity')
+    if (authority.get('executable') != argv[0] or not isinstance(identity, list)
+            or len(identity) != 4 or any(type(value) is not int for value in identity)):
+        raise ValueError('launch lacks the approved OMP executable identity')
+    record = {'argv': argv, 'session_id': lane.session_id, 'session_dir': launch['journal_dir'],
+              'executable_identity': tuple(identity), 'pty_process': 'exec-omp'}
+    restart._session_log(record, purpose='thread')
+    lease = json_run(['omp', 'session', 'lease', '--json', '--', lane.session_id], c['root'], timeout=timeout())
+    if lease.get('held') != [lane.session_id] or lease.get('unknown') != []:
+        raise ValueError('recorded OMP session is not positively live')
+    restart._foreground(c, record, slot, lane.terminal)
+
+
+def _open(c, lane, slot, attempt, save):
+    branch = lane.request['branch']
+    if run(['git', 'branch', '--show-current'], slot).strip() != branch:
+        raise ValueError('thread open requires the journaled task branch')
+    if 'result' in attempt:
+        raise ValueError('this attempt is completing or settled')
+    if not attempt.get('recorded'):
+        # Freeze the thread ID before the first Pad write, including on an
+        # ambiguous Pad outcome. A repeat can record only this same thread.
+        if 'thread_id' not in attempt:
+            attempt['thread_id'] = 'fleet-' + str(uuid4())
+            save()
+        threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {attempt["thread_id"]}\n'
+                    f'Attempt: {lane.launch_id}\nBranch: {branch}\nSlot: {slot}\n'
+                    f'Terminal (disposable): {lane.terminal}')
+        attempt['recorded'] = True
+        save()
+
+
+def _submit(c, receipts, save, key, report, *args, before_intent=None, recover=False):
+    """One native send: absent -> SENDING -> SENT."""
+    previous = receipts.get(key)
+    if previous is not report:
+        def intent():
+            if before_intent is not None:
+                before_intent()
+            report['status'] = 'sending'
+            receipts[key] = report
+            save()
+
+        send_args = (*args, '--body', report['body'])
+        try:
+            if recover:
+                reply = send_with_receipt(request, c, report, save, *send_args, before_submit=intent)
+            else:
+                reply = request(c, 'send', *send_args, before_submit=intent)
+        except NativeProcessNotStarted:
+            if previous is None:
+                del receipts[key]
+            else:
+                receipts[key] = previous
+            save()
+            raise
+        except (CommandError, OSError, UnicodeError) as exc:
+            if receipts.get(key) is not report:
+                raise  # Cold capability failure never persisted an intent.
+            raise ValueError('native send outcome unknown; reconcile native inbox; never resend') from exc
+        message = reply.get('message')
+        message_id = message.get('id') if isinstance(message, dict) else None
+        if not isinstance(message_id, str) or not message_id:
+            raise ValueError('native send outcome unknown; reconcile native inbox; never resend')
+        report.update(status='sent', message_id=message_id)
+        save()
+    if report['status'] != 'sent':
+        raise ValueError('ambiguous native send; reconcile native inbox; never resend')
+
+
+def _deliver(c, lane, slot, attempt, save, key, report, *, kind, subject, label):
+    thread_id = attempt['thread_id']
+    _live(c, lane, slot)
+    # Refresh mutable closure and Pad evidence after capability preflight.
+    def check_completion():
+        proof = report.get('completion', {})
+        if 'closed_pr' in proof:
+            lane_completion.require_closed_pr(c, lane, pr=proof['closed_pr'])
+        if proof.get('kind') == 'investigation':
+            lane_completion.require_investigation_done(c, lane)
+
+    _submit(c, attempt, save, key, report, '--from', lane.terminal,
+            '--to', 'run:' + lane.request['run'], '--type', kind, '--thread-id',
+            thread_id, '--subject', subject, before_intent=check_completion, recover=key in ('next_report', 'park'))
+    if not report.get('recorded'):
+        threads.pad(c, lane.ref, f'Pad-Ref: {lane.ref}\nFleet task thread: {thread_id}\n'
+                    f'Attempt: {lane.launch_id}\nBranch: {lane.request["branch"]}\nSlot: {slot}\n'
+                    f'{label}: {report["message_id"]}\n{report["body"]}')
+        report['recorded'] = True
+        save()
+
+
+def _pending_decision(attempt):
+    question = attempt.get('question')
+    return question if question and not question.get('reply_recorded') else None
+
+
+def _record_question(c, lane, attempt, save, question, *, timeout=_io_timeout):
+    if not question.get('question_recorded'):
+        threads._record_question(c, lane.ref, {'id': attempt['thread_id']}, lane.launch_id, question,
+                                 timeout=timeout())
+        save()
+
+
+def _question(c, lane, slot, attempt, save, args):
+    if 'result' in attempt:
+        raise ValueError('this attempt is completing or settled')
+    if question := _pending_decision(attempt):
+        if question['status'] == 'sending':
+            raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
+        raise ValueError(f'pending decision {question["message_id"]} on {question["thread_id"]}; use thread wait')
+    _live(c, lane, slot)
+    if args.thread_command == 'report':
+        body, subject = args.text, f'{lane.ref}: {args.kind}'
+        payload = threads._report_payload(lane.ref, args.kind, args.pr, args.head, body)
+        if args.head.lower() != run(['git', 'rev-parse', 'HEAD'], slot).strip().lower():
+            raise ValueError('report head differs from current task slot HEAD')
+    else:
+        body, subject = args.body, args.subject or f'{lane.ref}: decision'
+        payload = None
+    if not body.strip():
+        raise ValueError('question body is required')
+    thread_id = f'{attempt["thread_id"]}/{lane.launch_id}/{uuid4()}'
+    question = {'body': body, 'subject': subject, 'thread_id': thread_id}
+    if payload is not None:
+        question['payload'] = payload
+    # Keep the last answered question if capability probing refuses before intent.
+    # No new question can overwrite an unresolved intent.
+    _submit(c, attempt, save, 'question', question, '--from', lane.terminal,
+            '--to', 'run:' + lane.request['run'], '--type', 'question',
+            '--thread-id', thread_id, '--subject', subject,
+            *(['--payload', json.dumps(payload)] if payload is not None else ()), recover=True)
+    _record_question(c, lane, attempt, save, question)
+    return {**question, 'sent': True, 'notice': 'Use thread wait; do not send a separate question.'}
+
+
+def _result(c, lane, slot, attempt, save, body):
+    if _pending_decision(attempt):
+        raise ValueError('pending decision must be resolved and recorded before settlement')
+    if not body.strip():
+        raise ValueError('thread result requires a nonempty outcome')
+    report = attempt.get('result')
+    if report is None:
+        if lane_completion._NO_PR.search(body):
+            lane_completion._require_clock(c)
+            if time.time() < lane.accepted_at + lane_completion._MARGIN:
+                raise ValueError('wait at least 60 seconds after launch before settling a no-PR result')
+        report = {'body': body}
+    elif body != report['body']:
+        raise ValueError('result already journaled with a different body')
+    _deliver(c, lane, slot, attempt, save, 'result', report, kind='status',
+             subject=f'{lane.ref}: result', label='Result report')
+    if 'settled_at' not in report:
+        report['settled_at'] = time.time()
+        save()
+    if 'handoff_boundary' not in report:
+        # Pad writers do not take the lease. Sample only after the canonical
+        # settlement is durable; a retry may stamp a later boundary.
+        report['handoff_boundary'] = time.time()
+        save()
+    return report
+
+
+def _investigation_completion(c, lane, attempt, *, next_ref=None):
+    result = attempt['result']
+    return lane_completion.select(c, lane, next_ref=next_ref, settlement=lane_completion.Settlement(
+        **attempt['scope'], result=result['body'], settled_at=result['settled_at'],
+        handoff_boundary=result.get('handoff_boundary')))
+
+
+def _completion(c, lane, attempt, next_ref, pr):
+    if pr is None:
+        return _investigation_completion(c, lane, attempt, next_ref=next_ref)
+    proof = lane_completion.select_merge(c, lane, pr=pr, allow_closed=next_ref is None)
+    if proof is None:
+        proof = _investigation_completion(c, lane, attempt)
+        proof['closed_pr'] = pr
+    if next_ref is not None:
+        proof['handoff'] = lane_completion.select_handoff(c, lane, next_ref=next_ref,
+                                                          boundary=proof['merged_at'])
+    return proof
+
+
+def _next(c, lane, slot, attempt, save, next_ref, body, pr):
+    if 'settled_at' not in attempt.get('result', {}):
+        raise ValueError('readiness requires the exact canonical attempt to be settled')
+    ref = lane.ref
+    if next_ref is None:
+        subject, label = f'{ref}: NEEDS-NEXT-REF', 'Needs-next report'
+    else:
+        subject, label = f'{ref}: FRESH-READY {next_ref}', 'Ready report'
+    report = attempt.get('next_report')
+    if report is not None:
+        proof = report['completion']
+        if report['next_ref'] != next_ref or proof.get('pr', proof.get('closed_pr')) != pr:
+            raise ValueError('a different next report already exists; use its native thread')
+    else:
+        proof = _completion(c, lane, attempt, next_ref, pr)
+        if proof['kind'] == 'merge':
+            outcome = f'Published: https://github.com/{c["repo"]}/pull/{pr}'
+        else:
+            outcome = f'Investigation complete (no PR): {proof["evidence"]}'
+            if 'closed_pr' in proof:
+                outcome += f'\nClosed without merge: https://github.com/{c["repo"]}/pull/{pr}'
+        report = {'next_ref': next_ref, 'completion': proof}
+        if next_ref is None:
+            report['body'] = f'Pad-Ref: {ref}\nNEEDS-NEXT-REF\n{ref} complete in {slot}; needs next ref\n{outcome}'
+        else:
+            selection = resolve_model(c, next_ref)['_model_selection']
+            handoff = proof['handoff']
+            report.update(selection, handoff=handoff, body=(
+                f'Pad-Ref: {ref}\nFRESH-READY {next_ref}\nHandoff: {next_ref} comment {handoff}\n'
+                f'Next {selection["model_description"]}; re-resolved at Main-approved launch\n'
+                f'{outcome}\n{body}').rstrip())
+    _deliver(c, lane, slot, attempt, save, 'next_report', report, kind='question', subject=subject, label=label)
+    return report
+
+
+def _require_pushed(c, launch, head):
+    repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1):
+        raise ValueError('park requires the GitHub repository and ID recorded at launch')
+    owner, name = repo.split('/', 1)
+    query = ('query($owner: String!, $name: String!, $ref: String!) {'
+             ' repository(owner: $owner, name: $name, followRenames: false) {'
+             ' databaseId ref(qualifiedName: $ref) { prefix name target { oid } } } }')
+    result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
+                '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'ref=refs/heads/{branch}')
+    remote = result.get('data', {}).get('repository')
+    if not remote or remote.get('databaseId') != repo_id:
+        raise ValueError('park requires the GitHub repository ID recorded at launch')
+    ref = remote.get('ref')
+    if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != branch
+            or (ref.get('target') or {}).get('oid') != head):
+        raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
+
+
+def _park_evidence(c, lane, slot, resume_note):
+    launch = lane.request
+    workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
+    if not workspace_id or not item_id:
+        raise ValueError('park requires the Pad workspace and item IDs recorded at launch')
+    lane_completion._require_clock(c)
+    comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                         lane.ref, '--format', 'json'], c['root'])
+    notes = [row for row in comments if row.get('id') == resume_note]
+    if (len(notes) != 1 or notes[0].get('workspace_id') != workspace_id
+            or notes[0].get('item_id') != item_id):
+        raise ValueError('park requires the exact resume-note comment on the recorded Pad item')
+    note = notes[0]
+    prefix = f'{lane.ref} resume: Next-Action:'
+    first, _, _ = note['body'].partition('\n')
+    action = first[len(prefix):].strip() if first.startswith(prefix) else ''
+    if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
+            or re.fullmatch(r'<[^<>]+>', action)):
+        raise ValueError(f'park resume note must start with "{prefix} <next step>"')
+    if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
+        raise ValueError('park resume note must be written at least 60 seconds after launch')
+
+    git_cmd = ['git', '--no-replace-objects']
+
+    def inspect(argv, *, text=True):
+        return run(argv, slot, text=text, require_silent_stderr=True)
+
+    def git(*args):
+        return inspect([*git_cmd, *args]).strip()
+
+    overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
+    if overrides:
+        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
+    if git('rev-parse', '--show-toplevel') != slot:
+        raise ValueError('park requires the exact launched Git worktree')
+    branch = launch['branch']
+    if git('branch', '--show-current') != branch:
+        raise ValueError('park requires the journaled task branch')
+    head = git('rev-parse', 'HEAD')
+    _require_pushed(c, launch, head)
+    # The sole branch writer keeps the checkout quiescent through PARK. The
+    # final inventory follows Pad I/O and the GitHub branch observation.
+    if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
+        raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
+        raise ValueError('log-mode PARK does not support sparse checkouts; leave this lane unparked')
+    index = inspect([*git_cmd, 'ls-files', '-v', '--stage', '-z'], text=False)
+    if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
+        raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+    status = ('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
+              '-c', 'core.fileMode=true', '-c', 'core.symlinks=true',
+              'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty')
+    if git(*status):
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    # A same-size edit with restored timestamps can match even default Git's
+    # cached stat fields. Verify against HEAD with no cached stat data.
+    with TemporaryDirectory(prefix='fleet-park-index-') as scratch:
+        fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *git_cmd, '-c', 'core.splitIndex=false']
+        inspect([*fresh_git, 'read-tree', '--no-sparse-checkout', head])
+        dirty = inspect([*fresh_git, *status]).strip()
+    if dirty:
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    paths = inspect([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                     'ls-files', '--others', '--exclude-standard', '-z'], text=False)
+    return branch, head, paths
+
+
+def _park(c, lane, slot, log, attempt, save, resume_note):
+    if _pending_decision(attempt):
+        raise ValueError('pending decision must be resolved and recorded before PARK')
+    if 'result' in attempt:
+        raise ValueError('park requires an unsettled canonical attempt with no result in progress')
+    if not resume_note.strip():
+        raise ValueError('park requires a resume-note comment ID')
+    report = attempt.get('park')
+    if report is not None and report['resume_note'] != resume_note:
+        raise ValueError('park already journaled with a different resume note')
+    if lane.phase == 'PARKED':
+        if not report or not report.get('recorded') or lane.park['resume_note'] != resume_note:
+            raise ValueError('park receipt does not match the journaled completion')
+        _live(c, lane, slot)
+        return report
+    if report is None:
+        branch, head, paths = _park_evidence(c, lane, slot, resume_note)
+        body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
+                f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
+                'Committed WIP is pushed; fresh session required for resume.')
+        count = paths.count(b'\0')
+        files, rendered = [], []
+        # Native status and its Pad receipt pass the body as a single argv
+        # element. Count ASCII JSON bytes after escaping filenames.
+        remaining, start = 8192, 0
+        for _ in range(min(count, 50)):
+            end = paths.index(b'\0', start)
+            file = os.fsdecode(paths[start:end])
+            line = json.dumps(file)
+            if len(line) + 1 > remaining:
+                break
+            files.append(file)
+            rendered.append(line)
+            remaining -= len(line) + 1
+            start = end + 1
+        if count:
+            body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):'
+                     + ''.join('\n' + line for line in rendered))
+        report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
+                  'untracked_files': files, 'untracked_count': count}
+    _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
+             subject=f'{lane.ref}: PARKED', label='Park report')
+    log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,
+                          'observed_seq': lane.seq, 'observed_slot': lane.slot,
+                          'observed_session_id': lane.session_id}, expected_seq=lane.seq)
+    return report
+
+
+def _read_attempt(c, lane, *, parked_replay=False):
+    # The slot lease covers the read and every atomic replacement.
+    digest = sha256(lane.launch_id.encode()).hexdigest()
+    name = f'{lane.slot}-thread-{digest}'
+    scope = {field: getattr(lane, field) for field in (
+        'slot', 'seq', 'launch_id', 'session_id', 'terminal', 'incarnation')}
+    if parked_replay:
+        # PARK is the immediately following event; replay its original receipt.
+        scope['seq'] -= 1
+    attempt = state.read(c, name, {'scope': scope})
+    if attempt.get('scope') != scope:
+        raise ValueError('thread receipt does not match the current journal launch and sequence')
+    return name, attempt
+
+
+def require_no_pending_park(c, lane):
+    """Refuse retirement under the slot lease until the same PARK is resolved."""
+    if 'park' in _read_attempt(c, lane)[1]:
+        raise ValueError('PARK in progress; resume the same receipt or reconcile before retirement')
+
+
+@contextmanager
+def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
+    command = args.thread_command
+    with lanelog.locked(c, slot, wait_seconds=min(15, timeout()), existing=True) as log:
+        if str(Path(slot).resolve()) != slot:
+            raise ValueError('slot path changed before the lease; thread command withheld')
+        lane = log.snapshot()
+        launch = lane.request or {}
+        parked_replay = command == 'parked' and lane.phase == 'PARKED' and lane.last_event == 'parked'
+        if (not lane.imported or (lane.phase != 'STARTED' and not parked_replay)
+                or (caller is not None and lane.terminal != caller) or lane.accepted_at is None
+                or launch.get('pty_process') != 'exec-omp' or not launch.get('worktree')
+                or not launch.get('branch') or (command != 'ready' and args.ref != lane.ref)):
+            raise ValueError('thread requires the exact current primary journal launch')
+        if launch.get('run') != c['coordinator']['run'] or launch.get('pad_workspace') != c['pad_workspace']:
+            raise ValueError('thread requires the Run and Pad workspace recorded at launch')
+        name, attempt = _read_attempt(c, lane, parked_replay=parked_replay)
+        if command != 'open' and not attempt.get('recorded'):
+            raise ValueError('thread requires the recorded primary attempt; run thread open first')
+
+        def save():
+            state.write(c, name, attempt)
+
+        if command != 'parked' and 'park' in attempt:
+            raise ValueError('PARK report in progress; finish the same park receipt or reconcile it')
+        yield log, lane, attempt, save
+
+
+def _wait(c, args, caller):
+    if not 1 <= args.timeout <= 1800:
+        raise ValueError('timeout must be 1 to 1800 seconds')
+    deadline = time.monotonic() + args.timeout
+
+    def timeout():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('thread wait deadline reached')
+        return min(60, remaining)
+
+    result = {'ref': args.ref, 'readOnly': True, 'requestedLimit': 1000, 'messages': []}
+    try:
+        return _wait_until(c, args, caller, timeout, result)
+    except (CommandError, OSError, state.LauncherBusy) as exc:
+        if not isinstance(exc, TimeoutError) and time.monotonic() < deadline:
+            raise
+        return {**result, 'event': 'timeout'}
+
+
+def _wait_until(c, args, caller, timeout, result):
+    slot = _builder_slot(c, args, caller, timeout=timeout())
+    with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+        _live(c, lane, slot, timeout=timeout)
+        question = attempt.get('question')
+        if question is None:
+            raise ValueError('no question to wait for')
+        if question['status'] == 'sending':
+            raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
+        result.update(thread_id=attempt['thread_id'], attempt=lane.launch_id, question=question['message_id'])
+        _record_question(c, lane, attempt, save, question, timeout=timeout)
+        scope, token = attempt['scope'], question['thread_id']
+    while True:
+        reply = question.get('reply')
+        if reply is None:
+            history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
+            messages = history.get('messages')
+            if not isinstance(messages, list) or history.get('count') != len(messages):
+                raise ValueError('invalid terminal inbox')
+            result['messages'] = messages
+            reply = next((m for m in messages if threads._matches_native_reply(c, {'terminal': caller}, question, m)
+                          and isinstance(m.get('body'), str)), None)
+        with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+            question = attempt.get('question', {})
+            if scope != attempt['scope'] or token != question.get('thread_id'):
+                raise ValueError('launch or question changed; re-run thread wait')
+            if question.get('reply') or reply is not None:
+                if not question.get('reply_recorded'):
+                    _live(c, lane, slot, timeout=timeout)
+                    timeout()
+                    if 'reply' not in question:
+                        question['reply'] = reply
+                        save()
+                    decision = question['reply']
+                    threads.pad(c, lane.ref, f'Fleet task thread: {attempt["thread_id"]}\n'
+                                f'Attempt: {lane.launch_id}\nQuestion: {question["message_id"]}\n'
+                                f'Reply: {decision["id"]}\nNative subthread: {token}\nDecision: {decision["body"]}',
+                                timeout=timeout())
+                    question['reply_recorded'] = True
+                    save()
+                return {**result, 'event': 'reply', 'reply': question['reply']}
+        time.sleep(min(2, timeout()))
+
+
+def _send(c, args):
+    if args.priority:
+        raise ValueError('priority steering is unavailable; use normal send and bounded checks')
+    if not args.body.strip():
+        raise ValueError('steering body must be non-empty')
+    caller = steering._main(c)
+    matches = []
+    for slot in c['builder']['slots']:
+        lane = lanelog.read_snapshot(c, slot)
+        if lane.phase == 'STARTED' and lane.ref == args.ref:
+            matches.append((slot, lane.launch_id))
+    if len(matches) != 1:
+        raise ValueError('steering requires a unique current journal launch for this ref')
+    slot, launch_id = matches[0]
+    with _attempt(c, args, slot) as (_, lane, attempt, save):
+        if lane.launch_id != launch_id or 'result' in attempt:
+            raise ValueError('steering requires the same opened, unsettled attempt')
+        _live(c, lane, slot)
+        receipts = attempt.setdefault('steering', {})
+        if any(r['status'] == 'sending' for r in receipts.values()):
+            raise ValueError('ambiguous steering send; reconcile native inbox before sending again')
+        token = str(uuid4())
+        report = {'token': token, 'body': args.body, 'at': time.time(), 'order': len(receipts) + 1}
+        _submit(c, receipts, save, token, report, '--from', caller, '--to', lane.terminal,
+                '--type', 'status', '--thread-id', attempt['thread_id'],
+                '--subject', f'{lane.ref}: steering')
+        return report
+
+
+def _check(attempt, save, token):
+    receipts = attempt.get('steering', {})
+    if token is not None:
+        receipt = receipts.get(token)
+        if not receipt or receipt['status'] != 'sent':
+            raise ValueError('unknown or unsent steering acknowledgement token')
+        if not receipt.get('acknowledged_at'):
+            receipt['acknowledged_at'] = time.time()
+            save()
+    pending = (r for r in receipts.values() if r['status'] == 'sent' and not r.get('acknowledged_at'))
+    return {'messages': sorted(pending, key=lambda r: r['order'])}
+
+
+def _builder_slot(c, args, caller, *, timeout=60):
+    slot = orca(c, 'terminal', 'show', '--terminal', caller, timeout=timeout)['terminal'].get('worktreePath')
+    requested = getattr(args, 'slot', None)
+    if slot not in c['builder']['slots'] or (requested is not None and str(Path(requested).resolve()) != slot):
+        raise ValueError('thread requires the exact configured slot')
+    return slot
+
+
+def execute(c, args):
+    command = args.thread_command
+    if command not in _COMMANDS:
+        raise ValueError(f'thread {command} is unavailable in disposable log mode')
+    threads._name(args.ref)
+    if command == 'send':
+        return _send(c, args)
+    caller = os.environ.get('ORCA_TERMINAL_HANDLE')
+    if not caller or caller == c['coordinator']['terminal']:
+        raise ValueError('log-mode threads require the builder terminal identity')
+    if command == 'wait':
+        return _wait(c, args, caller)
+    slot = _builder_slot(c, args, caller)
+    with _attempt(c, args, slot, caller) as (log, lane, attempt, save):
+        if command == 'parked':
+            report = _park(c, lane, slot, log, attempt, save, args.resume_note)
+        elif command == 'open':
+            _live(c, lane, slot)
+            _open(c, lane, slot, attempt, save)
+            report = {'recorded': True}
+        elif command == 'result':
+            report = _result(c, lane, slot, attempt, save, args.body)
+        elif command in ('question', 'report'):
+            report = _question(c, lane, slot, attempt, save, args)
+        elif command == 'check':
+            _live(c, lane, slot)
+            report = _check(attempt, save, args.ack)
+        else:
+            report = _next(c, lane, slot, attempt, save, args.ref if command == 'ready' else None,
+                           getattr(args, 'body', ''), args.pr)
+        return {'ref': lane.ref, 'thread_id': attempt['thread_id'], 'attempt': lane.launch_id, 'slot': slot,
+                'settled': command == 'parked' or 'settled_at' in attempt.get('result', {}), **report}

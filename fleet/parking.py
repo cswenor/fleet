@@ -4,9 +4,9 @@ import os
 import re
 import time
 from pathlib import Path
-from . import state, threads
+from . import legacy_pad, state, threads
 from .commands import json_run, run
-from .mailbox import request
+from .mailbox import request, send_with_receipt
 
 
 def completion(c, ref, launch):
@@ -16,6 +16,11 @@ def completion(c, ref, launch):
         return None
     slot = receipt.get('slot')
     authoritative = state.read(c, 'launches', {}).get(slot, {})
+    try:
+        if legacy_pad.binding(c, authoritative) != legacy_pad.binding(c, launch):
+            return None
+    except ValueError:
+        return None
     attempt = state.read(c, threads._name(ref), {}).get(ref, {}).get('attempts', {}).get(launch.get('id'), {})
     from .restart import _launch_time
     launched = _launch_time(launch)
@@ -46,15 +51,27 @@ def completion(c, ref, launch):
     return {'finished_ref': ref, 'park': receipt}
 
 
+def _check_item(c, ref, launch):
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', ref,
+                     '--format', 'json'], c['root'])
+    legacy_pad.check_primary(c, launch, item)
+
+
 def _evidence(c, ref, launch, slot, resume_note, attempt):
     from .restart import _launch_time, _timestamp
     launched = _launch_time(launch)
-    actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
+    git_env = os.environ.copy()
+    overrides = sorted(git_env.keys() & {'GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'})
+    if overrides:
+        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
+
+    def git(*args, text=True):
+        return run(['git', *args], slot, text=text, env=git_env)
+
+    actual = str(Path(git('rev-parse', '--show-toplevel').strip()).resolve())
     if actual != str(Path(slot).resolve()):
         raise ValueError('park requires the actual launched git worktree')
-    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
-        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    untracked = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
+    untracked = git('ls-files', '--others', '--exclude-standard', '-z', text=False)
     tolerated = []
     untracked_count = 0
     for relative in untracked.split(b'\0'):
@@ -63,12 +80,12 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         untracked_count += 1
         if len(tolerated) < 50:
             tolerated.append(os.fsdecode(relative))
-    branch = run(['git', 'branch', '--show-current'], slot).strip()
+    branch = git('branch', '--show-current').strip()
     if not branch or branch != attempt.get('branch'):
         raise ValueError('park requires the local current task branch opened by this attempt')
-    head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
+    head = git('rev-parse', 'HEAD').strip()
     remote_ref = 'refs/heads/' + branch
-    remote = run(['git', 'ls-remote', '--exit-code', '--heads', 'origin', remote_ref], slot).splitlines()
+    remote = git('ls-remote', '--exit-code', '--heads', 'origin', remote_ref).splitlines()
     if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
             or remote[0].split() != [head, remote_ref]):
         raise ValueError('park requires HEAD pushed to the actual origin branch head')
@@ -79,6 +96,18 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or not re.search(r'\w', notes[0]['body'])
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
+    _check_item(c, ref, launch)
+    if not legacy_pad.note_matches(notes[0], legacy_pad.binding(c, launch)):
+        raise ValueError('park requires the exact resume-note comment on the launched Pad item')
+
+    # Check tracked files after the remote and Pad reads, just before journaling.
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
+        raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
+    index = git('ls-files', '-v', '-z', text=False)
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+    if git('status', '--porcelain', '--untracked-files=no').strip():
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     return branch, head, tolerated, untracked_count
 
 
@@ -93,6 +122,7 @@ def parked(c, ref, resume_note):
         if len(matches) != 1 or matches[0][1].get('ref') != ref or not matches[0][1].get('id'):
             raise ValueError('park requires a unique authoritative primary launch')
         slot, launch = matches[0]
+        legacy_pad.binding(c, launch)
         threads._ownership(c, launch, slot, caller)
         with state.lock(c, name):
             ledger = state.read(c, name, {})
@@ -112,6 +142,8 @@ def parked(c, ref, resume_note):
                     raise ValueError('park already recorded for a different resume note or attempt')
                 if not receipt.get('message_id'):
                     raise ValueError('ambiguous park send; reconcile native inbox before retrying; never resend')
+                if not receipt.get('recorded'):
+                    _check_item(c, ref, launch)
             else:
                 if attempt.get('settled') is not False:
                     raise ValueError('park requires an unsettled canonical attempt')
@@ -132,9 +164,11 @@ def parked(c, ref, resume_note):
                            'status': 'sending'}
                 parks[launch['id']] = receipt
                 state.write(c, 'parks', parks)
-                message = request(c, 'send', '--from', caller, '--to', 'run:' + c['coordinator']['run'],
-                                  '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
-                                  '--subject', ref + ': PARKED', '--body', body)['message']
+                message = send_with_receipt(
+                    request, c, receipt, lambda: state.write(c, 'parks', parks),
+                    '--from', caller, '--to', 'run:' + c['coordinator']['run'],
+                    '--type', 'status', '--thread-id', attempt.get('thread_id', task['id']),
+                    '--subject', ref + ': PARKED', '--body', body)['message']
                 receipt.update(message_id=message['id'], status='sent')
                 state.write(c, 'parks', parks)
             if not receipt.get('recorded'):

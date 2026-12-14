@@ -1,6 +1,9 @@
 from argparse import Namespace
 from contextlib import redirect_stdout
 from io import StringIO
+import errno
+from pathlib import Path
+import sys
 import os
 import json
 import subprocess
@@ -20,6 +23,159 @@ def response(**changes):
         {'id': 'status', 'type': 'status', 'body': 'build finished'},
         {'id': 'question', 'type': 'question', 'body': 'approve?'}],
         'count': 2, 'timedOut': False, 'replayed': False, **changes}
+
+
+class SendRecoveryTests(unittest.TestCase):
+    def send(self, recovery, lookup, *, accepted=False, save=True):
+        error = {'ok': False, 'error': {'code': 'runtime_timeout', 'data': recovery}}
+        responses = [subprocess.CompletedProcess([], 1, json.dumps(error))]
+        if lookup is not None:
+            code = 0 if lookup.get('ok') else 1
+            responses.append(subprocess.CompletedProcess([], code, json.dumps(lookup)))
+        calls = []
+        record = {'status': 'sending'}
+
+        def native(argv, **kwargs):
+            calls.append(argv[2:])
+            if argv[2] == 'request-show':
+                self.assertEqual(persisted, [{'status': 'sending', 'request_id': 'native-id'}])
+            return responses.pop(0)
+
+        persisted = []
+        def persist():
+            if not save:
+                raise OSError('journal write failed')
+            persisted.append(record.copy())
+
+        def send():
+            return mailbox.send_with_receipt(mailbox.request, CONFIG, record, persist,
+                                             '--body', 'message')
+
+        with (patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args),
+              patch.object(mailbox.subprocess, 'run', side_effect=native)):
+            if accepted:
+                self.assertEqual(send()['message']['id'], 'msg_original')
+            else:
+                with self.assertRaises(mailbox.MailboxError if save else OSError):
+                    send()
+        return calls, persisted
+
+    def test_completed_native_receipt_recovers_without_resending(self):
+        calls, _ = self.send(
+            {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}},
+            {'ok': True, 'result': {'requestId': 'native-id', 'state': 'completed',
+                                    'method': 'orchestration.send', 'receipt': {'message': {'id': 'msg_original'}}}},
+            accepted=True)
+        self.assertEqual(calls, [['send', '--body', 'message', '--json'],
+                                 ['request-show', '--request', 'native-id', '--json']])
+
+    def test_failure_fences_without_another_send(self):
+        keyed = {'orchestrationRequestId': 'native-id', 'recovery': {'disposition': 'outcome_unknown'}}
+        completed = {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
+                     'receipt': {'message': {'id': 'msg_original'}}}
+        for data, lookup, save in (
+            ({}, None, True),
+            ({**keyed, 'provider': 'old-host'}, None, True),
+            ({**keyed, 'recovery': {'disposition': 'not_sent'}}, None, True),
+            (keyed, None, False),
+            (keyed, {'ok': False, 'error': {'code': 'runtime_timeout'}}, True),
+            (keyed, {'ok': True, 'result': {'requestId': 'native-id', 'state': 'pending'}}, True),
+            (keyed, {'ok': True, 'result': {'requestId': 'native-id', 'state': 'absent'}}, True),
+            (keyed, {'ok': True, 'result': {**completed, 'requestId': 'another-id'}}, True),
+            (keyed, {'ok': True, 'result': {**completed, 'method': 'orchestration.reply'}}, True),
+            *((keyed, {'ok': True, 'result': {**completed, 'receipt': {'message': {'id': bad_id}}}}, True)
+              for bad_id in ('', ' ', 'msg_', 'original')),
+        ):
+            with self.subTest(data=data, lookup=lookup, save=save):
+                calls, persisted = self.send(data, lookup, save=save)
+                self.assertEqual([a[0] for a in calls], ['send', 'request-show'] if lookup else ['send'])
+                self.assertEqual(bool(persisted), lookup is not None)
+
+
+class TerminalSendRecoveryTests(unittest.TestCase):
+    def test_native_terminal_error_recovers_only_matching_accepted_input(self):
+        prompt = {'requestId': 'native-id', 'processIncarnation': 'inc', 'provider': 'unsupported'}
+        send = {'accepted': True, 'handle': 'term_shell', 'prompt': prompt}
+        completed = {'requestId': 'native-id', 'state': 'completed', 'method': 'terminal.send',
+                     'receipt': {'send': send}}
+        keyed = {'orchestrationRequestId': 'native-id'}
+        for error_data, result, recovered in (
+                (keyed, completed, True),
+                (keyed, {'state': 'absent', 'requestId': 'native-id'}, False),
+                (keyed, {**completed, 'state': 'pending'}, False),
+                (keyed, {**completed, 'method': 'orchestration.send'}, False),
+                (keyed, {**completed, 'requestId': 'different'}, False),
+                (keyed, {**completed, 'receipt': {'send': {**send, 'handle': 'term_other'}}}, False),
+                (keyed, {**completed, 'receipt': {'send': {**send, 'accepted': False}}}, False),
+                (keyed, {**completed, 'receipt': {'send': {**send, 'prompt': {
+                    **prompt, 'processIncarnation': 'new-process'}}}}, False),
+                ({**keyed, 'provider': 'old-host'}, None, False),
+                ({}, None, False)):
+            with self.subTest(error_data=error_data, result=result):
+                journal = []
+                record = {'status': 'attempted'}
+                calls = []
+                def native(argv, *args, **kwargs):
+                    calls.append(argv[1:])
+                    if argv[1:3] == ['terminal', 'send']:
+                        return subprocess.CompletedProcess(argv, 1, json.dumps({
+                            'ok': False, 'error': {'code': 'runtime_timeout', 'data': error_data}}))
+                    self.assertEqual(journal, [{'status': 'attempted', 'request_id': 'native-id'}])
+                    return subprocess.CompletedProcess(argv, 0, json.dumps({'ok': True, 'result': result}))
+
+                def submit():
+                    return mailbox.terminal_send_with_receipt(
+                        commands.orca, CONFIG, record, lambda: journal.append(record.copy()),
+                        'term_shell', 'inc', 'printf test')
+
+                with (patch.object(commands, 'orchestration_args', side_effect=lambda _, args, **kw: args),
+                      patch.object(commands, '_execute', side_effect=native)):
+                    if recovered:
+                        self.assertEqual(submit(), completed['receipt'])
+                    else:
+                        with self.assertRaisesRegex(commands.CommandError, 'runtime_timeout'):
+                            submit()
+                self.assertEqual(calls, [
+                    ['terminal', 'send', '--terminal', 'term_shell', '--text', 'printf test', '--enter', '--json'],
+                    *([['orchestration', 'request-show', '--request', 'native-id', '--json']]
+                      if result is not None else [])])
+                self.assertEqual(bool(journal), result is not None)
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses Linux exec refusal semantics')
+class JournaledSubmitTests(unittest.TestCase):
+    def setUp(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.exe = path / 'orca'
+        self.exe.write_text("#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"result\":{\"message\":{\"id\":\"accepted\"}}}'\n")
+        self.exe.chmod(0o700)
+        self.c = {'orca': str(self.exe), 'root': str(path)}
+        self.enterContext(patch.object(mailbox, 'orchestration_args', side_effect=lambda _, args, **kw: args))
+
+    def test_real_exec_refusal_does_not_confuse_text_busy_or_large_arg_with_post_start_error(self):
+        intents = []
+        with self.exe.open('r+'), self.assertRaises(mailbox.NativeProcessNotStarted) as busy:
+            mailbox.request(self.c, 'send', before_submit=lambda: intents.append('busy'))
+        self.assertEqual(busy.exception.__cause__.errno, errno.ETXTBSY)
+        with self.assertRaises(mailbox.NativeProcessNotStarted) as large:
+            mailbox.request(self.c, 'send', '--body', 'a' * (1 << 20),
+                            before_submit=lambda: intents.append('large'))
+        self.assertEqual(large.exception.__cause__.errno, errno.E2BIG)
+        result = mailbox.request(self.c, 'send', before_submit=lambda: intents.append('valid'))
+        self.assertEqual(result['message']['id'], 'accepted')
+        self.assertEqual(intents, ['busy', 'large', 'valid'])
+
+    def test_lost_reply_and_timeout_after_exec_are_not_nonstarts(self):
+        path = self.exe.with_name('ran')
+        for script, reason in ((f'echo ran > "{path}"\nexit 1', 'invalid_orca_json'),
+                               (f'echo ran > "{path}"\nexec sleep 2', 'orca_unavailable')):
+            with self.subTest(reason=reason):
+                path.unlink(missing_ok=True)
+                self.exe.write_text('#!/bin/sh\n' + script + '\n')
+                with self.assertRaisesRegex(mailbox.MailboxError, reason) as failure:
+                    mailbox.request(self.c, 'send', timeout=0.25, before_submit=lambda: None)
+                self.assertNotIsInstance(failure.exception, mailbox.NativeProcessNotStarted)
+                self.assertEqual(path.read_text().strip(), 'ran')
 
 
 class DeliveryTests(unittest.TestCase):

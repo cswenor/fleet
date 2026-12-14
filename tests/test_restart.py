@@ -2,13 +2,15 @@ import copy
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import shlex
+import stat
 import subprocess
 import unittest
 from unittest.mock import patch
-from fleet import restart, state
+from fleet import commands, restart, service_env, state
 from fleet.commands import CommandError
 
 
@@ -21,14 +23,30 @@ class RetirementTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name).resolve()
         self.slot = str(root)
+        omp = root / 'omp'
+        omp.write_text('#!/bin/sh\nprintf "omp/19.4.2\\n"\n')
+        omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {'PATH': f'{root}{os.pathsep}{os.environ["PATH"]}'}))
+        self.version = b'omp/19.4.2\n'
+        self.held_sessions = ['session']
+        version = patch.object(service_env, 'run', side_effect=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, self.version))
+        version.start()
+        self.addCleanup(version.stop)
         self.c = {'root': self.slot, '_state': str(root / 'state'), 'repo': 'owner/repo',
                   'pad_workspace': 'project', 'builder': {'slots': [self.slot], 'max': 1,
                                                         'model': 'provider/model', 'resolved_model': 'provider/model',
                                                         'thinking': 'medium'}, 'quota': {}}
         self.c['coordinator'] = {'terminal': 'main', 'run': 'run'}
+        self.enterContext(patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'))
+        self.main_binding = self.enterContext(patch.object(restart.steering, 'request', return_value={
+            'run': {'id': 'run', 'coordinator_handle': 'main'}}))
         self.c['builder']['rules_file'] = 'RULES.md'
         (root / 'RULES.md').write_text('rules')
         self.prepare_branch = restart.launcher._prepare_branch
+        self.launch_builder = restart.launcher.launch
+        self.collect_quota = restart.quota.collect
+        self.quota = self.enterContext(patch.object(restart.quota, 'collect',
+                                                   return_value={'may_start': True}))
         self.tree = {'id': 'tree', 'path': self.slot}
         self.builder = {'terminal': 'target', 'path': self.slot, 'connected': True, 'shell_ready': False}
         self.inventory = {'errors': [], 'worktrees': [self.tree], 'builders': [self.builder]}
@@ -41,6 +59,7 @@ class RetirementTests(unittest.TestCase):
         self.log = root / 'probe.jsonl'
         self.write_log()
         self.record = {'id': 'old', 'at': 1, 'ref': 'TASK-1', 'worktree': self.tree, 'terminal': 'target',
+                       'pad_workspace': 'project', 'pad_workspace_id': 'workspace', 'pad_item_id': 'TASK-1',
                        'terminal_incarnation_id': 'incarnation', 'session_dir': self.slot,
                        'overlay': str(root / 'overlay'), 'prompt': str(root / 'prompt')}
         state.write(self.c, 'launches', {self.slot: self.record})
@@ -86,7 +105,8 @@ class RetirementTests(unittest.TestCase):
                             'publication': {'verified': True}, 'disk': {'low': False}}),
                         patch.object(restart.dispatcher, 'pad', side_effect=self.dispatcher_pad),
                         patch.object(restart.dispatcher, 'run', return_value='task-1'),
-                        patch.object(restart.launcher, '_prepare_branch', return_value='task-2'),
+                        patch.object(restart.launcher, '_prepare_branch', side_effect=lambda *a, **k: (
+                            k['next_piece_branch'] or 'task-2', next(iter(k['next_piece_candidates']), None), None)),
                         patch.object(restart.launcher, 'orca', side_effect=self.orca),
                         patch.object(restart.launcher, 'launch', return_value={'id': 'new'})]
         for p in self.patches:
@@ -161,12 +181,17 @@ class RetirementTests(unittest.TestCase):
             return self.next_edges
         if args[2] == 'PLAN-1':
             return {'ref': args[2], 'fields': {'status': self.next_parent_status}}
-        return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
+        return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1',
+                'id': args[2], 'workspace_id': 'workspace'}
 
     def pad(self, argv, cwd):
-        if argv[0] == 'omp':
-            return {'held': ['session'], 'unknown': []}
-        return self.comments if 'comments' in argv else self.item
+        if argv[1:3] == ['session', 'lease']:
+            self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
+            return {'held': self.held_sessions, 'unknown': []}
+        ref = argv[5]
+        if 'comments' in argv:
+            return [{'item_id': ref, 'workspace_id': 'workspace', **note} for note in self.comments]
+        return {'id': ref, 'workspace_id': 'workspace', **self.item}
 
     def orca(self, c, *args):
         if args[:2] == ('orchestration', 'run-show'):
@@ -215,10 +240,7 @@ class RetirementTests(unittest.TestCase):
                 'terminal': 'target', 'slot': self.slot}}}})
 
     def no_pr_restart(self):
-        with patch.dict('os.environ', ORCA_TERMINAL_HANDLE='main'), \
-                patch.object(restart.steering, 'request', return_value={
-                    'run': {'id': 'run', 'coordinator_handle': 'main'}}), \
-                patch.object(restart.threads, 'pad'):
+        with patch.object(restart.threads, 'pad'):
             return restart.restart(self.c, 'TASK-2', self.slot, 'TASK-1',
                                    no_pr_evidence='Closed below threshold; no code change')
 
@@ -249,6 +271,26 @@ class RetirementTests(unittest.TestCase):
                 state.write(self.c, 'threads-TASK-1', modified)
                 with self.assertRaisesRegex(ValueError, 'exact launch settled'):
                     self.no_pr_restart()
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+
+    def test_ordinary_investigation_restart_refuses_run_unbound_during_pad_lookup(self):
+        self.investigation()
+        ledger = state.read(self.c, 'threads-TASK-1')
+        ledger['TASK-1']['attempts']['old'].update(
+            result='No-PR: Investigation below threshold', settled_at=2)
+        state.write(self.c, 'threads-TASK-1', ledger)
+
+        def lookup(argv, cwd):
+            if argv[0] == 'pad':
+                self.main_binding.return_value = {'run': {'id': 'run', 'coordinator_handle': 'other'}}
+            return self.pad(argv, cwd)
+
+        with patch.object(restart, 'json_run', side_effect=lookup), \
+                patch.object(restart.threads, 'pad') as record_authorization:
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.run_restart()
+        record_authorization.assert_not_called()
         self.assertEqual(self.sent, [])
         self.launch.assert_not_called()
 
@@ -439,8 +481,16 @@ class RetirementTests(unittest.TestCase):
         git('config', 'user.email', 'test@example.invalid')
         git('add', 'RULES.md')
         git('commit', '-m', 'base')
-        (Path(self.slot) / 'RULES.md').write_text('user work')
-        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
+        git('switch', '-c', 'task-2-prepared')
+        collect = restart.snapshot.collect.side_effect
+
+        def save_edit(c):
+            report = collect(c)
+            (Path(self.slot) / 'RULES.md').write_text('user work')
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=save_edit), \
+                patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
             self.refused('uncommitted tracked.*old session untouched')
         self.assertFalse(self.exited)
         self.assertEqual((Path(self.slot) / 'RULES.md').read_text(), 'user work')
@@ -473,9 +523,16 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(user.read_text(), 'user')
         self.assertEqual(git('branch', '--show-current').strip(), b'main')
 
+    def test_restart_wrong_terminal_refuses_without_input(self):
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'):
+            self.refused('restart requires the configured Main terminal identity')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
     def test_finished_idle_session_exits_once_then_launches(self):
+        self.main_binding.return_value = {'run': None}
         result = self.run_restart()
         self.assertEqual(result['retirement']['stage'], 'launched')
+        self.assertNotIn('next_piece_branch', result['retirement'])
         self.assertEqual(result['retirement']['session']['id'], 'session')
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -484,24 +541,608 @@ class RetirementTests(unittest.TestCase):
         self.refused('already attempted')
 
     def same_ref(self, launched=1767225599):
+        self.prs[0].update(baseRefName='main', mergeCommit={'oid': 'a' * 40},
+                           repository={'nameWithOwner': self.c['repo'], 'databaseId': 123})
         self.record['at'] = launched
         state.write(self.c, 'launches', {self.slot: self.record})
-        self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: implement the next CLI piece',
+        self.comments = [{'id': 'next-piece', 'body': 'TASK-1 handoff: Next-Action: implement the next CLI piece',
                           'created_at': '2026-01-01T00:00:00.500Z'}]
         self.run_restart = lambda: restart.restart(self.c, 'TASK-1', self.slot, 'TASK-1')
 
     def test_same_ref_new_publication_and_concrete_handoff_allow_restart(self):
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
-        self.comments[0]['body'] = 'TASK-1 handoff: publish the TASK-1 brief.'
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
 
-    def test_same_ref_new_publication_and_concrete_brief_allow_restart(self):
+    def test_cli_fresh_piece_retirement_sync_failure_withholds_exit(self):
+        from fleet import cli
         self.same_ref()
         self.item = {'fields': {'status': 'in-progress'}}
-        self.comments[0]['body'] = 'Pad-Ref: TASK-1 Main bRiEf: implement the next CLI piece'
+        fsync = os.fsync
+
+        def fail_on_directory(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                journal = state.read(self.c, 'retirements')[self.slot]
+                self.assertEqual(journal['next_piece_branch'], 'task-1-piece-old')
+                raise OSError('injected retirement directory sync failure')
+            fsync(fd)
+
+        errors = io.StringIO()
+        with patch.object(cli, 'load', return_value=self.c), \
+                patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                              '--finished-ref', 'TASK-1']), \
+                patch.object(os, 'fsync', side_effect=fail_on_directory), redirect_stderr(errors):
+            self.assertNotEqual(cli.main(), 0)
+        self.assertIn('injected retirement directory sync failure', errors.getvalue())
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+
+    def launch_github(self, c, *args):
+        if args[:2] == ('api', 'graphql'):
+            return {'data': {'repository': {
+                'databaseId': 123, 'ref': {'prefix': 'refs/heads/', 'name': 'main',
+                                           'target': {'oid': self.github_main}}}}}
+        return []
+
+    def same_ref_repo(self, *, check_origin=False):
+        if not check_origin:
+            # Exercise branch/merge behavior against an offline Git remote.
+            self.enterContext(patch.object(restart.launcher, '_check_next_piece_origin'))
+        self.same_ref()
+        self.item = {'fields': {'status': 'in-progress'}}
+        git = self.relaunch_repo()
+        origin = Path(self.slot) / 'origin.git'
+        git('init', '--bare', str(origin))
+        git('remote', 'add', 'origin', str(origin))
+        if git('branch', '--list', 'main'):
+            git('switch', 'main')
+        else:
+            git('switch', '-c', 'main')
+        git('commit', '--allow-empty', '-m', 'published next base')
+        self.github_main = self.prs[0]['mergeCommit']['oid'] = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        git('commit', '--allow-empty', '-m', 'local-only old-branch work')
+        return git, git('rev-parse', 'HEAD').strip()
+
+    def test_cli_same_ref_restart_and_park_use_fresh_branch(self):
+        self.cli_restart_and_park()
+
+    def test_cli_same_ref_restart_withholds_builder_when_live_repo_id_changes(self):
+        self.cli_restart_and_park(live_repo_id=456)
+
+    def test_cli_same_ref_restart_cannot_use_an_earlier_id_if_final_id_is_missing(self):
+        self.cli_restart_and_park(live_repo_id=None)
+
+    def test_cli_same_ref_restart_rechecks_branch_dependent_push_url_after_checkout(self):
+        self.cli_restart_and_park(branch_push_override=True)
+
+    def test_cli_busy_or_invalid_usage_cache_after_preview_preserves_old_session(self):
+        self.cli_restart_and_park(invalid_cache='after-preview')
+
+    def test_cli_busy_or_invalid_usage_cache_after_checkout_requires_launch_recovery(self):
+        self.cli_restart_and_park(invalid_cache='after-checkout')
+
+    def test_cli_restart_withholds_replacement_if_final_quota_expires_during_probe(self):
+        self.cli_restart_and_park(expire_quota=True)
+
+    def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None,
+                             expire_quota=False):
+        from fleet import cli, parking, quota
+        git, _ = self.same_ref_repo(check_origin=True)
+        origin = str(Path(self.slot) / 'origin.git')
+        fetch, push = ('https://github.com/OWNER/Repo', 'git@github.com:Owner/REPO.git')
+        if live_repo_id != 123:
+            fetch, push = push, fetch
+        git('remote', 'set-url', 'origin', fetch)
+        git('remote', 'set-url', '--push', 'origin', push)
+        if branch_push_override:
+            conditional = Path(self.slot) / '.git' / 'next-piece-config'
+            conditional.write_text('[remote "origin"]\n\tpushurl = git@github.com:someone/fork.git\n')
+            git('config', '--local', 'includeIf.onbranch:task-1-piece-*.path', str(conditional))
+
+        rules = Path(self.slot) / 'RULES.md'
+        save_during = None
+
+        def git_transport(argv, cwd, **kwargs):
+            # Real Git checks the configured URLs; only network operations are local.
+            if argv[:1] == ['git'] and argv[1] in ('fetch', 'ls-remote'):
+                argv = ['git', '-c', f'url.{origin}.insteadOf={fetch}', *argv[1:]]
+                if save_during == 'remote' and 'ls-remote' in argv:
+                    rules.write_text('saved during remote lookup\n')
+            return commands.run(argv, cwd, **kwargs)
+
+        def pad_read(argv, cwd):
+            if argv[4] == 'comments':
+                return [{'id': 'resume', 'body': 'Resume on the pushed branch.',
+                         'created_at': '2099-01-01T00:00:00Z',
+                         'item_id': 'TASK-1', 'workspace_id': 'workspace'}]
+            if save_during == 'Pad':
+                rules.write_text('saved during Pad item lookup\n')
+            return {'id': 'TASK-1', 'workspace_id': 'workspace'}
+
+        queried = []
+
+        def github(c, *args):
+            self.assertIn('refs/heads/main', args[5])
+            queried.append('main')
+            return self.launch_github(c, *args)
+
+        real_time = restart.time.time
+        clock = real_time()
+
+        def reset_probe(*_args, **_kwargs):
+            nonlocal clock
+            if expire_quota:
+                clock += self.c['quota']['max_age_seconds'] + 1
+
+        def snapshot_at_checkout(c, *, quota_timestamps=False):
+            prepared = git('branch', '--show-current').strip() == b'task-1-piece-old'
+            if prepared:
+                self.assertTrue(self.exited)
+            repo_id = live_repo_id if prepared else 123
+            usage = (quota.collect(c, with_timestamp=quota_timestamps) if invalid_cache else
+                     {'may_start': True, 'provider': 'provider', 'fetched_at': clock})
+            return {'errors': [], 'inventory': copy.deepcopy(self.inventory), 'quota': usage,
+                    'disk': {'low': False}, 'github': {'repo_id': repo_id} if repo_id is not None else {}}
+
+        def prepare(*args, **kwargs):
+            result = self.prepare_branch(*args, **kwargs)
+            point = 'after-preview' if kwargs.get('dry_run') else 'after-checkout'
+            if invalid_cache == point:
+                state.write(cache, 'quota-openai-codex', {})
+            return result
+
+        self.builder.update(incarnation_id='incarnation', binding={'state': 'none'})
+        self.terminal['handle'] = 'target'
+        self.c.update(hooks={}, orca='/orca')
+        self.c['quota'].update(reserve_percent=10, max_age_seconds=3600)
+        if invalid_cache:
+            self.quota.side_effect = self.collect_quota
+            self.c['builder'].update(model='openai-codex/test', resolved_model='openai-codex/test')
+            cache = {'_state': str(Path(self.c['_state']).with_name('_shared'))}
+            state.write(cache, 'quota-openai-codex', {
+                'checked_at': clock, 'fetched_at': clock,
+                'windows': [{'window': '5h', 'accounts': 1, 'remaining_percent': 90}]})
+        self.c['builder']['footer'] = ''
+        self.c['builder']['idle_seconds'] = 2700
+        (Path(self.slot) / '.gitignore').write_text('private-note\n')
+        git('add', '.gitignore')
+        git('commit', '-m', 'old branch ignores private note')
+        (Path(self.slot) / '.git/info/exclude').write_text('*\n!private-note\n')
+        old_head = git('rev-parse', 'HEAD').strip()
+        user_file = Path(self.slot) / 'private-note'
+        user_file.write_text('leave intact')
+
+        def native(c, *args):
+            if args[:2] == ('worktree', 'set'):
+                return {}
+            if args[:2] == ('terminal', 'send'):
+                if args[-2] != '/exit':
+                    self.assertFalse(branch_push_override or live_repo_id != 123 or invalid_cache or expire_quota,
+                                     'unexpected replacement input')
+                    self.assertTrue(self.exited)
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
+                    return {'accepted': True}
+                self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+                reply = self.orca(c, *args)
+                self.builder['shell_ready'] = True
+                return reply
+            return self.orca(c, *args)
+
+        def invoke(*args, expected=0):
+            output, errors = io.StringIO(), io.StringIO()
+            with patch.object(cli.sys, 'argv', ['fleet', *args]), redirect_stdout(output), redirect_stderr(errors):
+                self.assertEqual(cli.main(), expected, errors.getvalue())
+            return errors.getvalue() if expected else json.loads(output.getvalue())
+
+        with patch.object(cli, 'load', return_value=self.c), \
+                patch.object(restart.snapshot, 'collect', side_effect=snapshot_at_checkout), \
+                patch.object(restart.launcher, '_prepare_branch', side_effect=prepare), \
+                patch.object(restart.launcher, 'run', side_effect=git_transport), \
+                patch.object(parking, 'run', side_effect=git_transport), \
+                patch.object(restart.launcher, 'gh', side_effect=github), \
+                patch.object(restart.launcher, 'check_saved_resets', side_effect=reset_probe), \
+                patch.object(restart.time, 'time', side_effect=lambda: clock if expire_quota else real_time()), \
+                patch.object(restart.launcher.health, 'binding', return_value={'state': 'none'}), \
+                patch.object(restart.launcher, 'orca', side_effect=native), \
+                patch.object(restart, 'orca', side_effect=native):
+            self.launch.side_effect = self.launch_builder
+            args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            if invalid_cache:
+                error = invoke(*args, expected=2)
+                self.assertIn('openai-codex usage cache unavailable (busy or invalid)', error)
+                if invalid_cache == 'after-preview':
+                    self.assertIn('old session untouched', error)
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+                else:
+                    self.assertIn('old session retired', error)
+                    self.assertIn('launch TASK-1 --slot', error)
+                    self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+                    self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                return
+            if expire_quota:
+                error = invoke(*args, expected=2)
+                self.assertIn('provider usage unavailable or stale', error)
+                self.assertIn('old session retired', error)
+                self.assertIn('no builder input sent', error)
+                self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                return
+            if branch_push_override or live_repo_id != 123:
+                error = invoke(*args, expected=2)
+                self.assertIn('requires one canonical GitHub push URL' if branch_push_override else
+                              'final admission did not verify the next-piece GitHub repository ID', error)
+                if branch_push_override:
+                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
+                self.assertIn('old session retired', error)
+                self.assertEqual(queried, ['main', 'main'])
+                self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], 'old')
+                self.assertNotEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'],
+                                    'launch-attempted')
+                return
+            result = invoke(*args)
+            self.assertEqual(queried, ['main', 'main'])
+            launch = result['launch']
+            self.assertEqual(launch['branch'], 'task-1-piece-old')
+            self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'))
+            self.assertEqual(git('rev-parse', 'task-1-wip').strip(), old_head)
+            self.assertEqual(user_file.read_text(), 'leave intact')
+            self.assertEqual(launch['untracked_files'], ['private-note'])
+            self.assertEqual(launch['untracked_count'], 1)
+            notice = next(line for line in Path(launch['prompt']).read_text().splitlines()
+                          if line.startswith('Pre-existing untracked files'))
+            self.assertIn('"private-note"', notice)
+            git('push', origin, 'HEAD')
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'), \
+                    patch.object(restart.threads, 'request', return_value={'run': None}), \
+                    patch.object(restart.threads, 'orca', side_effect=self.orca), \
+                    patch.object(restart.threads, 'pad'), \
+                    patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}) as park_send, \
+                    patch.object(parking, 'json_run', side_effect=pad_read):
+                opened = invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
+                for name, value in (('GIT_INDEX_FILE', str(Path(self.slot) / 'alternate-index')),
+                                    ('GIT_DIR', ''), ('GIT_WORK_TREE', ''), ('GIT_COMMON_DIR', '')):
+                    with self.subTest(override=name), patch.dict(os.environ, {name: value}):
+                        error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                        self.assertIn(f'unset {name}', error)
+                        self.assertEqual(state.read(self.c, 'parks', {}), {})
+                        park_send.assert_not_called()
+                for flag in ('assume-unchanged', 'skip-worktree'):
+                    git('update-index', '--' + flag, 'RULES.md')
+                    error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                    self.assertIn('assume-unchanged or skip-worktree', error)
+                    git('update-index', '--no-' + flag, 'RULES.md')
+                original = rules.read_bytes()
+                git('sparse-checkout', 'set', '--no-cone', '/private-note')
+                self.assertFalse(rules.exists())
+                rules.write_bytes(original)  # Backup restore, without writing the index.
+                error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                self.assertIn('sparse checkout', error)
+                git('sparse-checkout', 'disable')
+                for save_during in ('remote', 'Pad'):
+                    with self.subTest(save_during=save_during):
+                        error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                        self.assertIn('clean tracked worktree', error)
+                        self.assertEqual(state.read(self.c, 'parks', {}), {})
+                        park_send.assert_not_called()
+                        rules.write_bytes(original)
+                save_during = None
+                parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+            self.assertEqual(opened['attempt'], launch['id'])
+            self.assertEqual(parked['branch'], launch['branch'])
+            self.assertEqual(parked['head'].encode(), git('rev-parse', 'HEAD').strip())
+            self.assertEqual(parking.completion(self.c, 'TASK-1', launch)['park'], parked)
+
+    def test_same_ref_restart_refuses_non_main_publication_before_exit(self):
+        self.same_ref()
+        self.prs[0]['baseRefName'] = 'integration'
+        self.refused('new PR merged into main')
+
+    def add_same_ref_pr(self, number, merged, oid):
+        self.prs.append(dict(self.prs[0], number=number, mergedAt=merged,
+                             url=f'https://example/pr/{number}', mergeCommit={'oid': oid}))
+
+    def test_same_ref_restart_uses_newest_reachable_merge_with_later_handoff(self):
+        git, old_head = self.same_ref_repo()
+        earliest_reachable = self.github_main
+        self.prs[0]['mergeCommit']['oid'] = old_head.decode()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newest reachable publication with a handoff')
+        selected_merge = git('rev-parse', 'HEAD').decode().strip()
+        git('commit', '--allow-empty', '-m', 'published after all handoffs')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        self.add_same_ref_pr(7, '2026-01-01T00:00:00.100Z', earliest_reachable)
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', earliest_reachable)
+        self.add_same_ref_pr(3, '2026-01-01T00:00:00.200Z', selected_merge)
+        self.add_same_ref_pr(4, '2026-01-01T00:00:00.300Z', old_head.decode())
+        self.add_same_ref_pr(5, '2026-01-01T00:00:00.400Z', 'b' * 40)
+        self.add_same_ref_pr(6, '2026-01-01T00:00:00.600Z', self.github_main)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion'], {
+            'finished_ref': 'TASK-1', 'pr': 'https://example/pr/3', 'main_merge': selected_merge,
+            'main_repo_id': 123, 'handoff': 'next-piece', 'pad_workspace': 'project',
+            'pad_workspace_id': 'workspace', 'pad_item_id': 'TASK-1'})
+        github_main.assert_called_once()
+        self.assertTrue(self.exited)
+
+    def test_same_ref_restart_refuses_when_no_merge_is_in_main_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        self.prs[0]['mergeCommit']['oid'] = old_head.decode()
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('merge commit is not reachable from fetched main.*old session untouched')
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+        self.assertEqual(self.sent, [])
+
+    def test_same_ref_restart_refuses_inconclusive_ancestry_before_exit(self):
+        git, _ = self.same_ref_repo()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newest reachable merge')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', self.github_main)
+        execute = commands._execute
+
+        for mode, error in (('timeout', 'timed out'), (128, 'could not determine merge ancestry'),
+                            (1, 'could not determine merge ancestry'), (0, 'could not determine merge ancestry')):
+            with self.subTest(mode=mode):
+                def ancestry_error(argv, *args, **kwargs):
+                    if argv[1:4] == ['merge-base', '--is-ancestor', self.github_main]:
+                        if mode == 'timeout':
+                            raise CommandError('git unavailable or timed out')
+                        return subprocess.CompletedProcess(argv, mode, '', 'error: bad object')
+                    return execute(argv, *args, **kwargs)
+
+                with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                        patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                        patch.object(commands, '_execute', side_effect=ancestry_error):
+                    self.refused(f'{error}.*old session untouched')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_same_ref_restart_requires_full_history_only_to_fall_back(self):
+        git, _ = self.same_ref_repo()
+        older = self.github_main
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'newer qualifying merge')
+        newer = git('rev-parse', 'HEAD').decode().strip()
+        git('commit', '--allow-empty', '-m', 'shallow boundary')
+        git('branch', 'boundary')
+        git('switch', '-c', 'side', older)
+        git('commit', '--allow-empty', '-m', 'side still reaches older merge')
+        git('switch', 'main')
+        git('merge', '--no-ff', 'side', '-m', 'main reaches both merges')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('merge-base', '--is-ancestor', newer, self.github_main)
+        git('push', 'origin', 'main', 'boundary')
+        git('switch', 'task-1-wip')
+        git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', newer)
+
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            execute = commands._execute
+
+            def unshallow_after_negative(argv, *args, **kwargs):
+                result = execute(argv, *args, **kwargs)
+                if argv[1:4] == ['merge-base', '--is-ancestor', newer]:
+                    self.assertEqual(result.returncode, 1)
+                    git('fetch', '--unshallow', 'origin')
+                return result
+
+            with patch.object(commands, '_execute', side_effect=unshallow_after_negative):
+                self.refused('fallback requires non-shallow Git history.*old session untouched')
+            self.assertEqual(git('rev-parse', '--is-shallow-repository').strip(), b'false')
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+            git('fetch', '--depth=1', 'origin', 'refs/heads/boundary:refs/remotes/origin/boundary')
+            self.prs.pop()
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], older)
+        self.assertTrue(self.exited)
+
+    def test_same_ref_restart_refuses_promisor_before_probing_multiple_merges(self):
+        git, _ = self.same_ref_repo()
+        known = self.github_main
+        self.add_same_ref_pr(2, '2026-01-01T00:00:00.200Z', 'b' * 40)
+        with patch.object(restart.launcher, '_prepare_branch', side_effect=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github) as github_main:
+            for key, value in (('remote.origin.promisor', 'true'),
+                               ('extensions.partialClone', 'origin'),
+                               ('remote.origin.partialclonefilter', 'blob:none')):
+                with self.subTest(key=key):
+                    git('config', key, value)
+                    self.refused('requires a non-partial Git clone.*old session untouched')
+                    github_main.assert_not_called()
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    git('config', '--unset', key)
+
+            git('config', 'remote.origin.promisor', 'false')
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['main_merge'], known)
+
+    def test_cli_fresh_piece_refuses_ignored_and_untracked_collisions_before_exit(self):
+        from fleet import cli
+        git, old_head = self.same_ref_repo()
+        root = Path(self.slot)
+        git('switch', 'main')
+        (root / 'ignored-dir').mkdir()
+        (root / 'ignored-dir/target').write_text('tracked descendant')
+        (root / 'untracked-dir').write_text('tracked replacement')
+        (root / 'ignored-pipe').write_text('tracked FIFO replacement')
+        names = [f'ignored-{i:02}' for i in range(50)]
+        for name in names:
+            (root / name).write_text('incoming')
+        git('add', '--', 'ignored-dir/target', 'untracked-dir', 'ignored-pipe', *names)
+        git('commit', '-m', 'track colliding paths on main')
+        self.github_main = git('rev-parse', 'HEAD').decode().strip()
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        (root / '.git/info/exclude').write_text('ignored-*\n')
+        (root / 'untracked-dir').mkdir()
+        paths = ['ignored-dir', 'untracked-dir/keep', *names]
+        for path in paths:
+            (root / path).write_text('local bytes')
+        os.mkfifo(root / 'ignored-pipe')
+        os.mkfifo(root / 'untracked-dir/local-pipe')
+
+        def invoke():
+            errors = io.StringIO()
+            with patch.object(cli, 'load', return_value=self.c), \
+                    patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                                  '--finished-ref', 'TASK-1']), \
+                    patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                    patch.object(restart.launcher, 'gh', side_effect=self.launch_github), \
+                    redirect_stderr(errors):
+                self.assertEqual(cli.main(), 2, errors.getvalue())
+            self.assertIn('move conflicting paths aside and retry', errors.getvalue())
+            self.assertIn('old session untouched', errors.getvalue())
+            return errors.getvalue()
+
+        git('check-ignore', '--', 'ignored-00', 'ignored-dir', 'ignored-pipe')
+        bounded = invoke()
+        listed = bounded.split('(up to 50 shown): ', 1)[1].split(';', 1)[0].split(', ')
+        self.assertEqual(len(listed), 50)
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+        for path in paths:
+            self.assertEqual((root / path).read_text(), 'local bytes')
+        # Keep one exact collision plus both file/directory conflicts to
+        # check the diagnostic without depending solely on the path limit.
+        for name in names[1:]:
+            (root / name).rename(root / f'preserved-{name}')
+        details = invoke()
+        for path in ('ignored-00', 'ignored-dir', 'ignored-pipe', 'untracked-dir/keep',
+                     'untracked-dir/local-pipe'):
+            self.assertIn(repr(path), details)
+        self.assertTrue((root / 'ignored-pipe').is_fifo())
+        self.assertTrue((root / 'untracked-dir/local-pipe').is_fifo())
+        self.assertEqual(self.sent, [])
+
+    def test_same_ref_next_piece_refuses_wrong_github_main_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        git('switch', 'main')
+        git('commit', '--allow-empty', '-m', 'fork-only change')
+        git('push', 'origin', 'main')
+        git('switch', 'task-1-wip')
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.refused('fetched main does not match.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
+    def test_cli_fresh_piece_refuses_noncanonical_effective_origin_before_exit(self):
+        from fleet import cli
+        git, old_head = self.same_ref_repo(check_origin=True)
+        self.assertEqual(git('ls-remote', 'origin', 'main').split()[0], self.github_main.encode())
+        canonical = 'https://github.com/owner/repo'
+        fork = 'https://github.com/fork/repo'
+        git('remote', 'set-url', 'origin', canonical)
+        rewrite = f'url.{fork}.insteadOf'
+
+        def local_transport(argv, cwd, **kwargs):
+            if argv[:1] == ['git'] and argv[1] in ('fetch', 'ls-remote'):
+                raise AssertionError('origin should be rejected before remote Git operations')
+            return commands.run(argv, cwd, **kwargs)
+
+        for key, values, field in (
+                (rewrite, [canonical], 'fetch'),
+                ('remote.origin.pushurl', [fork], 'push'),
+                ('remote.origin.pushurl', [canonical, 'git@github.com:Owner/Repo.git'], 'push'),
+                ('remote.origin.pushurl', ['ssh://git@github.com/owner/repo'], 'push'),
+                ('remote.origin.pushurl', ['git@github.com:Owner/Repo.git\r'], 'push')):
+            with self.subTest(key=key, values=values):
+                for value in values:
+                    if value.endswith('\r'):
+                        with (Path(self.slot) / '.git/config').open('ab') as config:
+                            config.write(f'\n[remote "origin"]\n\tpushurl = "{value}"\n'.encode())
+                    else:
+                        git('config', '--add', key, value)
+                errors = io.StringIO()
+                with patch.object(cli, 'load', return_value=self.c), \
+                        patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
+                                                      '--finished-ref', 'TASK-1']), \
+                        patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                        patch.object(restart.launcher, 'run', side_effect=local_transport), \
+                        patch.object(restart.launcher, 'gh', side_effect=AssertionError('unexpected main lookup')), \
+                        redirect_stderr(errors):
+                    self.assertEqual(cli.main(), 2)
+                self.assertIn(f'canonical GitHub {field} URL', errors.getvalue())
+                self.assertIn('old session untouched', errors.getvalue())
+                git('config', '--unset-all', key)
+        self.assertEqual(self.sent, [])
+        self.launch.assert_not_called()
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+
+    def test_same_ref_next_piece_refuses_changed_repository_id_even_at_equal_tip(self):
+        git, old_head = self.same_ref_repo()
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+            self.prs[0]['repository']['databaseId'] = 456
+            self.refused('requires the GitHub repository ID.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
+    def test_same_ref_next_piece_refuses_git_worktree_override_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        with tempfile.TemporaryDirectory() as other:
+            git('clone', '--branch', 'main', str(Path(self.slot) / 'origin.git'), other)
+            with patch.dict(os.environ, GIT_WORK_TREE=other), \
+                    patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                    patch.object(restart.launcher, 'gh', side_effect=self.launch_github):
+                self.refused('Git environment overrides.*GIT_WORK_TREE.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--list', 'task-1-piece-old'), b'')
+
+    def test_same_ref_next_piece_refuses_incomplete_park_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        state.write(self.c, 'parks', {self.record['id']: {'status': 'sending'}})
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
+                patch.object(restart.launcher, 'gh', return_value=[]):
+            self.refused('stale fresh-piece plan plus PARK record.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+
+    def test_same_ref_next_piece_refuses_dirty_or_existing_destination_before_exit(self):
+        git, old_head = self.same_ref_repo()
+        rules = Path(self.slot) / 'RULES.md'
+        rules.write_text('user edit')
+        with patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch):
+            self.refused('uncommitted tracked.*old session untouched')
+            self.assertEqual(rules.read_text(), 'user edit')
+            rules.write_text('rules')
+            git('branch', 'task-1-piece-old')
+            self.refused('next-piece branch already exists.*old session untouched')
+        self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+        self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+
+    def test_same_ref_new_publication_and_structured_handoff_allow_restart(self):
+        self.same_ref()
+        self.comments[0]['body'] = 'TASK-1 handoff: Next-Action: Extend <example>'
+        self.item = {'fields': {'status': 'in-progress'}}
         result = self.run_restart()
         self.assertEqual(result['retirement']['completion']['handoff'], 'next-piece')
         self.assertEqual(self.sent[0][-3:], ('--text', '/exit', '--enter'))
@@ -517,10 +1158,25 @@ class RetirementTests(unittest.TestCase):
                 self.same_ref(launched)
                 self.refused('merged after this launch')
 
+    def test_structured_handoff_placeholders_do_not_authorize_restart(self):
+        for action in ('<<action>>', '...', '---', '... <draft <action>> ---'):
+            with self.subTest(action=action):
+                self.same_ref()
+                self.comments[0]['body'] = f'TASK-1 handoff: Next-Action: {action}'
+                with self.assertRaisesRegex(ValueError, 'needs a concrete next-piece note'):
+                    restart._completion(self.c, 'TASK-1', 'TASK-1', self.record)
+
     def test_same_ref_old_or_marker_only_note_refuses(self):
         for body, created in (
-                ('TASK-1 brief: implement next piece', '2025-12-31T23:59:59Z'),
-                ('TASK-1 handoff: implement next piece', '2026-01-01T00:00:00Z'),
+                ('TASK-1 handoff: Next-Action: implement next piece', '2025-12-31T23:59:59Z'),
+                ('TASK-1 handoff: Next-Action: implement next piece', '2026-01-01T00:00:00Z'),
+                ('TASK-1 handoff pending', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: implement next piece', '2026-01-01T00:00:01Z'),
+                ('TASK-1 brief: implement next piece', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action:\nImplement later', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action: TBD', '2026-01-01T00:00:01Z'),
+                ('TASK-1 handoff: Next-Action: <action>', '2026-01-01T00:00:01Z'),
+                ('TASK-10 handoff: Next-Action: implement next piece', '2026-01-01T00:00:01Z'),
                 ('TASK-1 handoff:', '2026-01-01T00:00:01Z'),
                 ('Pad-Ref: TASK-1 Main brief:', '2026-01-01T00:00:01Z'),
                 ('TASK-1 brief:\n\nStatus: waiting for Main to decide.', '2026-01-01T00:00:01Z'),
@@ -538,8 +1194,8 @@ class RetirementTests(unittest.TestCase):
                 self.refused(
                     r'same-task restart needs a concrete next-piece note on TASK-1 posted after '
                     r'PR #1 merged at 2026-01-01T00:00:00Z \(https://example/pr/1\); '
-                    r'post a Pad comment whose first line is "TASK-1 handoff: <next piece>" or '
-                    r'"TASK-1 brief: <next piece>", then rerun the same command')
+                    r'post a Pad comment whose first line is "TASK-1 handoff: Next-Action: <action>", '
+                    r'then rerun the same command')
 
     def test_same_ref_launch_timestamp_must_be_valid(self):
         for launched in (None, '2026-01-01', True, float('nan'), float('inf')):
@@ -563,6 +1219,80 @@ class RetirementTests(unittest.TestCase):
             **self.builder, 'path': '/other-slot', 'terminal': 'other',
             'task': 'TASK-1', 'worktree': 'other-tree', 'incarnation_id': 'other-incarnation'})
         self.refused('already assigned')
+
+    def test_restart_passes_the_path_checked_by_version_preflight(self):
+        compatible = '/main-tools/omp'
+        with patch.object(service_env.shutil, 'which', return_value=compatible), \
+                patch.object(service_env, 'run', wraps=service_env.run) as probe:
+            self.run_restart()
+        self.assertEqual(probe.call_args.args[0], [compatible, '--version'])
+        self.assertEqual(self.launch.call_args.kwargs['_replacement_omp'], compatible)
+
+    def test_incompatible_replacement_withholds_exit(self):
+        self.version = b'omp/19.4.1\n'
+        self.refused('requires omp 19.4.2 or newer')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_active_second_pane_during_stock_preflight_withholds_exit(self):
+        def probe_version(*args, **kwargs):
+            self.inventory['builders'].append({**self.builder, 'terminal': 'new-pane'})
+            return subprocess.CompletedProcess(args[0], 0, self.version)
+
+        with patch.object(service_env, 'run', side_effect=probe_version):
+            self.refused('slot must have exactly one non-shell session')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_draft_seen_by_post_preflight_census_withholds_exit(self):
+        stock_probe, target = restart.require_session_id_support, restart._target
+        preflight_done = False
+
+        def version(*args, **kwargs):
+            nonlocal preflight_done
+            result = stock_probe(*args, **kwargs)
+            preflight_done = True
+            return result
+
+        def with_draft(*args, **kwargs):
+            if preflight_done:
+                self.builder['ui_state'] = 'draft'
+                self.screen = ['finished', ' π > ◑ GPT-6.1 Sol >', '╰─ draft command']
+            return target(*args, **kwargs)
+
+        with patch.object(restart, 'require_session_id_support', side_effect=version), \
+                patch.object(restart, '_target', side_effect=with_draft):
+            self.refused('contains a draft')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_contended_retirement_intent_withholds_exit(self):
+        with state.lock(self.c, 'retirements', wait_seconds=0):
+            self.refused('retirements already running')
+        self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
+    def test_restart_requires_sole_journal_with_exact_recorded_session(self):
+        self.record['session_id'] = 'session'
+        state.write(self.c, 'launches', {self.slot: self.record})
+        self.refused('filename does not match the recorded session ID')
+        matching = self.log.with_name('probe_session.jsonl')
+        self.log.rename(matching)
+        self.log = matching
+        self.events[0]['id'] = 'other'
+        self.write_log()
+        self.refused('header does not match the recorded session ID')
+        self.events[0]['id'] = 'session'
+        self.write_log()
+        other = self.log.with_name('another.jsonl')
+        other.touch()
+        self.refused('session log absent or ambiguous')
+        other.unlink()
+        self.argv[0] = str(Path(self.slot) / 'removed-alias' / 'omp')
+        self.argv[-1:-1] = ['--session-id', 'session']
+        self.record['argv'] = self.argv
+        state.write(self.c, 'launches', {self.slot: self.record})
+        (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in self.argv) + b'\0')
+        self.held_sessions = []
+        self.refused('recorded session is no longer positively owned')
+        self.held_sessions = ['session']
+        self.assertEqual(self.run_restart()['retirement']['session']['id'], 'session')
 
     def test_reply_residue_is_cleared_once_before_launch(self):
         self.residue = '16;8t'
@@ -1167,8 +1897,8 @@ class RetirementTests(unittest.TestCase):
     def test_git_diagnostics_survive_retirement_receipt_and_cli(self):
         from fleet import cli
         error = CommandError('git exited 128')
-        error.command = 'git switch --no-track -c task-2-test origin/main'
-        error.stderr = 'fatal: invalid reference: origin/main'
+        error.command = 'git switch --no-track -c task-2-test refs/remotes/origin/main'
+        error.stderr = 'fatal: invalid reference: refs/remotes/origin/main'
         self.launch.side_effect = error
         stderr = io.StringIO()
         with patch.object(cli, 'load', return_value=self.c), \
@@ -1261,6 +1991,55 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result['retirement']['stage'], 'launched')
         self.assertEqual(len(self.sent), 1)
 
+    def test_card_claim_appearing_during_completion_lookup_refuses_before_exit(self):
+        other = str(Path(self.slot) / 'other')
+        self.c['builder']['slots'].append(other)
+        self.inventory['worktrees'].append({'path': other, 'id': 'other-tree'})
+        completion = restart._completion
+
+        def claim(*args, **kwargs):
+            result = completion(*args, **kwargs)
+            self.inventory['worktrees'][-1]['comment'] = 'TASK-2: picked up in another slot'
+            return result
+
+        with patch.object(restart, '_completion', side_effect=claim):
+            self.refused(f'TASK-2 already assigned to {other}')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_dependency_added_during_snapshot_refuses_before_exit(self):
+        collect = restart.snapshot.collect.side_effect
+
+        def add_dependency(c):
+            report = collect(c)
+            self.next_edges = [{'link_type': 'blocks', 'target_ref': 'TASK-2',
+                                'source_ref': 'TASK-3', 'source_status': 'open'}]
+            return report
+
+        with patch.object(restart.snapshot, 'collect', side_effect=add_dependency):
+            self.refused('blocked by TASK-3')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_reparented_next_task_refuses_before_exit(self):
+        self.c['builder'].update(
+            plan_models={'PLAN-2': {'model': 'other/model', 'thinking': 'high'}},
+            allowed_models={'other/model': ['high']})
+        original = self.dispatcher_pad
+        task_reads = 0
+
+        def reparent(c, *args):
+            nonlocal task_reads
+            if args == ('item', 'show', 'TASK-2'):
+                task_reads += 1
+                item = original(c, *args)
+                return {**item, 'parent_ref': 'PLAN-2'} if task_reads > 1 else item
+            if args == ('item', 'show', 'PLAN-2'):
+                return {'ref': 'PLAN-2', 'fields': {'status': 'active'}}
+            return original(c, *args)
+
+        with patch.object(restart.dispatcher, 'pad', side_effect=reparent):
+            self.refused('task reparented during launch; retry')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
     def test_competing_next_builder_still_refuses(self):
         self.builder.update(task='TASK-2', worktree='tree', incarnation_id='incarnation')
         self.inventory['builders'].append(dict(self.builder, path='/other', worktree='other', terminal='other'))
@@ -1285,6 +2064,19 @@ class RetirementTests(unittest.TestCase):
             self.refused('final assistant|later work')
         self.assertFalse(self.exited)
         self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_wrong_model_on_another_active_builder_withholds_before_exit(self):
+        self.c['builder']['max'] = 2
+        self.inventory['builders'].append({'terminal': 'other', 'path': '/other',
+                                           'connected': True, 'shell_ready': False,
+                                           'flags': ['wrong_model']})
+        self.refused('/other has an active builder flagged wrong_model')
+        self.assertIsNone(state.read(self.c, 'retirements'))
+
+    def test_restart_allows_replacing_its_own_wrong_model_session(self):
+        self.builder['flags'] = ['wrong_model']
+        self.assertEqual(self.run_restart()['retirement']['stage'], 'launched')
+        self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
 
     def test_replacement_cap_excludes_only_its_own_active_terminal(self):
         # Own active target fits max=1, as the successful restart test proves.
@@ -1321,8 +2113,8 @@ class RetirementTests(unittest.TestCase):
                 self.screen = ['finished', ' π > ◑ GPT >', *composer]
                 self.refused('draft|ambiguous')
 
-    def write_stat(self, status='S', foreground='123'):
-        fields = [status, '1', '123', '1', '456', foreground] + ['0'] * 13 + ['1000']
+    def write_stat(self, status='S', foreground='123', session='1'):
+        fields = [status, '1', '123', session, '456', foreground] + ['0'] * 13 + ['1000']
         (self.process / 'stat').write_text('123 (omp) ' + ' '.join(fields))
 
     def test_deleted_updater_backup_allows_exact_retirement(self):
@@ -1354,6 +2146,14 @@ class RetirementTests(unittest.TestCase):
                 argv = [argv0, *self.argv[1:]]
                 (self.process / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
                 self.refused('no unique matching foreground')
+
+    def test_exec_only_retirement_requires_omp_to_lead_its_own_tty_session(self):
+        record = self.record | {'pty_process': 'exec-omp'}
+        self.write_stat(session='1')
+        with self.assertRaisesRegex(ValueError, 'no unique matching foreground'):
+            restart._foreground(self.c, record, self.slot, 'target')
+        self.write_stat(session='123')
+        self.assertEqual(restart._foreground(self.c, record, self.slot, 'target')['pid'], 123)
 
     def test_held_old_lease_with_different_foreground_process_never_receives_exit(self):
         # Lease, old completed log, and exact pane idle remain positive.

@@ -2,14 +2,16 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
 import sys
 import time
-from . import dispatcher, github, health, launcher, snapshot, state, steering, threads
+from . import dispatcher, github, health, launcher, legacy_pad, quota, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
+from .service_env import _executable_identity, require_session_id_support
 
 # Exact observed omp (type, customType) encodings; never allow arbitrary custom events.
 POST_TURN_METADATA = frozenset({
@@ -64,14 +66,27 @@ def _final_stop(events):
 
 
 
+def _recorded_executable(record):
+    argv = record.get('argv')
+    if argv is None:
+        return 'omp'
+    if (not isinstance(argv, list) or len(argv) < 2
+            or not all(isinstance(arg, str) and arg for arg in argv)
+            or (argv[0] != 'omp' and (not Path(argv[0]).is_absolute() or Path(argv[0]).name != 'omp'))):
+        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
+    return argv[0]
+
+
 def _foreground(c, record, slot, handle):
     """Bind the one private launch directory to a live foreground Linux OMP."""
     if not sys.platform.startswith('linux') or not PROC.is_dir():
         raise ValueError('automatic restart unsupported on this platform: requires local Linux /proc '
                          'exact foreground argv/cwd/terminal-routing ownership proof; retirement withheld')
-    if not all(record.get(key) for key in ('overlay', 'session_dir', 'prompt')):
+    if not record.get('session_dir') or (
+            'executable_identity' not in record and not (record.get('overlay') and record.get('prompt'))):
         raise ValueError('launch lacks foreground process binding')
     argv = record.get('argv')
+    executable = _recorded_executable(record)
     if argv is None:
         nonce = record.get('id')
         if (not isinstance(nonce, str) or not nonce.isdecimal()
@@ -82,9 +97,6 @@ def _foreground(c, record, slot, handle):
                              'verified idle /exit + reconcile + launch; retirement withheld')
         expected = None
         extension = c['builder'].get('orca_status_extension')
-    elif (not isinstance(argv, list) or len(argv) < 2 or argv[0] != 'omp'
-          or not all(isinstance(arg, str) and arg for arg in argv)):
-        raise ValueError('old launch receipt has invalid recorded argv; retirement withheld')
     else:
         expected = argv[1:]
         extension = record.get('orca_status_extension')
@@ -95,7 +107,7 @@ def _foreground(c, record, slot, handle):
     for proc in PROC.glob('[0-9]*'):
         try:
             argv = [part.decode() for part in (proc / 'cmdline').read_bytes().split(b'\0') if part]
-            if not argv or Path(argv[0]).name != 'omp':
+            if not argv or (Path(argv[0]).name != 'omp' if executable == 'omp' else argv[0] != executable):
                 continue
             if expected is None:
                 args = argv[1:]
@@ -112,7 +124,12 @@ def _foreground(c, record, slot, handle):
             # background group, can own the terminal input we are about to send.
             if before[0] not in ('R', 'S') or before[2] != before[5] or int(before[4]) == 0 or int(before[5]) <= 0:
                 continue
+            if record.get('pty_process') == 'exec-omp' and (before[2] != proc.name or before[3] != proc.name):
+                continue  # OMP must own the PTY session, not run under a returning shell.
             if not omp_executable((proc / 'exe').readlink(), argv[0]) or str((proc / 'cwd').resolve()) != slot:
+                continue
+            if ('executable_identity' in record and
+                    _executable_identity(proc / 'exe') != record['executable_identity']):
                 continue
             # Inspect only equality of this routing key; never log environments.
             if ('ORCA_TERMINAL_HANDLE=' + handle).encode() not in (proc / 'environ').read_bytes().split(b'\0'):
@@ -140,14 +157,17 @@ def _timestamp(value):
     raise ValueError('publication/handoff timestamp is missing, malformed, or lacks timezone')
 
 
-def _merged_prs(c, finished, date_filter):
+def _merged_prs(c, finished, date_filter, *, fresh_piece=False):
     """Search is only a prefilter; prove every page arrived before using it."""
     query = '''
     query($search: String!, $cursor: String) {
       search(query: $search, type: ISSUE, first: 100, after: $cursor) {
         issueCount
         pageInfo { hasNextPage endCursor }
-        nodes { ... on PullRequest { number title body mergedAt url } }
+        nodes { ... on PullRequest {
+          number title body mergedAt url baseRefName mergeCommit { oid }
+          repository { nameWithOwner databaseId }
+        } }
       }
     }'''
     search = f'repo:{c["repo"]} is:pr is:merged in:title,body "{finished}" merged:{date_filter}'
@@ -155,6 +175,8 @@ def _merged_prs(c, finished, date_filter):
     cursor, total = None, None
     while True:
         args = ['api', 'graphql', '-f', 'query=' + query, '-f', 'search=' + search]
+        if fresh_piece:
+            args += ['--hostname', 'github.com']
         if cursor is not None:
             args += ['-f', 'cursor=' + cursor]
         try:
@@ -212,6 +234,8 @@ def _launch_time(record):
 
 def _finished_completion(c, ref, record):
     """Prove this launch completed, without requiring a next-task handoff."""
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     launched = _launch_time(record)
     from .parking import completion
     parked = completion(c, ref, record)
@@ -226,7 +250,8 @@ def _finished_completion(c, ref, record):
         if (pattern.search(pr['title'] + '\n' + (pr['body'] or ''))
                 and _timestamp(pr['mergedAt']) > launched):
             return {'finished_ref': ref, 'pr': pr['url']}
-    raise ValueError('finished task requires a new merged PR after this launch or a validated park receipt')
+    raise ValueError('finished task requires a new merged PR after this launch, a validated park receipt, '
+                     'or a settled No-PR result with Pad done')
 
 
 def _investigation_completion(c, finished, record, evidence=None):
@@ -256,8 +281,12 @@ def _investigation_completion(c, finished, record, evidence=None):
             or attempt.get('slot') != record['worktree']['path']):
         raise ValueError('no-PR completion requires the exact launch settled thread result; '
                          'record fleet thread result before restarting or reporting readiness')
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
                      finished, '--format', 'json'], c['root'])
+    if 'pad_workspace' in record:
+        legacy_pad.check_primary(c, record, item)
     if dispatcher.fields(item).get('status') != 'done':
         raise ValueError('no-PR completion requires Pad done; finish the investigation on Pad first')
     if not explicit_main and _launch_time({'at': attempt.get('settled_at')}) <= _launch_time(record):
@@ -269,19 +298,51 @@ def _investigation_completion(c, finished, record, evidence=None):
             'result': result}
 
 
-def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False):
+def _has_handoff_action(action):
+    if action.casefold() == 'tbd' or (action.startswith('<') and action.endswith('>')):
+        return False
+    # Matched angle spans can nest. Only text outside them counts as action.
+    open_spans = []
+    for char in action:
+        if char == '<':
+            open_spans.append(False)
+        elif char == '>' and open_spans:
+            open_spans.pop()
+        elif char.isascii() and char.isalnum():
+            if not open_spans:
+                return True
+            open_spans[-1] = True
+    return any(open_spans)
+
+
+def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structured=False):
+    ids = legacy_pad.binding(c, record)
+    if ref != finished:
+        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                         ref, '--format', 'json'], c['root'])
+        next_ids = legacy_pad.item_ids(item)
+        if not next_ids[1] or ids[0] != next_ids[0]:
+            raise ValueError('next Pad item does not match the legacy launch workspace')
+        ids = next_ids
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
-    brief = (re.compile(r'[ \t]*(?:Pad-Ref:[ \t]*)?([A-Z]+-\d+)'
-                        r'[ \t]+(?:Main[ \t]+)?brief:(.*)', re.I)
-             if allow_brief else None)
+    prefix = f'{finished} handoff: Next-Action:'
+    # Fresh-piece plans survive exit and are replayed by launch. Keep the
+    # verified item with the candidate, not just the comment ID.
+    plan_identity = (dict(pad_workspace=c['pad_workspace'], pad_workspace_id=ids[0], pad_item_id=ids[1])
+                     if structured else {})
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          ref, '--format', 'json'], c['root'])
     for comment in comments:
+        if not legacy_pad.note_matches(comment, ids):
+            continue
         body = comment.get('body', '')
-        declaration = brief.fullmatch(next(iter(body.splitlines()), '')) if brief else None
-        if declaration:
-            if declaration[1] != finished or not declaration[2].strip():
+        if structured:
+            line = next(iter(body.splitlines()), '')
+            if not line.startswith(prefix):
+                continue
+            action = line[len(prefix):].strip()
+            if not _has_handoff_action(action):
                 continue
         else:
             task_ref = pattern.search(body)
@@ -289,13 +350,21 @@ def _handoff_after(c, ref, finished, boundaries, *, concrete, allow_brief=False)
                 continue
             if concrete and not handoff.sub('', body[task_ref.end():]).strip(' \t\r\n:;,.!-'):
                 continue
+        created = _timestamp(comment.get('created_at'))
+        remaining = []
         for boundary, proof in boundaries:
-            if _timestamp(comment.get('created_at')) > boundary:
-                return {**proof, 'handoff': comment['id']}
-    return None
+            if created > boundary:
+                yield boundary, {**proof, **plan_identity, 'handoff': comment['id']}
+            else:
+                remaining.append((boundary, proof))
+        if not remaining:
+            return
+        boundaries = remaining
 
 
 def _completion(c, ref, finished, record, *, require_handoff=False):
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     launched = _launch_time(record)
     same_ref = ref == finished
     from .parking import completion
@@ -312,16 +381,18 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         settled = _launch_time({'at': investigation['at']})
         if settled <= launched:
             raise ValueError('no-PR readiness requires settlement after this launch')
-        handoff = _handoff_after(c, ref, finished, [(settled, investigation)], concrete=True)
-        if handoff:
-            return handoff
+        for _, proof in _handoff_proofs(c, ref, finished, record, [(settled, investigation)], concrete=True):
+            return proof
         raise ValueError(f'no-PR readiness requires a concrete handoff on {ref} after settlement')
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', finished, '--format', 'json'], c['root'])
+    if 'pad_workspace' in record:
+        legacy_pad.check_primary(c, record, item)
     boundary = (launched - timedelta(days=1)).date().isoformat()
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     def matches(prs):
         return [p for p in prs if pattern.search(p['title'] + '\n' + (p['body'] or ''))]
-    prs = matches(_merged_prs(c, finished, '>=' + boundary))
+    fresh_piece = same_ref and not require_handoff
+    prs = matches(_merged_prs(c, finished, '>=' + boundary, fresh_piece=fresh_piece))
     if not prs and not same_ref:
         prs = matches(_merged_prs(c, finished, '<' + boundary))
     if not prs:
@@ -340,18 +411,42 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         fields = json.loads(fields)
     if not same_ref and not require_handoff and fields.get('status') == 'done':
         return {'finished_ref': finished, 'pr': prs[0]['url'], 'pad_status': 'done'}
-    handoff = _handoff_after(c, ref, finished, [
-        (_timestamp(pr['mergedAt']), {'finished_ref': finished, 'pr': pr['url']})
-        for pr in prs], concrete=same_ref or require_handoff, allow_brief=same_ref and not require_handoff)
-    if handoff:
-        return handoff
+    boundaries = []
+    for pr in prs:
+        proof = {'finished_ref': finished, 'pr': pr['url']}
+        if fresh_piece:
+            merge = pr.get('mergeCommit') or {}
+            oid = merge.get('oid')
+            if pr.get('baseRefName') != 'main' or not isinstance(oid, str) or not re.fullmatch(r'[0-9a-f]{40}', oid):
+                continue
+            repository = pr.get('repository') or {}
+            name, repo_id = repository.get('nameWithOwner'), repository.get('databaseId')
+            if (not isinstance(name, str) or name.casefold() != c['repo'].casefold()
+                    or type(repo_id) is not int or repo_id < 1):
+                raise ValueError('same-ref restart requires the GitHub repository ID of the merged PR')
+            proof.update(main_merge=oid, main_repo_id=repo_id)
+        boundaries.append((_timestamp(pr['mergedAt']), proof))
+    if fresh_piece and not boundaries:
+        raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
+    handoffs = _handoff_proofs(c, ref, finished, record, boundaries,
+                               concrete=same_ref or require_handoff, structured=fresh_piece)
+    if fresh_piece:
+        numbers = {pr['url']: pr['number'] for pr in prs}
+        ordered = sorted(handoffs, key=lambda entry: (entry[0], numbers[entry[1]['pr']]), reverse=True)
+        candidates = [proof for _, proof in ordered]
+        if candidates:
+            return {'fresh_piece_candidates': candidates}
+    else:
+        for _, proof in handoffs:
+            return proof
     if require_handoff:
         raise ValueError(f'ready report requires a concrete handoff on {ref} after the new merge')
     if same_ref:
-        pr = max(prs, key=lambda pr: _timestamp(pr['mergedAt']))
+        _, latest = max(boundaries, key=lambda entry: entry[0])
+        pr = next(pr for pr in prs if pr['url'] == latest['pr'])
         raise ValueError(f"same-task restart needs a concrete next-piece note on {ref} posted after "
                          f"PR #{pr['number']} merged at {pr['mergedAt']} ({pr['url']}); post a Pad comment "
-                         f'whose first line is "{ref} handoff: <next piece>" or "{ref} brief: <next piece>", '
+                         f'whose first line is "{ref} handoff: Next-Action: <action>", '
                          'then rerun the same command.')
     raise ValueError('finished task is neither Pad done nor handed off after publication on next task')
 
@@ -369,6 +464,8 @@ def _target(c, slot):
     target = candidates[0]
     if not target['connected']:
         raise ValueError('target disconnected or orphaned; retirement withheld')
+    if target.get('ui_state') == 'draft':
+        raise ValueError('OMP composer contains a draft or is ambiguous; leave input untouched')
     # Launcher bypasses ready Run-bound shells without touching them. They cannot
     # compete for the subsequent launch; every other extra terminal stays ambiguous.
     extras = [b for b in inventory['builders'] if b['path'] == slot and b['terminal'] != target['terminal']]
@@ -378,14 +475,23 @@ def _target(c, slot):
     return trees[0], target
 
 
-def _session(record, slot, previous=None, *, stopped=None):
+def _session_log(record, *, purpose):
     directory = record.get('session_dir')
-    if not directory:
-        raise ValueError('launch record has no session directory; manual reconciliation required')
-    logs = list(Path(directory).glob('*.jsonl'))
+    # A switched session can share the same argv. Never select one of several logs.
+    logs = list(Path(directory).glob('*.jsonl')) if directory else []
     if len(logs) != 1:
-        raise ValueError('launch session log absent or ambiguous')
-    data = logs[0].read_bytes()
+        raise ValueError(f'{purpose} session log absent or ambiguous')
+    log = logs[0]
+    if 'session_id' in record and not log.name.endswith(f"_{record['session_id']}.jsonl"):
+        raise ValueError(f'{purpose} session log filename does not match the recorded session ID')
+    return log
+
+
+def _session(record, slot, previous=None, *, stopped=None):
+    if not record.get('session_dir'):
+        raise ValueError('launch record has no session directory; manual reconciliation required')
+    log = _session_log(record, purpose='launch')
+    data = log.read_bytes()
     try:
         events = [json.loads(line) for line in data.splitlines()]
     except (ValueError, UnicodeError) as e:
@@ -393,11 +499,13 @@ def _session(record, slot, previous=None, *, stopped=None):
     headers = [e for e in events if e.get('type') == 'session']
     if len(headers) != 1 or headers[0].get('cwd') != slot:
         raise ValueError('session log does not belong to this slot')
+    if 'session_id' in record and headers[0].get('id') != record['session_id']:
+        raise ValueError('session log header does not match the recorded session ID')
     if stopped is None:
         _final_stop(events)
     elif stopped.get('session') != headers[0].get('id'):
         raise ValueError('stop journal belongs to a different session')
-    proof = {'path': str(logs[0]), 'id': headers[0]['id'],
+    proof = {'path': str(log), 'id': headers[0]['id'],
              'digest': hashlib.sha256(data).hexdigest(), 'size': len(data)}
     for event in events:
         if event.get('type') == 'model_change':
@@ -491,16 +599,20 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
         raise ValueError('stop journal belongs to a different process')
     return proof
 
-def _exited_shell(process, handle):
-    """Positive same-boot exit and sole foreground shell on the recorded pts."""
+def _process_exited(process):
     if not process.get('boot_id') or (PROC / 'sys/kernel/random/boot_id').read_text().strip() != process['boot_id']:
         raise ValueError('boot identity changed or unknown')
-    old = PROC / str(process['pid']) / 'stat'
     try:
-        if old.read_text().rsplit(')', 1)[1].split()[19] == process['start']:
-            raise ValueError('bound OMP process is still present')
+        fields = (PROC / str(process['pid']) / 'stat').read_text().rsplit(')', 1)[1].split()
     except FileNotFoundError:
-        pass
+        return True
+    return fields[19] != process['start']
+
+
+def _exited_shell(process, handle):
+    """Positive same-boot exit and sole foreground shell on the recorded pts."""
+    if not _process_exited(process):
+        raise ValueError('bound OMP process is still present')
     occupants = []
     for proc in PROC.glob('[0-9]*'):
         try:
@@ -529,7 +641,6 @@ def relaunch(c, ref, slot, reason, *, keep_uncommitted=False, model=None, thinki
     if (not isinstance(reason, str) or not reason.strip() or len(reason) > 2000
             or any(not char.isprintable() for char in reason)):
         raise ValueError('relaunch reason must be a non-empty printable single line (at most 2000 characters)')
-    steering._main(c)
     return _replace(c, ref, slot, ref, reason=reason, keep_uncommitted=keep_uncommitted,
                     model=model, thinking=thinking)
 
@@ -539,7 +650,6 @@ def restart(c, ref, slot, finished_ref, *, model=None, thinking=None, no_pr_evid
         if (not isinstance(no_pr_evidence, str) or not no_pr_evidence.strip()
                 or len(no_pr_evidence) > 2000 or any(not ch.isprintable() for ch in no_pr_evidence)):
             raise ValueError('no-PR evidence must be a non-empty printable single line (at most 2000 characters)')
-        steering._main(c)
     return _replace(c, ref, slot, finished_ref, model=model, thinking=thinking,
                     no_pr_evidence=no_pr_evidence)
 
@@ -554,6 +664,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
     slot = str(Path(slot).expanduser().resolve())
     if slot not in c['builder']['slots']:
         raise ValueError('requested slot is not in builder.slots')
+    if reason is None and no_pr_evidence is None:
+        actor = steering._main_terminal(c, operation=operation)
+    else:
+        actor = steering._main(c, operation=operation)
     with state.lock(c, 'launcher', operation=operation), state.slot_lock(
             c, slot, wait_seconds=15, operation=operation):
         launch_config = c
@@ -595,15 +709,22 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                       if no_pr_evidence is not None else _completion(c, ref, finished_ref, record))
         if completion.get('kind') == 'investigation':
             if no_pr_evidence is None:
-                steering._main(c)
-            completion['actor'] = c['coordinator']['terminal']
-        # Validate next task and gates before retiring, then again inside normal launch.
+                # The Run binding may have changed while reading completion evidence.
+                actor = steering._main(c, operation=operation)
+            completion['actor'] = actor
+        next_piece_candidates = completion.pop('fresh_piece_candidates', ())
+        next_piece_branch = f'{ref.lower()}-piece-{record["id"]}' if next_piece_candidates else None
         try:
             s = snapshot.collect(c)
+            current = s.get('inventory')
+            if current is None:
+                raise ValueError('terminal health unavailable')
             # Only this exact proven old launch is exempt; competing receipts still block.
-            item = dispatcher.check_launch(c, ref, s['inventory'], slot, retiring=record)
-            s['inventory']['builders'] = [b for b in s['inventory']['builders'] if b['terminal'] != target['terminal']]
-            admission = snapshot.may_start(c, s)
+            item = dispatcher.check_launch(c, ref, current, slot, retiring=record,
+                                           expected_plan=c['_model_selection']['plan_ref'])
+            current['builders'] = [b for b in current['builders']
+                                   if (b['path'], b['terminal']) != (slot, target['terminal'])]
+            admission = launcher._legacy_snapshot_admission(c, s, slot)
             if not admission['may_start']:
                 raise ValueError('; '.join(admission['reasons']))
             launcher.orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
@@ -612,8 +733,12 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             if tracked_files and not keep_uncommitted:
                 raise ValueError('uncommitted tracked/staged work: ' + json.dumps(tracked_files) +
                                  '; use --keep-uncommitted to preserve it')
-            branch = launcher._prepare_branch(c, ref, item, slot, dry_run=True, **(
-                {'keep_uncommitted': True} if keep_uncommitted else {}))
+            branch, selected, _ = launcher._prepare_branch(c, ref, item, slot, dry_run=True,
+                                                           keep_uncommitted=keep_uncommitted,
+                                                           next_piece_branch=next_piece_branch,
+                                                           next_piece_candidates=next_piece_candidates)
+            if next_piece_branch:
+                completion = selected
         except (ValueError, CommandError) as exc:
             raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
         fresh_tree, fresh_target = _target(c, slot)
@@ -627,6 +752,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                    'finished_ref': finished_ref, 'terminal': target['terminal'],
                    'terminal_incarnation_id': record['terminal_incarnation_id'],
                    'session': proof, 'completion': completion, 'stage': 'exit-attempted'}
+        if next_piece_branch:
+            receipt['next_piece_branch'] = next_piece_branch
         if completion.get('kind') == 'investigation':
             threads.pad(c, finished_ref, 'Main authorized investigation-only restart:\n' +
                         json.dumps(completion, ensure_ascii=True, sort_keys=True))
@@ -638,7 +765,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             receipt['session'] = proof = latest
         if reason is not None:
             receipt['relaunch'] = {
-                'reason': reason, 'at': receipt['at'], 'actor': c['coordinator']['terminal'],
+                'reason': reason, 'at': receipt['at'], 'actor': actor,
                 'old_launch_id': record['id'], 'old_session_id': proof['id'],
                 'old_model': proof.get('model'), 'old_thinking': proof.get('thinking'),
                 'old_model_source': 'session_events',
@@ -658,8 +785,36 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                     latest['process'] != proof['process']):
                 raise ValueError('retirement evidence changed after Pad recording; input withheld')
             receipt['session'] = proof = latest
-        retirements[slot] = receipt
-        state.write(c, 'retirements', retirements)
+        def journal_retirement():
+            retirements[slot] = receipt
+            state.write(c, 'retirements', retirements)
+
+        try:
+            replacement_omp = require_session_id_support(cwd=slot)
+            # Check the selected pool again after the slow preview. Normal
+            # launch will still recheck every gate after exit.
+            usage = quota.collect(c)
+            if not usage['may_start']:
+                raise ValueError(usage['reason'])
+        except ValueError as exc:
+            raise ValueError(f'{operation} preflight withheld: {exc}; old session untouched') from exc
+        latest_tree, latest_target = _target(c, slot)
+        if latest_tree != tree or latest_target['terminal'] != target['terminal']:
+            raise ValueError('retirement evidence changed before exit; input withheld')
+        latest = _idle(c, record, tree, target['terminal'], previous=proof, **(
+            {'stopped': stopped} if stopped is not None else {}))
+        if latest['process'] != proof['process']:
+            raise ValueError('retirement evidence changed before exit; input withheld')
+        receipt['session'] = proof = latest
+        with state.lock(c, 'retirements', wait_seconds=0):
+            journal_retirement()
+            if next_piece_branch:
+                # A crash after exit must not let recovery mistake this for an ordinary same-ref launch.
+                fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         # Journal BEFORE input: transport failure or crash can never authorize a second /exit.
         try:
             receipt['exit_receipt'] = orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '/exit', '--enter')
@@ -690,9 +845,10 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                                 '\n'.join(latest_screen.get('tail', [])) != text or
                                 _exited_shell(proof['process'], target['terminal']) != shell):
                             raise ValueError('residue cleanup evidence changed')
-                        receipt['retired'] = True
-                        receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
-                        state.write(c, 'retirements', retirements)
+                        with state.lock(c, 'retirements', wait_seconds=0):
+                            receipt['retired'] = True
+                            receipt['residue_cleanup'] = {'stage': 'input-attempted', 'shell': shell, 'reply': residue}
+                            journal_retirement()
                         orca(c, 'terminal', 'send', '--terminal', target['terminal'], '--text', '\x15')
                         clean = orca(c, 'terminal', 'read', '--terminal', target['terminal'], '--screen')['terminal']
                         current = orca(c, 'terminal', 'show', '--terminal', target['terminal'])['terminal']
@@ -730,7 +886,7 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
             receipt['stage'] = 'launch-attempted'
             state.write(c, 'retirements', retirements)
             launched = launcher.launch(launch_config, ref, slot, model=model, thinking=thinking,
-                                       _locked=True, **(
+                                       _locked=True, _replacement_omp=replacement_omp, **(
                 {'_keep_uncommitted': True} if keep_uncommitted else {}))
             receipt['next_launch_id'] = launched['id']
             receipt['stage'] = 'launched'

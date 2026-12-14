@@ -9,9 +9,28 @@ from urllib.parse import urlsplit
 
 
 class CommandError(RuntimeError):
-    def __init__(self, message, *, code='command_failed'):
+    def __init__(self, message, *, code='command_failed', ambiguous_request_id=None):
         super().__init__(message)
         self.code = code
+        self.ambiguous_request_id = ambiguous_request_id
+
+
+def send_request_id(error, *, terminal=False):
+    """Retain only Orca's recovery ID, never its original command or body."""
+    details = error.get('data')
+    if not isinstance(details, dict) or details.get('provider') == 'old-host':
+        return None
+    if not terminal:
+        recovery = details.get('recovery')
+        if (not isinstance(recovery, dict)
+                or recovery.get('disposition') not in ('outcome_unknown', 'in_progress')):
+            return None
+    # Orca's terminal prompt CLI attaches the ID without a disposition, and
+    # withholds it for old hosts, unverified runtimes and no-effects refusals.
+    request_id = details.get('orchestrationRequestId')
+    if isinstance(request_id, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', request_id):
+        return request_id
+    return None
 
 
 def _gh_reason(text):
@@ -104,20 +123,59 @@ def _git_diagnostic(text):
     return _gh_reason(text)
 
 
-def run(argv, cwd=None, timeout=60, *, text=True):
-    p = _execute(argv, cwd, timeout, text=text)
+def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False, env=None):
+    p = _execute(argv, cwd, timeout, text=text, env=env)
     if p.returncode:
         error = CommandError(f'{argv[0].split("/")[-1]} exited {p.returncode}')
         if argv[0].split('/')[-1] == 'git':
             error.command = _git_diagnostic(shlex.join(argv))
             error.stderr = _git_diagnostic(p.stderr or '')
         raise error
+    if require_silent_stderr and p.stderr:
+        raise CommandError(f'{argv[0].split("/")[-1]} reported diagnostics on stderr')
     return p.stdout
 
 
-def json_run(argv, cwd=None):
+def git_has_promisor_remote(cwd):
+    legacy = _execute(['git', 'config', '--get', 'extensions.partialClone'], cwd)
+    if legacy.returncode not in (0, 1) or legacy.stderr:
+        raise CommandError('git could not determine partial clone configuration')
+    if legacy.returncode == 0 and legacy.stdout.strip():
+        return True
+    # Git registers the remote from the filter even if promisor is unset or false.
+    filters = _execute(['git', 'config', '--name-only', '--get-regexp',
+                        r'^remote\..*\.partialclonefilter$'], cwd)
+    if filters.returncode not in (0, 1) or filters.stderr:
+        raise CommandError('git could not determine partial clone filter configuration')
+    if filters.returncode == 0:
+        return True
+    remotes = _execute(['git', 'config', '--null', '--type=bool', '--get-regexp',
+                        r'^remote\..*\.promisor$'], cwd)
+    if remotes.returncode not in (0, 1) or remotes.stderr:
+        raise CommandError('git could not determine promisor remote configuration')
+    return any(entry.endswith('\ntrue') for entry in remotes.stdout.split('\0'))
+
+
+def git_is_ancestor(commit, tip, cwd):
+    """Distinguish a missing or unrelated commit from inconclusive ancestry."""
+    # Only the preceding explicit fetch may use a transport, never these probes.
+    local_env = {**os.environ, 'GIT_ALLOW_PROTOCOL': ''}
+    # A merge discarded from main may not be in the fetched objects at all.
+    resolved = _execute(['git', 'rev-parse', '--verify', '--quiet', f'{commit}^{{commit}}'],
+                        cwd, env=local_env)
+    if not resolved.stderr:
+        if resolved.returncode == 1:
+            return False
+        if resolved.returncode == 0:
+            result = _execute(['git', 'merge-base', '--is-ancestor', commit, tip], cwd, env=local_env)
+            if result.returncode in (0, 1) and not result.stderr:
+                return result.returncode == 0
+    raise CommandError('git could not determine merge ancestry')
+
+
+def json_run(argv, cwd=None, timeout=60):
     try:
-        return json.loads(run(argv, cwd))
+        return json.loads(run(argv, cwd, timeout=timeout))
     except json.JSONDecodeError as e:
         raise CommandError('invalid command JSON') from e
 
@@ -174,7 +232,10 @@ def orca(c, *args, timeout=60):
         error = data.get('error')
         code = error.get('code') if isinstance(error, dict) else None
         code = code if isinstance(code, str) and re.fullmatch('[a-z][a-z0-9_]{0,79}', code) else 'orca_rejected'
-        raise CommandError(code, code=code)
+        request_id = send_request_id(error, terminal=args[0] == 'terminal') if (
+            isinstance(error, dict) and args[:2] in (
+                ('terminal', 'send'), ('orchestration', 'send'))) else None
+        raise CommandError(code, code=code, ambiguous_request_id=request_id)
     if p.returncode or data.get('ok') is not True or 'result' not in data:
         raise CommandError('invalid Orca response')
     return data['result']
@@ -193,7 +254,8 @@ def gh(c, *args):
     env = session.read_environment(c, args) if session is not None else None
     options = ({'env': env, 'github_identity': f'app_installation:{session.auth["installation_id"]}'}
                if env is not None else {})
-    process = _execute(['gh', *args], c['root'], **options)
+    execute = session.execute if session is not None and c == session.c else _execute
+    process = execute(['gh', *args], c['root'], **options)
     if process.returncode:
         raise GhError(_gh_target(args), stderr=process.stderr)
     try:

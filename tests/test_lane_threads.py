@@ -1,0 +1,774 @@
+from argparse import Namespace
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import DEFAULT, patch
+
+from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, mailbox, state
+from fleet.commands import run
+
+
+class LaneThreadTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.slot = str(tmp)
+        self.c = {'root': self.slot, '_state': str(tmp / 'state'), 'lane_log': 'log',
+                  'builder': {'slots': [self.slot]}, 'coordinator': {'terminal': 'main', 'run': 'run_test'},
+                  'pad_workspace': 'scratch', 'repo': 'owner/project'}
+        self.pane = {'handle': 'pane', 'worktreePath': self.slot, 'worktreeId': 'tree',
+                     'incarnationId': 'inc', 'connected': True, 'writable': True}
+        key = state.slot_key(self.slot)
+        with lanelog.locked(self.c, self.slot) as log:
+            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
+                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
+            }}, expected_seq=0)
+            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
+                       'request': {'worktree': 'tree', 'branch': 'task-1', 'journal_dir': self.slot,
+                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
+                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
+                                   'run': 'run_test', 'pad_workspace': 'scratch',
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
+                                   'repo': 'owner/project', 'repo_id': 123}}, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
+                'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'tree',
+            }}, expected_seq=2)
+            log.append('dispatch_accepted', lanelog._native_launch_acceptance(pending, {'terminal': self.pane}),
+                       expected_seq=3)
+            self.lane = log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
+                                              'observed_session_id': 'uuid', 'proof': {'source': 'journal'}},
+                                   expected_seq=4)
+        (tmp / 'scratch_uuid.jsonl').touch()
+        # Invalid legacy receipts must never be read or changed.
+        for name in ('threads-TASK-1', 'launches', 'needs-next'):
+            (tmp / 'state' / (name + '.json')).write_text('legacy')
+        self.enterContext(patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'pane'}))
+        self.enterContext(patch.object(lane_threads, 'orca', return_value={'terminal': self.pane}))
+        self.bind = self.enterContext(patch.object(lane_threads.threads, 'request', return_value={'run': None}))
+        self.lease = self.enterContext(patch.object(lane_threads, 'json_run',
+                                                  return_value={'held': ['uuid'], 'unknown': []}))
+        self.foreground = self.enterContext(patch.object(lane_threads.restart, '_foreground'))
+        self.branch = self.enterContext(patch.object(lane_threads, 'run', return_value='task-1\n'))
+        self.pad = self.enterContext(patch.object(lane_threads.threads, 'pad'))
+        self.enterContext(patch.object(lane_completion, 'run', return_value='yes\n'))
+        self.pad_item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'done'}}
+        self.enterContext(patch.object(lane_completion, 'json_run', return_value=self.pad_item))
+        self.enterContext(patch.object(lane_threads, 'resolve_model', return_value={
+            '_model_selection': {'model_description': 'Sol medium (default)'}}))
+        self.enterContext(patch.object(lane_threads.time, 'time', return_value=self.lane.accepted_at + 70))
+        self.native = self.enterContext(patch.object(lane_threads, 'request', side_effect=self.send))
+        self.investigation = self.enterContext(patch.object(
+            lane_completion, 'select', wraps=lane_completion.select, return_value={
+                'kind': 'investigation', 'evidence': 'inspected the lane', 'handoff': 'comment'}))
+        self.merge = self.enterContext(patch.object(
+            lane_completion, 'select_merge', wraps=lane_completion.select_merge, return_value={
+                'kind': 'merge', 'pr': 42, 'merged_at': self.lane.accepted_at + 120}))
+        self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
+        self.delivered = []
+
+    def receipt(self):
+        path, = Path(self.c['_state']).glob('slot-*-thread-*.json')
+        return json.loads(path.read_text())
+
+    def send(self, c, command, *args, before_submit=None):
+        self.assertEqual(command, 'send')
+        with self.assertRaises(state.LauncherBusy), state.slot_lock(c, self.slot, existing=True):
+            self.fail('send must hold the lane lease')
+        before_submit()
+        receipt = self.receipt()
+        message = dict(zip(args[::2], args[1::2]))
+        if message['--to'] == 'pane':
+            item, = (r for r in receipt['steering'].values() if r['status'] == 'sending')
+            self.assertEqual(message['--from'], 'main')
+            self.assertEqual(message['--thread-id'], receipt['thread_id'])
+        else:
+            key = {'TASK-1: result': 'result', 'TASK-1: PARKED': 'park'}.get(message['--subject'])
+            if key is None:
+                key = 'question' if message['--thread-id'] != receipt['thread_id'] else 'next_report'
+            item = receipt[key]
+            self.assertEqual(message['--to'], 'run:run_test')
+            self.assertEqual(message['--thread-id'], item.get('thread_id', receipt['thread_id']))
+        self.assertEqual(item['status'], 'sending')
+        self.delivered.append(message)
+        return {'message': {'id': f'message-{len(self.delivered)}'}}
+
+    def thread(self, command, ref='TASK-1', *, body='', pr=None, **options):
+        return lane_threads.execute(self.c, Namespace(thread_command=command, ref=ref, body=body,
+                                                      pr=pr, **options))
+
+    def settle(self):
+        self.thread('open')
+        return self.thread('result', body='Probe complete\r\nNo-PR: inspected the lane\r\n')
+
+    def test_open_reuses_its_id_and_refuses_wrong_authority_before_writing(self):
+        for record, key, wrong, reason in (
+            (self.pane, 'incarnationId', 'other', 'ownership'),
+            (self.pane, 'worktreeId', 'other', 'ownership'),
+            (self.c['coordinator'], 'run', 'another_run', 'workspace recorded'),
+            (self.c, 'pad_workspace', 'another_workspace', 'workspace recorded'),
+        ):
+            with self.subTest(key=key), patch.dict(record, {key: wrong}), self.assertRaisesRegex(ValueError, reason):
+                self.thread('open')
+        self.bind.return_value = {'run': {'id': 'elsewhere'}}
+        with self.assertRaisesRegex(ValueError, 'must not be Run-bound'):
+            self.thread('open')
+        self.bind.return_value = {'run': None}
+        self.lease.return_value = {'held': [], 'unknown': []}
+        with self.assertRaisesRegex(ValueError, 'not positively live'):
+            self.thread('open')
+        self.lease.return_value = {'held': ['uuid'], 'unknown': []}
+        self.branch.return_value = 'wrong'
+        with self.assertRaisesRegex(ValueError, 'journaled task branch'):
+            self.thread('open')
+        self.pad.assert_not_called()
+        self.assertEqual(list(Path(self.c['_state']).glob('slot-*-thread-*.json')), [])
+
+        self.branch.return_value = 'task-1'
+        self.pad.side_effect = OSError('Pad response lost')
+        with self.assertRaises(OSError):
+            self.thread('open')
+        thread_id = self.receipt()['thread_id']
+        self.pad.side_effect = None
+        self.assertEqual(self.thread('open')['thread_id'], thread_id)
+        self.assertEqual(self.thread('open')['thread_id'], thread_id)
+        self.assertEqual(self.pad.call_count, 2)
+        self.native.assert_not_called()
+
+    def test_result_records_native_id_before_pad_then_settles_without_resending(self):
+        self.thread('open')
+        self.pad.side_effect = OSError('Pad unavailable')
+        with self.assertRaises(OSError):
+            self.thread('result', body='completed')
+        self.assertEqual(self.receipt()['result']['message_id'], 'message-1')
+        with self.assertRaisesRegex(ValueError, 'to be settled'):
+            self.thread('needs-next')
+        self.pad.side_effect = None
+        result = self.thread('result', body='completed')
+        self.assertTrue(result['settled'])
+        self.assertGreaterEqual(result['handoff_boundary'], result['settled_at'])
+        self.assertEqual(self.delivered[0]['--type'], 'status')
+        self.assertEqual(len(self.delivered), 1)
+        self.assertIn('message-1', self.pad.call_args.args[-1])
+        with self.assertRaisesRegex(ValueError, 'different body'):
+            self.thread('result', body='do not replace')
+
+    def test_investigation_ready_and_needs_next_share_a_single_question(self):
+        result = self.settle()
+        ready = self.thread('ready', 'TASK-2')
+        self.assertEqual(ready['handoff'], 'comment')
+        self.assertEqual(ready['message_id'], self.thread('ready', 'TASK-2')['message_id'])
+        self.assertEqual([msg['--type'] for msg in self.delivered], ['status', 'question'])
+        self.assertIn('FRESH-READY TASK-2', self.delivered[1]['--body'])
+        settlement = self.investigation.call_args.kwargs['settlement']
+        self.assertEqual((settlement.launch_id, settlement.result, settlement.settled_at),
+                         ('launch', result['body'], result['settled_at']))
+        self.investigation.assert_called_once()
+        self.merge.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('needs-next')
+        for name in ('threads-TASK-1', 'launches', 'needs-next'):
+            self.assertEqual((Path(self.c['_state']) / (name + '.json')).read_text(), 'legacy')
+
+    def test_pad_reopen_during_native_preflight_refuses_before_sending(self):
+        self.settle()
+        def reopen_during_preflight(*args, before_submit):
+            self.pad_item['fields']['status'] = 'in-progress'
+            return self.send(*args, before_submit=before_submit)
+
+        self.native.side_effect = reopen_during_preflight
+        for command, ref in (('ready', 'TASK-2'), ('needs-next', 'TASK-1')):
+            with self.subTest(command=command):
+                self.pad_item['fields']['status'] = 'done'
+                with self.assertRaisesRegex(ValueError, 'requires the finished Pad task to be done'):
+                    self.thread(command, ref)
+                self.assertNotIn('next_report', self.receipt())
+                self.assertEqual(len(self.delivered), 1)
+
+    def test_explicit_merge_needs_next_ignores_no_pr_marker_and_requires_no_handoff(self):
+        self.settle()
+        report = self.thread('needs-next', pr=42)
+        self.assertIn('https://github.com/owner/project/pull/42', report['body'])
+        self.assertIn('NEEDS-NEXT-REF', report['body'])
+        self.handoff.assert_not_called()
+        self.investigation.assert_not_called()
+        self.merge.assert_called_once_with(self.c, self.lane, pr=42, allow_closed=True)
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('needs-next', pr=43)
+
+    def closed_pr_cli(self, result, *, pr_state='closed', pad_status='done', command='needs-next',
+                      error=None, branch='task-1', closed_offset=65, preflight_change=None):
+        def date(offset):
+            return datetime.fromtimestamp(self.lane.accepted_at + offset, timezone.utc).isoformat()
+
+        pull = {'number': 42, 'state': pr_state, 'merged_at': None, 'closed_at': date(closed_offset),
+                'head': {'ref': branch, 'sha': '1' * 40,
+                         'repo': {'id': 123, 'full_name': 'owner/project'}},
+                'base': {'repo': {'id': 123}}}
+        self.merge.return_value = DEFAULT
+        self.investigation.return_value = DEFAULT
+        self.pad_item['fields']['status'] = pad_status
+        self.thread('open')
+        self.thread('result', body=result)
+        if preflight_change:
+            def change_during_preflight(*args, before_submit):
+                pull.update(preflight_change)
+                return self.send(*args, before_submit=before_submit)
+
+            self.native.side_effect = change_during_preflight
+        target = 'TASK-1' if command == 'needs-next' else 'TASK-2'
+        with (patch.object(lane_completion, 'gh', return_value=pull) as github,
+              patch.object(cli, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', command, target, '--pr', '42']),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            self.assertEqual(cli.main(), 2 if error else 0)
+            if error:
+                self.assertIn(error, err.getvalue())
+                self.assertNotIn('next_report', self.receipt())
+            else:
+                first = json.loads(out.getvalue())
+                self.assertEqual(first['completion']['closed_pr'], 42)
+                self.assertEqual(first['completion']['kind'], 'investigation')
+                self.assertIn('Closed without merge: https://github.com/owner/project/pull/42', first['body'])
+                self.assertNotIn('Published:', first['body'])
+                self.assertEqual(self.thread('needs-next', pr=42)['message_id'], first['message_id'])
+            api = (self.c, 'api', 'https://api.github.com/repos/owner/project/pulls/42')
+            expected_reads = 2 if not error or preflight_change else 1
+            self.assertEqual([call.args for call in github.call_args_list], [api] * expected_reads)
+        self.assertEqual([msg['--type'] for msg in self.delivered],
+                         ['status'] if error else ['status', 'question'])
+
+    def test_cli_needs_next_accepts_closed_pr_with_standalone_no_pr_and_done(self):
+        self.closed_pr_cli('Closed without merge\r\nNo-PR: closed after investigation\r\n')
+
+    def test_cli_needs_next_refuses_closed_pr_without_standalone_no_pr(self):
+        self.closed_pr_cli('Closed without merge (No-PR: closed)', error='standalone No-PR marker')
+
+    def test_cli_needs_next_refuses_closed_pr_when_pad_is_not_done(self):
+        self.closed_pr_cli('No-PR: closed', pad_status='in-progress', error='finished Pad task to be done')
+
+    def test_cli_needs_next_refuses_explicit_open_pr_even_with_no_pr(self):
+        self.closed_pr_cli('No-PR: investigation', pr_state='open', error='merged GitHub PR evidence unavailable')
+
+    def test_cli_needs_next_refuses_unrelated_closed_pr(self):
+        self.closed_pr_cli('No-PR: closed', branch='different-branch', error='exact PR base and source')
+
+    def test_cli_needs_next_refuses_closed_pr_inherited_from_previous_launch(self):
+        self.closed_pr_cli('No-PR: closed', closed_offset=0, error='closed after launch acceptance')
+
+    def test_cli_needs_next_refuses_pr_reopened_during_send_preflight(self):
+        self.closed_pr_cli('No-PR: closed', preflight_change={'state': 'open', 'closed_at': None},
+                           error='merged GitHub PR evidence unavailable')
+
+    def test_cli_ready_does_not_accept_explicit_closed_pr(self):
+        self.closed_pr_cli('No-PR: closed', command='ready', error='merged GitHub PR evidence unavailable')
+
+    def test_explicit_merge_ready_uses_merge_boundary_and_rejects_missing_handoff(self):
+        self.settle()
+        self.handoff.side_effect = ValueError('no timely comment')
+        with self.assertRaisesRegex(ValueError, 'no timely comment'):
+            self.thread('ready', 'TASK-2', pr=42)
+        self.assertNotIn('next_report', self.receipt())
+        self.handoff.side_effect = None
+        self.assertEqual(self.thread('ready', 'TASK-2', pr=42)['handoff'], 'merged-next')
+        self.handoff.assert_called_with(self.c, self.lane, next_ref='TASK-2',
+                                        boundary=self.lane.accepted_at + 120)
+
+    def test_cold_refusal_and_proven_nonstart_leave_no_stale_proof(self):
+        self.settle()
+        self.native.side_effect = mailbox.MailboxError('orca_capabilities_unavailable')
+        with self.assertRaisesRegex(mailbox.MailboxError, 'capabilities'):
+            self.thread('ready', 'TASK-2')
+        self.assertNotIn('next_report', self.receipt())
+
+        def no_spawn(*_, before_submit):
+            before_submit()
+            raise mailbox.NativeProcessNotStarted('not started')
+
+        self.native.side_effect = no_spawn
+        with self.assertRaises(mailbox.NativeProcessNotStarted):
+            self.thread('ready', 'TASK-2')
+        self.assertNotIn('next_report', self.receipt())
+        self.native.side_effect = self.send
+        self.investigation.side_effect = ValueError('Pad task reopened')
+        with self.assertRaisesRegex(ValueError, 'reopened'):
+            self.thread('ready', 'TASK-2')
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(self.investigation.call_count, 3)
+
+    def test_ready_recovers_original_native_receipt_and_records_it_once(self):
+        self.settle()
+        sent = []
+
+        def native(c, verb, *args, before_submit=None):
+            sent.append(verb)
+            if verb == 'send':
+                before_submit()
+                raise mailbox.MailboxError('runtime_timeout', ambiguous_request_id='ready-request')
+            self.assertEqual((verb, args), ('request-show', ('--request', 'ready-request')))
+            report = self.receipt()['next_report']
+            self.assertEqual(report['request_id'], 'ready-request')
+            self.assertNotIn('message_id', report)
+            return {'requestId': 'ready-request', 'state': 'completed', 'method': 'orchestration.send',
+                    'receipt': {'message': {'id': 'msg_original_ready'}}}
+
+        self.native.side_effect = native
+        first = self.thread('ready', 'TASK-2')
+        self.assertEqual(self.thread('ready', 'TASK-2'), first)
+        self.assertEqual(first['message_id'], 'msg_original_ready')
+        self.assertIn('Ready report: msg_original_ready', self.pad.call_args.args[2])
+        self.assertEqual(sent, ['send', 'request-show'])
+
+    def test_missing_native_id_fences_even_the_other_next_command(self):
+        self.settle()
+
+        def lose_reply(*_, before_submit):
+            before_submit()
+            return {}
+
+        self.native.side_effect = lose_reply
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.thread('needs-next')
+        self.native.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.thread('needs-next')
+        with self.assertRaisesRegex(ValueError, 'different next report'):
+            self.thread('ready', 'TASK-2')
+        self.assertEqual(self.receipt()['next_report']['status'], 'sending')
+        self.native.assert_not_called()
+
+    def test_crash_before_commit_of_native_id_or_intent_removal_fences_retry(self):
+        self.settle()
+        write = state.write
+        for nonstart in (False, True):
+            with self.subTest(nonstart=nonstart):
+                # Replay each crash branch from the same settled attempt.
+                name, = Path(self.c['_state']).glob('slot-*-thread-*.json')
+                prior = name.read_bytes()
+
+                def interrupted(c, key, attempt):
+                    if attempt.get('next_report', {}).get('status') != 'sending':
+                        raise OSError('interrupted replacement')
+                    write(c, key, attempt)
+
+                def submit(*a, before_submit):
+                    if not nonstart:
+                        return self.send(*a, before_submit=before_submit)
+                    before_submit()
+                    raise mailbox.NativeProcessNotStarted('not started')
+
+                self.native.side_effect = submit
+                with patch.object(state, 'write', side_effect=interrupted), self.assertRaises(OSError):
+                    self.thread('needs-next')
+                self.assertEqual(self.receipt()['next_report']['status'], 'sending')
+                self.native.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+                    self.thread('needs-next')
+                self.native.assert_not_called()
+                name.write_bytes(prior)
+
+    def park_checkout(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.slot, text=True,
+                                           stderr=subprocess.PIPE).strip()
+
+        git('init', '-b', 'task-1')
+        git('config', 'user.name', 'Fleet test')
+        git('config', 'user.email', 'fleet-test@example.invalid')
+        tracked = Path(self.slot, 'tracked')
+        tracked.write_text('initial\n')
+        os.utime(tracked, (1_000_000_000, 1_000_000_000))
+        git('add', 'tracked')
+        git('commit', '-m', 'Initial')
+        self.remote = {'databaseId': 123, 'ref': {'name': 'task-1', 'prefix': 'refs/heads/',
+                                                 'target': {'oid': git('rev-parse', 'HEAD')}}}
+        self.github = self.enterContext(patch.object(lane_threads, 'gh', return_value={
+            'data': {'repository': self.remote}}))
+        self.enterContext(patch.object(lane_threads, 'run', side_effect=run))
+        note = {'id': 'resume', 'workspace_id': 'workspace', 'item_id': 'item',
+                'created_at': datetime.fromtimestamp(self.lane.accepted_at + 60, timezone.utc).isoformat(),
+                'body': 'TASK-1 resume: Next-Action: rerun the checks'}
+        lease = self.lease.return_value
+        self.lease.return_value = None
+        self.lease.side_effect = lambda argv, cwd, **kw: [note] if argv[0] == 'pad' else lease
+        self.thread('open')
+        return git, tracked, note
+
+    def park(self, note='resume'):
+        return self.thread('parked', resume_note=note)
+
+    def test_park_records_once_and_finishes_after_append_failure(self):
+        git, _, _ = self.park_checkout()
+        # Ignore the private test fixture files so the bound is observable.
+        Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
+        for n in range(52):
+            Path(self.slot, f'local-{n:02d}').write_text('keep me')
+        with patch.object(lanelog._LockedLog, 'append', side_effect=OSError('interrupted append')):
+            with self.assertRaisesRegex(OSError, 'interrupted append'):
+                self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertIn('message-1', self.pad.call_args.args[-1])
+        with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}),
+              patch.object(lane_retirement.health, 'collect') as inventory,
+              self.assertRaisesRegex(ValueError, 'PARK in progress')):
+            lane_retirement.retire(self.c, self.slot, self.lane.launch_id)
+        inventory.assert_not_called()
+        result = self.park()
+        self.assertEqual(result['head'], git('rev-parse', 'HEAD'))
+        self.assertEqual(result['untracked_count'], 52)
+        self.assertEqual(result['untracked_files'], [f'local-{n:02d}' for n in range(50)])
+        self.assertEqual(Path(self.slot, 'local-51').read_text(), 'keep me')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+        self.assertEqual(self.park(), result)
+        self.assertEqual(len(self.delivered), 1)
+        with self.assertRaisesRegex(ValueError, 'different resume note'):
+            self.park('another-note')
+        for command in ('ready', 'needs-next', 'result'):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, 'current primary'):
+                self.thread(command, body='cannot replace park')
+
+    def test_park_withholds_when_git_inspection_reports_an_error_with_exit_zero(self):
+        self.park_checkout()
+        from fleet import commands
+
+        execute = commands._execute
+        for match in ('status', 'fresh status', '--others'):
+            def diagnostic(argv, *args, **kwargs):
+                if (match == 'status' and argv[0] == 'git' and 'status' in argv
+                        or match == 'fresh status' and argv[0] == 'env' and 'status' in argv
+                        or match == '--others' and '--others' in argv):
+                    text = kwargs.get('text', True)
+                    error = 'work/file: Permission denied'
+                    return subprocess.CompletedProcess(argv, 0, '' if text else b'',
+                                                       error if text else error.encode())
+                return execute(argv, *args, **kwargs)
+
+            with (self.subTest(inspection=match),
+                  patch.object(commands, '_execute', side_effect=diagnostic),
+                  self.assertRaisesRegex(commands.CommandError, 'reported diagnostics on stderr')):
+                self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_park_preserves_all_long_paths_but_bounds_escaped_receipt_inventory(self):
+        self.park_checkout()
+        Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
+        directory = Path(self.slot).joinpath('d' * 100, 'e' * 100)
+        directory.mkdir(parents=True)
+        for n in range(50):
+            (directory / (f'{n:02d}-' + 'é' * 45)).write_text('keep me')
+        result = self.park()
+        files = result['untracked_files']
+        self.assertEqual(result['untracked_count'], 50)
+        self.assertGreater(len(files), 0)
+        self.assertLess(len(files), 50)
+        self.assertIn(f'50 total; listing {len(files)}', result['body'])
+        listing = result['body'].split('):\n', 1)[1]
+        self.assertLessEqual(len(listing.encode('ascii')), 8192)
+        self.assertEqual(len(list(directory.iterdir())), 50)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+
+    def test_park_refuses_untrusted_note_dirty_hidden_gitlink_and_unpushed_wip(self):
+        git, tracked, note = self.park_checkout()
+        for change, reason in (
+            ({'item_id': 'elsewhere'}, 'recorded Pad item'),
+            ({'workspace_id': 'elsewhere'}, 'recorded Pad item'),
+            ({'body': 'TASK-1 resume: Next-Action: <next step>'}, 'must start'),
+            ({'created_at': datetime.fromtimestamp(self.lane.accepted_at + 59, timezone.utc).isoformat()},
+             'at least 60 seconds'),
+        ):
+            with self.subTest(change=change), patch.dict(note, change), self.assertRaisesRegex(ValueError, reason):
+                self.park()
+        tracked.write_text('dirty\n')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            git('update-index', '--' + flag, 'tracked')
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'assume-unchanged or skip-worktree'):
+                self.park()
+            git('update-index', '--no-' + flag, 'tracked')
+        tracked.write_text('initial\n')
+        git('update-index', '--add', '--cacheinfo', f'160000,{git("rev-parse", "HEAD")},submodule')
+        with self.assertRaisesRegex(ValueError, 'does not support Git submodules'):
+            self.park()
+        git('update-index', '--force-remove', 'submodule')
+        git('commit', '--allow-empty', '-m', 'Ahead')
+        with self.assertRaisesRegex(ValueError, 'exact GitHub task branch'):
+            self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_park_refuses_alternate_index_even_when_it_hides_staged_wip(self):
+        git, tracked, _ = self.park_checkout()
+        alternate = str(Path(self.slot, '.git', 'alternate-index'))
+        Path(alternate).write_bytes(Path(self.slot, '.git', 'index').read_bytes())
+        stamp = tracked.stat()
+        tracked.write_text('staged!\n')
+        git('add', 'tracked')
+        tracked.write_text('initial\n')
+        os.utime(tracked, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with patch.dict(os.environ, {'GIT_INDEX_FILE': alternate}):
+            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+            with self.assertRaisesRegex(ValueError, 'unset GIT_INDEX_FILE'):
+                self.park()
+        self.assertIn('tracked', git('status', '--porcelain', '--untracked-files=no'))
+        self.native.assert_not_called()
+
+    def test_park_detects_same_size_edit_with_restored_mtime(self):
+        git, tracked, _ = self.park_checkout()
+        git('config', 'core.trustctime', 'false')
+        git('config', 'core.checkStat', 'minimal')
+        stamp = tracked.stat()
+        tracked.write_text('changed\n')
+        os.utime(tracked, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        self.native.assert_not_called()
+
+    def test_park_detects_executable_mode_and_symlink_type_only_changes(self):
+        git, tracked, _ = self.park_checkout()
+        git('config', 'core.fileMode', 'false')
+        git('config', 'core.symlinks', 'false')
+        tracked.chmod(0o755)
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        tracked.chmod(0o644)
+
+        link = Path(self.slot, 'link')
+        link.symlink_to('tracked')
+        git('-c', 'core.symlinks=true', 'add', 'link')
+        git('commit', '-m', 'Track a symlink')
+        self.remote['ref']['target']['oid'] = git('rev-parse', 'HEAD')
+        link.unlink()
+        link.write_text('tracked')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.park()
+        self.native.assert_not_called()
+
+    def test_park_ignores_local_origin_and_requires_exact_github_repository_and_ref(self):
+        git, _, _ = self.park_checkout()
+        with patch.dict(self.remote, {'databaseId': 456}):
+            with self.assertRaisesRegex(ValueError, 'GitHub repository ID'):
+                self.park()
+        with patch.dict(self.remote, {'ref': None}):
+            with self.assertRaisesRegex(ValueError, 'exact GitHub task branch'):
+                self.park()
+        git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+        self.assertEqual(self.park()['head'], self.remote['ref']['target']['oid'])
+
+    def test_park_refuses_sparse_checkout_even_if_excluded_files_are_present(self):
+        git, _, _ = self.park_checkout()
+        other = Path(self.slot, 'other')
+        other.write_text('also tracked\n')
+        git('add', 'other')
+        git('commit', '-m', 'Track an excluded file')
+        self.remote['ref']['target']['oid'] = git('rev-parse', 'HEAD')
+        git('sparse-checkout', 'set', '--no-cone', '/tracked')
+        other.write_text('also tracked\n')
+        with self.assertRaisesRegex(ValueError, 'does not support sparse checkouts'):
+            self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_unknown_park_send_fences_retries_and_other_results(self):
+        self.park_checkout()
+
+        def lost(*a, before_submit):
+            self.send(*a, before_submit=before_submit)
+            raise mailbox.MailboxError('timeout')
+
+        self.native.side_effect = lost
+        with self.assertRaisesRegex(ValueError, 'outcome unknown'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'ambiguous native send'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'PARK report in progress'):
+            self.thread('result', body='do not replace')
+        with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': self.c['coordinator']['terminal']}),
+              patch.object(lane_retirement.health, 'collect') as inventory,
+              self.assertRaisesRegex(ValueError, 'PARK in progress')):
+            lane_retirement.retire(self.c, self.slot, self.lane.launch_id)
+        inventory.assert_not_called()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertEqual(len(self.delivered), 1)
+
+    def test_question_fences_settlement_and_uses_only_exact_nonconsuming_reply(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.thread('question', body='Different decision?', subject=None)
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.thread('result', body='done')
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.park()
+        reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
+        messages = [
+            dict(reply, id='msg_old', thread_id='prior'),
+            dict(reply, id='msg_other', from_handle='other'),
+            dict(reply, id='msg_status', subject='CI still running', body='Not a ruling'),
+            dict(reply, id='msg_wrong_run', run_id='other-run'),
+        ]
+
+        def inbox(c, *args, **kwargs):
+            self.assertEqual(args, ('inbox', '--terminal', 'pane', '--limit', '1000'))
+            with lanelog.locked(c, self.slot, existing=True):
+                pass  # The blocking native read does not own the lane lease.
+            return {'messages': messages, 'count': len(messages)}
+
+        self.native.side_effect = inbox
+        with (patch.object(lane_threads.time, 'monotonic', return_value=0) as clock,
+              patch.object(lane_threads.time, 'sleep', side_effect=lambda _: setattr(clock, 'return_value', 1))):
+            self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+        self.assertNotIn('reply', self.receipt()['question'])
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.thread('result', body='done')
+        messages.append(reply)
+        self.pad.side_effect = OSError('Pad unavailable after native reply')
+        with self.assertRaisesRegex(OSError, 'Pad unavailable'):
+            self.thread('wait', timeout=1)
+        self.assertEqual(self.receipt()['question']['reply'], reply)
+        self.pad.side_effect = None
+        self.native.reset_mock()
+        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
+        self.native.assert_not_called()
+        self.native.side_effect = self.send
+        other = self.thread('question', body='Next decision?', subject=None)
+        self.assertNotEqual(other['thread_id'], q['thread_id'])
+        self.assertEqual(len(self.delivered), 2)
+
+    def test_late_reply_under_slot_contention_returns_timeout_and_can_be_retried(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        with ExitStack() as held:
+            def inbox(*args, **kwargs):
+                held.enter_context(lanelog.locked(self.c, self.slot, existing=True))
+                advance(0.9)
+                return {'messages': [reply], 'count': 1}
+
+            self.native.side_effect = inbox
+            with (patch.object(lane_threads.time, 'monotonic', side_effect=lambda: now),
+                  patch.object(lane_threads.time, 'sleep', side_effect=advance)):
+                self.assertEqual(self.thread('wait', timeout=1)['event'], 'timeout')
+                self.assertLessEqual(now, 1)
+        self.assertNotIn('reply', self.receipt()['question'])
+        self.native.side_effect = None
+        self.native.return_value = {'messages': [reply], 'count': 1}
+        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
+
+    def test_wait_rejects_reply_observed_before_lane_transition(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject']}
+
+        def inbox(*args, **kwargs):
+            with lanelog.locked(self.c, self.slot, existing=True) as log:
+                log.append('retire_intent', {'launch_id': self.lane.launch_id, 'intent': {
+                    'mode': 'exit', 'slot': self.lane.slot, 'session_id': self.lane.session_id,
+                    'terminal': self.lane.terminal, 'incarnation': self.lane.incarnation,
+                }}, expected_seq=self.lane.seq)
+            return {'messages': [reply], 'count': 1}
+
+        self.native.side_effect = inbox
+        with self.assertRaisesRegex(ValueError, 'exact current primary journal launch'):
+            self.thread('wait', timeout=1)
+        self.assertNotIn('reply', self.receipt()['question'])
+
+    def test_unknown_question_send_refuses_retry_wait_and_park(self):
+        self.thread('open')
+
+        def lose_reply(*args, before_submit):
+            before_submit()
+            raise mailbox.MailboxError('timeout')
+
+        self.native.side_effect = lose_reply
+        with self.assertRaisesRegex(ValueError, 'outcome unknown'):
+            self.thread('question', body='Change scope?', subject=None)
+        self.native.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.thread('question', body='Change scope?', subject=None)
+        with self.assertRaisesRegex(ValueError, 'never resend'):
+            self.thread('wait', timeout=1)
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.park()
+        self.native.assert_not_called()
+
+    def test_typed_report_checks_head_and_uses_decision_subthread(self):
+        self.thread('open')
+        full_sha = 'd' * 40
+        options = dict(kind='release_ready', pr=42, head=full_sha, text='Gate evidence')
+        with self.assertRaisesRegex(ValueError, 'differs from current task slot HEAD'):
+            self.thread('report', **options)
+        self.native.assert_not_called()
+        self.branch.return_value = full_sha + '\n'
+        report = self.thread('report', **options)
+        self.assertEqual(json.loads(self.delivered[0]['--payload']),
+                         {'fleet_report': {'ref': 'TASK-1', 'kind': 'release_ready', 'pr': 42, 'head': full_sha}})
+        self.assertEqual(report['thread_id'], self.delivered[0]['--thread-id'])
+
+    def test_steering_requires_main_and_check_does_not_ack_until_requested(self):
+        self.thread('open')
+        with self.assertRaisesRegex(ValueError, 'configured Main'):
+            self.thread('send', body='Pause before publication', priority=False)
+
+        def native(c, command, *args, **kwargs):
+            if command == 'run-current':
+                return {'run': {'id': 'run_test', 'coordinator_handle': 'main'}
+                        if args[-1] == 'main' else None}
+            return self.send(c, command, *args, **kwargs)
+
+        self.native.side_effect = native
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(lane_threads.steering, 'request', side_effect=native),
+              patch.object(lane_threads, 'uuid4', side_effect=['z-first', 'a-second'])):
+            first = self.thread('send', body='Resume edits', priority=False)
+            second = self.thread('send', body='Hold edits', priority=False)
+        self.assertEqual(self.thread('check', ack=None)['messages'], [first, second])
+        self.assertEqual(self.thread('check', ack=None)['messages'], [first, second])
+        with self.assertRaisesRegex(ValueError, 'unknown or unsent'):
+            self.thread('check', ack='old-attempt-token')
+        self.assertEqual(self.thread('check', ack=first['token'])['messages'], [second])
+        self.assertEqual(self.thread('check', ack=second['token'])['messages'], [])
+        self.assertEqual(self.thread('check', ack=None)['messages'], [])
+
+    def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
+        with patch.object(cli, 'load', return_value=self.c), redirect_stdout(StringIO()) as out:
+            with patch.object(sys, 'argv', ['fleet', 'thread', 'open', 'TASK-1']):
+                self.assertEqual(cli.main(), 0)
+            self.assertTrue(json.loads(out.getvalue())['recorded'])
+            with redirect_stderr(StringIO()) as error, patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1']):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('no question to wait for', error.getvalue())
+            with redirect_stdout(StringIO()) as checks, patch.object(
+                    sys, 'argv', ['fleet', 'thread', 'check', 'TASK-1']):
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(checks.getvalue(), '')
+            with redirect_stderr(StringIO()) as error, patch.object(
+                    sys, 'argv', ['fleet', 'thread', 'reopen', 'TASK-1', '--authorized-by', 'msg_1']):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('unavailable in disposable log mode', error.getvalue())
+            with patch.dict(self.c, {'lane_log': 'legacy'}), redirect_stderr(StringIO()) as error, patch.object(
+                    sys, 'argv', ['fleet', 'thread', 'needs-next', 'TASK-1', '--pr', '42']):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('only in disposable log mode', error.getvalue())

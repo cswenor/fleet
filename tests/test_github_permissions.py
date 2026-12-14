@@ -21,12 +21,16 @@ class PermissionTests(unittest.TestCase):
         auth = patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'}))
         auth.start()
         self.addCleanup(auth.stop)
+        metadata = patch.object(watcher, 'gh', return_value={'id': 1234})
+        metadata.start()
+        self.addCleanup(metadata.stop)
         github._pr_group_cache.clear()
         github._workflow_check_cache.clear()
         self.addCleanup(github._pr_group_cache.clear)
         self.addCleanup(github._workflow_check_cache.clear)
         self.pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
                    'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
+                   'base': {'repo': {'id': 1234}},
                    'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
                    'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None}
 
@@ -134,6 +138,13 @@ class PermissionTests(unittest.TestCase):
             result = watcher.watch({'repo': 'owner/repo', '_state': directory}, 7, timeout=0)
         self.assertIn('failing checks: CI', result['events'][0]['subject'])
         self.assertNotIn(('owner/repo', 'sha'), github._workflow_check_cache)
+
+    def test_direct_watch_rejects_replaced_repository_pr(self):
+        self.pr.update(state='closed', merged_at='2026-11-06T01:00:00Z',
+                       base={'repo': {'id': 4321}})
+        with tempfile.TemporaryDirectory() as directory, patch.object(github, 'gh', side_effect=self.response):
+            with self.assertRaisesRegex(CommandError, 'repository ID changed'):
+                watcher.watch({'repo': 'owner/repo', '_state': directory}, 7, timeout=0)
 
     def test_group_denial_retains_known_failure_history(self):
         c = {'repo': 'owner/repo'}

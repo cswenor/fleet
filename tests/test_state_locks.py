@@ -112,6 +112,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='thread reply re
         slot = os.path.join(self.temp.name, 'lane')
         name = 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
         self.c['builder'] = {'slots': [slot]}
+        self.c['coordinator'] = {'terminal': 'main', 'run': 'run'}
         for command, extra in (('launch', []), ('restart', ['--finished-ref', 'TASK-1']),
                                ('relaunch', ['--reason', 'fresh session'])):
             for release in (True, False):
@@ -129,6 +130,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='thread reply re
                                                    '--slot', slot, *extra]), \
                             patch.object(cli, 'load', return_value=self.c), \
                             patch.object(sys, 'platform', 'linux'), \
+                            patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
                             patch('fleet.steering._main'), \
                             patch.object(launcher, 'resolve_model',
                                          side_effect=ValueError('reached admission')) as admission, \

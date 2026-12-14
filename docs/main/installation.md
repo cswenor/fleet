@@ -8,6 +8,9 @@
 Never print that file or systemd's full Environment. Reinstall applies changed
 service arguments. Check active status and fresh snapshot push, not unit existence.
 
+Before upgrading Fleet, [drain pending legacy decisions](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
+Use the same procedure after upgrade if a decision remained pending.
+
 the central host page: https://central.example.ts.net:8443/ ; fleet drill-down:
 https://central.example.ts.net:8443/project/cswenor%2Ffleet . the PaaS app
 `yktqfo8prpciui09gm2i4763` owns central; supervisors remain systemd on their hosts.
@@ -48,6 +51,135 @@ resets. Coordinate Project Alpha-only requests through Project Alpha Main, not i
 - Reserved coordinator remained a verified idle shell after installation:
   **Main was not started**. No Orca restart verification was attempted. Runtime
   receipts and the startup handover are also on elsewhere TASK-2694/fleet PLAN-9.
+
+### Rehearse lane-log migration and rollback
+
+**Disposable rehearsal only.** Log mode lacks `restart` and `serve` requires
+`--no-deliver`. Plain `may-start`
+checks [launch preflight](../design/lane-event-log.md#disposable-supervisor-projection),
+not the history-only preview used in this rehearsal. Do not change a live
+config or install/restart a service from this procedure. Main owns any later
+cutover and obtains owner approval for
+rollout and rollback. See [the lane-log contract](../design/lane-event-log.md#legacy-import-and-cutover)
+and the [Main-only live cutover runbook](lane-cutover.md).
+
+1. **Quiesce before copying.** Main freezes launches, retirement, reconciliation,
+   thread/steering mutations, hooks and supervisor writes for the source project.
+   Drain outstanding decisions and native deliveries by the
+   [legacy procedure](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
+   Do not interrupt a builder to meet the window. Wait for in-flight commands
+   to finish, including background jobs; stop if any writer or native outcome
+   is unknown. Use a disposable source for the rehearsal. Save its original
+   config and state privately. Keep the same repo, canonical slot paths and
+   builder cap in the disposable config used for previews.
+2. **Copy once, then import.** Use a fresh private directory and private
+   `XDG_STATE_HOME`. Copy every existing receipt named below from the
+   quiescent source; preserve intentional absences. Never copy a live tree
+   under an alias, copy existing slot logs, or omit a claim to get `FREE`.
+   Run from the checkout of the exact Fleet revision being rehearsed, with
+   `CONFIG` the absolute disposable legacy config and `SOURCE` its existing,
+   canonical quiescent state directory. Use the source's original
+   `XDG_STATE_HOME` (leave it unset if that source used the default).
+
+   ```bash
+   umask 077
+   DRILL=$(mktemp -d) &&
+   COPY="$DRILL/xdg/fleet/${SOURCE##*/}" &&
+   python3 -c 'from pathlib import Path
+   import shutil, stat, sys
+   from fleet.config import load
+   c = load(sys.argv[1], require_orca=False)
+   source, dest = map(Path, sys.argv[2:])
+   if (c.get("lane_log", "legacy") != "legacy" or
+       source != Path(c["_state"]) or source != source.resolve(strict=True) or not source.is_dir()):
+       sys.exit("SOURCE must be the configured existing canonical legacy state root")
+   dest.mkdir(parents=True)
+   for name in ("launches", "last-launch", "launch-preparations", "retirements",
+                "supervisor", "reconciliations", "parks", "park-reconciliations", "stops",
+                "lane-cutover"):
+       receipt = source / (name + ".json")
+       try:
+           mode = receipt.lstat().st_mode
+       except FileNotFoundError:
+           continue
+       if not stat.S_ISREG(mode):
+           sys.exit(f"Nonregular legacy receipt: {receipt.name}")
+       shutil.copy2(receipt, dest)' "$CONFIG" "$SOURCE" "$COPY"
+   ```
+
+   Stop on any copy error or incomplete source. Still using the original
+   `XDG_STATE_HOME`, run the file-only importer below. Its output is written
+   to `COPY`, not `SOURCE`. Do not use `COPY` as the configured state directory
+   for the import itself.
+
+   ```bash
+   python3 -c 'import json, sys
+   from fleet.config import load
+   from fleet.lane_import import import_legacy
+   rows = import_legacy(load(sys.argv[1], require_orca=False), sys.argv[2])
+   print(json.dumps(rows, indent=2))
+   sys.exit(any(row["phase"] == "UNAVAILABLE" for row in rows.values()))' "$CONFIG" "$COPY"
+   ```
+
+   On any failed or partial import, keep the artifacts and use a fresh copy.
+   Do not resume a partial import or edit a receipt or fold to clear it.
+3. **Compare file and native evidence before changing authority.**
+
+   ```bash
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" status --lane-log --json
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" may-start --lane-log --json
+   ```
+
+   Record each command's exit code and each slot's phase, last event and
+   sequence. A fresh import is sequence 1. `LEGACY_UNRESOLVED` and
+   `LEGACY_INPUT_PENDING` count as occupied and withhold the capacity preview.
+   Missing or invalid folds also withhold it. `FREE` proves only that the
+   copy has no claims or has a matching legacy attestation. Compare with
+   complete stock Orca worktree and terminal inventories in the same runtime;
+   require one exact registered
+   worktree and no panes in each `FREE` slot, including no ready shell.
+   Unknown liveness, a conflict, or a retained claim stops the rehearsal
+   before switching. Reconcile native outcomes under **legacy** authority if
+   possible, then capture a new quiescent copy. Historical receipts still
+   hold without an exact [legacy cutover attestation](lane-cutover.md#dispose-of-legacy-claims).
+   Log-mode `reconcile` cannot resolve them. If claims remain, keep legacy
+   authority and escalate to Main; do not delete, rewrite or bypass them.
+4. **Exercise observation, then switch back before any lifecycle write.**
+   Only on the verified disposable copy, save the original config separately
+   and set `lane_log: log` in a second private config. Against the same
+   `DRILL/xdg`, compare plain `status --json` with the preview, including its
+   inventory-checked lane projection. Keep launch, retire, reconcile,
+   thread writes, native sends/acknowledgements and delivery disabled.
+   This rehearses authority selection, not admission. Before returning to
+   the original legacy config, verify again that writers are stopped,
+   the copied legacy receipts and imported sequences are unchanged, and
+   fresh native observations show the same worktrees and no new pane,
+   pending input or delivery. Run plain `status --json` with the original
+   config against the same disposable state root; it no longer projects
+   lane logs. Retain both histories and record the mode, sequence, inventory
+   evidence and any refusal. Neither status path authorizes launch.
+
+For a later **owner-approved** rollback, apply the same quiescence and native
+reconciliation barrier before legacy writers resume. An unchanged rehearsal
+copy is not a reverse migration: after log-mode work, the old legacy receipts
+are stale. Keep both authorities stopped if log/native/Pad or delivery effects
+are unaccounted for. There is no reverse importer; do not restore an old
+snapshot over new work, replay uncertain input, or restore legacy admission
+while log-only ownership or outstanding work lacks a legacy disposition.
+
+### Repository name reuse
+
+A case-only state directory match is not proof of repository identity. If the
+config refers to the same repository, restore the repo spelling in the error.
+If a different repository reused the name, do not point it at the old state.
+
+Use a separate private `XDG_STATE_HOME` for the new project's CLI invocations
+and supervisor, set consistently before either starts. On Linux, supply it in
+the new supervisor's private `EnvironmentFile` and in the shell that runs its
+Fleet commands. Alternatively, once the old project's supervisor and all
+state-using lanes are quiescent, archive its state directory outside the
+`$XDG_STATE_HOME/fleet` parent (default `~/.local/state/fleet`) before starting
+the new project. Fleet never moves or merges the retired state automatically.
 
 ### Repo moved or renamed
 

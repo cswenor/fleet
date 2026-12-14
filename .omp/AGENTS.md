@@ -104,7 +104,9 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   `fleet --config CONFIG thread needs-next REF` the last lane action and end the
   turn. It sends one next-ref decision request after new-merge/park/no-PR proof;
   never substitute an ordinary status report.
-- On a durable quota PARK request: finish the current step, commit and push WIP
+- On a durable quota PARK request for a [cross-repo bot task](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane),
+  follow that procedure instead of `thread parked`.
+- For other durable quota PARK requests: finish the current step, commit and push WIP
   to the task branch, write a concrete Pad resume comment, then make
   `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last
   lane action. It verifies clean tracked pushed WIP; all non-ignored untracked
@@ -124,15 +126,28 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 
 Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
-   head: clean `PASS`, or `BASELINE-ONLY` for Fleet manual publication only.
-   Never record the latter as PASS; confirmed findings need Pad follow-up refs
-   before Main GO. Introduced or uncertain findings block.
+   head: `PASS` (allows only FOLLOW-UP), or `BASELINE-ONLY` for Fleet manual
+   publication only. Never record the latter as PASS; confirmed baseline
+   findings need Pad follow-up refs before Main GO. Follow the
+   [shared review policy](skills/fleet/references/review-policy.md) for findings
+   and review rounds, and the [pinned recipe](../docs/main/independent-review.md)
+   for Fleet's receipts.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 
 Use the committed stock `.omp/unadvised-review.yml` overlay and fresh reviewer
 invocation in `docs/MAIN.md` (Independent review). Retain actual model/thinking
 events and the reviewed final head; argv or `@review` alone is not evidence.
+
+### Threat model
+
+Fleet's manual independent review guards against honest mistakes and normal
+concurrency, not deliberate bypass. Apply [Fleet's threat model](../docs/main/independent-review.md#threat-model)
+with the shared policy. Do not apply Fleet's threat model to other projects or
+use its manual verdicts for auto-merge arming.
+`cswenor/fleet` and `cswenor/fleet-review-bot` publish manually only, with
+exact-head Main GO. If this policy changes, close or re-review every open PR
+under the new mode before any arming. A manual-mode PASS is never arming evidence.
 
 Builders self-merge only after both gates and exact-head Main GO; never merge
 a failing head. CI failures caused by the task are the builder's responsibility.
@@ -143,10 +158,12 @@ installation or wake delivery. Retain evidence as source-bound where appropriate
 
 ## Events and threads
 
-No model-turn polling. Use async builds and CI watches. While owning an open PR,
+No model-turn polling. Use async builds and CI watches. While owning an open Fleet PR,
 builders MUST keep `fleet --config CONFIG watch-pr PR` armed as an async background
 command, process each event, and re-arm after every completion (including
-timeout/error) until merged or closed. Never rely on retired `pr-wait.sh` scripts
+timeout/error) until merged or closed. For an explicitly briefed log-mode Review Bot
+task, follow the [cross-repo procedure](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+instead. Never rely on retired `pr-wait.sh` scripts
 or a single-workflow `gh run watch` alone. Fix named failures even if an initial
 failure returns again. Orca send means durable enqueue, not guaranteed wake. Check mail at natural
 checkpoints without hiding status/replies behind type filters. Process a Delivery

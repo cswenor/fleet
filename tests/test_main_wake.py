@@ -9,6 +9,7 @@ from unittest.mock import patch
 import yaml
 
 from fleet import config, health, state, supervisor
+from fleet.commands import CommandError
 
 
 class MainWakeTests(unittest.TestCase):
@@ -86,6 +87,112 @@ class MainWakeTests(unittest.TestCase):
         journal = self.ledger['main_wakes']['attempts']
         self.assertEqual(journal[0]['oldest_unread_id'], 'msg_one')
         self.assertEqual(journal[0]['proof']['composer'], 'empty')
+
+    def test_ack_during_pane_proof_prevents_wake_and_relay(self):
+        question = self.messages[0]
+        for idle in (True, False):
+            with self.subTest(idle=idle):
+                self.ledger = {}
+                self.messages = [question]
+                screen = self.screen if idle else {**self.screen, 'source': 'screen-unavailable'}
+
+                def read_screen(c, *args):
+                    if args[:2] == ('terminal', 'read'):
+                        self.messages = [{**question, 'id': 'msg_status', 'type': 'status'}]
+                        return {'terminal': screen}
+                    return self.native(c, *args)
+
+                with patch.object(health, 'orca', side_effect=read_screen):
+                    self.assertEqual(self.wake(720), [])
+                self.assertEqual(self.sends, [])
+                self.assertNotIn('main_wakes', self.ledger)
+                self.assertIsNone(state.read(self.c, 'supervisor', None))
+
+    def test_partial_ack_uses_surviving_questions_age_and_identity(self):
+        older = self.messages[0]
+        self.messages.append({**self.messages[0], 'id': 'msg_two',
+                              'created_at': '2026-11-10T12:02:00Z'})
+
+        def read_screen(c, *args):
+            if args[:2] == ('terminal', 'read'):
+                self.messages = self.messages[-1:]
+            return self.native(c, *args)
+
+        with patch.object(health, 'orca', side_effect=read_screen):
+            self.wake()
+        self.assertEqual(self.sends, [])
+        self.assertNotIn('main_wakes', self.ledger)
+        self.messages.insert(0, older)
+        with patch.object(health, 'orca', side_effect=read_screen):
+            self.wake(60)
+        self.assertEqual(len(self.sends), 1)
+        attempt, = self.ledger['main_wakes']['attempts']
+        self.assertEqual(attempt['oldest_unread_id'], 'msg_two')
+
+    def test_ack_at_cap_uses_question_newly_visible_in_refreshed_prefix(self):
+        old = self.messages[0]
+        self.messages.extend({**old, 'id': f'status_{i}', 'type': 'status'} for i in range(99))
+        replacement = {**old, 'id': 'msg_revealed'}
+
+        def read_screen(c, *args):
+            if args[:2] == ('terminal', 'read') and self.messages[0] == old:
+                self.messages = [*self.messages[1:], replacement]
+            return self.native(c, *args)
+
+        with patch.object(health, 'orca', side_effect=read_screen):
+            self.assertEqual(self.wake(), [])
+        self.assertEqual(len(self.sends), 1)
+        attempt, = self.ledger['main_wakes']['attempts']
+        self.assertEqual(attempt['oldest_unread_id'], 'msg_revealed')
+
+    def test_draft_started_during_refresh_is_not_submitted(self):
+        reads = 0
+
+        def peek(c, *args):
+            nonlocal reads
+            if args[:2] == ('orchestration', 'check'):
+                reads += 1
+                if reads == 2:
+                    self.screen = {**self.screen, 'tail': [' π > ◒ Sol>', '╰─ draft']}
+            return self.native(c, *args)
+
+        with patch.object(supervisor, 'orca', side_effect=peek):
+            relay, = self.wake(720)
+            self.assertEqual(self.wake(721), [])
+        self.assertEqual(relay['recipients'], ['run:run_help'])
+        self.assertIn('Main composer state: draft', relay['body'])
+        self.assertEqual(self.sends, [])
+        self.assertIsNone(state.read(self.c, 'supervisor', None))
+
+    def test_refresh_transport_failure_defers_unread_wake(self):
+        reads = 0
+
+        def peek(c, *args):
+            nonlocal reads
+            if args[:2] == ('orchestration', 'check'):
+                reads += 1
+                if reads == 2:
+                    raise RuntimeError('transport unavailable')
+            return self.native(c, *args)
+
+        with patch.object(supervisor, 'orca', side_effect=peek):
+            self.assertEqual(self.wake(), [])
+        self.assertEqual(self.sends, [])
+        self.assertIsNone(state.read(self.c, 'supervisor', None))
+        self.wake()
+        self.assertEqual(len(self.sends), 1)
+
+    def test_invalid_refresh_leaves_no_wake_or_relay(self):
+        def read_screen(c, *args):
+            if args[:2] == ('terminal', 'read'):
+                self.messages[0]['run_id'] = 'run_other'
+                return {'terminal': {**self.screen, 'source': 'screen-unavailable'}}
+            return self.native(c, *args)
+
+        with patch.object(health, 'orca', side_effect=read_screen):
+            self.assertEqual(self.wake(720), [])
+        self.assertEqual(self.sends, [])
+        self.assertNotIn('main_wakes', self.ledger)
 
     def test_unsafe_surfaces_relay_once_per_set_never_input(self):
         variants = [
@@ -185,6 +292,28 @@ class MainWakeTests(unittest.TestCase):
         self.wake(1)
         self.assertEqual(len(self.sends), 1)
         self.assertEqual(self.ledger['main_wakes']['attempts'][0]['status'], 'unknown')
+
+    def test_lost_wake_receipt_recovers_without_repeating_input(self):
+        original = self.native
+        def native(c, *args):
+            if args[:2] == ('orchestration', 'request-show'):
+                self.assertEqual(args[2:], ('--request', 'native-id'))
+                attempt = state.read(c, 'supervisor')['main_wakes']['attempts'][-1]
+                self.assertEqual((attempt['status'], attempt['request_id']), ('attempted', 'native-id'))
+                return {'requestId': 'native-id', 'state': 'completed', 'method': 'terminal.send',
+                        'receipt': {'send': {'handle': 'main', 'accepted': True, 'prompt': {
+                            'requestId': 'native-id', 'processIncarnation': 'one'}}}}
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost wake reply', ambiguous_request_id='native-id')
+            return result
+
+        with patch.object(supervisor, 'orca', side_effect=native):
+            self.wake()
+            self.wake(1)
+        self.assertEqual(len(self.sends), 1)
+        attempt, = state.read(self.c, 'supervisor')['main_wakes']['attempts']
+        self.assertEqual(attempt['status'], 'sent')
 
     def test_changed_set_wakes_but_return_to_prior_set_keeps_cooldown(self):
         self.wake()

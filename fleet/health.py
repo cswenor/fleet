@@ -184,7 +184,7 @@ def _wake_proof(c, handle, run_id=None, *, launch=None, slot=None):
                 '\n'.join(screen.get('tail', [])).encode()).hexdigest()}
 
 
-def coordinator(c):
+def coordinator(c, *, require_current_agent=False):
     """Read only the configured Main; missing metadata never proves a live agent."""
     handle = c['coordinator']['terminal']
     result = {'terminal': handle, 'incarnation_id': None, 'state': 'unknown',
@@ -231,6 +231,8 @@ def coordinator(c):
                     for key in ('tabId', 'leafId', 'worktreeId'))):
             return {**result, 'state': 'up', 'reason': 'screen unavailable; omp agent present'}
         ui = omp_ui(text)
+        if require_current_agent and ui != 'unknown' and current.get('agentIdentity') != 'omp':
+            return {**result, 'reason': 'terminal no longer identifies an omp agent'}
         if ui == 'ask':
             return {**result, 'state': 'up', 'reason': 'awaiting owner input (ask prompt)'}
         if ui != 'unknown':
@@ -394,9 +396,9 @@ def _progress(c, terminal, slot, now, *, launch=None):
 
 
 def add_pr_stalls(c, inventory, github, now):
-    """Join only uniquely owned open PRs to the session's last durable progress."""
+    """Join open PRs from the project repository to their unique builder."""
     for pr in github.get('prs', []):
-        if pr['state'] != 'open':
+        if pr['state'] != 'open' or pr.get('head_in_project') is not True:
             continue
         handle = owner(inventory, pr['branch'])
         if not handle:
@@ -426,21 +428,69 @@ def add_pr_stalls(c, inventory, github, now):
             builder['flags'].append('stalled')
 
 
-def collect(c, now=None):
+def _log_pane(terminal, by_id, slots, lane_errors):
+    """Use both native membership fields; only positive non-slot evidence can be skipped."""
+    tree = by_id.get(terminal.get('worktreeId'))
+    registered = tree['path'] if tree is not None else None
+    path = terminal.get('worktreePath')
+    absolute = isinstance(path, str) and Path(path).is_absolute()
+    if registered in slots and path == registered:
+        return {'terminal': terminal['handle'], 'path': registered,
+                'incarnation_id': terminal.get('incarnationId')}
+    try:
+        canonical = str(Path(path).resolve()) if absolute and path not in slots else None
+    except (OSError, RuntimeError) as error:
+        raise ValueError('Orca pane path cannot be resolved; refusing partial ownership map') from error
+    affected = slots.intersection((registered, path if absolute else None, canonical))
+    if affected:
+        reason = 'Orca pane membership has inconsistent configured worktree identity'
+        if lane_errors is None:
+            raise ValueError(reason)
+        for slot in affected:
+            lane_errors[slot] = reason
+        return None
+    # Native unscoped panes explicitly carry null for both membership fields.
+    if (registered is not None or absolute or
+            ('worktreeId' in terminal and terminal['worktreeId'] is None and
+             'worktreePath' in terminal and terminal['worktreePath'] is None)):
+        return None
+    raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
+
+
+def collect(c, now=None, *, isolate_lane_conflicts=False):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
     terminals = orca(c, 'terminal', 'list')
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
+    logged = c.get('lane_log') == 'log'
+    if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
+        raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
+    panes = []
     errors = []
+    slots = set(c['builder']['slots'])
+    lane_errors = {} if isolate_lane_conflicts else None
+    if logged:
+        for w in trees:
+            if w['path'] not in slots or sum(other['id'] == w['id'] or other['path'] == w['path']
+                                            for other in trees) == 1:
+                continue
+            reason = 'Orca configured worktree registration is ambiguous'
+            if lane_errors is None:
+                raise ValueError(reason)
+            lane_errors[w['path']] = reason
     for t in terminals['terminals']:
+        if logged:
+            if pane := _log_pane(t, by_id, slots, lane_errors):
+                panes.append(pane)
+            continue
         if t.get('worktreeId') not in by_id or t['handle'] == c['coordinator']['terminal']:
             continue
         w = by_id[t['worktreeId']]
-        if w['path'] not in c['builder']['slots']:
+        if w['path'] not in slots:
             continue
         text = ''
         detail = {}
@@ -486,13 +536,17 @@ def collect(c, now=None):
                          'ui_state': ui, 'progress': progress,
                          'launch_id': launch['id'] if launch else None, 'launch_at': launch_at,
                          'connected': t.get('connected', False) and not t.get('orphaned')})
-    slots = set(c['builder']['slots'])
     stray = [w['path'] for w in trees if w['path'] not in slots and w['path'] != c['root'] and not w.get('isMainWorktree')]
     expected = [path for path in stray if any(
         fnmatchcase(path, pattern)
         for pattern in c['coordinator'].get('expected_worktree_globs', []))]
-    return {'builders': builders, 'worktrees': [{'id': w['id'], 'path': w['path'], 'branch': branch(w.get('branch')), 'comment': w.get('comment')} for w in trees],
-            'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
+    result = {'builders': builders, 'worktrees': [{'id': w['id'], 'path': w['path'], 'branch': branch(w.get('branch')), 'comment': w.get('comment')} for w in trees],
+              'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
+    if logged:
+        result['panes'] = panes
+        if lane_errors:
+            result['lane_errors'] = lane_errors
+    return result
 
 
 def owner(inventory, head):

@@ -61,6 +61,11 @@ Preserve user work and resolve uncertainty before acting.
 
 ## Publication and project policy
 
+The target's `.github/review-policy.md` references the Fleet skill's shared
+policy at `../.omp/skills/fleet/references/review-policy.md` and declares only
+project-specific rules: threat model, checks and publication constraints.
+Use the target's committed copy of the skill, policy, and reviewer overlay.
+
 In `publication.mode: manual` (the default), self-merge small task-linked PRs only
 after BOTH gates on the final head:
 1. Fresh independent read-only unadvised review using the bound reviewer policy;
@@ -92,24 +97,9 @@ recovery. Timeout, 5xx or lost reply means unknown, not refused; reconcile
 before retrying.
 
 For the filled fleet Sol-medium binding, copy `.omp/unadvised-review.yml` with
-the workflow skill and use its stock omp review procedure. Bind `@review`
-explicitly in the overlay;
-do not invent a reviewer runner or inherit fallback/advisor/auto-spend policy.
-Retain the exact head, actual model/thinking events, absence of advisor use,
-and matched successful tool results in the fresh JSONL: reads covering the full
-pinned patch and inspection of relevant pinned head content where needed.
-A listing, failed call, or partial patch cannot support a PASS.
-Other reviewer bindings require Main-approved project policy, not a silent
-model substitution.
-
-Before fixing findings, apply **Question Zero** (what concrete harm?) and
-require a literal sequence, evidence the system permits it, and a plausible
-actor or trigger. Record why any finding is rejected. For code fixes, require
-a regression assertion that fails pre-fix for the claimed reason; if it passes,
-drop the patch and keep the assertion. If other evidence confirms the defect,
-repair the reproducer before reapplying a fix. After two consecutive rounds
-finding faults in one mechanism, stop patching: cut it, remove machinery in a
-redesign, or pause behind a flag. Escalate changes to scope or contracts to Main.
+the workflow skill and use its stock omp review procedure. Other reviewer
+bindings require Main-approved project policy, not a silent model substitution.
+Use the shared policy for reviewer evidence, verdicts and round handling.
 
 Do not assume a review bot exists or count CI as a second model review. A project
 may require its own bot in addition to these gates. Verify the actual changed
@@ -119,17 +109,18 @@ with reasons in the PR and durable result.
 
 In `publication.mode: auto_merge`, both gates remain required for merge, not
 necessarily for arming. Builders NEVER merge directly or with admin bypass, and
-NEVER modify the configured hold label. `publication.release` accepts `main`
-(default) or `none`, and is ignored in manual mode; manual prompts and policy
-stay unchanged. Fleet's own manual policy, including its current PR, still
-requires exact-head Main GO.
+NEVER modify the hold label. `publication.release` is `main` (default) or `none`
+and is ignored in manual mode. For either release mode, require a final-head
+verdict allowed by both the pinned target review policy and
+`review.accepted_verdicts` (default `[PASS]`). Fleet's own manual publication
+still requires exact-head Main GO.
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
   "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
   review, required CI, the configured `publication.review_app` successful check
   and exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
   evidence cannot authorize release; aggregate check success is not eligibility.
-- `none`: immediately after independent final-head **PASS is posted on the PR**,
+- `none`: immediately after an accepted final-head verdict is posted on the PR,
   the builder arms native auto-merge before CI/App completion, without Main
   RELEASE. GitHub itself still enforces configured Review App exact-head APPROVE,
   required App-owned `app-approval` and CI checks; no bypass is authorized.
@@ -141,7 +132,7 @@ Builder App token and configured merge method. Unknown protection or bypass
 visibility blocks launch and arming; never substitute raw GitHub arming.
 Before **any push after arming**, disable
 auto-merge/dequeue and verify removal; unknown evidence blocks the push. Then
-push, obtain a new independent exact-head PASS, post it on the PR, and rearm.
+push, post a fresh accepted independent exact-head verdict on the PR, and rearm.
 For `main`, also obtain fresh CI/App gates and a new RELEASE; pushing invalidates
 the old ruling. Keep watching until GitHub actually merges or closes the PR;
 arming or queue entry is not task completion.

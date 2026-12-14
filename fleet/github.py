@@ -403,7 +403,27 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
-def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
+def github_com_repo_id(metadata):
+    # Stock gh can also collect from an Enterprise host; its numeric IDs
+    # are not comparable with github.com's.
+    if not isinstance(metadata, dict):
+        return None
+    repo_id = metadata.get('id')
+    url = metadata.get('url')
+    if (type(repo_id) is int and repo_id > 0 and isinstance(url, str)
+            and url.startswith('https://api.github.com/')):
+        return repo_id
+    return None
+
+
+def _require_pr_repo(pr, repo_id):
+    source_id = ((pr.get('base') or {}).get('repo') or {}).get('id')
+    if type(source_id) is not int or source_id != repo_id:
+        raise CommandError('GitHub PR repository ID changed or is unavailable')
+
+
+def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_repo_id=None,
+            include_carrier=True):
     repo = c['repo']
     unavailable = []
     cutoff = datetime.now(timezone.utc) - timedelta(days=1)
@@ -411,10 +431,15 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     # Stable URLs within each hour let the REST session revalidate with ETags.
     # The broader fetched window is trimmed to the exact cutoff below.
     query_since = cutoff.replace(minute=0, second=0, microsecond=0).isoformat().replace('+00:00', 'Z')
+    metadata = None
+    repo_id = expected_repo_id
     if pr_number is not None:
         p = gh(c, 'api', f'repos/{repo}/pulls/{pr_number}')
         by_number = {pr_number: p}
     else:
+        # Bind the collection before gathering PR evidence from the slug.
+        metadata = gh(c, 'api', f'repos/{repo}')
+        repo_id = github_com_repo_id(metadata)
         try:
             prs = []
             page = 1
@@ -433,10 +458,13 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             # Still attempt independent queue visibility, except during budget deferral.
             if idle_previous is not None and getattr(error, 'code', None) != 'github_budget_low':
                 try:
-                    _repository_queue(c, unavailable)
+                    _repository_queue(c, unavailable, metadata)
                 except (CommandError, ValueError, KeyError, TypeError):
                     pass
             raise
+    if repo_id is not None:
+        for p in by_number.values():
+            _require_pr_repo(p, repo_id)
     probe = None
     quiet = False
     idle_signature = None
@@ -444,7 +472,6 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     if pr_number is None and idle_previous is not None:
         # REST discovery is ETag-gated by Session. Include recent terminal PRs:
         # open+queue alone would miss a PR opened and closed between observations.
-        metadata = gh(c, 'api', f'repos/{repo}')
         no_open = not any(p['state'] == 'open' for p in by_number.values())
         if no_open and not repo_move_error(c, metadata):
             branch = metadata['default_branch']
@@ -457,6 +484,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                     raise
             idle_signature = {
                 'branch': branch, 'tip': tip,
+                'repository': [metadata.get('url'), metadata.get('id')],
                 'prs': sorted((p['number'], p['state'], p['updated_at'], p['head']['sha'])
                               for p in by_number.values()),
                 'runs': [[(r['id'], r['status'], r['conclusion'], r.get('run_attempt'),
@@ -490,6 +518,8 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
         churn = {}
         if p['state'] == 'open' and 'mergeable_state' not in p:
             p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
+            if repo_id is not None:
+                _require_pr_repo(p, repo_id)
         if p['state'] == 'open':
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
@@ -518,7 +548,9 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
         merged = p.get('merged_at')
+        head_repo = (p['head'].get('repo') or {}).get('full_name') or ''
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
+                       'head_in_project': head_repo.lower() == repo.lower(),
                        **churn,
                        'state': 'merged' if merged else p['state'], 'created_at': p['created_at'],
                        'draft': p.get('draft', False), 'labels': [label['name'] for label in p.get('labels', [])],
@@ -532,15 +564,17 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
                        'checks': sorted(checks, key=lambda x: (x['name'], x['id'])),
                        'comments': sorted([{'id': x['id'], 'updated_at': x.get('updated_at', x.get('submitted_at')), 'url': x.get('html_url')} for x in comments], key=lambda x: (x['id'], x['url'] or '')),
                        'reviews': _review_snapshot(
-                           c, reviews, p['head']['sha'], _review_carrier(c, p, reviews, unavailable))})
+                           c, reviews, p['head']['sha'],
+                           _review_carrier(c, p, reviews, unavailable) if include_carrier else None)})
     cached = None
     signature = None
     merge_group_unknown = False
     if pr_number is not None:
+        cache_key = (repo, pr_number, repo_id) if repo_id is not None else (repo, pr_number)
         signature = json.dumps({'prs': [
             {k: p[k] for k in ('head', 'state', 'updated_at', 'merge_state', 'checks')}
             for p in result], 'checks': check_signatures}, sort_keys=True)
-        cached = _pr_group_cache.get((repo, pr_number))
+        cached = _pr_group_cache.get(cache_key)
     # A cold read is necessary even for a healthy, nonqueued PR: a previous
     # same-head group may have failed after leaving the queue. Once discovered,
     # own-group evidence keeps history live for failure and supersession changes.
@@ -574,15 +608,14 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
     else:
         runs = [r for r in cached[1] if _recent(r.get('created_at'), cutoff)]
     if pr_number is not None and not unavailable:
-        key = (repo, pr_number)
-        _pr_group_cache.pop(key, None)
+        _pr_group_cache.pop(cache_key, None)
         if len(_pr_group_cache) >= 512:
             _pr_group_cache.pop(next(iter(_pr_group_cache)))
-        _pr_group_cache[key] = (signature, runs)
+        _pr_group_cache[cache_key] = (signature, runs)
     if pr_number is not None:
         return {'prs': result, 'merge_group_runs': runs, 'unavailable': unavailable,
                 'merge_group_unknown': merge_group_unknown}
-    repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable)
+    repo_metadata, entries, queue_unknown = probe or _repository_queue(c, unavailable, metadata)
     default_branch = repo_metadata['default_branch']
     _queue_progress(c, entries, unavailable)
     runs = groups.resolve(c, runs, queued_heads={
@@ -594,6 +627,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False):
             'merge_queue_unknown': queue_unknown,
             'merge_group_runs': runs, 'merge_group_unknown': merge_group_unknown,
             'default_branch': default_branch, 'unavailable': unavailable,
+            'repo_id': repo_id,
             'repo_move_error': repo_move_error(c, repo_metadata),
             'commits': [{'sha': x['sha'], 'url': x['html_url'], 'date': x['commit']['committer']['date']} for x in commits], 'since': since,
             **({'idle': quiet and not unavailable and _idle_groups(runs)
@@ -664,7 +698,15 @@ def initial_event(p):
             'branch': p['branch'], 'body': p['url'] + '\n' + detail}
 
 
-def events(previous, current, *, aggregate_checks=False):
+def _reviews_without_carrier(reviews):
+    return [
+        {key: ('stale' if key == 'classification' and value == 'carrier_of_reviewed_head' else value)
+         for key, value in review.items() if key not in ('carrier', 'head_display')}
+        for review in reviews] if reviews is not None else None
+
+
+def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True,
+           compare_carrier_display=True):
     old = {p['number']: p for p in previous.get('prs', [])}
     events = []
     for p in current['prs']:
@@ -677,6 +719,8 @@ def events(previous, current, *, aggregate_checks=False):
                 events.append({'key': f'pr:{p["number"]}:opened:{p["head"]}', 'subject': f'PR #{p["number"]} {p["state"]}', 'pr': p['number'], 'branch': p['branch'], 'body': p['url']})
             continue
         old_publication = _publication_state(before)
+        if not compare_auto_merge:
+            old_publication['auto_merge'] = None
         publication = _publication_state(p)
         auto_merge_cleared = (old_publication['auto_merge'] is True and
                               publication['auto_merge'] is False)
@@ -730,6 +774,8 @@ def events(previous, current, *, aggregate_checks=False):
             if field not in before and field == 'merge_state' and p.get(field) != 'DIRTY':
                 continue
             changed = before.get(field) != p.get(field)
+            if changed and field == 'reviews' and not compare_carrier_display:
+                changed = _reviews_without_carrier(before.get(field)) != _reviews_without_carrier(p.get(field))
             if field == 'checks' and aggregate_checks:
                 conclusion = checks_conclusion(p)
                 changed = (before['head'], checks_conclusion(before)) != (p['head'], conclusion)

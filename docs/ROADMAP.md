@@ -72,13 +72,29 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
+- **TASK-220 (owner, 2026-12-10; PLAN-9):** Manual reviews for Fleet and
+  Fleet Review Bot guard against honest mistakes and normal concurrency,
+  not deliberate bypass. The [target review policy](main/independent-review.md#threat-model)
+  records adversarial-only concerns separately without blocking the verdict.
+  The portable stock recipe also applies the pinned project's threat model
+  and allows non-blocking FOLLOW-UPs (TASK-209); arming policy is unchanged.
 - **TASK-205 (owner, 2026-12-09; PLAN-9):** Fleet's manual gate permits
   `BASELINE-ONLY` (zero INTRODUCED findings, all PRE-EXISTING findings tracked)
   as distinct from a clean `PASS`. Main accepts it only for manual exact-head GO
   with final-head green CI. Uncertain classification blocks. The owner threshold first applied to
   [PR #56](https://github.com/cswenor/fleet/pull/56) at `8619b927` (review
-  `01a25c80`). Both `auto_merge` release modes retain no-findings PASS until
-  TASK-207. Consumer resync is Main-owned.
+  `01a25c80`). No-findings PASS remained the default for both `auto_merge`
+  release modes. Consumer resync is Main-owned.
+- **TASK-230:** The Fleet manual review recipe writes an [exact-run receipt](main/independent-review.md#run-the-pinned-recipe)
+  beside the private review artifacts. Main uses it for the target and session
+  recheck; coverage, exact-head CI and Main GO remain required. TASK-295
+  keeps writing that receipt if the shell's Python executable disappears
+  during the review.
+- **TASK-209 / TASK-233:** Both review recipes bind GitHub.com PR lookup to the
+  intended repository and refuse a different `origin`. Fleet manual receipts
+  require full raw reads of pinned policy and recheck live PR identity, base
+  branch and head after review, including for same-head retargets. Main still
+  rechecks before GO. Consumer resync is Main-owned.
 - **TASK-167:** A private index materializes the pinned head for review with the patch,
   so unchanged callers and tests are available. Accept PASS only after confirming
   the target policy is unchanged, in addition to the PR head, target branch,
@@ -114,6 +130,218 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
+Main rechecks the live owner and branch, failing check, and canonical session
+progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.
+
+**TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
+how to restore Main delivery after a hook failure. Behavior is unchanged;
+TASK-428 tracks durable independent hook retries.
+
+**TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
+to the launched Pad workspace and item. Older receipts cannot use a Pad note as
+completion evidence. Disposable log mode is unchanged.
+
+**TASK-425:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+requires inspection of changed `.gitattributes` files and treats a binary
+summary for a text file as missing coverage. The recipe is unchanged; TASK-429
+tracks isolating the review diff from candidate and host attributes.
+
+**TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
+confirmed defects in byte-vendored Fleet files are filed with Fleet. The
+consumer's pinned baseline determines the verdict class: a material defect
+newly imported by the update blocks it, even when Fleet owns the fix.
+Consumer re-sync is Main-owned.
+
+**TASK-415:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+requires the PR head to contain the pinned target tip so reviewers see callers
+added on the target. Both recipes verify ancestry at review and acceptance;
+manual merge rechecks it.
+
+**TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+documents that a clean branch switch or commit during the evidence reads can
+invalidate the reported checkout. TASK-416 tracks the revalidation fix.
+
+**TASK-413:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+refuses tracked edits saved while checking the remote head or Pad resume note.
+
+**TASK-410:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+refuses inherited Git index or checkout overrides before recording a new park.
+
+**TASK-400:** Direct App-backed [PR watches](main/github-watch.md#github-read-identity-and-budgets)
+omit display-only review ancestry reads so they cannot delay required observations.
+Shared snapshots retain carrier display; a display-only change does not wake a watch.
+
+**TASK-411:** Direct [PR watches](main/github-watch.md#github-read-identity-and-budgets)
+report budget deferral when merge-group membership cannot be checked, without
+assigning an unproven failure to the watched PR.
+
+**TASK-407:** [Ordinary new task branches](../README.md#main-confirmed-ready-queue)
+start from the exact `refs/remotes/origin/main` ref in both lane modes.
+Short-name tags cannot shadow it; fetch mapping requirements are unchanged.
+
+**TASK-406:** The [portable](../.omp/skills/fleet/references/review-and-publication.md)
+and [Fleet](main/independent-review.md) review examples show the PR URL, base
+branch and object IDs explicitly. Fetch the target by its saved verified URL;
+the PR's `baseRefOid` does not replace the live target tip. Consumer re-sync is
+Main-owned.
+
+**TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
+uses the same project-repository head rule as Central. A same-named fork branch
+does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.
+
+**TASK-368:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+checks the supplied resume-note ID against the current Pad item and rejects
+sparse checkouts and assume-unchanged or skip-worktree paths. Typed-report
+ownership is tracked separately in TASK-409.
+
+**TASK-389:** The legacy supervisor rechecks Pad done before sending a
+[lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
+completion. New merge and PARK receipts do not depend on Pad status.
+
+**TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
+before escalating size-only advisories on reused branches. Counting is unchanged.
+TASK-399 tracks the code change without affecting admission or snapshot delivery.
+
+**TASK-395:** Both review recipes use the verified GitHub.com URL for the
+target fetch and keep it for the acceptance recheck, even if the local
+`origin` is retargeted. Consumer re-sync is Main-owned.
+
+**TASK-394:** Run the [Fleet manual review recipe](main/independent-review.md#run-the-pinned-recipe)
+in Bash on Linux and macOS, even if the lane uses Zsh. The pinned receipt and
+publication gates are unchanged.
+
+**TASK-391:** The [portable skill recipe](../.omp/skills/fleet/references/review-and-publication.md)
+checks `origin` without Bash-specific match state. Run the full review recipe
+in Bash on Linux and macOS. Consumer re-sync is Main-owned.
+
+**TASK-384:** Legacy [guarded restart](main/retire-builders.md#guarded-retirement)
+checks launch admission before `/exit` and rechecks the selected provider's
+quota after the branch preview. A preflight refusal leaves the old session
+untouched. Admission is checked again after exit; a later refusal still
+recovers through `fleet launch`.
+
+**TASK-385:** [`thread needs-next`](main/task-threads.md#builder-task-threads)
+can finish a launch whose PR closed without merging, provided its exact settled
+result declares `No-PR: reason` and the Pad task is done. A closed PR alone
+does not qualify.
+
+**TASK-382:** Main-approved [Review Bot work from Fleet log-mode lanes](main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+uses a private clone, a repository-explicit stock checks watch and no-Fleet-PR
+retirement. Fleet's own PR watch and publication gates remain unchanged.
+
+**TASK-351:** The [log-mode decision drain](main/task-threads.md#log-mode-decision-drain-before-rebind)
+uses per-builder confirmation against the live roster. Main keeps the old
+binding until pending replies have been recorded on Pad; native reply matching
+is unchanged.
+
+**TASK-371:** [Lane cutover](main/lane-cutover.md#dispose-of-legacy-claims)
+binds the reviewed claim digest to a Pad workspace and task. Log status
+and admission refuse a workspace mismatch against an attested import.
+Receipts made before task-bound digests need re-attestation only if not yet imported.
+
+**TASK-373:** Log-mode `serve --no-deliver --push-status` [pushes observations to Central](design/lane-event-log.md#disposable-supervisor-projection)
+with builder rows from lane folds. Scratch observations remain local by default;
+Orca delivery and lane mutation remain disabled.
+
+**TASK-375:** Central links PRs to builders only when the PR's head is from the
+project repository and the branch matches. Older snapshots without head
+repository evidence still show PR activity but omit builder PR links. Log-mode
+builder rows still omit branch details. No extra GitHub reads.
+
+**TASK-369 / TASK-390:** Final Pad eligibility withholds dispatch if the nearest
+plan differs from the one used for model selection. TASK-369 covers disposable
+log mode before lane reservation; TASK-390 extends the same check to legacy
+launch, including the launch after guarded retirement. [Retry launch](main/launch-builders.md#brief-and-launch-builders)
+to pick up the new plan's model and quota provider.
+
+**TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
+recover a lost reply from a completed Orca request receipt without reissuing
+the send. Slice 2 extends this to the legacy supervisor lane-free notice,
+[ready-shell dispatch](main/launch-builders.md#brief-and-launch-builders) and
+[supervisor wakes](main/supervisor-health.md#health-signals-and-wake-delivery).
+Terminal receipts prove acceptance for the matched incarnation, not a started
+turn. Missing or inconclusive receipts retain existing fences. Disposable
+terminal creation and generic relay retries are unchanged.
+
+**TASK-358** documents the [lane origin contract](main/launch-builders.md#brief-and-launch-builders):
+use a full, nonsparse clone, point `origin` at the configured GitHub.com
+repository, and do not define a same-named fetch group. TASK-363 tracks
+launcher enforcement.
+
+**TASK-360** documents the [lane fetch refspec requirement](main/launch-builders.md#brief-and-launch-builders):
+ordinary branch preparation can use stale `origin/main` if the configured
+fetch omits or excludes `main`. Launcher behavior is unchanged.
+
+**TASK-377:** [Different-ref launch](../README.md#main-confirmed-ready-queue)
+checks out remote-only task branches from the exact origin tracking ref.
+Short-name tags do not shadow it; a missing or ambiguous discovered ref
+withholds launch in both lane modes.
+
+**TASK-244:** [Main checks live builder health](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
+before starting another lane when `status` flags `wrong_model`. TASK-384 adds
+the legacy admission snapshot check; exact provider revalidation at dispatch
+is tracked in TASK-388. Quota and PARK behavior are unchanged.
+
+**TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
+checks the live PR's base branch, base commit and head against the review receipt
+both before Main GO and immediately before the builder's SHA-guarded merge.
+The GO names the reviewed base SHA and session so it cannot authorize a different
+receipt for the same head.
+**TASK-354** reads the live `main` tip through the PR's `baseRef`, so a stale
+`baseRefOid` does not block publication.
+
+**TASK-401:** The [portable manual merge](../.omp/skills/fleet/references/manual-publication.md)
+rechecks the authorized target tip, head, merge base and reviewer session
+before a synchronous GitHub.com merge that cannot enqueue the PR. Both
+review recipes record the PR and head in the private artifact directory
+before review starts. Fleet keeps its existing exact-head Main GO and merge
+command; consumer re-sync is Main-owned.
+
+**TASK-412:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+pins the exact target tip. Both acceptance recipes reject a moved tip even when
+the merge base and policy blobs are unchanged. Consumer re-sync is Main-owned.
+
+**TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
+can be stranded by a coordinator Run handoff. The runbook documents how to
+pause, drain and transfer safely; reply matching is unchanged. TASK-346
+tracks a code fix.
+
+**TASK-340:** Legacy [`thread wait`](main/task-threads.md#builder-task-threads)
+keeps a decision pending on plain in-thread status and records only native
+replies to the original question.
+
+**TASK-342:** [Legacy upgrade guidance](main/task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade)
+documents how to drain pending decisions and request a fresh reply on the
+original question after an upgrade. Compaction and reply matching are unchanged.
+
+**TASK-255:** Legacy [builder wake](main/supervisor-health.md#health-signals-and-wake-delivery)
+withholds a reminder while a replacement dispatch is unresolved, even if the
+replacement reuses the same pane. A matching late reply to the previous
+attempt follows the delayed Main-only notice path. Shared rollout is Main-owned.
+
+**TASK-249:** Legacy [`thread open`](main/task-threads.md#builder-task-threads)
+refuses unresolved dispatches rather than reusing an old attempt on the same
+terminal. An accepted launch opens only its own attempt, leaving any unsettled
+predecessor untouched. Shared rollout is Main-owned.
+
+**TASK-252:** Guarded legacy [restart](main/retire-builders.md#guarded-retirement)
+refuses callers outside the configured Main terminal before lane input.
+Relaunch and investigation restarts retain their Run binding checks.
+
+**TASK-269** ([PR #101](https://github.com/cswenor/fleet/pull/101)): A
+[guarded legacy same-ref restart after publication](main/retire-builders.md#guarded-retirement)
+records the fresh-branch plan before exit and creates the branch from fetched
+`origin/main` after verifying exit. The new attempt can PARK on that branch;
+PARK resume keeps the parked branch. TASK-306 selects the qualifying reachable
+merge with the latest GitHub `mergedAt`, breaking ties by highest PR number.
+Without a reachable merge it refuses before exit. TASK-308 verifies the lane's
+canonical GitHub.com fetch and push URLs and matches the pinned repository ID
+against fresh post-checkout admission without extra GitHub requests. TASK-302
+reports ignored or untracked paths that conflict with the pinned tree before
+exit. It rechecks the final checkout tree before the protected switch.
+Shared rollout is Main-owned.
+
 | Phase | Status | PR / evidence |
 |---|---|---|
 | 0 live checks | Partial: a–c recorded; d restart open | elsewhere TASK-2686 / PLAN-2685 full findings; GO/NO-GO above. |
@@ -125,7 +353,180 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 | Usage outcome | Before and after collected; retained local scope only | Fleet TASK-18; [results and coverage limits](metrics.md#after-result--nov-1320-utc). No measured savings. |
 | Guarded builder retirement | Implemented TASK-20; publication receipts retained on Pad/PR | One exit only after publication + exact idle/session proof; shell verified before normal fresh launch. Real scratch retirement/fresh Sol medium and refusal evidence below. |
 
+**TASK-275:** Projects can opt into `BASELINE-ONLY` in generated builder
+instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
+Existing prompt text, review semantics, CI and App enforcement are unchanged.
+Project config updates and consumer resync are Main-owned.
+
+**TASK-299 / TASK-300:** `watch-pr` reports supersession instead of a stale
+retryable outcome, including after a GitHub error. An event committed by the
+owning watch is returned even if another watch holds the lock during cleanup.
+TASK-301 isolates watch ownership and receipts by repository and PR, so another
+PR holding its lock cannot block an active watch from reporting a live change.
+TASK-303 refuses to create a second project state directory if a single existing
+path matches except for casing. A different repository reusing that name needs
+[isolated state](main/installation.md#repository-name-reuse). TASK-305 serializes
+overlapping first use, preventing case-variant roots when Fleet can list the
+state parent on case-sensitive storage. Config loading is unchanged and no
+state is migrated. On case-insensitive storage,
+[watch keys still use the configured spelling](main/github-watch.md#watch-events-and-baselines).
+TASK-307 binds `watch-pr` snapshots, receipts and baselines to the GitHub.com
+repository ID. If a slug is reused, the watch ignores snapshots from the old
+repository and snapshots without an ID. TASK-314 distinguishes a legacy ID-less
+snapshot from a mismatched ID. A resolved App can still collect directly;
+stock-only watches get a restart hint when legacy evidence is unavailable,
+without adding stock PR reads. See [watch evidence](main/github-watch.md).
+TASK-309 restarts supervisor PR inactivity timers when a GitHub.com repository
+ID changes or the saved timer predates ID tracking. On upgrade, a legacy timer
+can start one new inactivity episode, with no notice before the full interval
+and normal urgency upgrades afterward. TASK-311 drops queued stall notices
+when the notice and current observation have different GitHub.com repository
+IDs. Legacy notices and retries without a current ID are unchanged.
+TASK-310 also binds critical-path designations to the repository ID. Designations
+are GitHub.com-only, separate from Enterprise pagination support. Legacy
+designations are ignored until Main re-adds them. The
+[cutover procedure](main/github-watch.md#supervisor-pr-relays-and-critical-paths)
+requires an owner-approved supervisor restart before `add` or `remove` and
+restoring the designation backup on downgrade.
+TASK-312 / TASK-313 bind supervisor churn suppression and auto-merge transition
+evidence to the GitHub.com repository ID and PR number, using existing reads.
+A legacy churn receipt may re-advise once; a legacy auto-merge baseline cannot
+prove a disarm. TASK-315 allows the same disarm to relay again after the PR
+leaves tracking or is observed armed again. See the
+[supervisor relay notes](main/github-watch.md#supervisor-pr-relays-and-critical-paths).
+TASK-316 documents a known stall notice limitation: Main can receive a
+`pr_stuck` notice even when the builder copy is lost. No retry fix shipped.
+TASK-317 prevents a discarded stall notice for a parked PR from replaying
+if a delivery hook fails and the supervisor restarts during a GitHub outage,
+when the notice and the parked observation have the same GitHub.com repository ID.
+Without matching IDs, delivery-time pause handling is unchanged.
+
+**TASK-383:** Fleet owns the [shared independent review policy](../.omp/skills/fleet/references/review-policy.md)
+for reviewer evidence, verdicts, baseline follow-ups and the two-round cap.
+Onboarding projects reference the copy pinned in their target branch and keep
+their own threat model and publication checks. Fleet's manual receipt format,
+final-head CI and exact-head Main GO are unchanged. Existing project adoption
+is Main-owned. **TASK-404:** [Fleet Review Bot #91](https://github.com/cswenor/fleet-review-bot/pull/91)
+adopted the shared policy and verified-origin recipe. The
+[cross-repository procedure](main/cross-repo-bot.md) uses portable evidence
+from the pinned bot target for manual Main GO; no legacy Fleet tooling pin,
+Review App behavior change or deployment.
+
 ## Remaining work and concrete acceptance
+
+### TASK-256 — One append-only event log per lane
+
+Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot
+state machine. The [design and reducer](design/lane-event-log.md) define
+lock-held transitions, pending native intents, process-crash recovery, and
+capacity by non-free slot. Piece 1 adds the core without changing callers.
+Piece 2 ([PR #83](https://github.com/cswenor/fleet/pull/83)) adds a file-only
+one-shot scratch import. A partial failure requires a fresh scratch copy.
+Legacy claims hold their lanes until explicit reconcile;
+unattributed STOP guards hold all candidates. `status --lane-log` and
+`may-start --lane-log` preview only the fold, not full admission; a pending
+dispatch or retirement withholds even partial capacity availability.
+Piece 3 checks the journal's launch evidence against stock Orca. The first
+cutover slice adds journal-backed, create-only launch in disposable projects
+(`lane_log: log`; default `legacy`). It requires an empty Orca worktree for
+the free slot and refuses unmatched panes in occupied slots. It does not
+dual-write or fall back.
+The retirement slice adds log-only `fleet retire --slot SLOT --launch EXACT_ID`
+for finished disposable probes. Launch execs OMP as the PTY process, without a
+returning shell. Retire requires a correlated `/exit` receipt and a clean native
+exit witness before it checks for closure and releases. Crashes and missing
+evidence leave the slot occupied. The readiness slice selects exact-launch
+Pad-done investigation and optional handoff evidence without delivery.
+The merge attribution slice checks the journal's repository ID and exact task
+branch against a known GitHub PR, and requires both the merge and final head
+committer timestamps to be at least 60 seconds after accepted dispatch.
+TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+for an exact settled attempt whose replacement PR merged after launch in the
+same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
+For work moved to a replacement branch, use the [manual PARK workaround](main/launch-builders.md#brief-and-launch-builders).
+Automatic resume-branch selection is tracked in fleet Pad TASK-398.
+Disposable log-mode task threads record open, result and one next-ref report
+under the exact slot lease. Ready and needs-next accept a known merged PR
+(`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.
+Disposable PARK records one exact-attempt status and Pad receipt before the
+fold moves to `PARKED`. It checks pushed HEAD in the recorded GitHub.com task
+branch, requires a clean tracked tree without submodules or sparse checkout,
+and preserves untracked files. Disposable reconcile recovers lost launch
+and retirement outcomes from exact Orca and OMP witnesses without replay.
+The disposable supervisor and `status` project the same locked folds,
+withholding capacity when a fold or its Orca inventory is unavailable or
+conflicts. TASK-352 adds plain [log-mode admission](design/lane-event-log.md#disposable-supervisor-projection)
+using the same project preflight as launch, distinct from capacity preview.
+Slice 3 enables bound Main `wait` with stock Orca delivery.
+[Log-mode `serve`](design/lane-event-log.md#disposable-supervisor-projection)
+remains observation-only. Fleet adds no unattended PTY input; builders keep a
+bounded decision wait because native enqueue does not prove wake.
+TASK-334 starts the live cutover in disposable mode: the shared task prompt,
+exact-attempt decisions, typed reports, waits and steering are now available.
+Slice 2 adds [Main-only guarded retirement and separate fresh launch](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+for settled merges, still in disposable mode. Historical startup probes can drain.
+A separate launch can only pick a different eligible task while the completion
+receipt is outstanding. TASK-348 extends this to durable PARK: once a different
+ref is accepted into the released slot, the former ref can use ordinary admission.
+There is no special PARK resume or same-task branch preparation. TASK-347 adds
+retirement for exact settled Pad-done investigations, reading completion
+evidence before the idle proof and retaining the different-ref launch fence.
+TASK-344 requires the configured Main caller for all disposable log-mode
+launches before branch preparation or dispatch. TASK-345 refuses overlapping
+launches of one ref before hooks or checkout. Legacy launch is unchanged.
+Slice 4 provides the [disposable migration and rollback rehearsal](main/installation.md#rehearse-lane-log-migration-and-rollback):
+quiesce, import a fixed legacy copy, compare folds with native inventory, and
+switch back before any lifecycle write. Retained claims block cutover; there
+is no reverse importer. Last-resort vacancy (TASK-296) is deferred.
+TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervisor-projection)
+`orca-restart`, `relays clear-stale --dry-run`, and `critical-path` in log mode
+without consulting legacy lane state. TASK-365 enables the read-only
+[ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
+ranks tasks by Pad priority and requires fresh quota for the effective provider
+and an imported vacant lane. Main owns cutover and legacy retirement. The
+log-mode supervisor remains observation-only.
+TASK-370 rechecks quota report age after the last external observation and before
+the log-mode reservation and dispatch intent. If a report is stale at that check,
+Fleet leaves the lane journal unchanged. A passing check does not guarantee
+freshness at journal commit. TASK-392 applies the same
+[quota age boundary to legacy launch](main/launch-builders.md#check-live-builder-health-before-starting-another-lane),
+including the launch after guarded restart. Legacy refusal records no dispatch
+intent and sends no builder input.
+TASK-367 adds a legacy Main attestation for the complete claim set after
+guarded retirement and verified vacant slots, and the
+[live cutover and rollback runbook](main/lane-cutover.md). No live flip yet.
+TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
+
+Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
+Ctrl-U in log mode. For legacy-style panes, the log keeps the manual residue
+and release transitions; disposable exec-only panes cannot return to a shell.
+Legacy commands are unchanged.
+Main ruling `msg_fec157694ee7`: commit the exact settled outcome before observing
+the shell; observed residue requires a new observation before release.
+
+### TASK-262 — Hold legacy slots after unresolved dispatch
+
+A legacy dispatch without matching per-slot acceptance holds its slot and
+counts against the builder cap. A ready shell does not release it. Main
+[reconciles by the reported dispatch ID](../README.md#main-confirmed-ready-queue) after
+verifying the dispatch cannot still take effect. Log-mode admission is unchanged.
+
+### TASK-226 — Mint a session ID for every builder launch
+
+New launches pass and record a fresh OMP session ID. Guarded STOP and retirement
+require it in the sole journal's filename and header, without changing the
+legacy receipt path. Launch and automatic replacement require stock omp 19.4.2
+or newer; both pass the version-checked absolute path to the lane. This does
+not bind file identity across updates. Stock execution binding, startup proof,
+reservations and admission are separate (TASK-250).
+Prompt submission proof also remains separate.
+
+### TASK-229 — Deliver Orca restart notices across Runs
+
+Blocked preflights notify only the initiating Main's Run. Completion notices
+use explicit Run recipients; duplicate Run IDs prevent execution or resume.
+Exceptions send no notices; failure labels are unchanged. Use a PTY or plain
+terminal if the caller has `NoNewPrivs=1`. Shared rollout remains Main-owned.
 
 ### TASK-199 — Recognize omp Ask prompts in Main liveness
 
@@ -136,6 +537,17 @@ used by inbox wake or guarded retirement. Shared rollout is Main-owned.
 TASK-208 extends this to multi-fieldset forms that show answer progress in the
 title, including compact and scrolled views. The current Ask footer is still
 required for progress-titled widgets; they never count as idle.
+
+### TASK-232 — Bound direct GitHub collection in `watch-pr`
+
+Direct PR data requests share the remaining watch deadline. Results not accepted
+by the deadline return `timeout`; local writes for accepted results can finish
+after it. TASK-297 applies the same deadline to
+[App auth reads and token mints](main/github-watch.md#github-read-identity-and-budgets),
+including renewal between pages. Best-effort token revocation uses a transport
+timeout and can finish after the watch deadline. TASK-318 binds each read token
+to the repository ID verified by the existing scope probe, without extra
+GitHub requests or changes to stock authentication.
 
 ### TASK-185 — Advisory PR churn and divergence
 
@@ -166,6 +578,7 @@ init plans diagnose missing or invalid inputs; apply will not activate protectio
 or publication without them. Status checks inputs only with a configured ruleset;
 for advisory-only deployments without one, inputs are not evaluated. Init creates
 the configured hold label if missing; the bot's literal `hold` requirement is unchanged.
+TASK-201: Review Bot status reports the hold label as observed at lookup time; missing or archived labels warn without blocking.
 
 ### TASK-198 — Bind Review Bot apply to the reviewed dry-run
 
@@ -237,13 +650,13 @@ The default 180-second refresh window never overrides source staleness or a proj
 reserve. Failed refreshes replace passing observations and back off across projects;
 unknown quota remains an admission refusal, not a PARK signal. Main owns rollout.
 
-### TASK-158 — Same-task restart accepts the next brief
+### TASK-158 — Same-task restart reports the missing handoff
 
-After a PR carrying the task ref merges during the retiring launch, Main can
-post `TASK-N brief:` or `TASK-N handoff:` followed by the next piece on that
-Pad item. A missing or stale note now reports the PR URL, merge time, and the
-comment to post before retrying. Builder FRESH-READY and retirement guards are
-unchanged; shared CLI deployment is Main-owned.
+A missing or stale note reports the PR URL, merge time, and the comment to
+post before retrying. TASK-269 supersedes the older brief format for fresh
+same-ref pieces: use `TASK-N handoff: Next-Action:`, followed by the action
+on the same line. Builder FRESH-READY is unchanged; shared CLI deployment
+is Main-owned.
 
 ### TASK-156 — Stable supervisor PATH at install
 
@@ -307,8 +720,10 @@ exact-head GO gated and held for Email Sherpa's empty queue.
 Main designates PRs through `fleet critical-path add/remove/list`, using private
 project state rather than GitHub labels that can cancel in-flight CI. Listed
 open PRs use the same persisted inactivity episode and exclusions as `pr_stuck`,
-with a separate 60-minute default and no additional GitHub reads. Shared rollout
-is Main-owned and held for Email Sherpa's empty merge queue.
+with a separate 60-minute default and no additional periodic supervisor reads.
+As of TASK-310, each explicit command checks the live GitHub.com repository ID
+against a fresh supervisor snapshot.
+Shared rollout is Main-owned and held for Email Sherpa's empty merge queue.
 
 ### TASK-148 — Check completion survives watch re-arm
 
@@ -1751,6 +2166,17 @@ lists retain 200 entries. A validated 100-row oldest-first unread prefix still
 wakes/escalates; restart capture continues to report incomplete at that cap.
 Regressions cover the reported restored-pane shape, capped backlogs, unsafe
 surfaces, cooldown, consumption and journal bounds; all 470 tests pass.
+
+TASK-211 refreshes the Run's unread mail after initial pane inspection. A failed
+refresh skips the wake decision and queues no new relay that cycle. The refreshed
+prefix can include mail exposed when an acknowledgment frees space. Fleet
+rechecks the pane before input, so acknowledgment during the final proof remains
+possible, as before. Fleet never acknowledges mail for Main. Rollout remains Main-owned.
+
+**TASK-357:** Legacy supervisor retries skip Main notices with a recorded
+successful send, including reclassified merge-group cancellations after an
+interrupted cycle and loss of GitHub visibility. An unsent downgrade retains
+its original urgency for re-evaluation on retry. An unknown send can still retry.
 
 Scratch Run `run_897600d0861f`, session
 `01a1c597-189b-70f7-b8e6-a5fb126ab27a`: two read-only peeks retained

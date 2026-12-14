@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 from fleet import commands
@@ -63,6 +65,33 @@ class CapabilityMutationTests(unittest.TestCase):
                         with self.assertRaises(commands.CommandError):
                             commands.orca({'orca': '/orca', 'root': '/'},
                                           'orchestration', verb)
+
+
+class GitAncestryTests(unittest.TestCase):
+    def test_missing_promised_commit_is_not_fetched_during_ancestry(self):
+        with tempfile.TemporaryDirectory() as root:
+            server = os.path.join(root, 'server')
+            lane = os.path.join(root, 'lane')
+
+            def git(*args, cwd=root):
+                return commands.run(['git', *args], cwd).strip()
+
+            git('init', '-q', server)
+            git('config', 'uploadpack.allowFilter', 'true', cwd=server)
+            git('config', 'uploadpack.allowAnySHA1InWant', 'true', cwd=server)
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                'commit', '-q', '--allow-empty', '-m', 'promised', cwd=server)
+            oid = git('rev-parse', 'HEAD', cwd=server)
+            git('init', '-q', lane)
+            git('remote', 'add', 'origin', 'file://' + server, cwd=lane)
+            git('config', 'remote.origin.promisor', 'true', cwd=lane)
+
+            with self.assertRaisesRegex(commands.CommandError, 'could not determine merge ancestry'):
+                commands.git_is_ancestor(oid, oid, lane)
+
+            local_oids = git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)',
+                             cwd=lane).splitlines()
+            self.assertNotIn(oid, local_oids)
 
 
 class GitDiagnosticTests(unittest.TestCase):

@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import copy
 import hashlib
 import json
@@ -9,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config
+from fleet import cli, config
 from fleet.commands import CommandError
 from fleet import orca_restart_preflight as preflight
 
@@ -122,6 +124,38 @@ class PreflightTests(unittest.TestCase):
                      '--run', 'run', '--peek', '--json'],
         }])
         self.assertIn('without another notification', action['description'])
+
+    def test_log_mode_cli_dry_run_retains_native_preservation_preflight(self):
+        self.config_path.write_text(yaml.safe_dump({**self.config_data, 'lane_log': 'log'}))
+        lane = {**self.terminal, 'handle': 'builder', 'incarnationId': 'builder-incarnation',
+                'worktreePath': self.config_data['builder']['slots'][0], 'binding': None}
+        self.snapshot['terminals'].append(lane)
+        argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
+                '--plan', str(self.plan_path), '--dry-run']
+
+        with patch('sys.argv', argv), redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertEqual(cli.main(), 0, err.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['event'], 'dry-run')
+        self.assertEqual(result['blockers'], [])
+        self.assertIn(lane, result['before']['terminals'])
+        self.assertEqual(result['before']['mailboxes']['run']['messages'], [{'id': 'pending'}])
+        self.assertFalse((self.root / 'journal').exists())
+
+        self.snapshot['mailboxes']['run']['complete'] = False
+        with patch('sys.argv', argv), redirect_stdout(StringIO()) as out:
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(json.loads(out.getvalue())['blockers'], ['fleet_pending_mail_incomplete'])
+        self.assertFalse((self.root / 'journal').exists())
+
+    def test_duplicate_resolved_runs_block_and_plan_only_the_initiating_notice(self):
+        other = self.private('fleet-copy.yml', yaml.safe_dump(self.config_data))
+        data = {**self.plan_data, 'projects': [
+            self.plan_data['projects'][0], {'name': 'fleet-copy', 'config': str(other)}]}
+        result = self.inspect(data)
+        self.assertEqual(result['blockers'], ['duplicate_run_ids'])
+        self.assertEqual([a['run'] for a in result['actions'] if a['action'] == 'notify_run'], ['run'])
+        self.assertEqual([q['run'] for q in result['actions'][-1]['queries']], ['run'])
 
     def test_consumption_timeout_bounds_and_dry_run_override(self):
         for value in (0, 601, True, 2.5, '120', None):
@@ -321,9 +355,16 @@ class PreflightTests(unittest.TestCase):
                 raise CommandError('private sudo diagnostics')
             return system_read(argv)
         with patch.object(preflight, 'run', side_effect=denied):
-            result = self.inspect()
-            self.assertIn('service_restart_authority_unproven', result['blockers'])
-            self.assertNotIn('private sudo diagnostics', json.dumps(result))
+            self.assertEqual(self.inspect()['blockers'], ['service_restart_authority_unproven'])
+            caller = self.proc / 'self'
+            caller.mkdir()
+            for value in (0, 1):
+                with self.subTest(no_new_privs=value):
+                    (caller / 'status').write_text(f'NoNewPrivs:\t{value}\n')
+                    expected = ['service_restart_authority_unproven']
+                    if value:
+                        expected.insert(0, 'Caller has NoNewPrivs=1; run the conductor in a PTY or plain terminal.')
+                    self.assertEqual(self.inspect()['blockers'], expected)
 
     def test_systemd_sigkill_needs_explicit_plan_approval(self):
         self.service_text = self.service_text.replace('SendSIGKILL=no', 'SendSIGKILL=yes')

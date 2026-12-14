@@ -12,13 +12,17 @@ import unicodedata
 import tempfile
 import subprocess
 import time
-from .commands import CommandError, orchestration_args
+from .commands import CommandError, orchestration_args, send_request_id
 
 
 class MailboxError(CommandError):
-    def __init__(self, message, *, metadata=None):
-        super().__init__(message)
+    def __init__(self, message, *, metadata=None, ambiguous_request_id=None):
+        super().__init__(message, ambiguous_request_id=ambiguous_request_id)
         self.metadata = metadata or {}
+
+
+class NativeProcessNotStarted(MailboxError):
+    """Positive evidence from local process creation, not a native rejection."""
 
 
 _UNAVAILABLE = frozenset(('orca_unavailable', 'runtime_unavailable',
@@ -94,7 +98,28 @@ class _Recovery:
         self.recovered = True
 
 
-def request(c, *args, timeout=60):
+def _journaled_submit(argv, timeout, before_submit, **options):
+    before_submit()
+    try:
+        process = subprocess.Popen(argv, **options)
+    except OSError as exc:
+        # Restrict recovery to local fork/setup/exec refusals. An error after
+        # Popen returns says nothing about whether Orca enqueued the message.
+        if exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOTDIR,
+                         errno.ENOEXEC, errno.ETXTBSY, errno.E2BIG, errno.EAGAIN,
+                         errno.ENOMEM, errno.EMFILE, errno.ENFILE):
+            raise NativeProcessNotStarted('orca_process_not_started') from exc
+        raise
+    with process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout)
+
+
+def request(c, *args, timeout=60, before_submit=None):
     deadline = time.monotonic() + timeout
     try:
         args = orchestration_args(c['orca'], args, timeout=min(30, timeout))
@@ -104,10 +129,13 @@ def request(c, *args, timeout=60):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise MailboxError('orca_unavailable')
+    argv = [c['orca'], 'orchestration', *args, '--json']
+    options = dict(cwd=c['root'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
-        p = subprocess.run([c['orca'], 'orchestration', *args, '--json'],
-                           cwd=c['root'], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, text=True, timeout=remaining)
+        if before_submit is None:
+            p = subprocess.run(argv, timeout=remaining, **options)
+        else:
+            p = _journaled_submit(argv, remaining, before_submit, **options)
     except (FileNotFoundError, PermissionError) as e:
         raise MailboxError('orca_executable_unavailable') from e
     except subprocess.TimeoutExpired as e:
@@ -125,13 +153,67 @@ def request(c, *args, timeout=60):
         raise MailboxError('invalid_orca_response')
     if data.get('ok') is False:
         error = data.get('error')
-        code = error.get('code') if isinstance(error, dict) else None
+        error = error if isinstance(error, dict) else {}
+        code = error.get('code')
         raise MailboxError(code if isinstance(code, str) and re.fullmatch('[a-z_]+', code)
                            else 'orca_rejected',
-                           metadata={**_metadata(data), **_metadata(error if isinstance(error, dict) else {})})
+                           metadata={**_metadata(data), **_metadata(error)},
+                           ambiguous_request_id=send_request_id(error) if args[0] == 'send' else None)
     if p.returncode or data.get('ok') is not True or not isinstance(data.get('result'), dict):
         raise MailboxError('invalid_orca_response')
     return data['result']
+
+
+def _send_once(send, lookup, record, save, method, matches):
+    """Recover a lost successful reply without another mutation."""
+    try:
+        return send()
+    except CommandError as error:
+        request_id = error.ambiguous_request_id
+        if request_id is None:
+            raise
+        record['request_id'] = request_id
+        save()
+        # --retry-request can send again if the receiver has no receipt.
+        try:
+            observed = lookup(request_id)
+        except CommandError as lookup_error:
+            raise error from lookup_error
+        if (isinstance(observed, dict) and observed.get('requestId') == request_id
+                and observed.get('state') == 'completed' and observed.get('method') == method):
+            receipt = observed.get('receipt')
+            if isinstance(receipt, dict) and matches(receipt, request_id):
+                return receipt
+        raise
+
+
+def send_with_receipt(submit, c, record, save, *args, **kwargs):
+    def matches(receipt, _):
+        message = receipt.get('message')
+        message_id = message.get('id') if isinstance(message, dict) else None
+        return isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
+
+    return _send_once(lambda: submit(c, 'send', *args, **kwargs),
+                      lambda request_id: submit(c, 'request-show', '--request', request_id),
+                      record, save, 'orchestration.send', matches)
+
+
+def terminal_send_with_receipt(submit, c, record, save, handle, incarnation, text):
+    """Recover input acceptance for the already-proven terminal incarnation."""
+    def matches(receipt, request_id):
+        send = receipt.get('send')
+        if (not isinstance(send, dict) or send.get('accepted') is not True
+                or send.get('handle') != handle):
+            return False
+        prompt = send.get('prompt')
+        return (isinstance(prompt, dict) and prompt.get('requestId') == request_id
+                and prompt.get('processIncarnation') == incarnation
+                and prompt.get('provider') != 'old-host')
+
+    return _send_once(
+        lambda: submit(c, 'terminal', 'send', '--terminal', handle, '--text', text, '--enter'),
+        lambda request_id: submit(c, 'orchestration', 'request-show', '--request', request_id),
+        record, save, 'terminal.send', matches)
 
 
 def delivery(result, run):
@@ -269,6 +351,8 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
         caller = caller or terminal
         if not caller:
             raise MailboxError('caller_identity_required')
+        if c.get('lane_log') == 'log' and caller != c['coordinator']['terminal']:
+            raise MailboxError('caller_not_configured_main')
         recovery = _Recovery(c, run, caller, limit=retry_deadline)
         bound = recovery.read('run-current', '--from', caller).get('run')
         wait_deadline = time.monotonic() + timeout

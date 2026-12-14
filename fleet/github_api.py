@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import os
+import subprocess
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -24,6 +25,10 @@ class BudgetLow(CommandError):
     def __init__(self, reset):
         super().__init__('GitHub API budget unavailable until reset', code='github_budget_low')
         self.reset = reset
+
+
+class CollectionDeadlineExpired(Exception):
+    """Stop collection, including optional reads that degrade on CommandError."""
 
 
 def active_session():
@@ -127,9 +132,10 @@ class Session:
     BudgetLow.reset are Unix times. Persistent state contains only hashed auth
     identity, validators, cached bodies, next-page links, and budget metadata.
     """
-    def __init__(self, c, persistent=False):
+    def __init__(self, c, persistent=False, *, deadline=None):
         self.c = c
         self.persistent = persistent
+        self.deadline = deadline
         self.stats = {'requests': 0, 'not_modified': 0}
         self.blocked_until = 0
         self.budget = None
@@ -161,7 +167,7 @@ class Session:
 
     def _identity(self):
         from .github_auth import resolve
-        self.environment, self.auth = resolve(self.c)
+        self.environment, self.auth = resolve(self.c, deadline=self.deadline)
         if self.environment is not None:
             token = self.environment['GH_TOKEN']
             return hashlib.sha256(('github.com\0' + token).encode()).hexdigest()
@@ -190,7 +196,6 @@ class Session:
             if self.persistent and scope:
                 self._load()
 
-
     def read_environment(self, c, args):
         # GraphQL POST is a read only when its document is explicitly a query.
         # Mutations and all other non-GET commands retain their original identity.
@@ -207,6 +212,26 @@ class Session:
             self.stats['requests'] += 1
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
+
+    def check_deadline(self):
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise CollectionDeadlineExpired()
+
+    def execute(self, argv, cwd, **options):
+        if self.deadline is None:
+            return commands._execute(argv, cwd, **options)
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise CollectionDeadlineExpired()
+        timeout = min(60, remaining)
+        try:
+            process = commands._execute(argv, cwd, timeout=timeout, **options)
+        except CommandError as error:
+            if isinstance(error.__cause__, subprocess.TimeoutExpired):
+                self.check_deadline()
+            raise
+        self.check_deadline()
+        return process
 
     def _key(self, c, endpoint, headers):
         # gh resolves relative endpoints against its stock configured host.
@@ -337,7 +362,7 @@ class Session:
         options = ({'env': self.environment,
                     'github_identity': f'app_installation:{self.auth["installation_id"]}'}
                    if self.environment is not None else {})
-        process = commands._execute(argv, c['root'], **options)
+        process = self.execute(argv, c['root'], **options)
         try:
             status, response_headers, body = _response(process.stdout)
         except CommandError:

@@ -20,6 +20,9 @@ class WatchFalseWakeTests(unittest.TestCase):
         auth = patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'}))
         auth.start()
         self.addCleanup(auth.stop)
+        metadata = patch.object(watcher, 'gh', return_value={'id': 1234})
+        self.metadata = metadata.start()
+        self.addCleanup(metadata.stop)
 
     def watch(self, current, **kwargs):
         with patch.object(github, 'collect', return_value=current):
@@ -44,6 +47,13 @@ class WatchFalseWakeTests(unittest.TestCase):
         with patch.object(github, 'collect', return_value=history(pull(number=8, merge_state='DIRTY'))):
             self.assertIn('events', watcher.watch(self.c, 8, timeout=0))
         self.assertEqual(self.watch(current)['event'], 'timeout')
+
+    def test_reused_slug_does_not_inherit_initial_event_receipt(self):
+        current = history(pull(merge_state='DIRTY'))
+        self.assertIn('events', self.watch(current))
+        self.assertEqual(self.watch(current)['event'], 'timeout')
+        self.metadata.return_value = {'id': 4321}
+        self.assertIn('events', self.watch(current))
 
     def test_fallback_identity_and_anonymous_compatibility(self):
         current = history(pull(merge_state='DIRTY'))
@@ -95,6 +105,26 @@ class WatchFalseWakeTests(unittest.TestCase):
         changed_head = history(pull(**(finished['prs'][0] | {'head': 'new'})))
         self.assertEqual(self.watch(changed_head)['event'], 'timeout')
 
+    def test_carrier_display_skip_does_not_mask_or_invent_a_review_event(self):
+        approval = {'id': 42, 'commit_id': 'reviewed', 'state': 'APPROVED'}
+        carrier = {'reviewed_head': 'reviewed'}
+        before = history(pull(reviews=github._review_snapshot(self.c, [approval], 'sha', carrier)))
+        skipped = history(pull(reviews=github._review_snapshot(self.c, [approval], 'sha')))
+        dismissed = history(pull(reviews=github._review_snapshot(
+            self.c, [{**approval, 'state': 'DISMISSED'}], 'sha')))
+        clock = [1000]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with patch.object(github, 'collect', side_effect=[before, skipped, dismissed]), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.time, 'sleep', side_effect=advance):
+            result = watcher.watch(self.c, 7, timeout=3, interval=1)
+        self.assertIn('reviews changed', result['events'][0]['subject'])
+        self.assertIn('DISMISSED', result['events'][0]['body'])
+        self.assertEqual(clock[0], 1002)
+
     def test_check_baseline_is_caller_repo_scoped_and_expires(self):
         pending = history(pull(checks=[{'name': 'proof', 'status': 'in_progress', 'conclusion': None}]))
         finished = history(pull(checks=[{'name': 'proof', 'status': 'completed', 'conclusion': 'success'}]))
@@ -110,12 +140,13 @@ class WatchFalseWakeTests(unittest.TestCase):
 
     def test_terminal_pr_clears_check_baseline(self):
         from fleet import state
+        shard = watcher._watch_state(self.c, 7, 1234)
         for terminal in ('merged', 'closed'):
             with self.subTest(terminal=terminal):
                 self.watch(history(pull()))
-                self.assertTrue(state.read(self.c, 'watch-pr-checks'))
+                self.assertTrue(state.read(shard, 'watch-pr-checks'))
                 self.assertEqual(self.watch(history(pull(state=terminal)))['event'], terminal)
-                self.assertEqual(state.read(self.c, 'watch-pr-checks'), {})
+                self.assertEqual(state.read(shard, 'watch-pr-checks'), {})
 
     def test_rearmed_failure_reports_one_check_transition(self):
         pending = history(pull(checks=[{'name': 'proof', 'status': 'in_progress', 'conclusion': None}]))

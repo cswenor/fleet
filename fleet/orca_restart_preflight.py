@@ -22,6 +22,10 @@ SERVICE_FIELDS = ('ActiveState', 'MainPID', 'ControlGroup', 'KillMode',
                   'SendSIGKILL', 'TimeoutStopUSec')
 
 
+class _SudoNoNewPrivs(ValueError):
+    """The sudo authority probe failed with NoNewPrivs set on the caller."""
+
+
 class _UniqueLoader(yaml.SafeLoader):
     pass
 
@@ -154,7 +158,16 @@ def _service(plan):
     if (fields.get('KillMode') not in ('control-group', 'mixed', 'process') or
             fields.get('SendSIGKILL') not in ('yes', 'no') or not _text(fields.get('TimeoutStopUSec'))):
         raise ValueError('systemd stop policy unknown')
-    run(['/usr/bin/sudo', '-n', '-l', '--', '/usr/bin/systemctl', 'restart', plan['service']])
+    try:
+        run(['/usr/bin/sudo', '-n', '-l', '--', '/usr/bin/systemctl', 'restart', plan['service']])
+    except CommandError:
+        try:
+            status = (PROC / 'self' / 'status').read_text()
+        except OSError:
+            status = ''
+        if re.search(r'^NoNewPrivs:[ \t]+1$', status, re.MULTILINE):
+            raise _SudoNoNewPrivs from None
+        raise
     return {**fields, 'sigkill_approved': plan['allow_systemd_sigkill']}
 
 
@@ -217,9 +230,12 @@ def inspect(plan, c):
             loaded.append((entry, pc))
         except FAILURES:
             blockers.append(project['name'] + '_project_invalid')
+    run_ids = list(dict.fromkeys(p['run'] for p, _ in loaded))
+    if len(run_ids) != len(loaded):
+        blockers.append('duplicate_run_ids')
     try:
         snapshot = orca_capture.collect(c, list(dict.fromkeys(p['service'] for p, _ in loaded)),
-                                        run_ids=[p['run'] for p, _ in loaded])
+                                        run_ids=run_ids)
         # Model logs and unrelated process inventory are not restart gates.
         blockers.extend('capture_' + error for error in snapshot.get('errors', [])
                         if error not in ('proc_scan_incomplete', 'owned_omp_incomplete'))
@@ -249,9 +265,11 @@ def inspect(plan, c):
         snapshot['service_state'] = policy.copy()
         if policy['SendSIGKILL'] == 'yes' and not policy['sigkill_approved']:
             blockers.append('systemd_sigkill_not_approved')
-    except FAILURES:
+    except FAILURES as exc:
         policy = None
         blockers.append('service_restart_authority_unproven')
+        if isinstance(exc, _SudoNoNewPrivs):
+            blockers.append('Caller has NoNewPrivs=1; run the conductor in a PTY or plain terminal.')
     if policy is not None:
         try:
             target = _target(plan, snapshot, policy)
@@ -264,7 +282,8 @@ def inspect(plan, c):
         {'action': 'capture_after_and_match_survivors',
          'description': 'Require every prior terminal connected, unchanged coordinator bindings, active supervisors and no lost pending message IDs'},
     ]
-    for entry in projects:
+    recipients = ([{'name': 'initiating-main', **c['coordinator']}] if blockers else projects)
+    for entry in recipients:
         actions.append({'action': 'notify_run', 'project': entry['name'], 'run': entry.get('run'),
                         'type': 'question', 'description': 'Send from initiating caller and retain message ID; enqueue is not delivery or read proof'})
     actions.append({
@@ -275,7 +294,7 @@ def inspect(plan, c):
                      'run': entry.get('run'),
                      'argv': [c['orca'], 'orchestration', 'check', '--terminal', entry.get('terminal'),
                               '--run', entry.get('run'), '--peek', '--json']}
-                    for entry in projects],
+                    for entry in recipients],
         'description': 'After native questions, poll only read-only pending Run --peek; require a complete valid inventory with count 0. Retain message-ID and consumption receipts; warn with project/Main/Run for undrained or unknown results without another notification, consuming check or ack.',
     })
     return {'blockers': sorted(set(blockers)), 'target': target, 'snapshot': snapshot,

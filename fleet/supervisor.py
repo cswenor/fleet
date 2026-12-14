@@ -13,6 +13,7 @@ import urllib.request
 from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
+from .mailbox import send_with_receipt, terminal_send_with_receipt
 
 
 def digest(value):
@@ -130,15 +131,38 @@ def _lane_free_candidate(c, builder):
             return None
         cache = c.setdefault('_lane_free_completions', {})
         proof_key = (launch['id'], identity['attempt_id'], launch['terminal_incarnation_id'])
-        if cache.get(slot) != proof_key:
+        cached_key, _ = cache.get(slot, (None, False))
+        if cached_key != proof_key:
             cache.pop(slot, None)
             from . import restart
-            if not restart._finished_completion(c, launch['ref'], launch):
+            proof = restart._finished_completion(c, launch['ref'], launch)
+            if not proof:
                 return None
-            cache[slot] = proof_key
+            cache[slot] = (proof_key, proof.get('kind') == 'investigation')
         return identity
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _lane_free_pad_skip(c, identity):
+    # The candidate was just revalidated. Only No-PR proof depends on Pad done.
+    slot = identity['slot']
+    cache = c['_lane_free_completions']
+    _, requires_pad_done = cache[slot]
+    if not requires_pad_done:
+        return None
+    try:
+        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                         identity['ref'], '--format', 'json'], c['root'])
+        status = dispatcher.fields(item).get('status')
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        return 'pad_status_unavailable'
+    if not status:
+        return 'pad_status_unavailable'
+    if status != 'done':
+        cache.pop(slot)
+        return 'pad_not_done'
+    return None
 
 
 def _lane_free_reported(c, identity):
@@ -499,6 +523,7 @@ def _stuck_progress_unknown(current, number):
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
+    repo_id = current.get('repo_id')
     active = {}
     result = []
     urgent = c.get('urgent', {})
@@ -506,9 +531,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
         if p['state'] != 'open' or _stuck_pr_paused(c, p):
             continue
         key = str(p['number'])
+        prior = timers.get(key)
+        if prior is not None and prior.get('repo_id') != repo_id:
+            prior = None
         if _stuck_progress_unknown(current, p['number']):
-            if key in timers:
-                active[key] = timers[key]
+            if prior is not None:
+                active[key] = prior
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
         for field in ('checks', 'reviews'):
@@ -518,11 +546,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
             for entry in queue]
         signature = digest(progress)
-        prior = timers.get(key)
-        timer = prior if prior and prior['signature'] == signature else {'signature': signature, 'since': now}
-        if any(run.get('status') in ('queued', 'in_progress')
-               for entry in queue[:-1] for run in entry.get('runs', [])):
-            timer = {'signature': signature, 'since': now}
+        if (prior is None or prior['signature'] != signature
+                or any(run.get('status') in ('queued', 'in_progress')
+                       for entry in queue[:-1] for run in entry.get('runs', []))):
+            timer = {'repo_id': repo_id, 'signature': signature, 'since': now}
+        else:
+            timer = prior
         active[key] = timer
         critical = p['number'] in critical_prs
         minutes = (urgent.get('critical_path_stall_minutes', 60) if critical
@@ -593,24 +622,29 @@ def _enqueue(c, event, recipient):
     # Explicit sender permits a systemd process. Never inject terminal input.
     target_run = (recipient[4:] if event['key'].startswith('main:') and recipient.startswith('run:')
                   else c['coordinator']['run'])
-    receipt = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                   '--to', recipient, '--run', target_run, '--type', event.get('type', 'status'),
-                   '--subject', prefix + event['subject'], '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
-    if event.get('lane_free'):
-        message_id = receipt.get('message', {}).get('id')
-        if not isinstance(message_id, str) or not message_id:
-            raise ValueError('ambiguous lane-free response; reconcile native inbox; never resend')
-        from .threads import _record_next_report
-        notice.update(message_id=message_id, status='sent', at=time.time())
-        try:
-            _record_next_report(c, identity['id'], notice)
-        except ValueError:
-            # The native ID is known: journal it now, never repeat the send.
-            pending = {identity['id']: notice}
-            ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
-            ledger.setdefault('pending_receipts', {}).update(pending)
-            state.write(c, 'supervisor', ledger)
-            receipt['pending_receipts'] = pending
+    args = ('--from', c['coordinator']['terminal'], '--to', recipient, '--run', target_run,
+            '--type', event.get('type', 'status'), '--subject', prefix + event['subject'],
+            '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
+    if not event.get('lane_free'):
+        return orca(c, 'orchestration', 'send', *args)
+    from .threads import _record_next_report
+    def submit(config, *argv):
+        return orca(config, 'orchestration', *argv)
+    receipt = send_with_receipt(
+        submit, c, notice, lambda: _record_next_report(c, identity['id'], notice), *args)
+    message_id = receipt.get('message', {}).get('id')
+    if not isinstance(message_id, str) or not message_id:
+        raise ValueError('ambiguous lane-free response; reconcile native inbox; never resend')
+    notice.update(message_id=message_id, status='sent', at=time.time())
+    try:
+        _record_next_report(c, identity['id'], notice)
+    except ValueError:
+        # The native ID is known: journal it now, never repeat the send.
+        pending = {identity['id']: notice}
+        ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
+        ledger.setdefault('pending_receipts', {}).update(pending)
+        state.write(c, 'supervisor', ledger)
+        receipt['pending_receipts'] = pending
     return receipt
 
 
@@ -692,18 +726,26 @@ def github_relays(ledger, events, current):
     failed_groups.update(
         f'group:{r["id"]}:cancelled:superseded'
         for r in current.get('merge_group_runs', []) if r['conclusion'] == 'cancelled')
+    # An absent PR has lost its transition baseline. A positively armed
+    # observation also ends the last disarm episode, even without an armed relay.
+    retained_auto_merge = {
+        f'pr:{p["number"]}:auto_merge' for p in current['prs']
+        if p.get('auto_merge') is None or p.get('auto_merge_unknown')}
     for scope in list(streams):
-        if scope.startswith('group:') and scope not in failed_groups:
+        if (scope.startswith('group:') and scope not in failed_groups
+                or scope.startswith('pr:') and scope.endswith(':auto_merge')
+                and scope not in retained_auto_merge):
             del streams[scope]
     result = []
     for event in events:
         scope = ':'.join(event['key'].split(':')[:3]) if event['key'].startswith('pr:') else event['key']
-        signature = event_signature(event)
-        previous = streams.get(scope)
-        if previous and previous['signature'] == signature:
+        stream = {'signature': event_signature(event)}
+        if scope.startswith('pr:') and scope.endswith(':auto_merge'):
+            stream['repo_id'] = current.get('repo_id')
+        if streams.get(scope) == stream:
             continue
         event = {**event, 'key': event['key'] + ':relay:' + str(time.time_ns())}
-        streams[scope] = {'signature': signature}
+        streams[scope] = stream
         result.append(event)
     return result
 
@@ -713,45 +755,74 @@ def wake_main(c, ledger, now, deliver):
     coordinator = c['coordinator']
     if not coordinator.get('wake', True) or not coordinator.get('terminal'):
         return []
-    from .orca_capture import _mailbox
-    try:
-        mailbox = _mailbox(lambda label, *args: orca(c, *args), coordinator['run'])
-        if not mailbox['valid']:
-            return []
-        # fleet wait classifies native question/escalation as decisions or urgent;
-        # ordinary status relays must not affect age, cooldown or relay dedupe.
-        messages = [m for m in mailbox['messages'] if m.get('type') in ('question', 'escalation')]
-        if not messages:
-            return []
+    from .orca_capture import _mailbox, _peek_run
+
+    def query(label, *args):
+        return orca(c, *args)
+
+    def aged_questions(messages):
+        # Status-only relays do not affect age, cooldown or relay dedupe.
         dated = []
         for message in messages:
+            if message.get('type') not in ('question', 'escalation'):
+                continue
             created = datetime.fromisoformat(message['created_at'].replace('Z', '+00:00'))
             if created.tzinfo is None:
-                return []
+                return None
             dated.append((created.timestamp(), message))
-        oldest_at, oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
-        if not math.isfinite(oldest_at) or now - oldest_at < coordinator.get('wake_after_seconds', 120):
+        if not dated:
+            return None
+        oldest = min(dated, key=lambda row: (row[0], row[1]['id']))
+        if now - oldest[0] < coordinator.get('wake_after_seconds', 120):
+            return None
+        return dated, oldest
+
+    try:
+        mailbox = _mailbox(query, coordinator['run'])
+        if not mailbox['valid'] or not aged_questions(mailbox['messages']):
             return []
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
         return []
-    signature = digest([coordinator['run'], sorted(m['id'] for m in messages)])
-    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    terminal = mailbox['run'].get('coordinator_handle')
+
+    def pane():
+        try:
+            if terminal != coordinator['terminal']:
+                raise ValueError('Main Run binding unproven')
+            return health.main_wake_proof(c), None
+        except ValueError as exc:
+            # Only our fixed proof diagnostics can enter the relay, not native output.
+            reason = str(exc)
+            if reason in (
+                'Main terminal identity unproven', 'Main Run binding unproven',
+                'Main pane inventory incomplete', 'Main exact pane is not idle',
+                'Main screen unavailable', 'Main terminal identity changed',
+                *(f'Main composer state: {ui}' for ui in
+                  ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
+            ):
+                return None, reason
+        except (RuntimeError, KeyError, TypeError, AttributeError):
+            pass
+        return None, 'Main observation unavailable'
+
+    proof, reason = pane()
+
+    # Ack can expose older mail beyond the first capped prefix. Use the new
+    # prefix itself, not its intersection with the initial candidates.
     try:
-        if mailbox['run'].get('coordinator_handle') != coordinator['terminal']:
-            raise ValueError('Main Run binding unproven')
-        proof = health.main_wake_proof(c)
-    except ValueError as exc:
-        # Only our fixed proof diagnostics can enter the relay, not native output.
-        reason = str(exc) if str(exc) in (
-            'Main terminal identity unproven', 'Main Run binding unproven',
-            'Main pane inventory incomplete', 'Main exact pane is not idle',
-            'Main screen unavailable', 'Main terminal identity changed',
-            *(f'Main composer state: {ui}' for ui in
-              ('draft', 'working', 'dialog', 'ask', 'background', 'unknown'))
-        ) else 'Main observation unavailable'
-    except (RuntimeError, KeyError, TypeError, AttributeError):
-        reason = 'Main observation unavailable'
-    else:
+        valid, rows = _peek_run(query, coordinator['run'], terminal)
+        refreshed = aged_questions(rows) if valid else None
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+        return []
+    if refreshed is None:
+        return []
+    dated, (oldest_at, oldest) = refreshed
+    signature = digest([coordinator['run'], sorted(message['id'] for _, message in dated)])
+    journal = ledger.setdefault('main_wakes', {'attempts': [], 'unwakeable': []})
+    if proof is not None:
+        # A draft can start during the peek. Use the latest proof for both paths.
+        proof, reason = pane()
+    if proof is not None:
         previous = [w['at'] for w in journal['attempts'] if w['messages'] == signature]
         if not deliver or (previous and now - max(previous) < coordinator.get('wake_cooldown_seconds', 600)):
             return []
@@ -762,10 +833,11 @@ def wake_main(c, ledger, now, deliver):
         journal['attempts'] = journal['attempts'][-200:]
         state.write(c, 'supervisor', ledger)
         try:
-            attempt['receipt'] = orca(
-                c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
+            attempt['receipt'] = terminal_send_with_receipt(
+                orca, c, attempt, lambda: state.write(c, 'supervisor', ledger),
+                coordinator['terminal'], proof['incarnation_id'],
                 f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
-                'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
+                'check your inbox (fleet wait / orchestration check) and act on them.')
             attempt['status'] = 'sent'
         except (RuntimeError, ValueError):
             attempt['status'] = 'unknown'
@@ -836,7 +908,14 @@ def wake_builders(c, ledger, now, deliver):
                     signature = digest([question['message_id'], reply['id']])
                     if signature in lane['attempts']:
                         continue
+                    reason = 'builder idle launch/composer or config-path proof unavailable'
                     try:
+                        # Reusing a ready shell keeps the pane identity. Until
+                        # exact per-slot acceptance, the old receipt cannot
+                        # authorize input. The slot lease excludes new dispatch.
+                        if slot in snapshot.pending_dispatches(c):
+                            reason = f'builder launch {launch["id"]} not proven current; unresolved dispatch'
+                            raise ValueError(reason)
                         config_path = c.get('_path')
                         if (not isinstance(config_path, str) or not os.path.isabs(config_path)
                                 or not all(char.isprintable() for char in config_path)):
@@ -856,8 +935,7 @@ def wake_builders(c, ledger, now, deliver):
                                 'subject': ref + ' builder_reply_unwakeable',
                                 'type': 'status', 'branch': None,
                                 'recipients': ['run:' + c['coordinator']['run']],
-                                'body': f'{ref}; question {question["message_id"]}; '
-                                        'builder idle launch/composer or config-path proof unavailable'})
+                                'body': f'{ref}; question {question["message_id"]}; {reason}'})
                         continue
                     if (not deliver or (lane['last_at'] is not None
                             and now - lane['last_at'] < c['coordinator'].get(
@@ -877,13 +955,20 @@ def wake_builders(c, ledger, now, deliver):
                         lane['attempts'][signature] = attempt
                         lane['last_at'] = now
                         state.write(c, 'supervisor', ledger)
+
+                    def save_uncertain_wake():
+                        # Input may already have woken the builder. Do not block
+                        # its decision wait on journaling or read-only recovery.
+                        decision_lease.close()
+                        state.write(c, 'supervisor', ledger)
+
                     try:
-                        attempt['receipt'] = orca(
-                            c, 'terminal', 'send', '--terminal', launch['terminal'], '--text',
+                        attempt['receipt'] = terminal_send_with_receipt(
+                            orca, c, attempt, save_uncertain_wake,
+                            launch['terminal'], proof['incarnation_id'],
                             f'fleet: Main replied to your pending decision {question["message_id"]} '
                             f'on {ref}; run {check}, then {wait} '
-                            'to read and record the decision before continuing.',
-                            '--enter')
+                            'to read and record the decision before continuing.')
                         attempt['status'] = 'sent'
                     except (RuntimeError, ValueError):
                         attempt['status'] = 'unknown'
@@ -896,9 +981,65 @@ def wake_builders(c, ledger, now, deliver):
     return events
 
 
-def cycle(c, deliver=True, *, github_scheduler=None):
+def _collection_timing(c, s, previous_snapshot, collection_started):
+    finished = time.time()
+    started = s.get('generated_at', collection_started)
+    previous = previous_snapshot.get('collection', {})
+    prior = previous.get('finished_at')
+    period = finished - started + c.get('interval_seconds', 60)
+    if (isinstance(prior, (int, float)) and 0 <= started - prior <=
+            3 * previous.get('period_seconds', period) + 15):
+        period = max(period, finished - prior)
+    s['collection'] = {'started_at': started, 'finished_at': finished,
+                       'period_seconds': period, 'expected_next_at': finished + period}
+
+
+def _push_logged(c, s):
+    # Central renders inventory.builders, not lane_log. Include unreadable lanes
+    # so contention is not shown as zero builders. This projection reports
+    # lane state, not branch details or PR links.
+    builders = []
+    for lane in s['lane_log']['lanes']:
+        if lane['phase'] == 'FREE':
+            continue
+        row = {'state': lane['phase']}
+        if ref := lane.get('ref'):
+            row['task'] = ref
+        else:
+            row['title'] = lane['slot']
+        if 'reason' in lane:
+            row['flags'] = [lane['reason']]
+        builders.append(row)
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
+
+
+def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
+    logged = c.get('lane_log') == 'log'
+    if logged and deliver:
+        raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
+    if logged:
+        s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
+        # Never read or advance the legacy delivery ledger in log mode.
+        lanes = s['lane_log']
+        _collection_timing(c, s, previous_snapshot, collection_started)
+        state.write(c, 'snapshot', s)
+        report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
+                  'lane_log': lanes}
+        if push_status:
+            try:
+                _push_logged(c, s)
+            except Exception:
+                # As in legacy mode, preserve the local snapshot and redact push errors.
+                report['delivery_failures'].append('snapshot push unavailable')
+        if c.get('_github_debug'):
+            report['github_requests'] = s.get('github_requests', {})
+        return s, report
     s = (snapshot.collect(c, github_scheduler=github_scheduler)
          if github_scheduler is not None else snapshot.collect(c))
     ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
@@ -913,6 +1054,11 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     # Churn retries are projections of the current observation/config, not stale mail.
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
+    repo_id = current_g.get('repo_id') if current_g is not None else None
+    if repo_id is not None:
+        # Persist these removals with the cycle's first ledger write, before delivery.
+        pending[:] = [event for event in pending if not (
+            event['key'].startswith('pr_stuck:') and event.get('repo_id') not in (None, repo_id))]
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -922,11 +1068,22 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         ledger['github_budget_window'] = reset
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
+    paused_prs = set()
     if current_g is not None:
-        if current_g.get('merge_group_unknown'):
-            # Missing permission is not supersession or recovery evidence.
+        paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
+        if paused_prs and repo_id is not None:
+            # Only a verified same-repository pause can drop a retry before wake journaling.
+            pending[:] = [event for event in pending if not (
+                event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs
+                and event.get('repo_id') == repo_id)]
+        if (current_g.get('merge_group_unknown')
+                and current_g.get('repo_id') == ledger['github'].get('repo_id')):
+            # Keep same-repository failures when permissions go away, not history
+            # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
-        changes = github.events(ledger['github'], current_g, aggregate_checks=True)
+        changes = github.events(
+            ledger['github'], current_g, aggregate_checks=True,
+            compare_auto_merge=ledger['github'].get('repo_id') == repo_id)
         seen = set(ledger.get('seen_prs', []))
         initial = [github.initial_event(p) for p in current_g['prs'] if p['number'] not in seen]
         initial = [e for e in initial if e is not None]
@@ -936,7 +1093,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         changes = _group_alerts(changes + initial, current_g)
         pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
-            critical_prs = critical_path.listed_prs(c)
+            critical_prs = critical_path.listed_prs(c, repo_id)
         except (ValueError, OSError):
             s['errors'].append('critical-path.json unavailable; inspect with critical-path list, '
                                'repair with critical-path add/remove or delete the file')
@@ -944,11 +1101,12 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
         ledger['seen_prs'] = sorted(seen | {p['number'] for p in current_g['prs']})
         ledger['github'] = current_g
-        # Commit closure and its dedup reset together, before relaying or running hooks.
+        # Retire churn receipts before checking either PR suppression or delivery dedup.
+        # Missing collection is not closure; only a current observation can retire them.
         terminal_prs = {pr['number'] for pr in current_g['prs'] if pr['state'] in ('closed', 'merged')}
-        if terminal_prs:
-            ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
-                              if receipt.get('churn_pr') not in terminal_prs}
+        ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
+                          if 'churn_pr' not in receipt or (
+                              receipt.get('repo_id') == repo_id and receipt['churn_pr'] not in terminal_prs)}
     pending.extend(governor.advance(c, s, ledger))
     s['governor'] = ledger['governor']
     lane_free = {}
@@ -1023,7 +1181,8 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                                                   'subject': '[urgent] ' + ordinary['subject']}):
                     previous = 'question'
             if previous is None or (kind == 'question' and previous == 'status'):
-                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns())})
+                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns()),
+                                'repo_id': repo_id})
             next_active[a['key']] = kind if previous in (None, 'status') else previous
             continue
         signature = event_signature(a)
@@ -1052,16 +1211,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     pending.extend(_turn_limit_reports(c, s, ledger))
     pending.extend(wake_main(c, ledger, time.time(), deliver))
     pending.extend(wake_builders(c, ledger, time.time(), deliver))
-    finished = time.time()
-    started = s.get('generated_at', collection_started)
-    previous = previous_snapshot.get('collection', {})
-    prior = previous.get('finished_at')
-    period = finished - started + c.get('interval_seconds', 60)
-    if (isinstance(prior, (int, float)) and 0 <= started - prior <=
-            3 * previous.get('period_seconds', period) + 15):
-        period = max(period, finished - prior)
-    s['collection'] = {'started_at': started, 'finished_at': finished,
-                       'period_seconds': period, 'expected_next_at': finished + period}
+    _collection_timing(c, s, previous_snapshot, collection_started)
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without
         # delivering them, including retries queued while opted in.
@@ -1073,22 +1223,28 @@ def cycle(c, deliver=True, *, github_scheduler=None):
     inventory = s.get('inventory')
     remaining = []
     failures = []
+    lane_free_skipped = []
     protected = set()
-    paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)} if current_g else set()
+    reclassified_from = {}
     if current_g is not None:
-        reclassified = []
+        effective = []
+        superseded = set()
         for event in pending:
             updated = _group_alerts([event], current_g)[0]
             if updated.get('superseded_cancelled'):
-                # Reclassify retries too; keep a successful coordinator receipt
-                # when collapsing old per-member urgent relays to one run status.
-                recipient = 'run:' + c['coordinator']['run']
-                old_key = digest([event['key'], recipient])
-                new_key = digest([updated['key'], recipient])
-                if old_key in ledger['sent']:
-                    ledger['sent'][new_key] = ledger['sent'][old_key]
-            reclassified.append(updated)
-        pending = reclassified
+                key = updated['key']
+                if key != event['key']:
+                    # A failed downgrade must keep the original classification.
+                    reclassified_from.setdefault(key, []).append(event)
+                    recipient = 'run:' + c['coordinator']['run']
+                    old_key = digest([event['key'], recipient])
+                    if old_key in ledger['sent']:
+                        ledger['sent'][digest([key, recipient])] = ledger['sent'][old_key]
+                if key in superseded:
+                    continue
+                superseded.add(key)
+            effective.append(updated)
+        pending = effective
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
@@ -1104,7 +1260,7 @@ def cycle(c, deliver=True, *, github_scheduler=None):
             # A newly declared scratch path must not replay an old urgent retry.
             continue
         if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
-            # A newly observed pause also invalidates undelivered old occurrences.
+            # Without matching IDs, retain the existing delivery-time skip.
             continue
         if event.get('lane_free'):
             identity = event['lane_free']
@@ -1124,6 +1280,10 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 remaining.append(event)
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
+                continue
+            if deliver and (reason := _lane_free_pad_skip(c, identity)):
+                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
+                lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})
                 continue
         if event.get('missing_ready') and event['missing_ready']['slot'] in lane_free:
             continue
@@ -1169,8 +1329,22 @@ def cycle(c, deliver=True, *, github_scheduler=None):
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                if originals := reclassified_from.get(event['key']):
+                    # Checkpoint the one effective event with its receipt before
+                    # the hook. Recovery need not rediscover the classification.
+                    replaced = {original['key'] for original in originals}
+                    replaced.add(event['key'])
+                    checkpoint = []
+                    inserted = False
+                    for queued in ledger['pending']:
+                        if queued['key'] not in replaced:
+                            checkpoint.append(queued)
+                        elif not inserted:
+                            checkpoint.append(event)
+                            inserted = True
+                    ledger['pending'] = checkpoint
                 if event['key'].startswith('pr_churn:'):
-                    ledger['sent'][key]['churn_pr'] = event['pr']
+                    ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
@@ -1179,8 +1353,9 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
-            remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
+            retry = reclassified_from.get(event['key'], (event,))
+            remaining.extend(retry)
+            protected.update(digest([queued['key'], r]) for queued in retry for r in recipients)
         elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
@@ -1196,12 +1371,14 @@ def cycle(c, deliver=True, *, github_scheduler=None):
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
+    if lane_free_skipped:
+        report['lane_free_skipped'] = lane_free_skipped
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report
 
 
-def serve(c, deliver=True, once=False):
+def serve(c, deliver=True, once=False, *, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1211,7 +1388,7 @@ def serve(c, deliver=True, once=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler)
+            _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break
