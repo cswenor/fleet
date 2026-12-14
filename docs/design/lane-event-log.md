@@ -684,10 +684,12 @@ until then, Main checks the snapshot and GitHub directly.
 Churn is recorded once per verified repository, PR and head; a same-head
 reopen does not record it again. A draft or configured parked label pauses
 both notices. The publication hold label pauses stuck tracking only in
-auto-merge mode. Progress, a verified pause or closure ends a stuck episode.
-A missing PR keeps its episode unless a direct GitHub read confirms a pause
-or closure. `local-notice-progress.json` preserves the episode and its start
-time through restarts and journal repair.
+auto-merge mode. Observed progress, pause or closure ends a stuck episode;
+mergeability recalculation does not. A PR missing from collection keeps its
+episode and produces no stuck notice that cycle. A same-head reopen after an
+unobserved closure can therefore keep the old episode. The producer makes no
+extra GitHub reads. `local-notice-progress.json` preserves the episode and
+its start time through restarts and journal repair.
 
 If `serve` reports `local_notice_error`, snapshots and configured Central pushes
 continue. To rebuild the journal, coordinate an approved stop of the project's

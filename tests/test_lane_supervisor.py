@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import (
-    central, cli, critical_path, dispatcher, github, github_api, health, lane_import, lanelog, launcher,
+    central, cli, critical_path, dispatcher, github, health, lane_import, lanelog, launcher,
     mailbox, relays, snapshot, state, supervisor,
 )
 from fleet.commands import CommandError
@@ -542,8 +542,11 @@ class LaneSupervisorTests(unittest.TestCase):
         review = {'id': 42, 'state': 'APPROVED', 'submitted_at': '2026-01-01T00:00:00Z',
                   'commit_id': 'c' * 40, 'carrier': {'reviewed_head': 'c' * 40},
                   'classification': 'carrier_of_reviewed_head'}
-        pr = {**self.notice_pr(), 'reviews': [review]}
+        pr = {**self.notice_pr(), 'reviews': [review], 'merge_state': 'CLEAN'}
         self.c['urgent'] = {'pr_stuck_minutes': 1, 'events': ['pr_stuck']}
+        read = patch.object(github, 'gh', side_effect=AssertionError('unexpected producer GitHub read'))
+        read.start()
+        self.addCleanup(read.stop)
 
         def produce(now, prs, *, repo_id=123, check_progress='raw-observation'):
             self.github = {'repo_id': repo_id, 'prs': prs, '_notice_checks': {4: check_progress}}
@@ -562,19 +565,12 @@ class LaneSupervisorTests(unittest.TestCase):
         journal = self.directory / 'local-notices.json'
         journal.unlink()
         checkpoint = state.read(self.c, 'local-notice-progress')
-        live = {'number': 4, 'state': 'open', 'base': {'repo': {'id': 123}}}
-        with patch.object(github, 'gh', return_value=live):
-            self.assertEqual(produce(221, []), [])
-        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
-        with patch.object(github, 'gh', side_effect=github_api.BudgetLow(300)):
-            self.assertEqual(produce(222, []), [])
-        with patch.object(github, 'gh', return_value={
-                **live, 'state': 'closed', 'base': {'repo': {'id': 456}}}):
-            self.assertEqual(produce(223, []), [])
+        self.assertEqual(produce(221, []), [])
         self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
         # A cold workflow-history lookup can retain a superseded check. The
         # directly observed raw runs are unchanged, so the episode survives.
-        fallback = {**pr, 'checks': [{'id': 42, 'status': 'completed', 'conclusion': 'cancelled'}]}
+        fallback = {**pr, 'merge_state': 'UNKNOWN',
+                    'checks': [{'id': 42, 'status': 'completed', 'conclusion': 'cancelled'}]}
         rebuilt = produce(230, [fallback])
         self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
         self.assertEqual({row['kind']: row['id'] for row in rebuilt},
@@ -589,11 +585,12 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual([row['kind'] for row in resumed[len(rebuilt):]], ['pr_stuck'])
         self.assertNotIn(resumed[-1]['id'], {row['id'] for row in rebuilt})
 
-        # The closure has aged out of discovery. A direct, repository-bound
-        # closed observation is enough to start a new episode on reopen.
+        # Even a long absence cannot distinguish pagination from an unobserved
+        # same-head close and reopen. Only a collected closure ends the episode.
+        self.assertEqual(produce(99_900, []), resumed)
+        self.assertEqual(produce(99_970, [pr]), resumed)
         after_close = 100_000
-        with patch.object(github, 'gh', return_value={**live, 'state': 'closed'}):
-            self.assertEqual(produce(after_close, []), resumed)
+        self.assertEqual(produce(after_close, [{**pr, 'state': 'closed'}]), resumed)
         self.assertEqual(produce(after_close + 1, [pr]), resumed)
         reopened = produce(after_close + 62, [pr])
         self.assertEqual([row['kind'] for row in reopened[len(resumed):]], ['pr_stuck'])
@@ -612,35 +609,7 @@ class LaneSupervisorTests(unittest.TestCase):
                                  check_progress='real-new-run'), [fresh])
         self.assertEqual(state.read(self.c, 'local-notice-progress')['4']['since'], after_close + 151)
 
-    def test_missing_pr_lookup_deadline_does_not_delay_push_or_retire_episodes(self):
-        self.github['prs'] = [self.notice_pr(), {**self.notice_pr(), 'number': 5}]
-        code, _, err = self.run_cli('serve', '--once', '--no-deliver')
-        self.assertEqual(code, 0, err)
-        checkpoint = state.read(self.c, 'local-notice-progress')
-        self.github['prs'] = []
-        self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
-        clock = 0
-
-        def slow_lookup(_, *args):
-            nonlocal clock
-            self.assertIn(args[-1], ('repos/owner/scratch/pulls/4', 'repos/owner/scratch/pulls/5'))
-            self.assertTrue(transport.called, 'snapshot push must precede optional probes')
-            clock += 6
-            raise CommandError('GitHub unavailable')
-
-        with (patch.dict(os.environ, {'FLEET_TEST_TOKEN': 'test-token', 'GH_TOKEN': 'scratch-token'}),
-              patch.object(supervisor.time, 'monotonic', side_effect=lambda: clock),
-              patch.object(supervisor.urllib.request, 'build_opener') as opener,
-              patch.object(github, 'gh', side_effect=slow_lookup) as lookup):
-            transport = opener.return_value.open
-            transport.return_value.__enter__.return_value.status = 204
-            code, out, err = self.run_cli('serve', '--once', '--no-deliver', '--push-status')
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)['delivery_failures'], [])
-        self.assertEqual(lookup.call_count, 1)
-        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
-
-    def test_omitted_pr_with_verified_auto_merge_hold_ends_stuck_episode(self):
+    def test_collected_auto_merge_hold_ends_stuck_episode(self):
         pr = self.notice_pr()
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
         self.c['urgent'] = {'pr_stuck_minutes': 1}
@@ -649,12 +618,9 @@ class LaneSupervisorTests(unittest.TestCase):
               patch.object(snapshot.publication, 'guard', return_value={})):
             code, _, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
-        self.github['prs'] = []
-        held = {'number': 4, 'state': 'open', 'labels': [{'name': 'hold'}],
-                'base': {'repo': {'id': 123}}}
+        self.github['prs'] = [{**pr, 'labels': ['hold']}]
         with (patch.object(supervisor.time, 'time', return_value=161),
-              patch.object(snapshot.publication, 'guard', return_value={}),
-              patch.object(github, 'gh', return_value=held)):
+              patch.object(snapshot.publication, 'guard', return_value={})):
             code, _, err = self.run_cli('serve', '--once', '--no-deliver')
         self.assertEqual(code, 0, err)
         self.github['prs'] = [pr]

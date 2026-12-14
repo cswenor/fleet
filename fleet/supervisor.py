@@ -11,7 +11,7 @@ import signal
 import time
 import urllib.request
 import uuid
-from . import critical_path, dispatcher, github, github_api, github_idle, health, local_notices, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, local_notices, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt, terminal_send_with_receipt
@@ -544,14 +544,15 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=N
             if prior is not None:
                 active[key] = prior
             continue
-        progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
+        progress = {field: p.get(field) for field in ('state', 'head')}
         reviews = p.get('reviews', [])
         if notice_checks is not None:
-            # Carrier display and App attribution are not new reviews.
+            # Derived mergeability, carrier display and App attribution are not activity.
             fields = ('id', 'state', 'submitted_at', 'commit_id')
             reviews = [{field: row.get(field) for field in fields} for row in reviews]
             progress['checks'] = notice_checks.get(p['number'])
         else:
+            progress['merge_state'] = p.get('merge_state')
             progress['checks'] = sorted(p.get('checks', []), key=lambda row: json.dumps(row, sort_keys=True))
         progress['reviews'] = sorted(reviews, key=lambda row: json.dumps(row, sort_keys=True))
         queue = _stuck_queue_entries(current, p['number'])
@@ -1030,31 +1031,6 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def _retain_missing_pr_episodes(c, prs, repo_id, previous, progress):
-    # A successful page walk can skip live rows when other PRs move between
-    # pages. Only a direct observation may retire a missing PR's episode.
-    missing = {key: row for key, row in previous.items()
-               if row['repo_id'] == repo_id and int(key) not in prs}
-    if not missing:
-        return
-    progress.update(missing)
-    try:
-        # Share one timeout across authentication and all the optional lookups.
-        with github_api.Session(c, persistent=True, deadline=time.monotonic() + 5) as session:
-            for key in missing:
-                session.check_deadline()
-                try:
-                    pr = github.pr_lifecycle(c, int(key), repo_id)
-                except github_api.BudgetLow:
-                    break
-                except (CommandError, ValueError, KeyError, TypeError):
-                    continue
-                if pr['state'] == 'closed' or _stuck_pr_paused(c, pr):
-                    del progress[key]
-    except github_api.CollectionDeadlineExpired:
-        pass
-
-
 def _record_local_notices(c, current, now, notice_checks):
     repo_id = current.get('repo_id')
     if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current or current.get('repo_move_error'):
@@ -1072,7 +1048,10 @@ def _record_local_notices(c, current, now, notice_checks):
     for row in progress.values():
         if 'episode' not in row:
             row['episode'] = uuid.uuid4().hex
-    _retain_missing_pr_episodes(c, prs, repo_id, previous, progress)
+    # Mutable pagination can omit a live PR. An absent row neither ends the
+    # episode nor qualifies it for publication on this observation.
+    progress.update((key, prior) for key, prior in previous.items()
+                    if prior['repo_id'] == repo_id and int(key) not in prs)
     if progress != previous:
         state.write(c, local_notices.PROGRESS, progress)
 
