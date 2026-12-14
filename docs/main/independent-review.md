@@ -38,6 +38,13 @@ overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 
+For the [pre-adoption Review Bot procedure](cross-repo-bot.md), adapt the
+immutable legacy recipe before running it: replace its `REVIEW_DIR=$(mktemp …)`
+line with the named directory line below and insert the `jq` block that writes
+`review-input.json` just after `REVIEW_BASE` is resolved. Keep the legacy tooling
+pin, receipt writer and pinned bot policy unchanged. This supplies the same
+review-start evidence for Main before the bot target adopts the current recipe.
+
 ```bash
 review_git() { command git --no-replace-objects "$@"; }
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
