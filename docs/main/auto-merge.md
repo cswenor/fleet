@@ -55,8 +55,12 @@ check_manual_pr &&
 Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
 `main` and recheck. If the target tip moved, merge or rebase onto it. A changed
 target or head requires fresh review, green exact-head CI and new Main GO.
-GitHub enforces the head match at merge time; the base check is a preflight,
-not an atomic lock.
+GitHub enforces the head match at merge time. On `cswenor/fleet` and
+`cswenor/fleet-review-bot`, TASK-353's strict required checks also refuse a merge
+into `main` if the head is not up to date with it. Keep the preflight: it checks
+for a retarget, and neither the head match nor strict checks atomically pins
+the target branch and SHA. For repositories without strict required checks,
+Main keeps at most one outstanding manual GO per repository.
 
 ### Opt-in native auto-merge publication
 

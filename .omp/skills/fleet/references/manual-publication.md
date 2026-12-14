@@ -66,5 +66,8 @@ If a lookup fails, do not merge. On a retarget, restore the authorized branch
 and recheck. If the target tip moved, merge or rebase onto it, rerun CI and
 review the resulting head against the new tip. Any changed head also requires
 fresh review and CI. Obtain any required new GO for the exact head.
-GitHub enforces the head match at merge time; the target check is a preflight,
-not an atomic lock.
+GitHub enforces the head match at merge time. Where the target branch has strict
+(up-to-date) required checks, GitHub also refuses a merge if the head is not
+up to date with that branch. Keep the preflight to catch retargets: neither
+server-side check atomically pins the target branch and SHA. Without strict
+required checks, Main keeps at most one outstanding manual GO per repository.
