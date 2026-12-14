@@ -379,11 +379,13 @@ If the launch recorded `auto_merge` or the current config selects it, Fleet also
 checks every open PR from the recorded task branch into the recorded repository
 before idle proof and intent, regardless of target branch. Switching to manual
 does not clear the launch's requirement. Older launch records without the
-setting use current config. Native auto-merge and queue membership must both
-be absent. Armed, queued or unavailable evidence withholds retirement without
-input, including for PARK and both attestation paths. Disarm/dequeue or restore
-GitHub visibility before retrying. Keep publication quiescent through
-retirement: the GitHub reads do not lock publication.
+setting use current config. The same live GitHub observation must show both
+native auto-merge and queue membership absent for each PR head. Armed, queued
+or unavailable evidence withholds retirement without input, including for PARK
+and both attestation paths. Disarm/dequeue or restore GitHub visibility before
+retrying. Main waits for any in-flight publication action to settle and
+serializes retirement with arming or queueing. Concurrent publication mutations
+during `retire` are out of contract: the GitHub reads do not lock publication.
 The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 

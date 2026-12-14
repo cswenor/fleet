@@ -138,6 +138,13 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
+    @staticmethod
+    def publication(*, head='a' * 40, armed=None, queued=None, repo_id=9):
+        return {'data': {'repository': {'databaseId': repo_id, 'pullRequest': {
+            'state': 'OPEN', 'headRefOid': head, 'headRefName': 'task',
+            'headRepository': {'databaseId': repo_id}, 'autoMergeRequest': armed, 'mergeQueueEntry': queued,
+        }}}}
+
     def test_auto_merge_retirement_requires_clear_publication_on_entire_launch_branch(self):
         self.c['publication'] = {'mode': 'auto_merge'}
         repo = {'id': 9, 'full_name': self.c['repo']}
@@ -148,32 +155,32 @@ class LaneRetirementTests(unittest.TestCase):
         fork = {**pull, 'number': 44, 'auto_merge': {},
                 'head': {**pull['head'], 'repo': {'id': 10}}}
         initial = self.journal.read_bytes()
+        partial = self.publication()
+        del partial['data']['repository']['pullRequest']['autoMergeRequest']
         cases = [
-            ({**pull, 'auto_merge': {}}, (head, None), 'native auto-merge armed'),
-            (pull, (head, {'id': 'queued'}), 'native merge queue'),
-            (pull, CommandError('queue denied'), 'state unavailable'),
-            (pull, ('b' * 40, None), 'state unavailable'),
-            ({k: v for k, v in pull.items() if k != 'auto_merge'}, (head, None), 'state unavailable'),
+            # REST saw an unarmed PR; the same head is now armed but not queued.
+            (self.publication(armed={'enabledAt': 'now', 'enabledBy': {'login': 'builder'}}),
+             'native auto-merge armed'),
+            (self.publication(queued={'id': 'queued'}), 'native merge queue'),
+            (CommandError('queue denied'), 'state unavailable'),
+            ({**self.publication(), 'errors': [{'message': 'partial observation'}]}, 'state unavailable'),
+            (self.publication(head='b' * 40), 'state unavailable'),
+            (self.publication(repo_id=10), 'state unavailable'),
+            (partial, 'state unavailable'),
         ]
-        for item, observation, reason in cases:
+        for observation, reason in cases:
             with (self.subTest(reason=reason, observation=observation),
-                  patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [item]]]),
-                  patch.object(lane_retirement.github, '_pr_queue') as queue):
-                if isinstance(observation, Exception):
-                    queue.side_effect = observation
-                else:
-                    queue.return_value = observation
+                  patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]], observation])):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.retire()
                 self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
         self.idle.assert_not_called()
 
-        with (patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]]]) as gh,
-              patch.object(lane_retirement.github, '_pr_queue', return_value=(head, None)) as queue):
+        with patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]], self.publication()]) as gh:
             self.assertEqual(self.retire()['phase'], 'FREE')
             gh.assert_any_call(self.c, 'api', '--paginate', '--slurp',
                                'https://api.github.com/repos/test/project/pulls?state=open&head=test%3Atask&per_page=100')
-            queue.assert_called_once_with(self.c, 43)
+            self.assertEqual(gh.call_args.args[-1], 'pr=43')
         self.assertEqual(self.fold().released_completion['pr'], 42)
 
     def attest(self, evidence='Verified #42 against the exact launch and result.'):
@@ -438,21 +445,22 @@ class LaneRetirementTests(unittest.TestCase):
         initial = self.journal.read_bytes()
         repo = {'id': 9, 'full_name': self.c['repo']}
         head = 'a' * 40
-        pull = {'number': 42, 'state': 'open', 'auto_merge': {},
-                'base': {'repo': repo}, 'head': {'ref': 'task', 'repo': repo, 'sha': head}}
-        with (patch.object(lane_retirement, 'gh', side_effect=[repo, [[pull]]] * 3),
-              patch.object(lane_retirement.github, '_pr_queue') as queue):
+        pull = {'number': 42, 'state': 'open', 'base': {'repo': repo},
+                'head': {'ref': 'task', 'repo': repo, 'sha': head}}
+        reads = [repo, [[pull]]]
+        with patch.object(lane_retirement, 'gh', side_effect=[
+            *reads, self.publication(armed={}),
+            *reads, self.publication(queued={'id': 'queued'}),
+            *reads, self.publication(),
+        ]):
             with self.assertRaisesRegex(ValueError, 'native auto-merge armed'):
                 self.retire(pr=None)
             self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
 
-            pull['auto_merge'] = None
-            queue.return_value = (head, {'id': 'queued'})
             with self.assertRaisesRegex(ValueError, 'native merge queue'):
                 self.retire(pr=None)
             self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
 
-            queue.return_value = (head, None)
             self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion['kind'], 'park')
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from urllib.parse import urlencode
 
-from . import github, health, lane_threads, lanelog, steering
+from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, gh, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
@@ -131,8 +131,21 @@ def _require_publication_quiescent(c, lane):
     if (not repo or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1 or not branch):
         raise ValueError('auto-merge retirement requires the repository and branch recorded at launch')
+    owner, name = repo.split('/')
     root = f'https://api.github.com/repos/{repo}'
     unavailable = 'retirement withheld: native auto-merge or merge queue state unavailable for the launch branch'
+    publication_query = '''
+        query($owner: String!, $name: String!, $pr: Int!) {
+          repository(owner: $owner, name: $name) {
+            databaseId
+            pullRequest(number: $pr) {
+              state headRefOid headRefName headRepository { databaseId }
+              autoMergeRequest { enabledAt enabledBy { login } }
+              mergeQueueEntry { id }
+            }
+          }
+        }
+    '''
     try:
         live = gh(c, 'api', root)
         if live['id'] != repo_id or live['full_name'].casefold() != repo.casefold():
@@ -150,12 +163,22 @@ def _require_publication_quiescent(c, lane):
                 if (type(number) is not int or number < 1 or pull['state'] != 'open'
                         or pull['base']['repo']['id'] != repo_id):
                     raise ValueError(unavailable)
-                if pull['auto_merge'] is not None:
-                    raise ValueError(f'retirement withheld: PR #{number} has native auto-merge armed; disarm it first')
-                queue_head, entry = github._pr_queue(c, number)
-                if not queue_head or queue_head != head['sha']:
+                data = gh(c, 'api', 'graphql', '--hostname', 'github.com',
+                          '-f', 'query=' + publication_query, '-f', f'owner={owner}',
+                          '-f', f'name={name}', '-F', f'pr={number}')
+                if data.get('errors'):
                     raise ValueError(unavailable)
-                if entry is not None:
+                observed_repo = data['data']['repository']
+                observed = observed_repo['pullRequest']
+                if (observed_repo['databaseId'] != repo_id or observed['state'] != 'OPEN'
+                        or observed['headRepository']['databaseId'] != repo_id
+                        or observed['headRefName'] != branch or not observed['headRefOid']
+                        or observed['headRefOid'] != head['sha']):
+                    raise ValueError(unavailable)
+                armed, queued = observed['autoMergeRequest'], observed['mergeQueueEntry']
+                if armed is not None:
+                    raise ValueError(f'retirement withheld: PR #{number} has native auto-merge armed; disarm it first')
+                if queued is not None:
                     raise ValueError(f'retirement withheld: PR #{number} is in the native merge queue; dequeue it first')
     except (CommandError, OSError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(unavailable) from error
