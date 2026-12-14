@@ -263,6 +263,25 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(g['parked'][0]['resolution']['evidence'], 'checked roster')
         self.assertEqual(g['reconciliations'][receipt['id']]['status'], 'consumed')
 
+    def test_consumed_orphan_park_cannot_repark_from_older_inventory(self):
+        self.advance()
+        self.s['quota']['may_start'] = True
+        self.advance(1)
+        self.s['quota']['may_start'] = False
+        self.advance(2)  # Different reserve episode, with b still in the cycle's inventory.
+        active = self.ledger['governor']['active']
+        state.write(self.c, 'supervisor', self.ledger)
+        self.c['builder'] = {'slots': ['/b']}
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'coordinator'}), \
+                patch.object(governor, 'orca', return_value=self.roster()):
+            dispatcher.reconcile(self.c, '/b', active['launch_id'], 'checked newer Orca roster')
+
+        self.advance(3)
+        self.assertIsNone(self.ledger['governor']['active'])
+        self.builders.pop()
+        self.advance(4)
+        self.assertEqual(self.ledger['governor']['active']['terminal'], 'a')
+
     @staticmethod
     def roster(*terminals):
         return {'terminals': [{'handle': 'coordinator', 'incarnationId': 'inc-main'}, *terminals],

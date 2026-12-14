@@ -121,6 +121,7 @@ def _queue_reconciliation(c, active, launch_id, evidence, actor, *, slot=None):
 def _reconciliations(c, g, events, now):
     # Outcomes live in the supervisor transaction, not the immutable request ledger.
     outcomes = g.setdefault('reconciliations', {})
+    orphan_cleared = False
     for receipt_id, receipt in state.read(c, 'park-reconciliations', {}).items():
         if receipt_id in outcomes:
             continue
@@ -133,6 +134,7 @@ def _reconciliations(c, g, events, now):
             matches = receipt.get('launch_id') == active.get('launch_record_id')
         outcomes[receipt_id] = {'status': 'consumed' if matches else 'ignored', 'at': now}
         if matches:
+            orphan_cleared |= 'slot' in receipt
             active.update(status='reconciled', resolved_at=now, resolution=receipt)
             g['parked'].append(active)
             g['active'] = None
@@ -141,6 +143,7 @@ def _reconciliations(c, g, events, now):
                        'body': f"Receipt {receipt_id} for launch {receipt['launch_id']}: "
                                + ('Main evidence accepted; active park cleared.' if matches else
                                   'No matching active park; receipt ignored, no later park authorized.')})
+    return orphan_cleared
 
 
 def advance(c, s, ledger, now=None):
@@ -158,7 +161,7 @@ def advance(c, s, ledger, now=None):
     builders = inventory.get('builders', []) if inventory else []
     def report(key, subject, body):
         events.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
-    _reconciliations(c, g, events, now)
+    orphan_cleared = _reconciliations(c, g, events, now)
     active = g['active']
     if active:
         replacement = _superseding_launch(c, active)
@@ -201,7 +204,8 @@ def advance(c, s, ledger, now=None):
         g['blocked_episode'] = g['episode']
         report(g['episode'] + ':blocked', 'Fleet park blocked by unresolved ' + g['active']['ref'],
                f"Launch {g['active']['launch_record_id']} still has an unresolved park; Main reconciliation required. No second park authorized.")
-    if g['active'] or not inventory or inventory.get('errors'):
+    # This cycle's inventory can predate the roster that proved the pane absent.
+    if orphan_cleared or g['active'] or not inventory or inventory.get('errors'):
         return events
     launches = state.read(c, 'launches', {})
     candidates = []
