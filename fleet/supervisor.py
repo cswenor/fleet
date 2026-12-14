@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
+from . import critical_path, dispatcher, github, github_idle, health, legacy_pad, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt, terminal_send_with_receipt
@@ -41,10 +41,11 @@ def _completed_idle(c, builder):
                 or not builder.get('incarnation_id')
                 or launch.get('terminal_incarnation_id') != builder['incarnation_id']):
             return False
+        pad_ids = legacy_pad.binding(c, launch)
         task = state.read(c, 'threads-' + ref, {}).get(ref, {})
         attempt = task.get('attempts', {}).get(launch['id'], {})
         cache = c.setdefault('_completed_idle_launches', {})
-        identity = (launch['id'], attempt.get('attempt_id', launch['id']))
+        identity = (launch['id'], attempt.get('attempt_id', launch['id']), pad_ids)
         if cache.get(slot) == identity:
             return True
         cache.pop(slot, None)
@@ -54,6 +55,7 @@ def _completed_idle(c, builder):
             return False
         item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
                          ref, '--format', 'json'], c['root'])
+        legacy_pad.check_primary(c, launch, item)
         fields = item.get('fields', {})
         if isinstance(fields, str):
             fields = json.loads(fields)

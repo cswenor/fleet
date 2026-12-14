@@ -24,10 +24,11 @@ lock file. The next collector will refresh usage. See the [README](../../README.
 
 ## Health signals and wake delivery
 
-Completed idle builders do not alert when their exact current launch has a
-canonical thread result plus Pad done or a verified post-publication handoff on
-a different next item. Unknown evidence still alerts. Positive completion is
-cached only in supervisor memory per launch; replacement/restart rechecks it.
+A settled builder's idle alert can be suppressed by Pad done on the exact
+workspace and item recorded at launch, or by a verified post-publication
+handoff on a different next item. The settled-completion check keeps the alert
+if it cannot match the launch's Pad identity. Positive completion is cached
+only in supervisor memory for the launch, attempt and Pad binding.
 Raw health flags and other urgent kinds remain unchanged.
 Outside TASK-83's verified idle lane-free case, a settled attempt with
 a verified next-ref handoff but no ready message retains nonurgent
