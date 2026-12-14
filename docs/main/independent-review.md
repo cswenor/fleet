@@ -2,9 +2,10 @@
 
 ### Independent review
 
-This policy applies to manual reviews for `cswenor/fleet` and
-`cswenor/fleet-review-bot` once committed on the PR target. For other projects,
-see the [portable recipe and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md).
+This procedure applies to manual reviews for `cswenor/fleet`. For Review Bot
+PRs from a Fleet lane, use the [cross-repository procedure](cross-repo-bot.md).
+For other projects, see the
+[portable recipe and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md).
 
 Apply Fleet's [shared independent review policy](../../.omp/skills/fleet/references/review-policy.md)
 from the pinned target. This runbook adds Fleet's threat model, receipt procedure
@@ -37,13 +38,6 @@ runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
-
-For the [pre-adoption Review Bot procedure](cross-repo-bot.md), adapt the
-immutable legacy recipe before running it: replace its `REVIEW_DIR=$(mktemp …)`
-line with the named directory line below and insert the `jq` block that writes
-`review-input.json` just after `REVIEW_BASE` is resolved. Keep the legacy tooling
-pin, receipt writer and pinned bot policy unchanged. This supplies the same
-review-start evidence for Main before the bot target adopts the current recipe.
 
 ```bash
 review_git() { command git --no-replace-objects "$@"; }
