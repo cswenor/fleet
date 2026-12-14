@@ -152,7 +152,7 @@ take a slot lease; their existing lock behavior is unchanged.
 Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
 terminal decision lease is nonblocking for wake: an active wait skips that cycle.
 It spans proof/journaling/send and is released immediately after native send,
-before persisting the result. `thread wait` acquires it with a 15-second bound
+before receipt lookup or persisting the result. `thread wait` acquires it with a 15-second bound
 and retryable thread-busy diagnostics. Thus a decision cannot return and resume
 builder work between the final authority check and wake input. Read-only steering
 checks do not need the decision lease.

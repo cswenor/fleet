@@ -210,9 +210,11 @@ class BuilderWakeTests(unittest.TestCase):
         attempt, = self.ledger['builder_wakes']['/lane']['attempts'].values()
         self.assertEqual(attempt['status'], 'unknown')
 
-    def test_lost_builder_wake_receipt_recovers_under_existing_slot_lease(self):
+    def test_lost_builder_wake_receipt_recovery_does_not_block_decision_wait(self):
         def native(c, *args):
             if args[:2] == ('orchestration', 'request-show'):
+                with state.lock(c, 'thread-wait-builder', wait_seconds=0):
+                    pass  # The awakened builder can read its reply during lookup.
                 with self.assertRaises(ValueError):
                     with state.slot_lock(c, '/lane'):
                         self.fail('receipt read lost the slot lease')

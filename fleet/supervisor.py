@@ -955,9 +955,16 @@ def wake_builders(c, ledger, now, deliver):
                         lane['attempts'][signature] = attempt
                         lane['last_at'] = now
                         state.write(c, 'supervisor', ledger)
+
+                    def save_uncertain_wake():
+                        # Input may already have woken the builder. Do not block
+                        # its decision wait on journaling or read-only recovery.
+                        decision_lease.close()
+                        state.write(c, 'supervisor', ledger)
+
                     try:
                         attempt['receipt'] = terminal_send_with_receipt(
-                            orca, c, attempt, lambda: state.write(c, 'supervisor', ledger),
+                            orca, c, attempt, save_uncertain_wake,
                             launch['terminal'], proof['incarnation_id'],
                             f'fleet: Main replied to your pending decision {question["message_id"]} '
                             f'on {ref}; run {check}, then {wait} '
