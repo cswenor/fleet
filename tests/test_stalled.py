@@ -45,9 +45,12 @@ class StalledTests(unittest.TestCase):
             return {'run': None}
         if self.ui == 'unavailable':
             raise RuntimeError('terminal temporarily unavailable')
-        glyph = 'π' if self.ui == 'idle' else '⠙ 30s'
+        glyph = 'π' if self.ui in ('idle', 'draft') else '⠙ 30s'
         gear = ' ⚙ 1' if self.ui == 'background' else ''
-        return {'terminal': {'tail': [f' {glyph} > ◑ model >{gear}', '╰─']}}
+        tail = [f' {glyph} > ◑ model >{gear}', '╰─']
+        if self.ui == 'draft':
+            tail.append('   draft text')
+        return {'terminal': {'tail': tail}}
 
     def collect(self, now=200):
         with patch.object(health, 'orca', side_effect=self.native):
@@ -106,7 +109,7 @@ class StalledTests(unittest.TestCase):
         failed = {'id': 87, 'name': 'CI', 'conclusion': 'failure',
                   'completed_at': '1970-01-01T00:02:40Z'}
         pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'head': 'old',
-              'head_in_project': True, 'head_repo_known': True, 'checks': [failed],
+              'head_in_project': True, 'head_is_fork': False, 'checks': [failed],
               'url': 'https://example/pr/7',
               'comments': [], 'reviews': []}
         c = {**self.c, 'repo': 'owner/scratch', 'hooks': {},
@@ -134,15 +137,16 @@ class StalledTests(unittest.TestCase):
                 self.assertEqual(cli.main(), 0)
             return json.loads(out.getvalue())
 
-        fork = {**pr, 'head_in_project': False}
+        fork = {**pr, 'head_in_project': False, 'head_is_fork': True}
         recovered = {**pr, 'checks': []}
         pre_progress_failure = {**pr, 'checks': [{**failed, 'completed_at': '1970-01-01T00:01:30Z'}]}
         for label, legacy, first_pr, old_ui, old_minutes, new_pr, new_ui, outcome in (
-                ('old fork with lowered threshold', True, pr, 'working', 10, fork, 'idle', 'drop'),
+                ('old idle fork', True, pr, 'idle', 1, fork, 'idle', 'drop'),
+                ('old draft fork', True, pr, 'draft', 1, fork, 'idle', 'drop'),
+                ('new working CI-only fork', False, pr, 'working', 10, fork, 'idle', 'drop'),
                 ('old project', True, pr, 'idle', 1, pr, 'idle', 'send'),
-                ('old mixed still stalled', True, pr, 'working', 1, fork, 'working', 'send'),
-                ('old mixed still stalled without GitHub', True, pr, 'working', 1, None, 'working', 'send'),
-                ('old mixed no longer stalled', True, pr, 'working', 1, fork, 'idle', 'drop'),
+                ('old working fork with lowered threshold', True, pr, 'working', 10, fork, 'idle', 'send'),
+                ('old working fork, same threshold', True, pr, 'working', 1, fork, 'idle', 'send'),
                 ('old independent', True, recovered, 'working', 1, fork, 'idle', 'send'),
                 ('old failure predates builder progress', True, pre_progress_failure, 'working', 1,
                  {**pr, 'head': 'new'}, 'idle', 'send'),
@@ -154,7 +158,7 @@ class StalledTests(unittest.TestCase):
                 ('closed at same head', False, pr, 'idle', 1, {**pr, 'state': 'closed'}, 'idle', 'send'),
                 ('no-progress', False, pr, 'working', 1, fork, 'idle', 'send'),
                 ('missing GitHub', False, pr, 'idle', 1, None, 'idle', 'send'),
-                ('unknown head repo', False, pr, 'idle', 1, {**fork, 'head_repo_known': False}, 'idle', 'send'),
+                ('unknown head repo', False, pr, 'idle', 1, {**fork, 'head_is_fork': False}, 'idle', 'send'),
                 ('missing screen', False, pr, 'idle', 1, pr, 'unavailable', 'send')):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
                 c['_state'] = directory

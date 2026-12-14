@@ -78,15 +78,21 @@ class IdleCollectionTests(unittest.TestCase):
         self.assertEqual(second['merge_group_runs'], [])
 
     def test_collection_identifies_pr_heads_from_the_configured_repository(self):
-        for number, name in enumerate(('Owner/Repo', 'fork/repo', 'owner/other', None), 1):
+        for number, (name, repo_id) in enumerate((
+                ('Owner/Repo', self.repo_id),
+                ('fork/repo', self.repo_id + 1),
+                ('owner/renamed', self.repo_id),
+                ('owner/unknown-id', None),
+                (None, None)), 1):
             pr = self.pr('closed')
             pr['number'] = number
-            pr['head']['repo'] = {'full_name': name} if name else None
+            pr['head']['repo'] = {'full_name': name, 'id': repo_id} if name else None
             self.prs.append(pr)
         collected = self.collect({})
-        self.assertEqual([(pr['number'], pr['head_in_project'], pr['head_repo_known'])
+        self.assertEqual([(pr['number'], pr['head_in_project'], pr['head_is_fork'])
                           for pr in collected['prs']],
-                         [(1, True, True), (2, False, True), (3, False, True), (4, False, False)])
+                         [(1, True, False), (2, False, True), (3, False, False),
+                          (4, False, False), (5, False, False)])
 
     def test_collection_refuses_pr_from_a_different_repository(self):
         self.prs = [self.pr('closed', merged=self.now)]

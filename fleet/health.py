@@ -426,9 +426,11 @@ def add_pr_stalls(c, inventory, github, now):
             finished = ci_failure_at(check)
             if (finished is not None and progress['last_event_at'] <= finished <= now
                     and now - finished >= c['builder'].get('stall_after_ci_minutes', 20) * 60):
-                builder.setdefault('ci_stall_prs', []).append([pr['number'], pr.get('head')])
                 if 'stalled' not in builder['flags']:
                     builder['flags'].append('stalled')
+                    builder['ci_stall_prs'] = []
+                if 'ci_stall_prs' in builder:
+                    builder['ci_stall_prs'].append([pr['number'], pr.get('head')])
                 break
 
 
@@ -514,14 +516,12 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
         progress = (_progress(c, t, w['path'], now, launch=launch)
                     if not ready and launch else None)
         model, flags, idle = classify(t, text, progress, c['builder']['idle_seconds'], now)
-        no_progress_stall = False
         if not ready:
             if progress is None:
                 flags.append('progress_unknown')
             elif (ui == 'working' and
                   now - progress['last_event_at'] >= c['builder'].get('stall_minutes', 60) * 60):
                 flags.append('stalled')
-                no_progress_stall = True
         if ready:
             model, flags, idle = None, [], None
         terminal_binding = binding(c, t['handle'])
@@ -542,8 +542,6 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
                          'ui_state': ui, 'progress': progress,
                          'launch_id': launch['id'] if launch else None, 'launch_at': launch_at,
                          'connected': t.get('connected', False) and not t.get('orphaned')})
-        if no_progress_stall:
-            builders[-1]['no_progress_stall'] = True
     stray = [w['path'] for w in trees if w['path'] not in slots and w['path'] != c['root'] and not w.get('isMainWorktree')]
     expected = [path for path in stray if any(
         fnmatchcase(path, pattern)

@@ -547,10 +547,16 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
         merged = p.get('merged_at')
-        head_repo = (p['head'].get('repo') or {}).get('full_name') or ''
+        head_repo = p['head'].get('repo') or {}
+        head_repo_name = head_repo.get('full_name') or ''
+        head_repo_id = head_repo.get('id')
+        base_repo_id = ((p.get('base') or {}).get('repo') or {}).get('id')
+        head_is_fork = (type(head_repo_id) is int and head_repo_id > 0
+                        and type(base_repo_id) is int and base_repo_id > 0
+                        and head_repo_id != base_repo_id)
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
-                       'head_in_project': head_repo.lower() == repo.lower(),
-                       'head_repo_known': bool(head_repo),
+                       'head_in_project': head_repo_name.lower() == repo.lower(),
+                       'head_is_fork': head_is_fork,
                        **churn,
                        'state': 'merged' if merged else p['state'], 'created_at': p['created_at'],
                        'draft': p.get('draft', False), 'labels': [label['name'] for label in p.get('labels', [])],

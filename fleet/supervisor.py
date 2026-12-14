@@ -365,7 +365,7 @@ def alerts(s, c, lane_free=None):
                                            progress.get('last_event_at'),
                                            prs]
             if flag == 'stalled':
-                result[-1]['ci_stall_prs'] = [] if b.get('no_progress_stall') else b.get('ci_stall_prs', [])
+                result[-1]['ci_stall_prs'] = b.get('ci_stall_prs', [])
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         if path in s['inventory'].get('expected_worktrees', []):
             add('expected:' + path, 'expected scratch worktree: ' + path, path)
@@ -1005,18 +1005,17 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def _queued_ci_stall_prs(event, builders):
+def _queued_ci_stall_prs(event):
     if not (event['key'].startswith('health:') and ':stalled:' in event['key']):
         return ()
     if 'ci_stall_prs' in event:
         return event['ci_stall_prs']
 
-    # Legacy alerts recorded failed PR context but not the original cause.
+    # Only idle/draft can prove a legacy stall was CI-only. Working alerts
+    # may have been independent even if a failed check was recorded.
     occurrence = event.get('occurrence')
-    if not occurrence or any(
-            b.get('no_progress_stall')
-            and [b['terminal'], b.get('incarnation_id'), b.get('launch_id')] == occurrence[:3]
-            for b in builders):
+    context, sep, _ = event['body'].partition('; PRs/failed checks=')
+    if not occurrence or not sep or not context.endswith(('; UI=idle', '; UI=draft')):
         return ()
     last_progress = occurrence[3]
     return [(pr['number'], pr.get('head')) for pr in occurrence[4] if any(
@@ -1024,18 +1023,17 @@ def _queued_ci_stall_prs(event, builders):
         for check in pr['failure_events'])]
 
 
-def _drop_obsolete_ci_stalls(ledger, current_g, inventory):
+def _drop_obsolete_ci_stalls(ledger, current_g):
     if not current_g or current_g.get('repo_move_error') or not ledger['pending']:
         return []
     prs = {pr['number']: pr for pr in current_g['prs']}
-    builders = (inventory or {}).get('builders', ())
     prior = ledger['active_alerts']
     skipped, remaining = [], []
     for event in ledger['pending']:
-        evidence = _queued_ci_stall_prs(event, builders)
+        evidence = _queued_ci_stall_prs(event)
         if evidence and all(
                 (pr := prs.get(number)) is not None and (
-                    (pr.get('head_repo_known') and pr.get('head_in_project') is False)
+                    pr.get('head_is_fork') is True
                     or (head and pr.get('head') and head != pr['head']))
                 for number, head in evidence):
             skipped.append({'key': event['key'], 'reason': 'queued CI evidence is from a fork or changed PR head'})
@@ -1087,7 +1085,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     # Churn retries are projections of the current observation/config, not stale mail.
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
-    ci_stall_skipped = _drop_obsolete_ci_stalls(ledger, current_g, s.get('inventory'))
+    ci_stall_skipped = _drop_obsolete_ci_stalls(ledger, current_g)
     repo_id = current_g.get('repo_id') if current_g is not None else None
     if repo_id is not None:
         # Persist these removals with the cycle's first ledger write, before delivery.
