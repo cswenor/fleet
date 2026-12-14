@@ -188,8 +188,13 @@ rollout, or prove central ingestion.
 the launch selector, including `@role` if desired; `resolved_model` is the exact
 provider/model expected at runtime. `thinking` is explicit and defaults to medium.
 Slots are absolute checkout paths. The main checkout is not a stray lane.
-Use exactly one private Fleet config per repository. Reconcile unresolved
-launches before removing their slots from that config.
+Legacy mode supports exactly one active private Fleet config per repository.
+Use that same file for the supervisor, Main and all builders. State is keyed
+by repository, not by `--config` path: a second config against the same legacy
+launch, task-thread or supervisor state is unsupported, even for read-only
+diagnostics. Reconcile unresolved launches before removing their slots from
+the canonical config. Use the [isolated cutover rehearsal](docs/main/installation.md#rehearse-lane-log-migration-and-rollback)
+to compare modes without touching live state.
 Only unique normalized PR branch → Orca worktree → connected omp terminal mappings
 have owners. Ambiguous mappings never select the first terminal.
 
@@ -457,6 +462,10 @@ Failure reports contain recipient plus sanitized Orca code, never error bodies.
 An ambiguous/missing owner gets a coordinator-only report; unavailable
 inventory retains owner delivery for a later successful lookup. Health and
 collector errors never restart or stop lanes.
+
+Interpret legacy health signals using the same private config as the
+supervisor. If `status` and a relay disagree, verify both use that config and
+the same state root before diagnosing the signal.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to

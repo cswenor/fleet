@@ -77,6 +77,12 @@ file:line, feasible failure steps, the observable consequence, source evidence
 and the strongest counterargument checked. Verify claimed prior resolutions
 against pinned evidence. Reopen a verified resolution only with new evidence.
 
+Fleet legacy mode supports one active private config per repository. Pointing
+a second config at the same live launch, task-thread or supervisor state is
+out of contract, even for diagnostics. Classify a concern that requires this
+setup as **FOLLOW-UP**, not **INTRODUCED**. This configuration limit does not
+change the target project's threat model.
+
 End with exactly one standalone verdict:
 
 | Verdict | Meaning |

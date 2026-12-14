@@ -24,6 +24,10 @@ lock file. The next collector will refresh usage. See the [README](../../README.
 
 ## Health signals and wake delivery
 
+Legacy health signals assume the [single private config](installation.md#install-production-and-reporting)
+used by the running supervisor. Diagnose with that file and the same state root,
+not a second config pointing at live legacy state.
+
 A settled builder's idle alert can be suppressed by Pad done on the exact
 workspace and item recorded at launch, or by a verified post-publication
 handoff on a different next item. The settled-completion check keeps the alert

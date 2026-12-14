@@ -40,9 +40,12 @@ File existence alone is not proof.
    records Run + current terminal in private config. Builder lane terminals must
    remain unbound; bindings survive fresh sessions. Probes use separate owned
    scratch terminals, Run, config and state, closed afterward.
-4. Keep private config and token EnvironmentFiles mode 0600, outside Git. Never
-   embed token values in config/argv/images/Pad. Configure the service's private
-   EnvironmentFile using the [Fleet README's host-specific instructions](https://github.com/cswenor/fleet/blob/main/README.md#connect-project-supervisors)
+4. In legacy mode, use one active private config per repository for Main,
+   builders and supervisor. Sharing its live launch, task-thread or supervisor
+   state with a second config is unsupported. Keep private config and token
+   EnvironmentFiles mode 0600, outside Git. Never embed token values in
+   config/argv/images/Pad. Configure the service's private EnvironmentFile
+   using the [Fleet README's host-specific instructions](https://github.com/cswenor/fleet/blob/main/README.md#connect-project-supervisors)
    if central is used.
 5. From the project, inspect effective settings without printing unrelated config:
    `omp config list --json | jq 'with_entries(select(.key == "composer.predictions" or (.key | test("^(codex|claude)Resets\\.")))) | map_values(.value)'`.

@@ -8,6 +8,11 @@
 Never print that file or systemd's full Environment. Reinstall applies changed
 service arguments. Check active status and fresh snapshot push, not unit existence.
 
+In legacy mode, maintain one active private config per repository and use its
+path for the supervisor, Main and builders. Keep backups offline. A different
+`--config` path does not isolate a repository's launch, thread or supervisor
+state; do not point another config at that state.
+
 Before upgrading Fleet, [drain pending legacy decisions](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
 Use the same procedure after upgrade if a decision remained pending.
 
@@ -145,8 +150,8 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    Log-mode `reconcile` cannot resolve them. If claims remain, keep legacy
    authority and escalate to Main; do not delete, rewrite or bypass them.
 4. **Exercise observation, then switch back before any lifecycle write.**
-   Only on the verified disposable copy, save the original config separately
-   and set `lane_log: log` in a second private config. Against the same
+   Only on the verified disposable copy, keep the legacy config as a backup
+   while using a temporary config with `lane_log: log`. Against the same
    `DRILL/xdg`, compare plain `status --json` with the preview, including its
    inventory-checked lane projection. Keep launch, retire, reconcile,
    thread writes, native sends/acknowledgements and delivery disabled.

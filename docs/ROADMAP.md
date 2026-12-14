@@ -130,6 +130,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-449:** [Legacy Fleet](main/installation.md#install-production-and-reporting)
+supports one active private config per repository. Findings that require
+different configs against the same live legacy state are non-blocking FOLLOW-UP
+under the [shared review policy](../.omp/skills/fleet/references/review-policy.md).
+Runtime behavior and existing safeguards are unchanged.
+
 **TASK-421:** For [unbound legacy investigations](main/retire-builders.md#unbound-legacy-investigation),
 Main uses verified manual exit and reconcile, not Pad status-only restart.
 This is operator guidance; CLI behavior is unchanged.
