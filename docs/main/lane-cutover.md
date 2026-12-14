@@ -81,31 +81,35 @@ launch, dispatch, or builder PARK receipt.
   record exact replacement of launch `1794439792117685847` by
   `1794439948980524528`. Verify that chain in the source being migrated.
 
-### Former slots
+### Verify former slots before attesting
 
-Keep the original receipts and leave a former slot out of the config. For each
-unconfigured path named in the legacy receipts (other than archived governor
-PARKs, which use the PARK disposition above), pass the same repeatable
-`--former-slot PATH LAUNCH_ID METHOD 'one-line evidence'` arguments to `claims`
-and `attest`. Cover the exact launch receipt, any separate `last-launch` and
-the successor ID in a completed replacement. For a history containing only
-reconciliation receipts, cover their exact launch IDs.
+In the quiescent window, make a private inventory of every unconfigured path
+named in legacy launch, preparation, retirement, reconciliation, or PARK
+receipts (including archived governor PARKs). Include any separate `last-launch`.
+For each former path, collect its recorded launch and PARK IDs, worktree IDs,
+terminal handles and pane incarnations. Keep the original receipts unchanged.
 
-- `RECONCILED` requires a matching legacy reconciliation keyed by launch ID
-  and naming that exact path and launch. Cite the reconciliation.
-- `EXITED-ATTESTED` requires Main's positive evidence that the exact launch
-  exited. State the proof; an absent directory, worktree or pane is not proof.
+Use stock `orca worktree list --repo id:REPO_ID --json` and
+`orca terminal list --limit 1000 --json` in the same Orca runtime. Require
+successful, complete rosters with no truncation, omitted hosts, or unknown
+pane identities or membership. Across the entire roster, check both membership
+fields against the former paths and worktree IDs; also search independently for
+every recorded terminal handle and incarnation, including disconnected or
+unscoped panes. A match or unknown result stops cutover; do not close a pane or
+send input to make the check pass.
 
-Attest checks all former paths in the reviewed receipts, including paths
-whose only history is archived governor PARKs. A pane on one of those paths
-or matching a recorded launch or PARK terminal identity blocks cutover, even
-if the pane is no longer assigned to that worktree. Unknown launch ownership,
-unresolved native input, and active governor PARK still withhold cutover.
-A dispatch journal is settled only by a matching per-slot session receipt
-or exact legacy dispatch reconciliation.
-The reviewed digest binds the dispositions as retired history in
-`lane-cutover.json`. Copy that receipt unchanged. Import refuses missing or stale
-dispositions before writing logs, and creates lanes only for configured paths.
+Record the roster observation and per-slot dispositions on the cutover Pad item:
+exact launch IDs and matching reconciliation receipts or positive exit evidence,
+plus PARK launch/request IDs and how each claim was resolved. Absence from the
+roster is a separate check, not exit proof. Unknown ownership, unresolved native
+input, and active PARK all still block. Run fresh `claims` and `attest` only
+after these checks; a saved attestation alone does not prove that the former-pane
+check ran.
+
+If `claims` or the scratch importer refuses an unconfigured path, retain the
+evidence and stay on legacy authority. The manual check does not override the
+refusal. Do not edit or omit receipts, add the former slot to the config, or
+copy logs from a different source to work around it.
 
 ### Record the reviewed dispositions
 
@@ -122,14 +126,9 @@ its request key and the identity the governor actually selected, with its
 slot and pane incarnation. The slot's last launch receipt may be unrelated.
 
 ```sh
-# In Bash, leave this array empty if there are no former slots. Otherwise add
-# one --former-slot PATH LAUNCH_ID METHOD 'one-line evidence' group per launch.
-FORMER=()
-fleet --config "$CONFIG" lane-cutover claims --pad-ref "$PAD_TASK" "${FORMER[@]}"
-# After reviewing and recording the claims on Pad:
 DISPOSITION="Dispositions verified on $PAD_TASK; EXACT-IDS: $STOP_IDS $PARK_LAUNCH_IDS $PARK_REQUEST_IDS"
 fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" \
-  --pad-ref "$PAD_TASK" --evidence "$DISPOSITION" "${FORMER[@]}"
+  --pad-ref "$PAD_TASK" --evidence "$DISPOSITION"
 ```
 
 Attest compares the reviewed digest under lock and writes `lane-cutover.json`

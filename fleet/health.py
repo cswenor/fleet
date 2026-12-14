@@ -457,7 +457,7 @@ def _log_pane(terminal, by_id, slots, lane_errors):
     raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
 
 
-def collect(c, now=None, *, isolate_lane_conflicts=False, pane_identities=((), ())):
+def collect(c, now=None, *, isolate_lane_conflicts=False):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
     terminals = orca(c, 'terminal', 'list')
@@ -482,14 +482,10 @@ def collect(c, now=None, *, isolate_lane_conflicts=False, pane_identities=((), (
             if lane_errors is None:
                 raise ValueError(reason)
             lane_errors[w['path']] = reason
-    handles, incarnations = pane_identities
     for t in terminals['terminals']:
         if logged:
             if pane := _log_pane(t, by_id, slots, lane_errors):
                 panes.append(pane)
-            elif t.get('handle') in handles or t.get('incarnationId') in incarnations:
-                panes.append({'terminal': t['handle'], 'path': t.get('worktreePath'),
-                              'incarnation_id': t.get('incarnationId')})
             continue
         if t.get('worktreeId') not in by_id or t['handle'] == c['coordinator']['terminal']:
             continue

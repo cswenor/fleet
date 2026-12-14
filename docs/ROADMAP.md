@@ -130,9 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-458:** Legacy [lane cutover](main/lane-cutover.md#former-slots)
-accepts exact reconciled or Main-attested exits for unconfigured former slots.
-Attestation records them as retired history; only configured slots are imported.
+**TASK-458:** Main [checks former-slot pane identities manually](main/lane-cutover.md#verify-former-slots-before-attesting)
+and records positive exit evidence before cutover. This does not override
+legacy claims/import refusal; TASK-459 tracks automated disposition and blocks
+the Matters and Evermore cutovers.
 
 **TASK-449:** [Legacy Fleet](main/installation.md#install-production-and-reporting)
 supports one active private config per repository. Findings that require
