@@ -213,6 +213,7 @@ class LaneRetirementTests(unittest.TestCase):
         closed = {**merged, 'merged_at': None}
         fork = {**merged, 'head': {'ref': 'task', 'repo': {'id': 99}}}
         item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
+        repo = {'id': 9, 'full_name': 'test/project'}
         expected = {'terminal': 'main', 'run': 'run_test', 'result_message_id': 'result',
                     'evidence': 'PR #42 closed without merge.'}
 
@@ -227,9 +228,10 @@ class LaneRetirementTests(unittest.TestCase):
               patch.object(lane_completion, '_require_clock'),
               patch.object(lane_completion, 'json_run', return_value=item),
               patch.object(lane_completion, 'gh', side_effect=[
-                  {'id': 9}, [[closed], [merged]],
-                  {'id': 9}, CommandError('unavailable'),
-                  {'id': 9}, [[closed, historical], [fork]],
+                  {**repo, 'full_name': 'new-owner/project'},
+                  repo, [[closed], [merged]],
+                  repo, CommandError('unavailable'),
+                  repo, [[closed, historical], [fork]],
               ]) as github,
               patch.object(lane_retirement, 'orca', side_effect=observe_intent)):
             with self.assertRaisesRegex(ValueError, 'standalone No-PR marker'):
@@ -238,6 +240,9 @@ class LaneRetirementTests(unittest.TestCase):
                 self.attest_no_pr()
             github.assert_not_called()
             item['fields']['status'] = 'done'
+            with self.assertRaisesRegex(ValueError, 'GitHub repository identity changed'):
+                self.attest_no_pr()
+            github.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/test/project')
             with self.assertRaisesRegex(ValueError, 'PR #42 merged from the launch branch'):
                 self.attest_no_pr()
             with self.assertRaisesRegex(ValueError, 'could not verify merged PR history'):

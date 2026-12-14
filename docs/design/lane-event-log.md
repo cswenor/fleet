@@ -397,8 +397,10 @@ fleet --config CONFIG retire --slot SLOT --launch ID --attest-no-pr --evidence '
 Do not combine this option with either PR flag. Fleet requires the live,
 launch-bound Pad item to be done and checks all closed PRs from the task
 branch into the recorded repository for a merge since launch acceptance.
-Do not merge PRs from that branch while retirement runs. Missing evidence
-or a merge prevents retirement. The intent records Main's evidence, terminal,
+Before running the command, Main must resolve any outstanding merge GO and
+confirm there is no queued or in-flight merge from the branch. Keep publication
+quiescent until retirement finishes; the history read does not lock GitHub.
+Missing evidence or a merge prevents retirement. The intent records Main's evidence, terminal,
 Run and the canonical result ID before input. This does not change `thread ready`,
 `thread needs-next`, or the idle, exit and vacancy proofs.
 

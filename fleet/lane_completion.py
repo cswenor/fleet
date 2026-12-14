@@ -139,11 +139,13 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
     require_investigation_done(c, lane)
 
     root = f'https://api.github.com/repos/{c["repo"]}'
-    query = urlencode({'state': 'closed', 'head': f'{repo.split("/")[0]}:{branch}', 'per_page': 100})
     unavailable = 'could not verify merged PR history for the launch branch'
     try:
-        if gh(c, 'api', root)['id'] != repo_id:
-            raise ValueError('GitHub repository ID changed')
+        remote_repo = gh(c, 'api', root)
+        full_name = remote_repo['full_name']
+        if remote_repo['id'] != repo_id or full_name.casefold() != repo.casefold():
+            raise ValueError('GitHub repository identity changed since launch')
+        query = urlencode({'state': 'closed', 'head': f'{full_name.split("/")[0]}:{branch}', 'per_page': 100})
         pages = gh(c, 'api', '--paginate', '--slurp', f'{root}/pulls?{query}')
         if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
             raise ValueError('invalid GitHub PR pages')
