@@ -547,6 +547,7 @@ class ReviewBotTests(unittest.TestCase):
 
     def test_overlapping_dry_runs_remain_independently_applicable(self):
         self.raw['review_bot']['ruleset']['id'] = 1009
+        self.raw['publication'] = {'mode': 'auto_merge', 'review_app': 'project-review'}
         c = self.installed()
         live = self.existing(c)
         plan_ids = {}
@@ -674,6 +675,39 @@ class ReviewBotTests(unittest.TestCase):
             fresh = initialize(c, github=enabled)
             applied = initialize(c, apply=True, plan_id=fresh['plan_id'], github=enabled)
         self.assertTrue(applied['publication']['applied'])
+
+    def test_init_requires_fresh_plan_after_protection_is_activated(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        live['enforcement'] = 'disabled'
+        github = self.client(c, live)
+        blocked = initialize(c, github=github)
+        live['enforcement'] = 'active'
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'),
+              patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            applied = initialize(c, apply=True, plan_id=blocked['plan_id'], github=github)
+            self.assertFalse(applied['publication']['applied'])
+            self.assertTrue(any('repository-owned, active' in reason for reason in applied['blockers']))
+            self.assertNotIn('publication', yaml.safe_load(self.path.read_text()))
+            fresh = initialize(c, github=github)
+            applied = initialize(c, apply=True, plan_id=fresh['plan_id'], github=github)
+        self.assertTrue(applied['publication']['applied'])
+
+    def test_init_cannot_override_publication_policy_changed_after_dry_run(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        self.raw['publication'] = {'mode': 'manual', 'release': 'none'}
+        c = self.installed()
+        github = self.client(c, self.existing(c))
+        plan = initialize(c, release='none', github=github)
+        self.raw['publication']['release'] = 'main'
+        c = self.load()
+        with patch('fleet.review_bot_apps.verify_pin', side_effect=AssertionError('stale plan reached apply')):
+            with self.assertRaisesRegex(ValueError, 'configuration or release changed'):
+                initialize(c, apply=True, plan_id=plan['plan_id'], release='none', github=github)
+        self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], self.raw['publication'])
 
     def test_init_preserves_publication_until_live_protection_then_reuses_apps(self):
         self.raw['publication'] = {'mode': 'manual', 'release': 'main', 'review_app': '',
@@ -1207,7 +1241,9 @@ class ReviewBotTests(unittest.TestCase):
                     self.assertEqual(result['blockers'], [])
 
     def test_onboarding_rejects_explicitly_uncalibrated_dataset(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
         c = self.installed()
+        live = self.existing(c)
         path = 'bot/verdict-thresholds.json'
         starter = {'model': 'jev-1.14.0', 'calibratedModel': 'jev-1.14.0', 'block': 0.5,
                    'approveBlockingMax': 0, 'approveSevereMax': 0, 'priorResolvedMin': 1}
@@ -1226,7 +1262,7 @@ class ReviewBotTests(unittest.TestCase):
         for dataset, blocked in cases:
             with self.subTest(dataset=dataset):
                 files = {**TRUSTED_FILES, path: json.dumps({**starter, 'dataset': dataset})}
-                github = self.client(c, None, files=files)
+                github = self.client(c, live, files=files)
                 for plan in (ruleset(c, github=github), initialize(c, github=github)):
                     if blocked:
                         self.assertTrue(any(f'{path} is invalid on trusted main' in b for b in plan['blockers']))
@@ -1252,6 +1288,8 @@ class ReviewBotTests(unittest.TestCase):
                       patch('fleet.review_bot_apps.verify_installation',
                             side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
                     applied = initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
+                    c = config.load(self.path)
+                    c['_state'] = str(self.private / 'state')
                     plan_id = initialize(c, github=github)['plan_id']
                     repeated = initialize(c, apply=True, plan_id=plan_id, github=github)
                 self.assertEqual(applied['hold_label_action'], 'keep' if existing else 'created')
@@ -1423,8 +1461,14 @@ class ReviewBotTests(unittest.TestCase):
               patch('fleet.review_bot_apps.verify_installation',
                     side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
             applied = initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
+            self.assertFalse(applied['publication']['applied'])
+            self.assertEqual(labels, {'hold': archived})
+            del labels['hold']['archived_at']
+            applied = initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
         self.assertFalse(applied['publication']['applied'])
-        self.assertEqual(labels, {'hold': archived})
+        self.assertEqual(applied['hold_label_action'], 'keep')
+        self.assertTrue(any('unarchive' in b for b in applied['blockers']))
+        self.assertEqual(labels, {'hold': {'name': 'HOLD'}})
         self.assertNotEqual(yaml.safe_load(self.path.read_text()).get('publication', {}).get('mode'), 'auto_merge')
 
     def test_init_rechecks_hold_label_before_publication_activation(self):

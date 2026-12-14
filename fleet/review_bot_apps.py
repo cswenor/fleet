@@ -214,7 +214,8 @@ def _hold_label(github, root, name, *, create=False, reviewed_action=None):
                 and label['name'].casefold() == name.casefold())
 
     action = existing_action() or 'create'
-    if reviewed_action is not None and action != reviewed_action:
+    if (reviewed_action is not None and action != reviewed_action
+            and not (reviewed_action in ('keep', 'archived') and action in ('keep', 'archived'))):
         raise ValueError(f'hold label action changed ({reviewed_action} → {action}); review a fresh init --dry-run')
     if action != 'create' or not create:
         return action
@@ -236,8 +237,12 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
     github = github or GitHub.owner()
     root = f'/repos/{c["repo"]}'
     repository = github.request('GET', root)
-    hold_label = c.get('publication', {}).get('hold_label', 'hold')
-    merge_method = c.get('publication', {}).get('merge_method', 'squash')
+    def publication_settings(config):
+        return {'mode': 'manual', 'release': 'main', 'review_app': '',
+                'hold_label': 'hold', 'merge_method': 'squash'} | config.get('publication', {})
+
+    current_publication = publication_settings(c)
+    hold_label = current_publication['hold_label']
     owner_type = {'user': 'User', 'organization': 'Organization'}[bot['apps']['owner_type']]
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
@@ -288,7 +293,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
     if repository.get('default_branch') != 'main':
         bootstrap_blockers.append('The current bot requires the main default branch')
     digest = hashlib.sha256(json.dumps(
-        [repository.get('id'), c['repo'], bot, hold_label, merge_method, release], sort_keys=True
+        [repository.get('id'), c['repo'], bot, current_publication, release], sort_keys=True
     ).encode()).hexdigest()
     if not apply:
         if not plan['repository_auto_merge_enabled']:
@@ -303,6 +308,11 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             bootstrap_blockers.append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
             publication_blockers.extend(trusted_input_blockers(c, github))
+        if not bootstrap_blockers and not publication_blockers:
+            try:
+                verify_live_ruleset(c, github)
+            except ValueError as exc:
+                publication_blockers.append(str(exc))
         plan['blockers'] = bootstrap_blockers + publication_blockers
         plan['plan_id'] = save_plan(c, 'init', digest, bootstrap_blockers=bootstrap_blockers,
                                     publication_blockers=publication_blockers,
@@ -325,9 +335,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             raise ValueError('openssl is required for GitHub App authentication')
         verify_pin(bot['source'], github)
         document, encoded = read_config(c)
-        if (document.get('review_bot') != bot
-                or document.get('publication', {}).get('hold_label', 'hold') != hold_label
-                or document.get('publication', {}).get('merge_method', 'squash') != merge_method):
+        if document.get('review_bot') != bot or publication_settings(document) != current_publication:
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:

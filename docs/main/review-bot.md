@@ -105,8 +105,9 @@ fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 ```
 
 Apply requires the exact reviewed `plan_id` for that operation and config path.
-Other dry-runs do not replace it; live and config checks still apply. For init,
-keep `--release` unchanged and replan if the hold-label action changes.
+Other dry-runs do not replace it. For init, keep `--release` and the existing
+publication settings unchanged. Replan if the label action changes to or from
+creation. Publication needs verified protection at both plan and apply.
 Bootstrap blockers stop init before any writes. With only publication blockers,
 init can set up Apps and labels but exits with blockers and leaves publication
 unchanged. Review a fresh plan after fixing them, even if they cleared before
