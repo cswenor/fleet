@@ -162,6 +162,19 @@ def _slot_claims(sources):
     return claims
 
 
+def _accepted_dispatch(slot, claims, preparation):
+    # Legacy writes last-launch before publishing the per-slot receipt. Either
+    # can prove acceptance, but only for the dispatch session in this slot.
+    accepted = {}
+    if session := preparation.get('session_id'):
+        for name, row in claims:
+            if name in ('launches', 'last-launch') and row.get('session_id') == session:
+                if accepted and accepted != row:
+                    raise ValueError(f'cutover withheld: conflicting accepted dispatch receipts for former slot {slot}')
+                accepted = row
+    return accepted
+
+
 def _settled_replacement(retirement, preparation, successor):
     """Correlate a verified old exit with the accepted dispatch in this slot."""
     old_session = retirement.get('session')
@@ -181,7 +194,8 @@ def _settled_replacement(retirement, preparation, successor):
 
 def _former_launch_ids(sources, slot, claims):
     ids = set()
-    launch = sources['launches'].get(slot, {})
+    preparation = sources['launch-preparations'].get(slot, {})
+    launch = _accepted_dispatch(slot, claims, preparation)
     reconciliations = sources['reconciliations']
 
     def require(value):
@@ -204,17 +218,15 @@ def _former_launch_ids(sources, slot, claims):
             if stage == 'launch-attempted' and not snapshot.dispatch_settled(slot, row, launch, reconciliations):
                 raise ValueError(f'cutover withheld: unresolved legacy dispatch for former slot {slot}: '
                                  f'{snapshot.dispatch_id(slot, row)}')
-            if stage == 'launched' and not any(
-                    other in ('launches', 'last-launch') and
-                    (not row.get('session_id') or row['session_id'] == receipt.get('session_id'))
-                    for other, receipt in claims):
+            if stage == 'launched' and not launch and (row.get('session_id') or not any(
+                    other in ('launches', 'last-launch') for other, _ in claims)):
                 raise ValueError(f'cutover withheld: unmatched launched preparation for former slot {slot}')
         elif name == 'retirements':
             cleanup = row.get('residue_cleanup')
             if cleanup is not None and (not isinstance(cleanup, dict) or cleanup.get('stage') != 'clean-prompt-verified'):
                 raise ValueError(f'cutover withheld: unresolved retirement or input for former slot {slot}')
             if stage == 'launch-attempted':
-                if not _settled_replacement(row, sources['launch-preparations'].get(slot, {}), launch):
+                if not _settled_replacement(row, preparation, launch):
                     raise ValueError(f'cutover withheld: unresolved replacement for former slot {slot}')
                 require(launch['id'])
             elif stage == 'launched':

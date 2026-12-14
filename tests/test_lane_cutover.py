@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import lane_cutover, lane_import, lane_preview, lanelog, launcher, state
+from fleet.commands import CommandError
 
 
 class LaneCutoverTests(unittest.TestCase):
@@ -16,8 +17,9 @@ class LaneCutoverTests(unittest.TestCase):
         self.slots = [str(self.root / name) for name in ('left', 'right')]
         for path in self.slots:
             Path(path).mkdir()
+        self.enterContext(patch.dict('os.environ', ORCA_TERMINAL_HANDLE='main'))
         self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo', 'pad_workspace': 'test-space',
-                  'root': str(self.root), 'coordinator': {},
+                  'root': str(self.root), 'coordinator': {'terminal': 'main', 'run': 'run'},
                   '_state': self.root / 'legacy', 'builder': {'slots': self.slots, 'max': 2}}
         self.left = self.slots[0]
         self.launch = {'id': 'current', 'ref': 'TASK-2', 'terminal': 'current-pane',
@@ -322,6 +324,22 @@ class LaneCutoverTests(unittest.TestCase):
                     lane_import.import_legacy(self.c, scratch)
         self.assertEqual(self.import_copy('fresh-proof'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
 
+    def test_unknown_main_binding_revokes_former_proof_without_authorizing_attest(self):
+        former = str(self.root / 'former')
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': former, 'launch_id': 'historical'},
+        })
+        proof = self.attest()
+        scratch = self.root / 'copied-proof'
+        shutil.copytree(self.c['_state'], scratch)
+        with patch.object(lane_cutover.steering, 'request', side_effect=CommandError('Orca unavailable')):
+            with self.assertRaisesRegex(CommandError, 'Orca unavailable'):
+                lane_cutover.attest(self.c, proof['claim_digest'], proof['evidence'], pad_ref='TASK-9')
+        with self.assertRaisesRegex(ValueError, 'no longer current'):
+            lane_import.import_legacy(self.c, scratch)
+        self.assertFalse(list(scratch.glob('slot-*.jsonl')))
+
     def test_former_retirement_needs_exact_verified_replacement(self):
         former = str(self.root / 'matters-lane3')
         retirement = {'stage': 'launch-attempted', 'at': 10, 'retired': True, 'launch_id': 'old',
@@ -361,7 +379,25 @@ class LaneCutoverTests(unittest.TestCase):
                                  (former, 'new', 'RECONCILED', 'Exact successor reconciliation')])
         self.assertEqual(self.import_copy('replacement-proof'),
                          dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+        # The launcher can fail after writing last-launch but before publishing
+        # launches[slot]. Keep the old launch receipt and prove both exact exits.
+        old = {**successor, 'id': 'old', 'ref': 'TASK-1', 'session_id': 'old-session', 'at': 5}
+        state.write(self.c, 'launches', {self.left: self.launch, former: old})
+        state.write(self.c, 'last-launch', {**successor, 'worktree': {'path': self.slots[1]}})
+        with self.assertRaisesRegex(ValueError, 'unresolved legacy dispatch'):
+            self.claims()
+        state.write(self.c, 'last-launch', successor)
+        self.assertEqual(self.claims()['former_slots'][former]['required_launch_ids'], ['new', 'old'])
+        self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit'),
+                                 (former, 'new', 'RECONCILED', 'Exact successor reconciliation')])
+        self.assertEqual(self.import_copy('pointer-only-replacement'),
+                         dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
         self.assertEqual(state.read(self.c, 'retirements'), {former: retirement})
+
+        state.write(self.c, 'launches', {self.left: self.launch, former: {**successor, 'id': 'conflicting'}})
+        with self.assertRaisesRegex(ValueError, 'conflicting accepted dispatch'):
+            self.claims()
 
     def test_former_task_branch_failure_requires_no_fake_launch(self):
         former = str(self.root / 'not-launched')

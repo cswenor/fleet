@@ -102,9 +102,10 @@ make the check pass. Do not edit receipts or re-register former slots.
 
 Scratch import needs the current canonical attestation for any former path,
 even if no `--former-slot` arguments were needed. A fresh attestation attempt
-revokes the prior former proof before checking inventory. If rechecking fails
-or is interrupted, do not use an older copy. After success, take a fresh copy
-with the new proof. Only configured slots receive lane logs.
+revokes the prior former proof before checking the native Run binding or pane
+inventory. If rechecking fails or is interrupted, do not use an older copy.
+After success, take a fresh copy with the new proof. Only configured slots
+receive lane logs.
 
 ### Record the reviewed dispositions
 

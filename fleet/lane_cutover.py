@@ -64,11 +64,9 @@ def _disposition_ids(sources):
     return {'stop_ids': stop_ids, 'park_ids': sorted(park_ids), 'park_request_ids': sorted(request_ids)}
 
 
-def _authorize(c, action):
-    operation = f'lane-cutover {action}'
+def _require_legacy(c, operation):
     if c.get('lane_log', 'legacy') != 'legacy':
         raise ValueError(f'{operation} requires legacy mode')
-    return steering._main(c, operation=operation)
 
 
 def _require_pad_ref(action, pad_ref):
@@ -77,7 +75,8 @@ def _require_pad_ref(action, pad_ref):
 
 
 def claims(c, *, pad_ref, former_slots=()):
-    _authorize(c, 'claims')
+    _require_legacy(c, 'lane-cutover claims')
+    steering._main(c, operation='lane-cutover claims')
     _require_pad_ref('claims', pad_ref)
     sources, _, former, required, dispositions, digest = _review(c, pad_ref, former_slots, complete=False)
 
@@ -97,20 +96,23 @@ def claims(c, *, pad_ref, former_slots=()):
 
 
 def attest(c, digest, evidence, *, pad_ref, former_slots=()):
-    actor = _authorize(c, 'attest')
+    operation = 'lane-cutover attest'
+    _require_legacy(c, operation)
+    steering._main_terminal(c, operation=operation)
     _require_pad_ref('attest', pad_ref)
     evidence = evidence.strip()
     if not evidence or not evidence.isprintable():
         raise ValueError('lane-cutover attest requires one line of printable, non-secret evidence')
     # The supervisor holds its lock for the life of serve. Main quiesces the
     # other writers and freezes any direct Orca actions through the cutover.
-    with state.lock(c, 'supervisor'), state.lock(c, 'launcher', operation='lane-cutover attest'):
+    with state.lock(c, 'supervisor'), state.lock(c, 'launcher', operation=operation):
         root = Path(c['_state'])
         previous = lane_import._read_attestation(root)
         if previous.get('version') == lane_import.FORMER_SLOT_ATTESTATION_VERSION:
             # Revoke before any check that could fail or be interrupted. A
             # scratch copy of this attempt then no longer authorizes import.
             (root / (lane_import.ATTESTATION + '.json')).unlink()
+        actor = steering._main(c, operation=operation)
         sources, slot_claims, former, _, dispositions, claim_digest = _review(c, pad_ref, former_slots, complete=True)
         if digest != claim_digest:
             raise ValueError('cutover withheld: claim digest changed; check the Pad workspace and --pad-ref, '
