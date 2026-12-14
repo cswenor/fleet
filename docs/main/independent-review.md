@@ -22,25 +22,22 @@ a finding with a supported trigger is still in scope.
 #### Run the pinned recipe
 
 Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
-PR URL. Save `git remote get-url origin` as `REVIEW_ORIGIN` after verifying it
-points to that GitHub.com repository, not a fork. Identify the base branch with
+PR URL. Set `REVIEW_TARGET_BRANCH=main` from Fleet's publication policy, not
+the PR's reported base. Save `git remote get-url origin` as `REVIEW_ORIGIN`
+after verifying it points to that GitHub.com repository, not a fork. Before
+fetching, require the PR's `baseRefName` to equal `REVIEW_TARGET_BRANCH`:
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Fetch that branch using `$REVIEW_ORIGIN` and set `REVIEW_RECIPE_COMMIT` to the
-fetched SHA, not `baseRefOid`. Before fetching, require
-`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that exact URL without
-rewriting it. Keep Git configuration unchanged during
-review; URL redirection (`insteadOf`, `pushInsteadOf`, or remote-dependent
-`includeIf`) is out of contract, and the acceptance recheck remains the backstop.
-Extract the Bash block from that exact revision with `git --no-replace-objects show`.
-Set `PR_NUMBER` and the other inputs in Bash before running the block. On Linux
-and macOS, save the block as a script and run it asynchronously from the
-repository with `bash /path/to/review.sh`. Set shell-local inputs in that
-script before the block; do not paste it into Zsh or `sh`. The recipe checks
-that the runbook at the declared source commit matches the pinned target's
-runbook. It cannot verify pasted shell text. The pinned target also supplies the
-overlay and review policy. The pinned head tree uses
-raw committed blobs, bypassing checkout and export attributes. Symlinks are
-plain files containing their link text; submodule trees are not traversed.
+Require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return that exact URL
+without rewriting it. Fetch `refs/heads/$REVIEW_TARGET_BRANCH` using
+`$REVIEW_ORIGIN` and set `REVIEW_RECIPE_COMMIT` to the fetched SHA, not
+`baseRefOid`. Keep Git config unchanged; URL rewrites are out of contract.
+Extract the Bash block with `git --no-replace-objects show` from that commit.
+Set `PR_NUMBER` and the other inputs before the block in the script. Run
+`bash /path/to/review.sh` asynchronously from the repository on Linux or macOS.
+The recipe checks the source runbook and helper against the pinned target;
+it cannot verify pasted shell text. The authorized target supplies the overlay
+and policy. The head tree uses raw blobs: no checkout/export attributes,
+symlink traversal, or submodule traversal.
 Review diffs require Git 2.41+ (`--attr-source`). Use the pinned target's
 committed attributes, except that changed `.gitattributes` always get a text
 diff. Remove any leading UTF-8 BOM from the candidate's `.gitattributes` files
@@ -64,7 +61,10 @@ REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIE
 { jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
     '(.url | ascii_downcase) == ($url | ascii_downcase)' <<< "$REVIEW_PR" >/dev/null ||
   { printf '%s\n' "GitHub returned a different PR" >&2; false; }; } &&
-REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
+REVIEW_TARGET=${REVIEW_TARGET_BRANCH:-} &&
+{ test -n "$REVIEW_TARGET" &&
+  jq -e --arg branch "$REVIEW_TARGET" '.baseRefName == $branch' <<< "$REVIEW_PR" >/dev/null ||
+  { printf '%s\n' 'PR base must match the authorized REVIEW_TARGET_BRANCH' >&2; false; }; } &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
@@ -84,6 +84,11 @@ REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set 
 REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
+REVIEW_ATTR_HELPER=.omp/skills/fleet/references/review-attr-source.sh &&
+REVIEW_ATTR_BLOB=$(review_git rev-parse --verify "$REVIEW_RECIPE_COMMIT:$REVIEW_ATTR_HELPER") &&
+REVIEW_TARGET_ATTR_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_ATTR_HELPER") &&
+{ test "$REVIEW_ATTR_BLOB" = "$REVIEW_TARGET_ATTR_BLOB" ||
+  { printf '%s\n' 'Target attribute helper changed; fetch the authorized branch and use its current recipe' >&2; false; }; } &&
 { review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
   { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
 REVIEW_BASE=$TARGET_COMMIT &&
@@ -111,7 +116,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
 REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
-review_git show "$TARGET_COMMIT:.omp/skills/fleet/references/review-attr-source.sh" > "$REVIEW_DIR/review-attr-source.sh" &&
+review_git cat-file blob "$REVIEW_ATTR_BLOB" > "$REVIEW_DIR/review-attr-source.sh" &&
 REVIEW_ATTR_SOURCE=$(bash "$REVIEW_DIR/review-attr-source.sh" "$TARGET_COMMIT" "$REVIEW_HEAD" "$REVIEW_DIR/attributes.index") &&
 REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
 review_diff() {
@@ -196,15 +201,12 @@ later overlays overriding it. Project adoption copies this overlay unchanged wit
 the [Fleet workflow skill](../../.omp/skills/fleet/SKILL.md); use the README onboarding
 checklist and retain fresh project-local discovery evidence.
 
-The recipe starts `python3` before omp. That same process writes and prints the
-private `review-receipt.json` path beside `diff.patch` when omp returns, even if
-the shell's Python executable is no longer available. If writing the receipt
-fails, rerun the review.
-Main checks the receipt's exit code, verdict, session ID and JSONL path,
-artifact paths and hashes, and diff file count. Eligible verdicts require
-`policy.coverage_complete` and `live_pr_matches` both true. The writer checks
-successful raw reads for every policy line, then checks the live PR URL, base
-and head before writing. Missing evidence or a null verdict cannot pass.
+The Python wrapper writes and prints the private `review-receipt.json` path
+beside `diff.patch` after omp exits, even if the Python executable disappears.
+Rerun if no receipt is written. Main checks its exit code, verdict, session
+ID and JSONL path, artifact paths and hashes, and diff file count. Require
+`policy.coverage_complete` (successful raw reads of every policy line) and
+`live_pr_matches` (live PR URL, branch and head) both true.
 Read the recorded model/thinking events:
 `model_change` must name `openai-codex/gpt-6.2-sol` with no fallback, and
 `thinking_level_change` must be `medium`. Inspect the cited session JSONL

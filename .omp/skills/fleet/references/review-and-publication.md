@@ -1,16 +1,20 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Verify `git remote get-url origin`
-names that GitHub.com repository, not a fork. Find the base branch with
+from Fleet config or the intended PR URL. Set `REVIEW_TARGET_BRANCH` to the
+branch authorized by project policy or Main, not the PR's reported base.
+Verify `git remote get-url origin` names that GitHub.com repository, not a fork.
+Save the verified URL as `REVIEW_ORIGIN`. Before fetching, require the PR's
+`baseRefName` to equal the authorized branch:
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Save the verified URL as `REVIEW_ORIGIN`. Before fetching the branch by that URL,
-require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return it unchanged.
+Require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return it unchanged,
+then fetch `refs/heads/$REVIEW_TARGET_BRANCH` by that URL.
 Keep Git configuration unchanged; URL redirection is out of contract.
 Set `REVIEW_RECIPE_COMMIT` to the fetched SHA (not `baseRefOid`), extract its
 recipe with `git --no-replace-objects show`, set `PR_NUMBER`, and run
 asynchronously in Bash on Linux or macOS.
-The target supplies the recipe, project policy, overlay and
+The recipe and attribute helper must match the pinned target's copies.
+The authorized target supplies the project policy, overlay and
 [shared Fleet review policy](review-policy.md). Review reads raw blobs
 (symlinks as text, no submodule traversal). Discovery is off; use readable,
 non-symlinked host skills at the listed paths or fall back to the prompt.
@@ -34,7 +38,10 @@ REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIE
 { jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
     '(.url | ascii_downcase) == ($url | ascii_downcase)' <<< "$REVIEW_PR" >/dev/null ||
   { printf '%s\n' "GitHub returned a different PR" >&2; false; }; } &&
-REVIEW_TARGET=$(printf '%s\n' "$REVIEW_PR" | jq -er .baseRefName) &&
+REVIEW_TARGET=${REVIEW_TARGET_BRANCH:-} &&
+{ test -n "$REVIEW_TARGET" &&
+  jq -e --arg branch "$REVIEW_TARGET" '.baseRefName == $branch' <<< "$REVIEW_PR" >/dev/null ||
+  { printf '%s\n' 'PR base must match the authorized REVIEW_TARGET_BRANCH' >&2; false; }; } &&
 REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
@@ -54,6 +61,11 @@ REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set 
 REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
+REVIEW_ATTR_HELPER=.omp/skills/fleet/references/review-attr-source.sh &&
+REVIEW_ATTR_BLOB=$(review_git rev-parse --verify "$REVIEW_RECIPE_COMMIT:$REVIEW_ATTR_HELPER") &&
+REVIEW_TARGET_ATTR_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_ATTR_HELPER") &&
+{ test "$REVIEW_ATTR_BLOB" = "$REVIEW_TARGET_ATTR_BLOB" ||
+  { printf '%s\n' 'Target attribute helper changed; fetch the authorized branch and use its current recipe' >&2; false; }; } &&
 { review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
   { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
 REVIEW_BASE=$TARGET_COMMIT &&
@@ -81,7 +93,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
 REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
-review_git show "$TARGET_COMMIT:.omp/skills/fleet/references/review-attr-source.sh" > "$REVIEW_DIR/review-attr-source.sh" &&
+review_git cat-file blob "$REVIEW_ATTR_BLOB" > "$REVIEW_DIR/review-attr-source.sh" &&
 REVIEW_ATTR_SOURCE=$(bash "$REVIEW_DIR/review-attr-source.sh" "$TARGET_COMMIT" "$REVIEW_HEAD" "$REVIEW_DIR/attributes.index") &&
 REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
 {
@@ -147,20 +159,15 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    `review.accepted_verdicts` approval and filed Pad refs in the PR body.
    Manual-only verdicts never authorize arming. `WITHHOLD` or missing
    evidence never passes.
-2. Green GitHub CI on that **same final head**. While owning an open PR, builders
-   **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
-   as an async background command. Process each event and re-arm after every
-   completion (including timeout/error) until merged or closed. Exception:
-   `superseded` means a newer watch owns the same repo/PR/terminal; do not
-   re-arm the old job.
-   Stop on `merged`/`closed` (exit 0). For `github_budget_deferred` (exit 5),
-   wait until Unix `until` in bounded segments with steering checks.
-   The watch verifies repository ID once; matching fresh snapshots spare PR
-   requests (cycle plus collection time and 15s slack). `--debug` shows source,
-   timing and polls. Stock auth applies only without an App. For
-   `snapshot_unavailable` (exit 6), diagnose identity, missed cycles or timeout
-   before re-arming. Only Main gets relays. No CI-only watch or red merges; fix
-   named failures even if repeated.
+2. Green GitHub CI on the **same final head**. Keep
+   `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously;
+   process events and re-arm on every completion, including errors and timeouts.
+   Stop on `merged`, `closed`, or `superseded` (a newer watch owns it).
+   On `github_budget_deferred`, wait until `until` in bounded steering-aware
+   segments. On `snapshot_unavailable`, use `--debug` to diagnose identity or
+   freshness before re-arming. Stock auth applies only without an App.
+   No CI-only substitute or red merge; fix named failures even if repeated.
+   See the [PR watch runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#waiting-and-inboxes).
 
 Follow the shared policy for findings, follow-ups and review rounds.
 
