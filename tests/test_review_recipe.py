@@ -57,6 +57,11 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language, narrow_attributes=True)
 
+    def test_review_includes_deleted_text_despite_target_binary_attribute(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, deletions=True)
+
     def test_review_refuses_target_attributes_starting_with_bom(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             for path in ('.gitattributes', 'nested/.gitattributes'):
@@ -89,7 +94,7 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
 
     def check_fetch(self, scratch, recipe, language, *, rewrite=False,
-                    narrow_attributes=False, target_bom=None):
+                    narrow_attributes=False, target_bom=None, deletions=False):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
@@ -104,7 +109,7 @@ class ReviewOriginTests(unittest.TestCase):
         if recipe == PORTABLE_RECIPE:
             shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
         for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
-                     Path('.omp/unadvised-review.yml')):
+                     PORTABLE_RECIPE.parent / 'review-diff.bash', Path('.omp/unadvised-review.yml')):
             dest = consumer / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(FLEET_ROOT / path, dest)
@@ -116,6 +121,8 @@ class ReviewOriginTests(unittest.TestCase):
         git('init', '-q', '--initial-branch=main')
         git('config', 'grep.patternType', 'fixed')
         broad_rule, binary_rule = '* -diff\n', 'late.bin -diff\n'
+        if deletions:
+            binary_rule += 'obsolete* -diff\n'
         target_rule, candidate_rule = (broad_rule, binary_rule) if narrow_attributes else (binary_rule, broad_rule)
         (consumer / '.gitattributes').write_text(target_rule)
         if narrow_attributes:
@@ -131,6 +138,10 @@ class ReviewOriginTests(unittest.TestCase):
         # Git's default binary sniff only checks the first 8,000 bytes.
         late_nul = b'payload\n' * 1024 + b'\0'
         (consumer / 'late.bin').write_bytes(late_nul + b'before\n')
+        if deletions:
+            (consumer / 'obsolete[text]\tfile').write_text('removed extensionless text')
+            (consumer / 'obsolete.bin').write_bytes(late_nul + b'removed asset\n')
+            (consumer / 'old-name').write_text('relocated content\n')
         git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Target policy')
@@ -143,6 +154,14 @@ class ReviewOriginTests(unittest.TestCase):
             (consumer / target_bom).unlink()
         if narrow_attributes:
             (consumer / 'nested/.gitattributes').write_text('\ufeff*.txt diff\n')
+        if deletions:
+            obsolete = consumer / 'obsolete[text]\tfile'
+            obsolete.unlink()
+            obsolete.mkdir()
+            (obsolete / 'replacement.txt').write_text('replacement in new directory\n')
+            (consumer / 'obsolete.bin').unlink()
+            git('mv', 'old-name', 'new-name')
+            git('add', '--', obsolete.name)
         git('add', '-u')
         git('add', 'change.txt')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
@@ -180,7 +199,8 @@ class ReviewOriginTests(unittest.TestCase):
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
  
         def prepare_review():
-            return subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
+            report = '\nprintf "%s\\n" "$REVIEW_DIR" "${REVIEW_FILE_COUNT:-}"'
+            return subprocess.run(['bash', '-c', lookup + prepare + report],
                                   cwd=consumer, env=env, capture_output=True, text=True)
 
         result = prepare_review()
@@ -196,17 +216,28 @@ class ReviewOriginTests(unittest.TestCase):
             self.assertFalse(any((scratch / 'reviews').glob('*/diff.patch')))
             return
         self.assertEqual(result.returncode, 0, result.stderr)
-        artifacts = Path(result.stdout.strip())
+        directory, count = result.stdout.splitlines()
+        artifacts = Path(directory)
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
         patch = (artifacts / 'diff.patch').read_text()
         if not narrow_attributes:
             self.assertIn('+candidate change\n', patch)
-        self.assertIn('-' + target_rule, patch)
+        for line in target_rule.splitlines():
+            self.assertIn(f'-{line}\n', patch)
         self.assertIn('+' + candidate_rule, patch)
         if narrow_attributes:
             self.assertIn('diff --git a/nested/.gitattributes b/nested/.gitattributes\n', patch)
             self.assertIn('-*.txt -diff\n+\ufeff*.txt diff\n', patch)
         self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
+        if deletions:
+            self.assertIn('-removed extensionless text\n\\ No newline at end of file\n', patch)
+            self.assertIn('Binary files a/obsolete.bin and /dev/null differ\n', patch)
+            self.assertNotIn('Binary files "a/obsolete[text]', patch)
+            self.assertIn('+replacement in new directory\n', patch)
+            self.assertIn('rename from old-name\nrename to new-name\n', patch)
+            self.assertTrue((artifacts / 'tree/obsolete[text]\tfile').is_dir())
+        if recipe == MANUAL_RECIPE:
+            self.assertEqual(int(count), 7 if deletions else 3)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
@@ -277,7 +308,7 @@ class ReviewOriginTests(unittest.TestCase):
         git('remote', 'set-url', 'origin', verified)
         updated = prepare_review()
         self.assertEqual(updated.returncode, 0, updated.stderr)
-        updated_artifacts = Path(updated.stdout.strip())
+        updated_artifacts = Path(updated.stdout.splitlines()[0])
         self.assertEqual((updated_artifacts / 'tree/target-only.txt').read_text(), 'target advanced\n')
         self.assertNotIn('target-only.txt', (updated_artifacts / 'diff.patch').read_text())
         result = subprocess.run(['bash', '-c', acceptance], cwd=consumer,

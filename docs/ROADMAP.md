@@ -148,7 +148,8 @@ summary for a text file as missing coverage. Both recipes require Git 2.41+
 with `--attr-source` and use the pinned target's committed attributes, except
 that changed `.gitattributes` always render as text. Review refuses a UTF-8
 BOM at the start of target `.gitattributes`. Ambient attributes are out of
-contract; TASK-429 tracks deleted-text coverage. Consumer re-sync is Main-owned.
+contract. TASK-429 renders NUL-free target blobs as text when a deletion would
+otherwise be summarized as binary. Consumer re-sync is Main-owned.
 
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The
