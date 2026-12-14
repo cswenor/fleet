@@ -1,11 +1,12 @@
 import copy
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from fleet import github, github_idle
+from fleet import github, github_idle, snapshot, state, supervisor
 from fleet.commands import CommandError
 
 
@@ -17,6 +18,7 @@ class IdleCollectionTests(unittest.TestCase):
         self.now = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
         self.prs = []
         self.entries = []
+        self.pr_queue_entry = None
         self.tip = 'base'
         self.repo_id = 1234
         self.api = 'https://api.github.com'
@@ -34,7 +36,9 @@ class IdleCollectionTests(unittest.TestCase):
             if self.queue_unknown:
                 raise CommandError('queue unavailable')
             if any('number=' in x for x in args):
-                return {'data': {'repository': {'pullRequest': {'mergeQueueEntry': None}}}}
+                return {'data': {'repository': {'pullRequest': {
+                    'headRefOid': 'feature', 'mergeQueueEntry': copy.deepcopy(self.pr_queue_entry),
+                }}}}
             return {'data': {'repository': {'mergeQueue': {'entries': {
                 'nodes': copy.deepcopy(self.entries), 'pageInfo': {'hasNextPage': False}}}}}}
         if path == 'repos/owner/repo':
@@ -211,6 +215,40 @@ class IdleCollectionTests(unittest.TestCase):
         self.assertTrue(opened['full_collection'])
         self.assertEqual(scheduler.interval, 60)
         self.assertTrue(any('branch=main' == path for path in self.paths))
+
+    def test_bulk_first_queue_conflicts_withhold_log_mode_stuck_notice(self):
+        self.prs = [self.pr()]
+        c = {**self.c, 'lane_log': 'log', 'builder': {'slots': [], 'max': 1},
+             'urgent': {'pr_stuck_minutes': 1}, 'disk': {'path': self.c['_state'], 'min_free_gb': 0}}
+        scheduler = github_idle.Scheduler(60)
+
+        def observe(at, bulk_group, pr_group):
+            self.entries = [] if bulk_group is None else [
+                {'position': 1, 'state': 'AWAITING_CHECKS', 'pullRequest': {'number': 7},
+                 'headCommit': {'oid': bulk_group}}]
+            self.pr_queue_entry = (None if pr_group is None else
+                                   {'id': 'entry', 'headCommit': {'oid': pr_group}})
+            self.paths.clear()
+            with (patch.object(supervisor.time, 'time', return_value=at),
+                  patch.object(snapshot.health, 'collect', return_value={}),
+                  patch.object(snapshot.health, 'coordinator', return_value={}),
+                  patch.object(snapshot.quota, 'collect', return_value={}),
+                  patch.object(snapshot, '_github', side_effect=lambda c, _, **kw: github.collect(c, **kw))):
+                _, report = supervisor.cycle(c, deliver=False, github_scheduler=scheduler)
+            self.assertNotIn('local_notice_error', report)
+            self.assertLess(self.paths.index('branch=main'), self.paths.index('number=7'))
+            return state.read(c, 'local-notices', {}).get('notices', [])
+
+        self.assertEqual(observe(100, 'old', 'old'), [])
+        checkpoint = (Path(c['_state']) / 'local-notice-progress.json').read_bytes()
+        for at, bulk, per_pr in ((161, 'old', 'new'), (162, 'old', None), (163, None, 'new')):
+            with self.subTest(bulk=bulk, per_pr=per_pr):
+                self.assertEqual(observe(at, bulk, per_pr), [])
+                self.assertEqual((Path(c['_state']) / 'local-notice-progress.json').read_bytes(), checkpoint)
+        self.assertEqual(observe(170, 'new', 'new'), [])
+        self.assertEqual(observe(229, 'new', 'new'), [])
+        notice, = observe(230, 'new', 'new')
+        self.assertEqual((notice['pr'], notice['kind']), (7, 'pr_stuck'))
 
     def test_failed_open_probe_still_queries_queue_and_never_reuses_history(self):
         first = self.collect({})

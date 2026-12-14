@@ -532,6 +532,18 @@ def _stuck_progress_unknown(current, queue):
         entry.get('progress_unknown', False) for entry in queue)
 
 
+def _notice_queue_conflicts(pr, own_entry):
+    # The bulk sample covers only the default branch. Trust unknown per-PR
+    # membership only when the bulk sample positively includes this PR.
+    if pr.get('merge_queue_unknown'):
+        return own_entry is None
+    pr_entry = pr.get('merge_queue_entry')
+    if own_entry is None or pr_entry is None:
+        return own_entry is not None or pr_entry is not None
+    # Both reads may agree the PR is queued while disagreeing on its group.
+    return (own_entry.get('headCommit') or {}).get('oid') != (pr_entry.get('headCommit') or {}).get('oid')
+
+
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=None):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
@@ -547,11 +559,8 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=N
         if prior is not None and prior.get('repo_id') != repo_id:
             prior = None
         queue = _stuck_queue_entries(current, p['number'])
-        # The project-wide sample only covers the default branch. A per-PR
-        # entry outside it (or unknown membership) cannot prove an empty queue.
-        uncovered = (notice_checks is not None and not queue
-                     and (p.get('merge_queue_entry') is not None or p.get('merge_queue_unknown')))
-        if uncovered or _stuck_progress_unknown(current, queue):
+        if (_stuck_progress_unknown(current, queue)
+                or (notice_checks is not None and _notice_queue_conflicts(p, queue[-1] if queue else None))):
             if prior is not None:
                 active[key] = prior
             continue

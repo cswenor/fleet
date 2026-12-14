@@ -622,7 +622,8 @@ class LaneSupervisorTests(unittest.TestCase):
         for status in ('queued', 'in_progress'):
             with self.subTest(status=status):
                 run = {'id': 42, 'status': status, 'jobs': [{'id': 43, 'status': status}]}
-                self.github = {'repo_id': 123, 'prs': [self.notice_pr()], 'merge_queue': [
+                waiting = {**self.notice_pr(), 'merge_queue_entry': {'id': 'waiting'}}
+                self.github = {'repo_id': 123, 'prs': [waiting], 'merge_queue': [
                     {'pullRequest': {'number': 3}, 'state': 'AWAITING_CHECKS',
                      'headCommit': {'oid': 'group'}, 'runs': [run]},
                     {'pullRequest': {'number': 4}, 'state': 'QUEUED', 'runs': []},
