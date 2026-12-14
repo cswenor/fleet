@@ -245,7 +245,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
             if session.auth.get('kind') == 'app_installation':
                 try:
                     session.check_deadline()
-                    after = github.collect(c, number, expected_repo_id=repo_id)
+                    after = github.collect(c, number, expected_repo_id=repo_id, include_carrier=False)
                     waiting_snapshot = False
                 except github_api.CollectionDeadlineExpired:
                     waiting_snapshot = False
@@ -311,8 +311,9 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
                     if initial or checks:
                         return {'pr': number, 'events': initial + checks, **churn}
                 else:
-                    changes = [e for e in github.events(before, after, aggregate_checks=True)
-                               if e.get('pr') == number]
+                    changes = [e for e in github.events(
+                        before, after, aggregate_checks=True, compare_carrier_display=False)
+                        if e.get('pr') == number]
                     changes += _queue_events(before, after, number)
                     if changes:
                         _receipt(pr_state, caller, number, _initial_events(after, number), record_only=True)

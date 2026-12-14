@@ -422,7 +422,8 @@ def _require_pr_repo(pr, repo_id):
         raise CommandError('GitHub PR repository ID changed or is unavailable')
 
 
-def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_repo_id=None):
+def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_repo_id=None,
+            include_carrier=True):
     repo = c['repo']
     unavailable = []
     cutoff = datetime.now(timezone.utc) - timedelta(days=1)
@@ -563,7 +564,8 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
                        'checks': sorted(checks, key=lambda x: (x['name'], x['id'])),
                        'comments': sorted([{'id': x['id'], 'updated_at': x.get('updated_at', x.get('submitted_at')), 'url': x.get('html_url')} for x in comments], key=lambda x: (x['id'], x['url'] or '')),
                        'reviews': _review_snapshot(
-                           c, reviews, p['head']['sha'], _review_carrier(c, p, reviews, unavailable))})
+                           c, reviews, p['head']['sha'],
+                           _review_carrier(c, p, reviews, unavailable) if include_carrier else None)})
     cached = None
     signature = None
     merge_group_unknown = False
@@ -696,7 +698,15 @@ def initial_event(p):
             'branch': p['branch'], 'body': p['url'] + '\n' + detail}
 
 
-def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True):
+def _reviews_without_carrier(reviews):
+    return [
+        {key: ('stale' if key == 'classification' and value == 'carrier_of_reviewed_head' else value)
+         for key, value in review.items() if key not in ('carrier', 'head_display')}
+        for review in reviews] if reviews is not None else None
+
+
+def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True,
+           compare_carrier_display=True):
     old = {p['number']: p for p in previous.get('prs', [])}
     events = []
     for p in current['prs']:
@@ -764,6 +774,8 @@ def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True
             if field not in before and field == 'merge_state' and p.get(field) != 'DIRTY':
                 continue
             changed = before.get(field) != p.get(field)
+            if changed and field == 'reviews' and not compare_carrier_display:
+                changed = _reviews_without_carrier(before.get(field)) != _reviews_without_carrier(p.get(field))
             if field == 'checks' and aggregate_checks:
                 conclusion = checks_conclusion(p)
                 changed = (before['head'], checks_conclusion(before)) != (p['head'], conclusion)

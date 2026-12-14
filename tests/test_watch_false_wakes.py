@@ -105,6 +105,26 @@ class WatchFalseWakeTests(unittest.TestCase):
         changed_head = history(pull(**(finished['prs'][0] | {'head': 'new'})))
         self.assertEqual(self.watch(changed_head)['event'], 'timeout')
 
+    def test_carrier_display_skip_does_not_mask_or_invent_a_review_event(self):
+        approval = {'id': 42, 'commit_id': 'reviewed', 'state': 'APPROVED'}
+        carrier = {'reviewed_head': 'reviewed'}
+        before = history(pull(reviews=github._review_snapshot(self.c, [approval], 'sha', carrier)))
+        skipped = history(pull(reviews=github._review_snapshot(self.c, [approval], 'sha')))
+        dismissed = history(pull(reviews=github._review_snapshot(
+            self.c, [{**approval, 'state': 'DISMISSED'}], 'sha')))
+        clock = [1000]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with patch.object(github, 'collect', side_effect=[before, skipped, dismissed]), \
+                patch.object(watcher.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(watcher.time, 'sleep', side_effect=advance):
+            result = watcher.watch(self.c, 7, timeout=3, interval=1)
+        self.assertIn('reviews changed', result['events'][0]['subject'])
+        self.assertIn('DISMISSED', result['events'][0]['body'])
+        self.assertEqual(clock[0], 1002)
+
     def test_check_baseline_is_caller_repo_scoped_and_expires(self):
         pending = history(pull(checks=[{'name': 'proof', 'status': 'in_progress', 'conclusion': None}]))
         finished = history(pull(checks=[{'name': 'proof', 'status': 'completed', 'conclusion': 'success'}]))
