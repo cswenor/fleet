@@ -213,27 +213,33 @@ Upstream geometry/resize API changes require an owner decision. See
 
 Guarded `restart` rejects `stopReason=error`. See Main's
 [interim recovery note](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error).
-The final error is context, not an idle or completion receipt.
+The final error is context, not an idle or completion receipt. The checklist
+below applies to finished builders; the incident note is not authorization
+to retire unfinished work.
 
 ### Manual recovery after agent_prompt_blocked
 
-Orca can mistake a leading ✋ in OMP's automatic title for a permission menu.
-`agent_prompt_blocked` can follow a PTY write; it doesn't prove no input arrived.
-Fleet keeps `exit-attempted` and refuses another `restart` for that launch.
+Orca can misread a leading ✋ in OMP's automatic session title as a permission
+menu. The combined `/exit` send can also return `agent_prompt_blocked` after a
+PTY write; the error does not establish that no input arrived. Fleet keeps
+`exit-attempted` and refuses another `restart` for that launch.
 
-Main only; never automated. Inspect the retirement receipt first. If exact OMP
-exit is proven, skip input and verify the clean shell before reconciling. If prior
-input is unresolved, stop.
+This is Main-only recovery for a finished builder, not an automated fallback.
+Inspect the retirement receipt first. If the exact OMP process has already
+exited, do not send input; verify the clean shell and reconcile. If the outcome
+remains uncertain, stop.
 
-1. Verify exact launch, incarnation, foreground OMP PID/starttime, session lease
-   and settled completion (for finished work). Require a non-interrupted
-   `done`/`idle` pane and, if reported, `done`/`idle` program status. Verify
-   the current idle footer and empty composer; no background job, menu or dialog.
-2. Send `/exit` as text only. Re-read: composer exactly `/exit`, slash menu
-   highlighting `exit`, unchanged pane identity and idle status. Withhold Enter
-   without all proof; otherwise send Enter alone once. Never retry ambiguous input.
-3. Verify exact OMP PID/starttime exit and a same-incarnation clean foreground
-   shell. Record positive proof with
+1. Verify the exact launch, terminal incarnation, foreground OMP PID/starttime,
+   session lease and settled completion. Require the exact Orca pane to be
+   `done` or `idle`, not interrupted, with any reported program status also
+   `done` or `idle`. The current OMP screen must show the idle footer and an
+   empty composer, with no background-job indicator, menu or dialog.
+2. Send `/exit` as text only. Re-read the pane and confirm that the composer
+   contains exactly `/exit` and the OMP slash-command menu highlights `exit`.
+   Withhold Enter if any proof is missing or the pane identity or idle status
+   changed. Otherwise send Enter alone, once; never repeat ambiguous input.
+3. Verify that exact OMP PID/starttime exited and the same-incarnation terminal
+   now has a clean foreground shell. Record the positive proof with
    `fleet --config CONFIG reconcile --slot PATH --launch EXACT_ID --evidence TEXT`,
    then run `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
    If the original restart supplied `--model` and `--thinking`, pass the same
