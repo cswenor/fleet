@@ -12,24 +12,24 @@ from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
 `GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (target commit), and
 `GATED_SESSION` (reviewer session ID). Otherwise take them from the accepted
 review. Reconfirm its applicable policy paths. The live target tip must still
-equal the reviewed target SHA, not merely share its merge base or policy blobs.
+equal the reviewed target SHA and be an ancestor of the authorized PR head.
 
 Run the guard and synchronous merge together, with no intervening work. Use the
 project's configured `merge_method` in place of `squash` if different.
 
 ```bash
 check_manual_pr() {
-  local live base
+  local live
   set -- "${REVIEW_DIR:?}"/session/*.jsonl
   test "$#" -eq 1 &&
   jq -ne --arg session "${GATED_SESSION:?}" \
     'first(inputs | select(.type == "session")).id == $session' "$1" >/dev/null &&
-  base=$(command git --no-replace-objects merge-base "${GATED_BASE:?}" "${GATED_HEAD:?}") &&
+  command git --no-replace-objects merge-base --is-ancestor "${GATED_BASE:?}" "${GATED_HEAD:?}" &&
   jq -e --arg repo "${REVIEW_REPO:?}" --arg pr "${PR_NUMBER:?}" --arg target "${GATED_TARGET:?}" \
-    --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" --arg base "$base" '
+    --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" '
       (.target_repo | ascii_downcase) == ($repo | ascii_downcase) and
       (.pr_number | tostring) == $pr and .target_branch == $target and
-      .head_sha == $head and .target_sha == $tip and .base_sha == $base
+      .head_sha == $head and .target_sha == $tip and .base_sha == $tip
     ' "$REVIEW_DIR/review-input.json" >/dev/null &&
   live=$(GH_HOST=github.com gh api graphql --hostname github.com \
     -f owner="${REVIEW_REPO%/*}" -f name="${REVIEW_REPO#*/}" -F pr="$PR_NUMBER" -f query='
@@ -63,8 +63,8 @@ reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
 `--auto` or `--admin`.
 
 If a lookup fails, do not merge. On a retarget, restore the authorized branch
-and recheck. If the target tip moved, rerun review pinned to the new tip:
-new target commits can change the merged result. A changed head also requires
-fresh review. Obtain any required new GO, with CI green for the exact head.
+and recheck. If the target tip moved, merge or rebase onto it, rerun CI and
+review the resulting head against the new tip. Any changed head also requires
+fresh review and CI. Obtain any required new GO for the exact head.
 GitHub enforces the head match at merge time; the target check is a preflight,
 not an atomic lock.

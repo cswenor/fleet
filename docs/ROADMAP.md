@@ -130,6 +130,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-415:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+requires the PR head to contain the pinned target tip so reviewers see callers
+added on the target. Both recipes verify ancestry at review and acceptance;
+manual merge rechecks it. Verified upstream-only defects in byte-vendored
+Fleet files are filed with Fleet and do not change verdict eligibility.
+Consumer re-sync is Main-owned.
+
 **TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 documents that a clean branch switch or commit during the evidence reads can
 invalidate the reported checkout. TASK-416 tracks the revalidation fix.
