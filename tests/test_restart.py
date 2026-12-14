@@ -1852,8 +1852,8 @@ class RetirementTests(unittest.TestCase):
     def test_git_diagnostics_survive_retirement_receipt_and_cli(self):
         from fleet import cli
         error = CommandError('git exited 128')
-        error.command = 'git switch --no-track -c task-2-test origin/main'
-        error.stderr = 'fatal: invalid reference: origin/main'
+        error.command = 'git switch --no-track -c task-2-test refs/remotes/origin/main'
+        error.stderr = 'fatal: invalid reference: refs/remotes/origin/main'
         self.launch.side_effect = error
         stderr = io.StringIO()
         with patch.object(cli, 'load', return_value=self.c), \

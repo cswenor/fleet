@@ -1310,10 +1310,10 @@ first 50 relative paths and total count, and the prompt forbids staging, committ
 moving or deleting them. A target checkout that conflicts with them refuses.
 For different-ref launches the launcher fetches origin and refuses
 detached or unpushed current work before switching. It creates
-`task-<n>-<title-slug>` from `origin/main`, or reuses that exact
-unmerged, pushed task branch. A remote-only task branch tracks the exact
-`refs/remotes/origin/<branch>` ref, not a short name that a tag can shadow.
-If the discovered ref is missing or ambiguous at checkout preparation, launch refuses.
+`task-<n>-<title-slug>` from the exact `refs/remotes/origin/main` ref, or
+reuses that exact unmerged, pushed task branch. A remote-only task branch
+tracks `refs/remotes/origin/<branch>`. Short-name tags cannot shadow these
+refs; if the required ref is missing or ambiguous, launch refuses.
 Behind/diverged local task branches refuse for manual reconciliation.
 Merged names (including GitHub squash/rebase merges) are preserved and skipped
 with numeric suffixes (`-2`, `-3`, …). No stash, reset or clean is used.

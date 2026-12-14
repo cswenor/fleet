@@ -1515,8 +1515,8 @@ class RestartTests(unittest.TestCase):
 
     def test_git_preparation_failure_retains_safe_diagnostics_without_builder_input(self):
         error = CommandError('git exited 128')
-        error.command = 'git switch --no-track -c task-123-test origin/main'
-        error.stderr = 'fatal: invalid reference: origin/main'
+        error.command = 'git switch --no-track -c task-123-test refs/remotes/origin/main'
+        error.stderr = 'fatal: invalid reference: refs/remotes/origin/main'
         with self.assertRaises(CommandError) as raised:
             self.launch(preparation=error)
         receipt = state.read(self.c, 'launch-preparations')[self.slot]
@@ -1833,6 +1833,47 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-fix-branch')
+
+    def test_new_branch_uses_tracking_main_despite_short_tags(self):
+        # Push by URL so the lane tracking ref stays stale until preparation fetches.
+        (self.slot / 'rules').write_text('instructions')
+        self.git('add', 'rules')
+        self.git('commit', '-m', 'add rules on main')
+        self.git('push', str(self.remote), 'HEAD:refs/heads/main')
+        expected = self.git('rev-parse', 'HEAD')
+        self.git('branch', 'lane', self.base)
+        self.git('tag', 'main', self.base)
+        self.git('tag', 'origin/main', self.base)
+        self.git('config', 'core.warnAmbiguousRefs', 'false')
+        self.c['builder'] = {'rules_file': 'rules'}
+        for mode, ref in (('legacy', 'TASK-123'), ('log', 'TASK-124')):
+            with self.subTest(mode=mode):
+                self.c['lane_log'] = mode
+                self.git('switch', 'lane')
+                item = {'title': 'Fix branch!'}
+                branch, _, _ = launcher._prepare_branch(self.c, ref, item, str(self.slot), dry_run=True)
+                self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/lane')
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+                self.assertEqual(self.git('status', '--porcelain'), '')
+                launcher._prepare_branch(self.c, ref, item, str(self.slot))
+                self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), f'refs/heads/{branch}')
+                self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
+                self.assertEqual((self.slot / 'rules').read_text(), 'instructions')
+
+    def test_missing_main_tracking_ref_refuses_without_checkout(self):
+        self.git('push', 'origin', 'HEAD:refs/heads/old-main')
+        self.git('--git-dir=' + str(self.remote), 'symbolic-ref', 'HEAD', 'refs/heads/old-main')
+        self.git('push', 'origin', '--delete', 'main')
+        self.git('tag', 'refs/remotes/origin/main')
+        before = self.git('write-tree')
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, 'main tracking ref is missing or ambiguous'):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
+                self.assertEqual(self.git('write-tree'), before)
+                self.assertEqual(self.git('branch', '--list', 'task-123-fix-branch'), '')
+                self.assertEqual((self.slot / 'file').read_text(), 'base')
 
     def test_squash_merged_previous_branch_with_deleted_remote_is_safe(self):
         self.git('switch', '-c', 'task-122-old')
