@@ -130,6 +130,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-406:** The [portable](../.omp/skills/fleet/references/review-and-publication.md)
+and [Fleet](main/independent-review.md) review examples show the PR URL, base
+branch and object IDs explicitly. Fetch the target by its saved verified URL;
+the PR's `baseRefOid` does not replace the live target tip. Consumer re-sync is
+Main-owned.
+
 **TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
 uses the same project-repository head rule as Central. A same-named fork branch
 does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.

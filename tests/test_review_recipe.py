@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -16,6 +17,21 @@ FLEET_ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReviewOriginTests(unittest.TestCase):
+    def test_documented_pr_lookups_and_fetches(self):
+        required_fields = {'url', 'baseRefName', 'baseRefOid', 'headRefOid'}
+        recipes = sorted((FLEET_ROOT / PORTABLE_RECIPE.parent).glob('*.md'))
+        for path in (*recipes, FLEET_ROOT / MANUAL_RECIPE):
+            text = path.read_text().replace('\\\n', ' ')
+            for lookup in re.findall(r'\bgh\s+pr\s+view\b[^`\n;&)]*', text):
+                with self.subTest(path=path.name, lookup=lookup):
+                    fields = re.search(r'\s--json[ =]+["\']?([\w,]+)', lookup)
+                    self.assertIsNotNone(fields, 'PR lookup must expose review evidence')
+                    self.assertLessEqual(required_fields, set(fields[1].split(',')))
+            for fetch in re.findall(r'\b(?:git|review_git)(?:\s+--no-replace-objects)?\s+fetch'
+                                    r'(?:\s+--?[\w=-]+)*\s+(["\']?[\w$./-]+)', text):
+                with self.subTest(path=path.name, remote=fetch):
+                    self.assertNotEqual(fetch.strip('"\'`'), 'origin')
+
     def test_portable_origin_guard_in_bash_and_zsh(self):
         with tempfile.TemporaryDirectory() as directory:
             consumer = Path(directory)
@@ -95,11 +111,11 @@ class ReviewOriginTests(unittest.TestCase):
 
         # In the success case, change origin at the PR lookup after validation.
         head = git('rev-parse', 'HEAD')
-        pr = {'url': 'https://github.com/owner/project/pull/1',
-              'baseRefName': 'main', 'headRefOid': head}
+        pr = {'url': 'https://github.com/owner/project/pull/1', 'baseRefName': 'main',
+              'baseRefOid': git('rev-parse', 'main'), 'headRefOid': head}
         retarget = '' if rewrite else f'  git remote set-url origin {retargeted} &&\n'
         lookup = '''gh() {
-  test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,headRefOid' ||
+  test "$GH_HOST/$*" = 'github.com/pr view 1 --repo github.com/owner/project --json url,baseRefName,baseRefOid,headRefOid' ||
     return 99
 ''' + retarget + '  printf "%s\\n" "$LIVE_PR"\n}\n'
         env.update(GH_HOST='elsewhere.invalid', LIVE_PR=json.dumps(pr))
