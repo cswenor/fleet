@@ -219,7 +219,11 @@ def main():
             if args.command == 'may-start':
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
-        c = load(args.config)
+        if args.command == 'lane-cutover' and args.cutover_command == 'attest':
+            # The handler revokes former proof before any native prerequisite.
+            c = load(args.config, require_orca=False)
+        else:
+            c = load(args.config)
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads

@@ -209,12 +209,16 @@ if its startup or hook fails. The supervisor need not see that successor first.
 
 ## Legacy import and cutover
 
-The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
-of quiesced legacy state. Under the slot lease it appends exactly one import
+The internal `fleet.lane_import.import_legacy` API reads legacy claims from an
+isolated copy of quiesced state. For former slots, it also compares the copied
+proof to the current canonical attestation under the existing launcher lease,
+without writing legacy state. Under the scratch slot lease it appends exactly one import
 event: `import_free` for no legacy claims or a matching Main cutover
 attestation, `import_pending_input` for recorded pending native input, or
 `import_unresolved` for all other claims. Both claim states occupy the slot.
-Import does not consult Orca or infer a result by joining legacy files.
+Import does not consult Orca. It validates former dispositions against the
+exact receipts in the copy; a pending retirement cannot be settled by a later
+same-slot dispatch.
 Log-mode reconcile cannot resolve legacy claims. Main attests the exact
 project, slots and claim digest under legacy authority, after complete native
 vacancy checks. A missing, invalid or mismatched attestation cannot lift a
@@ -241,7 +245,9 @@ Input precondition: the scratch dir is a COMPLETE copy of the named legacy recei
 The import is one-shot: if a lane log exists, use a fresh scratch copy, even
 after a partial failure. Linked scratch output locks or logs are out of scope.
 The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
-noncanonical slot paths, and conflicting or unconfigured slot assignments.
+noncanonical slot paths, and conflicting slot assignments. Unconfigured former
+paths require a matching current attestation and exact dispositions; only configured
+paths receive lane logs.
 It writes sanitized identities and digests, not commands or screen contents.
 Only a fold with an import as its first event counts as a completed import.
 The previews do not require Orca installed or accept nonregular lock or log files.

@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import shutil
@@ -5,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import lane_cutover, lane_import, lane_preview, lanelog, launcher, state
+from fleet import cli, config, lane_cutover, lane_import, lane_preview, lanelog, launcher, state
 from fleet.commands import CommandError
 
 
@@ -19,7 +21,8 @@ class LaneCutoverTests(unittest.TestCase):
             Path(path).mkdir()
         self.enterContext(patch.dict('os.environ', ORCA_TERMINAL_HANDLE='main'))
         self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo', 'pad_workspace': 'test-space',
-                  'root': str(self.root), 'coordinator': {'terminal': 'main', 'run': 'run'},
+                  'root': str(self.root), 'orca': '/scratch/orca',
+                  'coordinator': {'terminal': 'main', 'run': 'run'},
                   '_state': self.root / 'legacy', 'builder': {'slots': self.slots, 'max': 2}}
         self.left = self.slots[0]
         self.launch = {'id': 'current', 'ref': 'TASK-2', 'terminal': 'current-pane',
@@ -340,63 +343,49 @@ class LaneCutoverTests(unittest.TestCase):
             lane_import.import_legacy(self.c, scratch)
         self.assertFalse(list(scratch.glob('slot-*.jsonl')))
 
-    def test_former_retirement_needs_exact_verified_replacement(self):
+    def test_missing_orca_at_cli_entry_revokes_an_already_copied_attestation(self):
+        path = self.root / 'private.yml'
+        path.write_text(json.dumps({
+            'version': 1, 'repo': self.c['repo'], 'root': str(self.root),
+            'orca_repo_id': self.c['orca_repo_id'], 'pad_workspace': self.c['pad_workspace'],
+            'coordinator': self.c['coordinator'],
+            'builder': {'model': 'model', 'resolved_model': 'provider/model',
+                        'rules_file': 'rules', 'slots': self.slots},
+        }))
+        with patch.dict('os.environ', {'XDG_STATE_HOME': str(self.root / 'xdg'),
+                                      'ORCA_TERMINAL_HANDLE': 'main', 'PATH': str(self.root)}, clear=True):
+            c = config.load(path, require_orca=False)
+            former = str(self.root / 'former')
+            state.write(c, 'reconciliations', {'historical': {'slot': former, 'launch_id': 'historical'}})
+            with (patch.object(lane_cutover.steering, '_main', return_value='main'),
+                  patch.object(lane_cutover.health, 'collect', return_value=self.inventory)):
+                digest = lane_cutover.claims(c, pad_ref='TASK-9')['claim_digest']
+                lane_cutover.attest({**c, 'orca': '/scratch/orca'}, digest, 'Reviewed', pad_ref='TASK-9')
+            scratch = self.root / 'copied-cli-proof'
+            shutil.copytree(c['_state'], scratch)
+            err = io.StringIO()
+            args = ['fleet', '--config', str(path), 'lane-cutover', 'attest',
+                    '--pad-ref', 'TASK-9', '--digest', digest, '--evidence', 'Reviewed']
+            with patch('sys.argv', args), redirect_stderr(err):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn('set orca to the absolute Orca CLI path', err.getvalue())
+            with self.assertRaisesRegex(ValueError, 'no longer current'):
+                lane_import.import_legacy(c, scratch)
+            self.assertFalse(list(scratch.glob('slot-*.jsonl')))
+
+    def test_former_retirement_cannot_infer_a_replacement_from_later_dispatch(self):
         former = str(self.root / 'matters-lane3')
         retirement = {'stage': 'launch-attempted', 'at': 10, 'retired': True, 'launch_id': 'old',
-                      'finished_ref': 'TASK-1', 'next_ref': 'TASK-2', 'session': {'id': 'old-session'}}
-        preparation = {'stage': 'launched', 'started_at': 20, 'session_id': 'new-session',
-                       'ref': 'TASK-2', 'worktree': {'path': former}}
-        successor = {**self.launch, 'id': 'new', 'at': 30, 'worktree': {'path': former},
-                     'session_id': 'new-session'}
-        state.write(self.c, 'launches', {self.left: self.launch, former: successor})
-        state.write(self.c, 'reconciliations', {
-            'current': self.reconciliation, 'new': {'slot': former, 'launch_id': 'new'},
-        })
-        for changed in (
-                {'next_ref': 'TASK-3'}, {'at': 25}, {'retired': False},
-                {'session': {'id': 'new-session'}}, {'residue_cleanup': {'stage': 'input-attempted'}}):
-            with self.subTest(changed=changed):
-                state.write(self.c, 'retirements', {former: {**retirement, **changed}})
-                state.write(self.c, 'launch-preparations', {former: preparation})
-                with self.assertRaisesRegex(ValueError, 'unresolved (replacement|retirement or input)'):
-                    self.claims()
+                      'next_ref': 'TASK-2', 'session': {'id': 'old-session'}}
         state.write(self.c, 'retirements', {former: retirement})
-        # An exactly reconciled dispatch without a matching accepted successor
-        # can settle preparation, but is not evidence this replacement started.
-        wrong = {**preparation, 'stage': 'launch-attempted', 'session_id': 'other-session'}
-        state.write(self.c, 'launch-preparations', {former: wrong})
-        state.write(self.c, 'reconciliations', {
-            'current': self.reconciliation, 'new': {'slot': former, 'launch_id': 'new'},
-            'other-session': {'slot': former, 'launch_id': 'other-session'},
-        })
-        with self.assertRaisesRegex(ValueError, 'unresolved (replacement|retirement or input)'):
-            self.claims()
-        state.write(self.c, 'launch-preparations', {former: {**preparation, 'stage': 'launch-attempted'}})
-        self.assertEqual(self.claims()['former_slots'][former]['required_launch_ids'], ['new', 'old'])
-        with self.assertRaisesRegex(ValueError, 'missing former slot disposition.*new'):
-            self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit')])
-        self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit'),
-                                 (former, 'new', 'RECONCILED', 'Exact successor reconciliation')])
-        self.assertEqual(self.import_copy('replacement-proof'),
-                         dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
-
-        # The launcher can fail after writing last-launch but before publishing
-        # launches[slot]. Keep the old launch receipt and prove both exact exits.
-        old = {**successor, 'id': 'old', 'ref': 'TASK-1', 'session_id': 'old-session', 'at': 5}
-        state.write(self.c, 'launches', {self.left: self.launch, former: old})
-        state.write(self.c, 'last-launch', {**successor, 'worktree': {'path': self.slots[1]}})
-        with self.assertRaisesRegex(ValueError, 'unresolved legacy dispatch'):
-            self.claims()
-        state.write(self.c, 'last-launch', successor)
-        self.assertEqual(self.claims()['former_slots'][former]['required_launch_ids'], ['new', 'old'])
-        self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit'),
-                                 (former, 'new', 'RECONCILED', 'Exact successor reconciliation')])
-        self.assertEqual(self.import_copy('pointer-only-replacement'),
-                         dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
-        self.assertEqual(state.read(self.c, 'retirements'), {former: retirement})
-
-        state.write(self.c, 'launches', {self.left: self.launch, former: {**successor, 'id': 'conflicting'}})
-        with self.assertRaisesRegex(ValueError, 'conflicting accepted dispatch'):
+        state.write(self.c, 'launch-preparations', {former: {
+            'stage': 'launched', 'started_at': 20, 'session_id': 'later-session', 'ref': 'TASK-2',
+        }})
+        later = {**self.launch, 'id': 'later', 'at': 30, 'worktree': {'path': former},
+                 'session_id': 'later-session'}
+        state.write(self.c, 'launches', {self.left: self.launch, former: later})
+        state.write(self.c, 'last-launch', later)
+        with self.assertRaisesRegex(ValueError, 'unresolved retirement or input'):
             self.claims()
 
     def test_former_task_branch_failure_requires_no_fake_launch(self):

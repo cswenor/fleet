@@ -4,6 +4,7 @@ import time
 from uuid import uuid4
 
 from . import dispatcher, health, lane_import, snapshot, state, steering
+from .config import resolve_orca
 
 
 def _review(c, pad_ref, former_slots, *, complete):
@@ -112,6 +113,8 @@ def attest(c, digest, evidence, *, pad_ref, former_slots=()):
             # Revoke before any check that could fail or be interrupted. A
             # scratch copy of this attempt then no longer authorizes import.
             (root / (lane_import.ATTESTATION + '.json')).unlink()
+        if not c.get('orca'):
+            c = {**c, 'orca': resolve_orca(c)}
         actor = steering._main(c, operation=operation)
         sources, slot_claims, former, _, dispositions, claim_digest = _review(c, pad_ref, former_slots, complete=True)
         if digest != claim_digest:

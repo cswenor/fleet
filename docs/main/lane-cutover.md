@@ -66,10 +66,9 @@ launch, dispatch, or builder PARK receipt.
   after proving they cannot still execute. A `launched` preparation is history;
   it is not a reason to run launch again.
 - Disposition every retirement from positive evidence under legacy authority.
-  A former retirement still marked `launch-attempted` can pass only with a
-  verified old exit and an exact accepted replacement from that slot's dispatch
-  journal. Both launch IDs still need a disposition. Do not retry input or
-  attest an unresolved exit, replacement, or Ctrl-U action.
+  A former retirement still marked `launch-attempted` blocks cutover: a later
+  same-slot dispatch cannot prove which replacement belongs to it. Do not
+  retry input or attest an unresolved exit, replacement, or Ctrl-U action.
 - For historical PARK claims (builder receipts, governor reconciliations,
   and the supervisor's parked history), verify work is recoverable via Pad
   and its pushed branch, or record completion. A cutover does not carry parked
@@ -102,8 +101,9 @@ make the check pass. Do not edit receipts or re-register former slots.
 
 Scratch import needs the current canonical attestation for any former path,
 even if no `--former-slot` arguments were needed. A fresh attestation attempt
-revokes the prior former proof before checking the native Run binding or pane
-inventory. If rechecking fails or is interrupted, do not use an older copy.
+revokes the prior former proof before resolving the Orca executable or checking
+the native Run binding or pane inventory. If rechecking fails or is interrupted,
+do not use an older copy.
 After success, take a fresh copy with the new proof. Only configured slots
 receive lane logs.
 

@@ -162,40 +162,9 @@ def _slot_claims(sources):
     return claims
 
 
-def _accepted_dispatch(slot, claims, preparation):
-    # Legacy writes last-launch before publishing the per-slot receipt. Either
-    # can prove acceptance, but only for the dispatch session in this slot.
-    accepted = {}
-    if session := preparation.get('session_id'):
-        for name, row in claims:
-            if name in ('launches', 'last-launch') and row.get('session_id') == session:
-                if accepted and accepted != row:
-                    raise ValueError(f'cutover withheld: conflicting accepted dispatch receipts for former slot {slot}')
-                accepted = row
-    return accepted
-
-
-def _settled_replacement(retirement, preparation, successor):
-    """Correlate a verified old exit with the accepted dispatch in this slot."""
-    old_session = retirement.get('session')
-    times = (retirement.get('at'), preparation.get('started_at'), successor.get('at'))
-    session = preparation.get('session_id')
-    next_ref = retirement.get('next_ref')
-    return (
-        retirement.get('retired') is True
-        and isinstance(old_session, dict) and _text(old_session.get('id'))
-        and _text(session) and session != old_session['id'] and successor.get('session_id') == session
-        and preparation.get('stage') in ('launch-attempted', 'launched')
-        and _text(next_ref) and preparation.get('ref') == successor.get('ref') == next_ref
-        and _text(successor.get('id')) and successor['id'] != retirement.get('launch_id')
-        and all(type(value) in (float, int) for value in times) and times[0] <= times[1] <= times[2]
-    )
-
-
 def _former_launch_ids(sources, slot, claims):
     ids = set()
-    preparation = sources['launch-preparations'].get(slot, {})
-    launch = _accepted_dispatch(slot, claims, preparation)
+    launch = sources['launches'].get(slot, {})
     reconciliations = sources['reconciliations']
 
     def require(value):
@@ -218,22 +187,20 @@ def _former_launch_ids(sources, slot, claims):
             if stage == 'launch-attempted' and not snapshot.dispatch_settled(slot, row, launch, reconciliations):
                 raise ValueError(f'cutover withheld: unresolved legacy dispatch for former slot {slot}: '
                                  f'{snapshot.dispatch_id(slot, row)}')
-            if stage == 'launched' and not launch and (row.get('session_id') or not any(
-                    other in ('launches', 'last-launch') for other, _ in claims)):
+            if stage == 'launched' and not any(
+                    other in ('launches', 'last-launch') and
+                    (not row.get('session_id') or row['session_id'] == receipt.get('session_id'))
+                    for other, receipt in claims):
                 raise ValueError(f'cutover withheld: unmatched launched preparation for former slot {slot}')
         elif name == 'retirements':
             cleanup = row.get('residue_cleanup')
-            if cleanup is not None and (not isinstance(cleanup, dict) or cleanup.get('stage') != 'clean-prompt-verified'):
-                raise ValueError(f'cutover withheld: unresolved retirement or input for former slot {slot}')
-            if stage == 'launch-attempted':
-                if not _settled_replacement(row, preparation, launch):
-                    raise ValueError(f'cutover withheld: unresolved replacement for former slot {slot}')
-                require(launch['id'])
-            elif stage == 'launched':
-                require(row.get('next_launch_id'))
-            elif stage != 'shell-verified':
+            if (stage not in ('shell-verified', 'launched') or
+                    (cleanup is not None and (not isinstance(cleanup, dict)
+                                              or cleanup.get('stage') != 'clean-prompt-verified'))):
                 raise ValueError(f'cutover withheld: unresolved retirement or input for former slot {slot}')
             require(row.get('launch_id'))
+            if stage == 'launched':
+                require(row.get('next_launch_id'))
         elif name == 'parks':
             require(row.get('launch_id'))
     return sorted(ids)
