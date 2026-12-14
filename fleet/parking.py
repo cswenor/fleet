@@ -92,7 +92,7 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or note.get('item_id') != item['id'] or note.get('workspace_id') != item['workspace_id']):
         raise ValueError('park requires the exact resume-note comment on the current Pad item')
 
-    # Check tracked files after the remote and Pad reads, just before journaling.
+    # Recheck the checkout after the remote and Pad reads, just before journaling.
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
         raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
     index = git('ls-files', '-v', '-z', text=False)
@@ -100,6 +100,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
     if git('status', '--porcelain', '--untracked-files=no').strip():
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
+    if git('branch', '--show-current').strip() != branch or git('rev-parse', 'HEAD').strip() != head:
+        raise ValueError('park requires the same branch and HEAD verified against origin; rerun PARK')
     return branch, head, tolerated, untracked_count
 
 

@@ -130,6 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+refuses a branch switch or local commit completed during the remote or Pad reads.
+
 **TASK-413:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 refuses tracked edits saved while checking the remote head or Pad resume note.
 
