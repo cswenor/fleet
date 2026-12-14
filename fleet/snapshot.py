@@ -299,5 +299,8 @@ def render(s):
             target = f" PR #{row['pr']}" if row.get('pr') else ''
             target += f" {row['ref']}" if row.get('ref') else ''
             lines.append(f"  {row['kind']} pid={row['pid']}{target} identity={row.get('identity', 'unknown')}: REST charged={row['rest']} 304={row.get('not_modified', 0)} GraphQL={row['graphql']}")
+    for key, job in s.get('event_hook_failures', {}).items():
+        lines.append(f"Event hook failed for {key} ({job['attempts']} attempts; "
+                     f"next retry at Unix {job['retry_at']:.0f})")
     lines.extend('ERROR: ' + x for x in s['errors'])
     return '\n'.join(lines)

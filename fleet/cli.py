@@ -404,6 +404,10 @@ def main():
             s = snapshot.collect(c, shared_github=True) if args.command == 'status' else snapshot.collect(c)
         if args.command == 'status':
             s['github_usage'] = github_usage.consumers(c)
+            if c.get('lane_log') != 'log':
+                hooks = state.read(c, 'supervisor', {}).get('event_hooks', {})
+                if failures := {key: job for key, job in hooks.items() if job.get('attempts')}:
+                    s['event_hook_failures'] = failures
         if c.get('_github_debug'):
             print(json.dumps({'github_requests': s.get('github_requests', {})}), file=sys.stderr)
         if args.command == 'may-start':

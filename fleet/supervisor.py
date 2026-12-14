@@ -1017,6 +1017,22 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
+def _run_event_hooks(c, ledger, argv):
+    hooks = ledger['event_hooks']
+    for key, job in list(hooks.items()):
+        if time.time() < job.get('retry_at', 0):
+            continue
+        try:
+            run(argv, c['root'], text=False)
+        except (CommandError, ValueError):
+            attempts = job.get('attempts', 0) + 1
+            hooks[key] = {'attempts': attempts, 'code': 'command_failed',
+                          'retry_at': time.time() + min(900, 60 * 2 ** min(attempts - 1, 4))}
+        else:
+            del hooks[key]
+        state.write(c, 'supervisor', ledger)
+
+
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
@@ -1224,6 +1240,11 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     remaining = []
     failures = []
     lane_free_skipped = []
+    hook = c['hooks'].get('event')
+    if hook:
+        hooks = ledger.setdefault('event_hooks', {})
+    else:
+        ledger.pop('event_hooks', None)
     protected = set()
     reclassified_from = {}
     if current_g is not None:
@@ -1330,8 +1351,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 if originals := reclassified_from.get(event['key']):
-                    # Checkpoint the one effective event with its receipt before
-                    # the hook. Recovery need not rediscover the classification.
+                    # Checkpoint the effective event with its receipt so recovery
+                    # before the end of the delivery loop retains the classification.
                     replaced = {original['key'] for original in originals}
                     replaced.add(event['key'])
                     checkpoint = []
@@ -1356,14 +1377,19 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             retry = reclassified_from.get(event['key'], (event,))
             remaining.extend(retry)
             protected.update(digest([queued['key'], r]) for queued in retry for r in recipients)
-        elif c['hooks'].get('event'):
-            run(c['hooks']['event'], c['root'])
+        elif hook:
+            hooks.setdefault(event['key'], {})
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
     # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
                       if 'churn_pr' in v or k in protected or v['at'] > cutoff}
+    if hook and hooks:
+        # Keep hook work separate from delivery retries. Checkpoint the handoff
+        # before running local code, after all notices have had a chance to send.
+        state.write(c, 'supervisor', ledger)
+        _run_event_hooks(c, ledger, hook)
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:
@@ -1371,6 +1397,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
+    if hook and hooks:
+        report['event_hook_failures'] = hooks
     if lane_free_skipped:
         report['lane_free_skipped'] = lane_free_skipped
     if c.get('_github_debug'):

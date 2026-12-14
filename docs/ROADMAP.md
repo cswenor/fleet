@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-420:** Legacy [event hook failures](main/github-watch.md#supervisor-pr-relays-and-critical-paths)
+are visible in status and supervisor logs. Hook retries do not interrupt the
+delivery pass or repeat Main notices.
+
 **TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
 completion evidence. Disposable log mode is unchanged.
