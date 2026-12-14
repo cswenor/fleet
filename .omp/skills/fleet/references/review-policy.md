@@ -77,11 +77,13 @@ file:line, feasible failure steps, the observable consequence, source evidence
 and the strongest counterargument checked. Verify claimed prior resolutions
 against pinned evidence. Reopen a verified resolution only with new evidence.
 
-Fleet legacy mode supports one active private config per repository. Pointing
-a second config at the same live launch, task-thread or supervisor state is
-out of contract, even for diagnostics. Classify a concern that requires this
-setup as **FOLLOW-UP**, not **INTRODUCED**. This configuration limit does not
-change the target project's threat model.
+Fleet legacy mode supports one active private config per repository. Where the
+pinned target policy treats sharing live legacy launch, task-thread or
+supervisor state across configs as out of contract, classify concerns that
+require that setup as out-of-contract **FOLLOW-UP**, not **INTRODUCED**.
+An unsupported setup is not by itself an out-of-threat-model trigger.
+In consuming projects, do not infer the exclusion from vendoring this policy
+alone; apply the target's declared scope.
 
 End with exactly one standalone verdict:
 
