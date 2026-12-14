@@ -130,15 +130,15 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
+to the launched Pad workspace and item. Older receipts cannot use a Pad note as
+completion evidence. Disposable log mode is unchanged.
+
 **TASK-425:** The [Fleet](main/independent-review.md#run-the-pinned-recipe) and
 [portable](../.omp/skills/fleet/references/review-and-publication.md) recipes
 use Git 2.41+'s empty attribute tree to keep text changes visible without
 expanding genuine binaries into raw patch lines. A binary summary alone does
 not cover a text change. Consumer re-sync is Main-owned.
-
-**TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
-to the launched Pad workspace and item. Older receipts cannot use a Pad note as
-completion evidence. Disposable log mode is unchanged.
 
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The
