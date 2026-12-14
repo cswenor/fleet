@@ -105,19 +105,19 @@ def _review_carrier(c, p, reviews, unavailable, budget_session=None):
     base = (p.get('base') or {}).get('sha')
     if not approved or not base:
         return None
-    if budget_session is not None and not budget_session.allows_optional_rest():
-        return None
+    read = (budget_session.optional_rest if budget_session is not None
+            else lambda endpoint: gh(c, 'api', endpoint))
     try:
-        commit = gh(c, 'api', f'repos/{c["repo"]}/git/commits/{p["head"]["sha"]}')
+        commit = read(f'repos/{c["repo"]}/git/commits/{p["head"]["sha"]}')
+        if commit is None and budget_session is not None:
+            return None
         parents = commit['parents']
         if len(parents) != 2 or parents[0]['sha'] not in approved:
             return None
         second = parents[1]['sha']
         if second != base:
-            if budget_session is not None and not budget_session.allows_optional_rest():
-                return None
-            comparison = gh(c, 'api', f'repos/{c["repo"]}/compare/{second}...{base}?per_page=1')
-            if (comparison.get('status') != 'ahead' or
+            comparison = read(f'repos/{c["repo"]}/compare/{second}...{base}?per_page=1')
+            if (comparison is None or comparison.get('status') != 'ahead' or
                     (comparison.get('merge_base_commit') or {}).get('sha') != second):
                 return None
         return {'reviewed_head': parents[0]['sha'], 'head': p['head']['sha'],
@@ -708,7 +708,15 @@ def initial_event(p):
             'branch': p['branch'], 'body': p['url'] + '\n' + detail}
 
 
-def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True):
+def _reviews_without_carrier(reviews):
+    return [
+        {key: ('stale' if key == 'classification' and value == 'carrier_of_reviewed_head' else value)
+         for key, value in review.items() if key not in ('carrier', 'head_display')}
+        for review in reviews] if reviews is not None else None
+
+
+def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True,
+           compare_carrier_display=True):
     old = {p['number']: p for p in previous.get('prs', [])}
     events = []
     for p in current['prs']:
@@ -776,6 +784,8 @@ def events(previous, current, *, aggregate_checks=False, compare_auto_merge=True
             if field not in before and field == 'merge_state' and p.get(field) != 'DIRTY':
                 continue
             changed = before.get(field) != p.get(field)
+            if changed and field == 'reviews' and not compare_carrier_display:
+                changed = _reviews_without_carrier(before.get(field)) != _reviews_without_carrier(p.get(field))
             if field == 'checks' and aggregate_checks:
                 conclusion = checks_conclusion(p)
                 changed = (before['head'], checks_conclusion(before)) != (p['head'], conclusion)

@@ -311,8 +311,9 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
                     if initial or checks:
                         return {'pr': number, 'events': initial + checks, **churn}
                 else:
-                    changes = [e for e in github.events(before, after, aggregate_checks=True)
-                               if e.get('pr') == number]
+                    changes = [e for e in github.events(
+                        before, after, aggregate_checks=True, compare_carrier_display=False)
+                        if e.get('pr') == number]
                     changes += _queue_events(before, after, number)
                     if changes:
                         _receipt(pr_state, caller, number, _initial_events(after, number), record_only=True)

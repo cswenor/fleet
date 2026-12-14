@@ -213,16 +213,20 @@ class Session:
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
 
-    def allows_optional_rest(self):
-        """Spend one REST request only with room above the reserve afterwards."""
+    def optional_rest(self, endpoint):
+        """One REST GET, using only the verified token that supplied the budget."""
+        from .github_auth import resolve
         now = time.time()
         budget = self.budget
-        if (self.blocked_until <= now and budget and budget['limit'] > 0
-                and budget['reset'] > now
+        if (self.environment is not None and self.blocked_until <= now
+                and budget and budget['limit'] > 0 and budget['reset'] > now
                 and (budget['remaining'] - 1) * 10 > budget['limit']):
-            return True
+            cached, _ = resolve(self.c, deadline=self.deadline, cached_only=True)
+            if cached is not None and cached['GH_TOKEN'] == self.environment['GH_TOKEN']:
+                page, _ = self._page(self.c, endpoint, (), refresh_identity=False)
+                return page
         self.stats['optional_skipped_budget'] = self.stats.get('optional_skipped_budget', 0) + 1
-        return False
+        return None
 
     def check_deadline(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
@@ -349,8 +353,8 @@ class Session:
         # existing rejection rather than silently changing its return shape.
         raise CommandError('invalid command JSON')
 
-    def _page(self, c, endpoint, headers):
-        if self.c.get('github', {}).get('read_auth'):
+    def _page(self, c, endpoint, headers, *, refresh_identity=True):
+        if refresh_identity and self.c.get('github', {}).get('read_auth'):
             self._refresh_identity()
         if self.require_app and self.auth.get('kind') != 'app_installation':
             raise CommandError('App read identity unavailable', code='app_read_unavailable')

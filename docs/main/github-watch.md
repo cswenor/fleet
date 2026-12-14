@@ -154,10 +154,10 @@ TASK-65 adds conditional REST reads and private supervisor caches. Use
 Compare budgets only within the same token pool; builder App tokens need the
 README's read permissions. Below 10% REST remaining, GitHub collection backs off
 without stopping local health; one nonurgent budget report marks the reset window.
-Direct App-backed watches collect required PR and merge-group data before
-checking display-only review ancestry. Each optional REST read needs enough
-budget to leave more than 10% remaining; `--debug` counts skipped reads as
-`optional_skipped_budget`. Skipping leaves the approval on its original head.
+Direct App-backed watches collect PR and merge-group data before optional review
+ancestry. Each ancestry read must leave over 10% REST budget without renewing
+the token. `--debug` counts `optional_skipped_budget`; carrier display changes
+alone do not wake the watch or move an approval.
 Optional Actions/queue permission failures retain check/group failures and report
 unknown data instead of terminating a watch. Required errors include sanitized
 endpoint paths and bounded diagnostics. Never transfer another project's token

@@ -74,6 +74,17 @@ class ReadAuthTests(unittest.TestCase):
         self.assertEqual(self.client.request.call_args.args[2], expected)
         self.scope.request.assert_any_call('DELETE', '/installation/token')
 
+    def test_optional_rest_skips_token_renewal_even_with_available_budget(self):
+        with github_api.Session(self.c) as session:
+            session.require_app = True
+            session.budget = {'remaining': 52, 'limit': 500, 'reset': 5000}
+            self.clock.return_value = 4540
+            with patch.object(commands, '_execute') as transport:
+                self.assertIsNone(session.optional_rest('repos/owner/repo/git/commits/head'))
+            transport.assert_not_called()
+            self.assertEqual(self.issued, 2)
+            self.assertEqual(session.stats['optional_skipped_budget'], 1)
+
     def test_unresolved_repo_id_does_not_mint_read_token(self):
         rows = self.repositories['repositories']
         for fields in ({}, {'id': '1234'}, {'id': True}, {'id': 0}):
