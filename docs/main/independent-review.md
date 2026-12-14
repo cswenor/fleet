@@ -21,11 +21,13 @@ other repositories use their pinned declaration, not Fleet's model.
 #### Run the pinned recipe
 
 Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
-PR URL. Confirm `git remote get-url origin` points to that GitHub.com repository,
-not a fork. Use `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
-to identify the base, fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
-Before any fetch by URL, require `git ls-remote --get-url "$url"` to return that
-exact URL without rewriting it. Keep Git configuration unchanged during
+PR URL. Save `git remote get-url origin` as `REVIEW_ORIGIN` after verifying it
+points to that GitHub.com repository, not a fork. Identify the base branch with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
+Fetch that branch using `$REVIEW_ORIGIN` and set `REVIEW_RECIPE_COMMIT` to the
+fetched SHA, not `baseRefOid`. Before fetching, require
+`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that exact URL without
+rewriting it. Keep Git configuration unchanged during
 review; URL redirection (`insteadOf`, `pushInsteadOf`, or remote-dependent
 `includeIf`) is out of contract, and the acceptance recheck remains the backstop.
 Extract the Bash block from that exact revision with `git --no-replace-objects show`.
@@ -47,7 +49,7 @@ REVIEW_ORIGIN_RE='^(https://github\.com/|git@github\.com:|ssh://git@(github\.com
   jq -en --arg origin "${BASH_REMATCH[3]}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" \
     '($origin | ascii_downcase) == ($repo | ascii_downcase)' >/dev/null ||
   { printf '%s\n' "Review origin does not match the intended GitHub.com repository" >&2; false; }; } &&
-REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,headRefOid) &&
+REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid) &&
 { jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
     '(.url | ascii_downcase) == ($url | ascii_downcase)' <<< "$REVIEW_PR" >/dev/null ||
   { printf '%s\n' "GitHub returned a different PR" >&2; false; }; } &&
@@ -214,8 +216,9 @@ do not update. A Fleet manual verdict cannot authorize arming.
 Before accepting either verdict, match the intended repository, PR number and
 head to the private directory name and `review-input.json` written before omp.
 Match all six input fields to `review-receipt.json` beside it. Run the same
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
 lookup again and match the live PR URL, target branch and head to the receipt.
+Get the current target commit from the fetch below; `baseRefOid` can lag the tip.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` beside the receipt, not
 the current `origin`. Use `review_git` throughout and refuse if

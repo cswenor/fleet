@@ -1,12 +1,14 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Confirm `git remote get-url origin`
-points to that GitHub.com repository, not a fork. Identify the base with
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`,
-fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
-Before fetching, require `git ls-remote --get-url "$url"` to return that URL
-unchanged. Keep Git configuration unchanged; URL redirection is out of contract.
+from Fleet config or the intended PR URL. Save `git remote get-url origin` as
+`REVIEW_ORIGIN` after verifying it points to that GitHub.com repository, not a
+fork. Identify the base branch with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
+Fetch that branch using `$REVIEW_ORIGIN`, and set `REVIEW_RECIPE_COMMIT` to the
+fetched SHA, not `baseRefOid`. Before fetching, require
+`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that URL unchanged.
+Keep Git configuration unchanged; URL redirection is out of contract.
 Extract this recipe with
 `git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
 Bash (including on macOS).
@@ -23,7 +25,7 @@ REVIEW_ORIGIN=$(review_git remote get-url origin) &&
     $origin | capture("\\A(https://github\\.com/|git@github\\.com:|ssh://git@(github\\.com|ssh\\.github\\.com:443)/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\z")
     | (.slug | ascii_downcase) == ($repo | ascii_downcase)' >/dev/null ||
   { printf '%s\n' "Review origin does not match the intended GitHub.com repository" >&2; false; }; } &&
-REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,headRefOid) &&
+REVIEW_PR=$(GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid) &&
 { jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
     '(.url | ascii_downcase) == ($url | ascii_downcase)' <<< "$REVIEW_PR" >/dev/null ||
   { printf '%s\n' "GitHub returned a different PR" >&2; false; }; } &&
@@ -164,8 +166,9 @@ Resolve blocking findings and re-review the new head.
 
 Before accepting a verdict, match the intended repository, PR number and head
 to the artifact directory and its `review-input.json`. Run
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
-and match the live PR URL, target branch and head to that record.
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
+and match the live PR URL, target branch and head to that record. Get the
+current target commit from the fetch below; `baseRefOid` can lag the target tip.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` in the private review
 directory, not the current `origin`. Use `review_git` throughout and refuse if
