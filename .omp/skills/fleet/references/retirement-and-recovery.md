@@ -136,34 +136,33 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 never retry the turn or use `thread stop` to retire it. That emergency command
 submits a model turn.
 
-Before exit, verify the launch and checkout. Inspect staged and unstaged changes.
-Commit task-owned tracked WIP on the existing task branch, push it, and verify
-the remote branch head equals local HEAD. Leave unrelated files untouched. If
-tracked changes remain or preservation is unproven, stop. Record the pushed head,
-outstanding steering and concrete resume point on the task's Pad item. Do not
-mark unfinished work done or acknowledge unprocessed steering.
+Main uses one uninterrupted window:
 
-Inspect any retirement receipt. If exact process exit is already proven, skip
-input and verify the clean shell before reconciling. Otherwise, verify the exact
-launch, terminal incarnation, foreground OMP PID/starttime and live session lease.
-Require the exact pane to be done/idle, not interrupted, with any reported program
-status also done/idle. The current screen must show an idle footer and empty
-composer, with no background job, menu or dialog. If proof is incomplete or prior
-input ambiguous, stop.
-
-Before typing, exclude all other pane input through verified exit. Coordinate
-with other operators and verify the project supervisor is already inactive or
-running with delivery or builder wake disabled. Reconcile any earlier wake
-attempt; no wake may still be in flight or have unknown input. Withhold exit
-if quiescence cannot be proved. This procedure does not authorize stopping or
-reconfiguring a service; arrange an approved window if needed.
-
-Type `/exit` without submitting it. Confirm the composer contains exactly `/exit`
-and the OMP slash menu highlights `exit`; recheck pane identity and idle status.
-Only then press Enter once. This local command does not start a model turn.
-Verify that exact OMP process exited and the same-incarnation terminal has a
-clean foreground shell before `reconcile --evidence` as above. Record the error
-and Pad note as context, not exit proof. Use normal Main-approved `launch`,
-not `restart`, for any fresh work.
+1. Exclude all other pane input through verified exit. Coordinate with other
+   operators and verify the project supervisor is inactive or running with
+   delivery or builder wake disabled. Resolve in-flight or unknown wakes;
+   withhold input if quiescence is unproven. Arrange an approved window if
+   needed; this procedure does not authorize service changes.
+2. Inspect any retirement receipt. Verify exact launch, terminal incarnation,
+   foreground OMP PID/starttime and live session lease. Require a non-interrupted
+   done/idle pane and, if reported, done/idle program status. Verify the current
+   idle footer and empty composer; no background job, menu or dialog. Stop on
+   missing proof or ambiguous prior input. If exact exit is already proven,
+   verify the clean same-incarnation shell instead and send no input.
+3. Verify the branch and inspect staged and unstaged changes. Commit task-owned
+   tracked WIP, push it and verify the remote branch head equals local HEAD.
+   Leave unrelated files untouched; stop if tracked changes remain or preservation
+   is unproven. Record the pushed head, outstanding steering and concrete resume
+   point on Pad. Do not mark unfinished work done or acknowledge unapplied steering.
+4. Before typing, recheck quiescence, launch identity, idle/empty composer and
+   clean tracked checkout at the recorded HEAD. If interrupted before input,
+   invalidate the handoff and repeat the proof from step 1. Type `/exit` without
+   Enter, confirm exactly `/exit` in the composer with `exit` highlighted in the
+   slash menu, and recheck pane identity and idle status. Only then press Enter
+   once. This local command starts no model turn. Never retry ambiguous input.
+5. Positively verify exact OMP PID/starttime exit and a clean same-incarnation
+   foreground shell, then use `reconcile --evidence` as above. Record the final
+   error and Pad note as context, not exit proof. Any fresh work uses normal
+   Main-approved `launch`, not `restart`.
 
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).

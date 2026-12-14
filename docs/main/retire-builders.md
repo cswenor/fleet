@@ -211,19 +211,20 @@ Upstream geometry/resize API changes require an owner decision. See
 
 ### Legacy builder stopped with an error
 
-`restart` requires a normal final stop, not `stopReason=error` (e.g. provider
-refusal). Don't retry the turn or use emergency `thread stop`, which submits one.
+`restart` rejects `stopReason=error` (e.g. provider refusal). Don't retry the
+turn or use `thread stop`, which submits an emergency turn.
 
-Main verifies the launch and branch, preserves unrelated files, commits all
-task-owned tracked WIP, and verifies the pushed branch head before recording it,
-outstanding steering and the resume point on Pad. If tracked changes remain or
-preservation is unproven, stop. Don't mark work done or acknowledge unprocessed
-steering.
-
-Follow [manual exit and reconcile steps 1–3](#manual-recovery-after-agent_prompt_blocked).
-Use the final error and Pad note instead of settled completion, not identity or
-idle proof. Before typing, [exclude competing pane input and reconcile pending wakes](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error).
-`/exit` is local. In `--evidence`, the error and note are context, not exit proof.
+Main follows one [quiescent window](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error):
+1. Exclude competing input through verified exit and resolve wakes. Prove
+   identity and positive idle per [manual step 1](#manual-recovery-after-agent_prompt_blocked),
+   without requiring settled completion.
+2. Commit task-owned tracked WIP on its branch; preserve unrelated files.
+   Verify clean tracked state and matching remote HEAD. Record it, outstanding
+   steering and the resume point on Pad. Don't mark unfinished work done.
+3. Recheck quiescence, launch, idle and clean checkout at that HEAD. Use manual
+   steps 2–3 for local `/exit`, positive exit proof and reconcile. Error and Pad note are
+   context, not exit proof. If interrupted before input, invalidate the handoff
+   and start over; never retry ambiguous input.
 
 ### Manual recovery after agent_prompt_blocked
 
