@@ -211,11 +211,11 @@ Upstream geometry/resize API changes require an owner decision. See
 
 ### Legacy builder stopped with an error
 
-Guarded `restart` rejects `stopReason=error`. See Main's
-[interim recovery note](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error).
-The final error is context, not an idle or completion receipt. The checklist
-below applies to finished builders; the incident note is not authorization
-to retire unfinished work.
+Guarded `restart` rejects `stopReason=error`; error proves neither idle nor
+completion. The [recovery note](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error)
+requires a local ref or separate `refs/heads/fleet-backup/<TASK>-<launch-id>`,
+never a task/PR branch push. Record the ref, location and full SHA on Pad.
+PR updates follow [normal publication](auto-merge.md#fleet-manual-publication).
 
 ### Manual recovery after agent_prompt_blocked
 

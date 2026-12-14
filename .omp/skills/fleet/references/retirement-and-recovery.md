@@ -138,6 +138,18 @@ not a retirement authorization. An error is not completion. Leave the lane
 occupied and escalate to Main if any input, work, or steering is in flight,
 unaccounted for, or could change before exit. Do not retry ambiguous input.
 
-> Fleet Main: yes, there's a supported manual path, and it doesn't send the refusing model any turn. (1) Preserve work first: in each lane, push the unpublished commits to the task branch (ordinary git push from the worktree; no rewrite), and record the outstanding steering verbatim plus the resume point (branch, head, next step) as a Pad comment on that task, so nothing is lost when the session ends. (2) Then follow docs/main/retire-builders.md 'Manual recovery after agent_prompt_blocked' steps 1-3 (Main-only). /exit is a local OMP slash command, not a model turn: verify the exact launch, pane, incarnation and OMP PID; idle and empty composer; type /exit as text, confirm the menu highlights exit, then Enter once; verify the exact PID exited and a clean shell. (3) Record 'fleet --config CONFIG reconcile --slot PATH --launch EXACT_ID --evidence "final stopReason=error (cyber_policy); work pushed at SHA; steering recorded on Pad <comment>; positive exit and clean shell"'. Never use thread stop or restart for these. The successor launch resumes from the Pad note. The docs gap is tracked as Fleet TASK-464.
+1. Keep unpublished commits on a durable local ref, or push them only to a
+   separate backup ref such as `refs/heads/fleet-backup/<TASK>-<launch-id>`.
+   Do not update the remote task branch or any PR head as part of recovery,
+   whether or not a PR is open, armed or queued. Record the backup ref (and
+   where to find it), full commit SHA, outstanding steering and next step in
+   the Pad resume note. A successor uses the normal
+   [review and publication procedure](review-and-publication.md) to update the
+   PR branch: verify disarm/dequeue first if armed or queued, then require
+   fresh exact-head review, CI and any required Main GO before merge.
+2. For a finished builder, Main follows steps 1–3 of the linked runbook.
+   `/exit` is a local command, not a model turn. Do not use `thread stop`
+   or `restart` for this recovery. After verified exit and clean shell,
+   include the Pad resume note reference with that proof when reconciling.
 
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
