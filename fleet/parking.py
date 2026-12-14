@@ -98,7 +98,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     index = git('ls-files', '-v', '-z', text=False)
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    status = git('status', '--porcelain=v2', '--branch', '--untracked-files=no').split('\n')
+    # Branch headers are needed; a divergence walk after the tracked scan is not.
+    status = git('status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--untracked-files=no').split('\n')
     if any(line and not line.startswith('# ') for line in status):
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     if f'# branch.head {branch}' not in status or f'# branch.oid {head}' not in status:
