@@ -57,11 +57,16 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language, narrow_attributes=True)
 
-    def test_review_refuses_target_attributes_starting_with_bom(self):
+    def test_review_recovers_target_attributes_starting_with_bom(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, target_bom=True)
+
+    def test_review_refuses_candidate_attributes_starting_with_bom(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             for path in ('.gitattributes', 'nested/.gitattributes'):
                 with self.subTest(recipe=recipe, path=path), tempfile.TemporaryDirectory() as directory:
-                    self.check_fetch(Path(directory), recipe, language, target_bom=path)
+                    self.check_fetch(Path(directory), recipe, language, candidate_bom=path)
 
     def test_fetch_refuses_second_url_rewrite(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
@@ -89,7 +94,7 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
 
     def check_fetch(self, scratch, recipe, language, *, rewrite=False,
-                    narrow_attributes=False, target_bom=None):
+                    narrow_attributes=False, target_bom=False, candidate_bom=None):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
@@ -104,7 +109,7 @@ class ReviewOriginTests(unittest.TestCase):
         if recipe == PORTABLE_RECIPE:
             shutil.copytree(FLEET_ROOT / '.omp/skills/fleet', consumer / '.omp/skills/fleet')
         for path in (recipe, PORTABLE_RECIPE.parent / 'review-policy.md',
-                     Path('.omp/unadvised-review.yml')):
+                     PORTABLE_RECIPE.parent / 'review-attr-source.sh', Path('.omp/unadvised-review.yml')):
             dest = consumer / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(FLEET_ROOT / path, dest)
@@ -123,9 +128,11 @@ class ReviewOriginTests(unittest.TestCase):
             (consumer / 'nested').mkdir()
             (consumer / 'nested/.gitattributes').write_text('*.txt -diff\n')
         if target_bom:
-            path = consumer / target_bom
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('\ufeff' + target_rule)
+            (consumer / '.gitattributes').write_text('\ufeff' + target_rule)
+            (consumer / 'nested').mkdir()
+            (consumer / 'nested/.gitattributes').write_text('\ufeffencoded.txt diff\n')
+            # Without the nested first rule Git reports only a binary summary.
+            (consumer / 'nested/encoded.txt').write_bytes(b'\0before\n')
         (consumer / 'later').mkdir()
         (consumer / 'later/.gitattributes').write_text('# comment\n\ufeff# later line\n')
         # Git's default binary sniff only checks the first 8,000 bytes.
@@ -139,12 +146,16 @@ class ReviewOriginTests(unittest.TestCase):
         (consumer / 'change.txt').write_text('candidate change\n')
         (consumer / '.gitattributes').write_text(candidate_rule)
         (consumer / 'late.bin').write_bytes(late_nul + b'after\n')
-        if target_bom and target_bom != '.gitattributes':
-            (consumer / target_bom).unlink()
+        if target_bom:
+            (consumer / 'nested/.gitattributes').unlink()
+            (consumer / 'nested/encoded.txt').write_bytes(b'\0after\n')
         if narrow_attributes:
-            (consumer / 'nested/.gitattributes').write_text('\ufeff*.txt diff\n')
-        git('add', '-u')
-        git('add', 'change.txt')
+            (consumer / 'nested/.gitattributes').write_text('*.txt diff\n')
+        if candidate_bom:
+            path = consumer / candidate_bom
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('\ufeff' + candidate_rule)
+        git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
         verified = 'ssh://git@github.com/owner/project.git'
@@ -190,10 +201,10 @@ class ReviewOriginTests(unittest.TestCase):
             self.assertIn('Git rewrites the verified review URL', result.stderr)
             self.assertNotIn('unexpected SSH destination', result.stderr)
             return
-        if target_bom:
+        if candidate_bom:
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn('remove the UTF-8 BOM from target attributes', result.stderr)
-            self.assertIn(':' + target_bom, result.stderr)
+            self.assertIn('remove the UTF-8 BOM from candidate attributes', result.stderr)
+            self.assertIn(candidate_bom, result.stderr)
             self.assertFalse(any((scratch / 'reviews').glob('*/diff.patch')))
             return
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -203,14 +214,21 @@ class ReviewOriginTests(unittest.TestCase):
         patch = (artifacts / 'diff.patch').read_text()
         if not narrow_attributes:
             self.assertIn('+candidate change\n', patch)
-        self.assertIn('-' + target_rule, patch)
+        self.assertIn('-' + ('\ufeff' if target_bom else '') + target_rule, patch)
         self.assertIn('+' + candidate_rule, patch)
         if narrow_attributes:
             self.assertIn('diff --git a/nested/.gitattributes b/nested/.gitattributes\n', patch)
-            self.assertIn('-*.txt -diff\n+\ufeff*.txt diff\n', patch)
+            self.assertIn('-*.txt -diff\n+*.txt diff\n', patch)
+        if target_bom:
+            self.assertIn('stripping the UTF-8 BOM from target attributes .gitattributes', result.stderr)
+            self.assertIn('stripping the UTF-8 BOM from target attributes nested/.gitattributes', result.stderr)
+            self.assertIn('-\ufeffencoded.txt diff\n', patch)
+            self.assertIn('-\0before\n+\0after\n', patch)
+            self.assertEqual(git('status', '--porcelain'), '')
+            self.assertEqual(git('write-tree'), git('rev-parse', 'HEAD^{tree}'))
         self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
         if recipe == MANUAL_RECIPE:
-            self.assertEqual(int(count), 3)
+            self.assertEqual(int(count), 5 if target_bom else 3)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']

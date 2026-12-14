@@ -38,8 +38,11 @@ raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 Review diffs require Git 2.41+ (`--attr-source`). Use the pinned target's
 committed attributes, except that changed `.gitattributes` always get a text
-diff. Review refuses a UTF-8 BOM at the start of any target `.gitattributes`:
-Git can silently ignore its first rule. Ambient attributes (`.git/info/attributes`,
+diff. Remove any leading UTF-8 BOM from the candidate's `.gitattributes` files
+before review. If the target has a BOM, the
+[pinned helper](../../.omp/skills/fleet/references/review-attr-source.sh) warns
+and strips it only in the temporary attribute source; the patch still compares
+the original commits. Ambient attributes (`.git/info/attributes`,
 `core.attributesFile`, system attributes) are out of contract.
 
 ```bash
@@ -103,18 +106,9 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
 REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
-(
-  set -o pipefail
-  { LC_ALL=C review_git --no-literal-pathspecs grep --basic-regexp --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
-    [ "$?" -eq 1 ]; } |
-    while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _; do
-      if [ "$line" = 1 ]; then
-        printf 'Review refused: remove the UTF-8 BOM from target attributes %q.\n' "$path" >&2
-        exit 1
-      fi
-    done
-) &&
-REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+review_git show "$TARGET_COMMIT:.omp/skills/fleet/references/review-attr-source.sh" > "$REVIEW_DIR/review-attr-source.sh" &&
+REVIEW_ATTR_SOURCE=$(bash "$REVIEW_DIR/review-attr-source.sh" "$TARGET_COMMIT" "$REVIEW_HEAD" "$REVIEW_DIR/attributes.index") &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
 review_diff() {
   review_git "${REVIEW_DIFF[@]}" "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
   review_git "${REVIEW_DIFF[@]}" --text "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
