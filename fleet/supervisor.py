@@ -527,10 +527,9 @@ def _stuck_queue_entries(current, number):
     return []
 
 
-def _stuck_progress_unknown(current, number):
+def _stuck_progress_unknown(current, queue):
     return current.get('merge_queue_unknown', False) or any(
-        entry.get('progress_unknown', False)
-        for entry in _stuck_queue_entries(current, number))
+        entry.get('progress_unknown', False) for entry in queue)
 
 
 def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=None):
@@ -547,7 +546,12 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=N
         prior = timers.get(key)
         if prior is not None and prior.get('repo_id') != repo_id:
             prior = None
-        if _stuck_progress_unknown(current, p['number']):
+        queue = _stuck_queue_entries(current, p['number'])
+        # The project-wide sample only covers the default branch. A per-PR
+        # entry outside it (or unknown membership) cannot prove an empty queue.
+        uncovered = (notice_checks is not None and not queue
+                     and (p.get('merge_queue_entry') is not None or p.get('merge_queue_unknown')))
+        if uncovered or _stuck_progress_unknown(current, queue):
             if prior is not None:
                 active[key] = prior
             continue
@@ -562,7 +566,6 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=N
             progress['merge_state'] = p.get('merge_state')
             progress['checks'] = sorted(p.get('checks', []), key=lambda row: json.dumps(row, sort_keys=True))
         progress['reviews'] = sorted(reviews, key=lambda row: json.dumps(row, sort_keys=True))
-        queue = _stuck_queue_entries(current, p['number'])
         progress['queue'] = [
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
             for entry in queue]
@@ -1044,7 +1047,11 @@ def _record_local_notices(c, current, now, notice_checks):
     repo_id = current.get('repo_id')
     if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current or current.get('repo_move_error'):
         return
-    prs = {p['number']: p for p in current['prs']}
+    # None marks a known head mismatch, not a missing or empty check list.
+    # Treat a mixed-head row like an omission for both notices and retirement.
+    prs = {p['number']: p for p in current['prs'] if notice_checks.get(p['number'], '') is not None}
+    if len(prs) != len(current['prs']):
+        current = {**current, 'prs': prs.values()}
     previous = local_notices.progress(c)
     ledger = {'pr_progress': previous}
     try:
@@ -1412,7 +1419,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             if owning_terminal:
                 recipients.append(owning_terminal)
         if (event['key'].startswith('pr_stuck:') and current_g is not None
-                and _stuck_progress_unknown(current_g, event.get('pr'))):
+                and _stuck_progress_unknown(current_g, _stuck_queue_entries(current_g, event.get('pr')))):
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)
             continue

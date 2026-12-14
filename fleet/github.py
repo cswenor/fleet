@@ -547,19 +547,22 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             checks += [{'id': s['id'], 'name': s['context'], 'status': s['state'],
                         'conclusion': s['state'], 'completed_at': s.get('updated_at')}
                        for s in latest.values()]
-            if notice_checks is not None:
-                notice_checks[number] = _head_check_progress(raw_checks, latest)
-            elif pr_number is not None:
+            if pr_number is not None:
                 check_signatures[number] = {'raw': raw_checks, 'statuses': latest}
             comments = pages(c, f'repos/{repo}/pulls/{number}/comments?per_page=100')
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
             churn = {'churn': _pr_churn(p, reviews, comments)}
+            queue_head = None
             try:
-                _, queue_entry = _pr_queue(c, number)
+                queue_head, queue_entry = _pr_queue(c, number)
             except (CommandError, ValueError, KeyError, TypeError) as error:
                 unavailable.append(f'PR #{number} merge queue unavailable: {error}')
                 queue_unknown = True
+            if notice_checks is not None:
+                # The later queue read can prove the REST head has already moved.
+                notice_checks[number] = (None if queue_head and queue_head != sha
+                                         else _head_check_progress(raw_checks, latest))
         merged = p.get('merged_at')
         head_repo = (p['head'].get('repo') or {}).get('full_name') or ''
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],

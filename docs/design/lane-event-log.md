@@ -684,9 +684,11 @@ PR transitions to builders; it does not track inactivity.
 
 The stuck timer starts when a successful GitHub collection sees an active PR or
 new progress. An unchanged queued or running predecessor does not advance it.
-Unverified queue progress or an omitted PR retains its timer without emitting
-a stuck notice; a verified pause or terminal state clears it. No extra GitHub
-requests are made. Churn is recorded once per PR head while the journal is intact.
+A mismatched head or omitted PR retains its timer without emitting notices.
+Unverified queue progress (including a queue outside the observed default
+branch) withholds stuck notices. A verified pause or terminal state clears
+the timer. No extra GitHub requests are made. Churn is recorded once per PR
+head while the journal is intact.
 
 Keep `local-notice-progress.json` when recovering the journal. If only the
 journal is deleted, the next qualifying observation regenerates the same IDs

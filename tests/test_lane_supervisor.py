@@ -649,6 +649,31 @@ class LaneSupervisorTests(unittest.TestCase):
                 (self.directory / 'local-notices.json').unlink()
                 (self.directory / 'local-notice-progress.json').unlink()
 
+    def test_mixed_head_and_uncovered_queue_withhold_notice(self):
+        self.c['urgent'] = {'pr_stuck_minutes': 1}
+        pr = self.notice_pr()
+
+        def observe(now, pr, check_progress='observed-checks'):
+            self.github = {'repo_id': 123, 'prs': [pr], 'merge_queue': []}
+            self.notice_checks = {4: check_progress}
+            with patch.object(supervisor.time, 'time', return_value=now):
+                code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+            self.assertEqual(code, 0, err)
+            return state.read(self.c, 'local-notices', {}).get('notices', [])
+
+        self.assertEqual(observe(100, pr, None), [])  # No churn for the stale head.
+        self.assertEqual([row['kind'] for row in observe(101, pr)], ['pr_churn'])
+        checkpoint = state.read(self.c, 'local-notice-progress')
+        for at, row, progress in (
+                (161, pr, None),
+                (162, {**pr, 'draft': True}, None),  # Mixed evidence cannot clear the timer.
+                (163, {**pr, 'merge_queue_entry': {'id': 'outside-default'}}, 'observed-checks'),
+                (164, {**pr, 'merge_queue_unknown': True}, 'observed-checks')):
+            with self.subTest(at=at):
+                self.assertEqual([notice['kind'] for notice in observe(at, row, progress)], ['pr_churn'])
+                self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
+        self.assertEqual([row['kind'] for row in observe(165, pr)], ['pr_churn', 'pr_stuck'])
+
     def test_episode_starts_when_slow_github_observation_finishes(self):
         self.c['urgent'] = {'pr_stuck_minutes': 1}
         self.c['github'] = {'pr_churn': {'enabled': False}}

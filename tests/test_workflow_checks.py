@@ -26,7 +26,8 @@ class WorkflowChecksTests(unittest.TestCase):
         github._pr_group_cache.clear()
         self.addCleanup(github._pr_group_cache.clear)
 
-    def collect(self, checks, runs, statuses=(), *, check_pages=None, clear_cache=True, notice_checks=None):
+    def collect(self, checks, runs, statuses=(), *, check_pages=None, clear_cache=True,
+                notice_checks=None, queue_head='sha'):
         project = notice_checks is not None
         # Each fixture represents independent remote history unless polling again.
         if clear_cache:
@@ -41,7 +42,9 @@ class WorkflowChecksTests(unittest.TestCase):
         def response(c, *args):
             endpoint = args[-1]
             if args[1] == 'graphql':
-                return {'data': {'repository': {'pullRequest': {'mergeQueueEntry': None}}}}
+                return {'data': {'repository': {'pullRequest': {
+                    'headRefOid': queue_head, 'mergeQueueEntry': None,
+                }}}}
             if endpoint == 'repos/owner/repo/pulls/7':
                 return pr
             if project and endpoint == 'repos/owner/repo':
@@ -86,6 +89,12 @@ class WorkflowChecksTests(unittest.TestCase):
         checks[1] = check(12, 2, status='completed', conclusion='success')
         self.collect(checks, [workflow(1), workflow(2)], notice_checks=completed_checks)
         self.assertNotEqual(observed_checks[7], completed_checks[7])
+
+    def test_later_queue_read_rejects_mixed_head_for_notice_producer_only(self):
+        evidence = {}
+        snapshot = self.collect([], [], notice_checks=evidence, queue_head='new-sha')
+        self.assertEqual(snapshot['prs'][0]['head'], 'sha')
+        self.assertEqual(evidence, {7: None})
 
     def test_cancelled_replacement_pending_success_and_failure(self):
         for status, conclusion in [('in_progress', None), ('completed', 'success'),
