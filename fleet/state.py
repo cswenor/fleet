@@ -123,6 +123,21 @@ def open_private_regular(path, flags):
 
 
 @contextmanager
+def existing_read_lease(root, name):
+    """Exclude writers on their existing lock inode without writing state."""
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError('unsafe fleet state directory')
+    path = root / (name + '.lock')
+    with os.fdopen(open_private_regular(path, os.O_RDONLY), 'rb') as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(f'fleet {name} already running') from exc
+        yield
+
+
+@contextmanager
 def open_regular_read(path):
     """Open existing data without waiting on a nonregular entry such as a FIFO."""
     with open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as file:

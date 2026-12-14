@@ -77,7 +77,7 @@ def main():
         command.add_argument('--pad-ref', required=True, metavar='TASK-N',
                              help='Pad task with the recorded claims and dispositions')
     p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
-    p.add_argument('--evidence', required=True, help='one-line disposition with the exact STOP and PARK IDs')
+    p.add_argument('--evidence', required=True, help='one-line disposition with exact STOP/PARK IDs and former receipt digests')
     p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
     p.add_argument('--launch', required=True, dest='launch_id')
     p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')

@@ -106,10 +106,11 @@ input, and active PARK all still block. Run fresh `claims` and `attest` only
 after these checks; a saved attestation alone does not prove that the former-pane
 check ran.
 
-If `claims` or the scratch importer refuses an unconfigured path, retain the
-evidence and stay on legacy authority. The manual check does not override the
-refusal. Do not edit or omit receipts, add the former slot to the config, or
-copy logs from a different source to work around it.
+Review every row in `claims.former_slots`, including nested retirement inputs
+and both launch IDs in governor PARK history. A newer receipt does not settle
+an ambiguous earlier input. If attestation or import refuses, retain the
+evidence and stay on legacy authority. Do not edit or omit receipts, add a
+former slot to the config, or copy logs from a different source.
 
 ### Record the reviewed dispositions
 
@@ -126,14 +127,16 @@ its request key and the identity the governor actually selected, with its
 slot and pane incarnation. The slot's last launch receipt may be unrelated.
 
 ```sh
-DISPOSITION="Dispositions verified on $PAD_TASK; EXACT-IDS: $STOP_IDS $PARK_LAUNCH_IDS $PARK_REQUEST_IDS"
+DISPOSITION="Dispositions verified on $PAD_TASK; EXACT-IDS: $STOP_IDS $PARK_LAUNCH_IDS $PARK_REQUEST_IDS $FORMER_DIGESTS"
 fleet --config "$CONFIG" lane-cutover attest --digest "$REVIEWED_DIGEST" \
   --pad-ref "$PAD_TASK" --evidence "$DISPOSITION"
 ```
 
 Attest compares the reviewed digest under lock and writes `lane-cutover.json`
-only on a match. Set the three ID variables to the space-separated values from
-`stop_ids`, `park_ids` and `park_request_ids` respectively (empty if none).
+only on a match. Use the space-separated `stop_ids`, `park_ids`, `park_request_ids` and
+`former_receipt_digests` from `claims` (empty if none). A former-slot
+attestation records the exact receipts Main dispositioned; it does not cache
+vacancy for import.
 If a claim changes, or a not-yet-imported attestation
 predates task-bound digests, repeat review, disposition and attestation before
 taking another copy. Never edit receipts to manufacture vacancy.
@@ -156,7 +159,10 @@ taking another copy. Never edit receipts to manufacture vacancy.
    withhold capacity if `pad_workspace` differs from the imported attestation,
    including after later launches or retirement.
 3. While still frozen, verify the live import inputs are unchanged from the
-   copied receipts. Check that **none** of the destination `slot-*.jsonl` names
+   copied receipts. For a cutover with former slots, repeat the complete
+   configured and former roster check immediately before switching.
+   Refusal or an unknown observation leaves legacy authoritative, even if the
+   scratch lanes show `FREE`. Check that **none** of the destination `slot-*.jsonl` names
    exists, including symlinks. Keep each existing legacy `slot-*.lock` in
    place: both modes lease the same inode. It must be a private regular file,
    not a symlink or hard link. For a missing lock only, copy its matching

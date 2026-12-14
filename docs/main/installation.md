@@ -113,9 +113,14 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    ```
 
    Stop on any copy error or incomplete source. Still using the original
-   `XDG_STATE_HOME`, run the file-only importer below. Its output is written
-   to `COPY`, not `SOURCE`. Do not use `COPY` as the configured state directory
-   for the import itself.
+   `XDG_STATE_HOME`, run the importer below. It writes to `COPY`, not `SOURCE`.
+   Do not use `COPY` as the configured state directory for the import itself.
+   Configured-only import remains file-only. With former slots, the importer
+   requires both existing canonical supervisor and launcher leases, matching
+   canonical claims and Main disposition, and a fresh complete Orca roster.
+   A held or missing lease, incomplete roster or matching pane refuses before
+   any scratch lane log is written. Keep the supervisor inactive and other
+   writers and native actions frozen through the authority switch.
 
    ```bash
    python3 -c 'import json, sys
