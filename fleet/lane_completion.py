@@ -1,8 +1,9 @@
 """Read-only completion proof for a disposable journal-backed launch."""
 
 from dataclasses import dataclass
-from math import isfinite
+from math import floor, isfinite
 import re
+from urllib.parse import urlencode
 
 from . import dispatcher
 from .commands import CommandError, gh, json_run, run
@@ -119,6 +120,52 @@ def select_attested_merge(c, lane: Snapshot, *, pr: int):
         raise ValueError('merged PR has no valid final head SHA')
     return {'kind': 'merge', 'finished_ref': lane.ref, 'pr': pr, 'head_sha': head_sha,
             'source_branch': source_branch, 'merged_at': merged_at}
+
+
+def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
+    """Check Pad and branch history without interpreting the settled result's prose."""
+    _require_started(lane)
+    request = lane.request
+    repo, repo_id, branch = request.get('repo'), request.get('repo_id'), request.get('branch')
+    if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1 or not branch):
+        raise ValueError('no-PR attestation requires the repository and branch recorded at launch')
+    if (request.get('pad_workspace') != c['pad_workspace']
+            or not request.get('pad_workspace_id') or not request.get('pad_item_id')):
+        raise ValueError('no-PR attestation requires the Pad workspace and item recorded at launch')
+    if not isfinite(settled_at) or settled_at <= lane.accepted_at:
+        raise ValueError('no-PR attestation requires settlement after launch acceptance')
+    _require_clock(c)
+    require_investigation_done(c, lane)
+
+    root = f'https://api.github.com/repos/{c["repo"]}'
+    query = urlencode({'state': 'closed', 'head': f'{repo.split("/")[0]}:{branch}', 'per_page': 100})
+    unavailable = 'could not verify merged PR history for the launch branch'
+    try:
+        if gh(c, 'api', root)['id'] != repo_id:
+            raise ValueError('GitHub repository ID changed')
+        pages = gh(c, 'api', '--paginate', '--slurp', f'{root}/pulls?{query}')
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+            raise ValueError('invalid GitHub PR pages')
+        for page in pages:
+            for pull in page:
+                merged = pull['merged_at']
+                if merged is None:
+                    continue
+                # GitHub reports whole seconds; a merge in the launch second
+                # cannot be proven to precede launch acceptance.
+                if _timestamp(merged).timestamp() < floor(lane.accepted_at):
+                    continue
+                head = pull['head']
+                if head['ref'] != branch:
+                    continue
+                if pull['base']['repo']['id'] != repo_id:
+                    raise ValueError('GitHub PR base repository ID changed')
+                if head['repo']['id'] == repo_id:
+                    raise ValueError(f"PR #{pull['number']} merged from the launch branch at or after launch")
+    except (CommandError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(unavailable) from exc
+    return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):

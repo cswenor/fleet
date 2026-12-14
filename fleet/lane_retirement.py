@@ -4,7 +4,7 @@ import sys
 
 from . import health, lane_threads, lanelog, steering
 from .commands import CommandError, orca
-from .lane_completion import _NO_PR, select_attested_merge, select_merge
+from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
 
@@ -85,6 +85,8 @@ def _completion(c, lane, pr, *, attestation=None):
     if parked:
         if pr is not None:
             raise ValueError('PARK retirement does not accept --pr')
+        if attestation is not None:
+            raise ValueError('PARK retirement does not accept --attest-no-pr')
         receipt = attempt.get('park', {})
         if (lane.last_event != 'parked' or not receipt.get('recorded')
                 or receipt.get('resume_note') != lane.park['resume_note']):
@@ -97,44 +99,48 @@ def _completion(c, lane, pr, *, attestation=None):
     if 'run' not in lane.request:
         if pr is not None:
             raise ValueError('startup probe does not accept a PR')
+        if attestation is not None:
+            raise ValueError('startup probe does not accept --attest-no-pr')
         return None
     result = attempt.get('result', {})
     if 'settled_at' not in result:
         raise ValueError('retirement requires the exact canonical attempt to be settled')
-    if pr is None:
+    if attestation is not None:
+        if not result.get('recorded') or not result.get('message_id'):
+            raise ValueError('attested retirement requires the recorded canonical result message')
+        proof = (select_attested_no_pr(c, lane, settled_at=result['settled_at']) if pr is None
+                 else select_attested_merge(c, lane, pr=pr))
+        proof['attestation'] = {**attestation, 'result_message_id': result['message_id']}
+    elif pr is None:
         proof = lane_threads._investigation_completion(c, lane, attempt)
         return {**proof, 'launch_id': lane.launch_id}
-    if attestation is None:
+    else:
         if _NO_PR.search(result['body']):
             raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
         proof = select_merge(c, lane, pr=pr)
-    else:
-        if not result.get('recorded') or not result.get('message_id'):
-            raise ValueError('attested retirement requires the recorded canonical result message')
-        proof = select_attested_merge(c, lane, pr=pr)
-        proof['attestation'] = {**attestation, 'result_message_id': result['message_id']}
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
         raise ValueError('retirement requires repository and Pad identities recorded at launch')
     return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
 
 
-def retire(c, slot, launch_id, *, pr=None, attest_pr=None, evidence=None):
+def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
         raise ValueError('log-mode retirement requires local Linux process proof')
     attestation = None
-    if attest_pr is None:
+    if attest_pr is None and not attest_no_pr:
         if evidence is not None:
-            raise ValueError('retire --evidence requires --attest-pr')
+            raise ValueError('retire --evidence requires --attest-pr or --attest-no-pr')
         actor = steering._main_terminal(c, operation='retire')
     else:
-        if pr is not None:
-            raise ValueError('retire --attest-pr and --pr are mutually exclusive')
+        if pr is not None or (attest_pr is not None and attest_no_pr):
+            raise ValueError('retire --pr, --attest-pr and --attest-no-pr are mutually exclusive')
+        operation = 'retire --attest-no-pr' if attest_no_pr else 'retire --attest-pr'
         if evidence is None or not evidence.strip() or len(evidence) > 2000 or not evidence.isprintable():
-            raise ValueError('retire --attest-pr requires one non-empty printable line of evidence (at most 2000 characters)')
-        actor = steering._main(c, operation='retire --attest-pr')
+            raise ValueError(f'{operation} requires one non-empty printable line of evidence (at most 2000 characters)')
+        actor = steering._main(c, operation=operation)
         pr = attest_pr
         attestation = {'evidence': evidence, 'terminal': actor, 'run': c['coordinator']['run']}
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:

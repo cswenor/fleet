@@ -43,7 +43,9 @@ def main():
     pr.add_argument('--pr', type=int,
                     help='known merged PR; omit for a Pad-done investigation, completed PARK or historical startup probe')
     pr.add_argument('--attest-pr', type=int, help='Run-bound Main attests the exact merged PR; requires --evidence')
-    p.add_argument('--evidence', help='non-secret evidence for --attest-pr')
+    pr.add_argument('--attest-no-pr', action='store_true',
+                    help='Run-bound Main attests a settled Pad-done attempt without a merge; requires --evidence')
+    p.add_argument('--evidence', help='non-secret evidence for --attest-pr or --attest-no-pr')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -248,7 +250,8 @@ def main():
         if args.command == 'retire':
             from .lane_retirement import retire
             print(json.dumps(retire(c, args.slot, args.launch_id, pr=args.pr,
-                                    attest_pr=args.attest_pr, evidence=args.evidence), indent=2))
+                                    attest_pr=args.attest_pr, attest_no_pr=args.attest_no_pr,
+                                    evidence=args.evidence), indent=2))
             return 0
         if args.command == 'review-bot':
             if args.review_bot_command == 'init':
