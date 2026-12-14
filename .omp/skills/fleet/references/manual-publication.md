@@ -11,8 +11,8 @@ Where Main GO is required, take **all** other inputs from that ruling, not
 from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
 `GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (target commit), and
 `GATED_SESSION` (reviewer session ID). Otherwise take them from the accepted
-review. Reconfirm its applicable policy paths. The live target must still be
-the exact commit whose policy and overlay were accepted.
+review. Reconfirm its applicable policy paths. The live target tip must still
+equal the reviewed target SHA, not merely share its merge base or policy blobs.
 
 Run the guard and synchronous merge together, with no intervening work. Use the
 project's configured `merge_method` in place of `squash` if different.
@@ -63,6 +63,8 @@ reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
 `--auto` or `--admin`.
 
 If a lookup fails, do not merge. On a retarget, restore the authorized branch
-and recheck. For a changed target commit or head, obtain a fresh review and
-any required GO, with CI green for the exact head. GitHub enforces the head
-match at merge time; the target check is a preflight, not an atomic lock.
+and recheck. If the target tip moved, rerun review pinned to the new tip:
+new target commits can change the merged result. A changed head also requires
+fresh review. Obtain any required new GO, with CI green for the exact head.
+GitHub enforces the head match at merge time; the target check is a preflight,
+not an atomic lock.
