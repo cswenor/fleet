@@ -135,9 +135,10 @@ Main rechecks the live owner and branch, failing check, and canonical session
 progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.
 
 **TASK-428:** Legacy [event hooks](../README.md#local-hooks) use durable jobs
-keyed by delivery receipt. Failed hooks retry independently of notice delivery,
-including after a restart reclassifies a receipted merge-group cancellation.
-Log mode is unchanged.
+keyed by the notice pass's per-recipient delivery receipt. Failed hooks retry
+independently, including after restart reclassifies a receipted merge-group
+cancellation. Early lane-free receipt recovery remains TASK-435. Log mode is
+unchanged.
 
 **TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
