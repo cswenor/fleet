@@ -49,17 +49,25 @@ def completion(c, ref, launch):
 def _evidence(c, ref, launch, slot, resume_note, attempt):
     from .restart import _launch_time, _timestamp
     launched = _launch_time(launch)
-    actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
+    git_env = os.environ.copy()
+    overrides = sorted(git_env.keys() & {'GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'})
+    if overrides:
+        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
+
+    def git(*args, text=True):
+        return run(['git', *args], slot, text=text, env=git_env)
+
+    actual = str(Path(git('rev-parse', '--show-toplevel').strip()).resolve())
     if actual != str(Path(slot).resolve()):
         raise ValueError('park requires the actual launched git worktree')
-    if run(['git', 'config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout'], slot).strip() == 'true':
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
         raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
-    index = run(['git', 'ls-files', '-v', '-z'], slot, text=False)
+    index = git('ls-files', '-v', '-z', text=False)
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
+    if git('status', '--porcelain', '--untracked-files=no').strip():
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    untracked = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
+    untracked = git('ls-files', '--others', '--exclude-standard', '-z', text=False)
     tolerated = []
     untracked_count = 0
     for relative in untracked.split(b'\0'):
@@ -68,12 +76,12 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         untracked_count += 1
         if len(tolerated) < 50:
             tolerated.append(os.fsdecode(relative))
-    branch = run(['git', 'branch', '--show-current'], slot).strip()
+    branch = git('branch', '--show-current').strip()
     if not branch or branch != attempt.get('branch'):
         raise ValueError('park requires the local current task branch opened by this attempt')
-    head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
+    head = git('rev-parse', 'HEAD').strip()
     remote_ref = 'refs/heads/' + branch
-    remote = run(['git', 'ls-remote', '--exit-code', '--heads', 'origin', remote_ref], slot).splitlines()
+    remote = git('ls-remote', '--exit-code', '--heads', 'origin', remote_ref).splitlines()
     if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
             or remote[0].split() != [head, remote_ref]):
         raise ValueError('park requires HEAD pushed to the actual origin branch head')

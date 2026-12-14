@@ -785,13 +785,20 @@ class RetirementTests(unittest.TestCase):
                     patch.object(restart.threads, 'request', return_value={'run': None}), \
                     patch.object(restart.threads, 'orca', side_effect=self.orca), \
                     patch.object(restart.threads, 'pad'), \
-                    patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}), \
+                    patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}) as park_send, \
                     patch.object(parking, 'json_run', side_effect=lambda argv, cwd: [{
                         'id': 'resume', 'body': 'Resume on the pushed branch.',
                         'created_at': '2099-01-01T00:00:00Z',
                         'item_id': 'item', 'workspace_id': 'workspace'}] if argv[4] == 'comments'
                         else {'id': 'item', 'workspace_id': 'workspace'}):
                 opened = invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
+                for name, value in (('GIT_INDEX_FILE', str(Path(self.slot) / 'alternate-index')),
+                                    ('GIT_DIR', ''), ('GIT_WORK_TREE', ''), ('GIT_COMMON_DIR', '')):
+                    with self.subTest(override=name), patch.dict(os.environ, {name: value}):
+                        error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                        self.assertIn(f'unset {name}', error)
+                        self.assertEqual(state.read(self.c, 'parks', {}), {})
+                        park_send.assert_not_called()
                 for flag in ('assume-unchanged', 'skip-worktree'):
                     git('update-index', '--' + flag, 'RULES.md')
                     error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)

@@ -130,6 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-410:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+refuses inherited Git index or checkout overrides before recording a new park.
+
 **TASK-400:** Direct App-backed [PR watches](main/github-watch.md#github-read-identity-and-budgets)
 omit display-only review ancestry reads so they cannot delay required observations.
 Shared snapshots retain carrier display; a display-only change does not wake a watch.

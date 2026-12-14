@@ -1198,7 +1198,9 @@ bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.
 The exact Pad comment must exist on REF and be newer than the launch.
 Legacy PARK also refuses sparse checkouts and tracked paths marked
-assume-unchanged or skip-worktree.
+assume-unchanged or skip-worktree. Unset `GIT_INDEX_FILE`, `GIT_DIR`,
+`GIT_WORK_TREE` and `GIT_COMMON_DIR` before running legacy PARK so it uses
+the lane's own checkout and index.
 The command reports PARKED, records the park receipt and settles the attempt;
 no merged PR or fake done status is required. Main can use guarded different-ref
 restart to reassign the slot, or same-ref restart to confirm a fresh resume on
