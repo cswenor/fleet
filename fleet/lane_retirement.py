@@ -262,6 +262,9 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
         terminal = _terminal(c, lane, tree, active=True)
+        if error_ended:
+            # The slot lease does not fence Main's native Run binding.
+            steering._main(c, operation=operation)
         kwargs = {'error_ended': True} if error_ended else {}
         proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
         process = proof['process']
