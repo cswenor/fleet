@@ -70,13 +70,13 @@ For an investigation finished without a PR, Main may instead run:
 fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-evidence 'Investigation closed below threshold; no code change'
 ```
 
-This exception requires Pad OLD `done` and OLD's exact launch/slot/terminal
-canonical settled thread result.
-No result marker or handoff is needed. Evidence must be a nonempty printable
-single line (at most 2000 characters).
-It records Main's evidence and result on Pad before input and in the ordinary
-retirement receipt. Idle/session/foreground, preflight and verified-shell proofs
-below are unchanged. Use the primary launch ref as OLD, even when NEXT was carried.
+Both no-PR restart paths require `done` on OLD's launch-bound Pad item and
+OLD's exact launch/slot/terminal canonical settled result. For older unbound
+launches, use [manual exit and reconcile](../../README.md#main-confirmed-ready-queue).
+With the flag, no result marker or handoff is needed. Fleet records Main's
+evidence (one nonempty printable line, at most 2000 characters) and the result
+on Pad before input and in the retirement receipt. Use the primary launch ref
+as OLD, even when NEXT was carried.
 Without the flag, ordinary `restart` recognizes a standalone `No-PR: reason`
 line in OLD's canonical result. Pad OLD must be done and the exact
 launch/slot/terminal result must settle after launch. Same-ref restart requires

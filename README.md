@@ -1452,9 +1452,13 @@ lead to a same-ref restart under that policy. Use an eligible different NEXT.
 Handoff ordering uses timezone-aware timestamps; missing, malformed or
 timezone-less evidence refuses.
 
-Both no-PR restart paths require Run-bound Main. With `--no-pr-evidence TEXT`,
-Pad OLD done and its exact-launch canonical settled result are still required,
-but a result marker and handoff are not. Fleet records Main's evidence on Pad
+Both no-PR restart paths require Run-bound Main and the Pad item recorded at
+launch. For an older launch without a Pad identity, Main must prove the exact
+pane idle with an empty composer, manually `/exit`, verify the same-incarnation
+clean shell, and run `fleet reconcile --slot PATH --launch EXACT_ID --evidence TEXT`
+before using normal `fleet launch`. With `--no-pr-evidence TEXT`, Pad OLD done
+and its exact-launch canonical settled result are still required, but a result
+marker and handoff are not. Fleet records Main's evidence on Pad
 before input and in the ordinary retirement receipt.
 All idle/session/process, preflight and verified-shell guards remain unchanged.
 

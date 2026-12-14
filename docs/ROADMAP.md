@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-421:** Legacy [no-PR restart](main/retire-builders.md#guarded-retirement)
+requires `done` on the Pad item recorded at launch. Main uses verified manual
+exit and reconcile for older unbound launches; reporting is unchanged.
+
 **TASK-424 / TASK-443:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
 checks the Pad item captured at launch before a first merge-backed report or a
 pending Pad comment retry. A refused first report sends nothing and creates no

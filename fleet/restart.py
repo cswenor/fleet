@@ -254,7 +254,7 @@ def _finished_completion(c, ref, record):
                      'or a settled No-PR result with Pad done')
 
 
-def _investigation_completion(c, finished, record, evidence=None):
+def _investigation_completion(c, finished, record, evidence=None, *, for_restart=False):
     if not record.get('id'):
         if evidence is not None:
             raise ValueError('no-PR completion requires an exact launch ID')
@@ -281,6 +281,9 @@ def _investigation_completion(c, finished, record, evidence=None):
             or attempt.get('slot') != record['worktree']['path']):
         raise ValueError('no-PR completion requires the exact launch settled thread result; '
                          'record fleet thread result before restarting or reporting readiness')
+    if for_restart and record.get('pad_workspace') is None:
+        raise ValueError('no-PR restart requires the launch Pad identity; Main must prove idle, '
+                         'manually /exit, verify the clean shell, and run fleet reconcile --evidence')
     if 'pad_workspace' in record:
         legacy_pad.binding(c, record)
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
@@ -362,7 +365,7 @@ def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structure
         boundaries = remaining
 
 
-def _completion(c, ref, finished, record, *, require_handoff=False):
+def _completion(c, ref, finished, record, *, require_handoff=False, for_restart=False):
     if 'pad_workspace' in record:
         legacy_pad.binding(c, record)
     launched = _launch_time(record)
@@ -374,7 +377,7 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
             raise ValueError('parked attempts cannot send FRESH-READY; Main must confirm a fresh '
                              'resume with same-ref fleet restart REF --slot SLOT --finished-ref REF')
         return parked
-    investigation = _investigation_completion(c, finished, record)
+    investigation = _investigation_completion(c, finished, record, for_restart=for_restart)
     if investigation:
         if not (same_ref or require_handoff):
             return investigation
@@ -705,8 +708,8 @@ def _replace(c, ref, slot, finished_ref, *, reason=None, keep_uncommitted=False,
                 raise ValueError(f"{exc}; run `fleet thread stop {ref}` first") from exc
             raise
         completion = ({'kind': 'relaunch', 'reason': reason} if reason is not None else
-                      _investigation_completion(c, finished_ref, record, no_pr_evidence)
-                      if no_pr_evidence is not None else _completion(c, ref, finished_ref, record))
+                      _investigation_completion(c, finished_ref, record, no_pr_evidence, for_restart=True)
+                      if no_pr_evidence is not None else _completion(c, ref, finished_ref, record, for_restart=True))
         if completion.get('kind') == 'investigation':
             if no_pr_evidence is None:
                 # The Run binding may have changed while reading completion evidence.
