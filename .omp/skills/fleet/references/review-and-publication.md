@@ -1,25 +1,27 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Save `git remote get-url origin` as
-`REVIEW_ORIGIN` after verifying it points to that GitHub.com repository, not a
-fork. Identify the base branch with
+from Fleet config or the intended PR URL. Verify `git remote get-url origin`
+names that GitHub.com repository, not a fork. Find the base branch with
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Fetch that branch using `$REVIEW_ORIGIN`, and set `REVIEW_RECIPE_COMMIT` to the
-fetched SHA, not `baseRefOid`. Before fetching, require
-`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that URL unchanged.
+Save the verified URL as `REVIEW_ORIGIN`. Before fetching the branch by that URL,
+require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return it unchanged.
 Keep Git configuration unchanged; URL redirection is out of contract.
-Extract this recipe with
-`git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
-Bash (including on macOS).
-The target supplies the recipe, project policy, overlay and the
-[shared Fleet review policy](review-policy.md).
-Review reads raw committed blobs; symlinks are link text and submodule trees
-are not traversed. Skill discovery is off. Only readable, non-symlinked host
-skills at the fixed paths below are listed; otherwise use the prompt.
+Set `REVIEW_RECIPE_COMMIT` to the fetched SHA (not `baseRefOid`), extract its
+recipe with `git --no-replace-objects show`, set `PR_NUMBER`, and run
+asynchronously in Bash on Linux or macOS.
+The target supplies the recipe, project policy, overlay and
+[shared Fleet review policy](review-policy.md). Review reads raw blobs
+(symlinks as text, no submodule traversal). Discovery is off; use readable,
+non-symlinked host skills at the listed paths or fall back to the prompt.
+Diffs require Git 2.41+ (`--attr-source`) and use the pinned target's committed
+attributes. Ambient attributes (`.git/info/attributes`, `core.attributesFile`,
+system attributes) are out of contract.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
+{ review_git --attr-source=HEAD version >/dev/null 2>&1 ||
+  { printf '%s\n' 'Review diff requires Git 2.41+ with --attr-source support.' >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 { jq -en --arg origin "${REVIEW_ORIGIN%.git}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" '
     $origin | capture("\\A(https://github\\.com/|git@github\\.com:|ssh://git@(github\\.com|ssh\\.github\\.com:443)/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\z")
@@ -75,7 +77,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
@@ -122,21 +124,19 @@ Apply the shared Fleet review policy in the bundle for coverage, findings and th
 ```
 
 Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
-Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
-`.github/review-policy.md`, and both publication references.
+Defaults: shared policy, `AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`,
+and both publication references.
 
-1. Independent fresh read-only **unadvised Sol medium** review. Do not substitute
-   self-review, a custom runner/bot or requested argv for evidence. Inspect the
-   new session JSONL locally: actual `model_change=openai-codex/gpt-6.2-sol`,
-   `thinking_level_change=medium`, no later model/effort change, fallback,
-   advisor or delegation. Match successful `read`/`grep`/`glob` results to
-   their calls. Verify that the reviewer read the full pinned patch (follow
-   truncation), full target policy, and relevant pinned head content. Listings,
-   failed calls and partial patch or policy reads are not proof.
-   Require a successful read of each listed applicable `SKILL.md` (both when
-   docs, policy, or contracts change; otherwise `code-review` only). An
-   unlisted skill uses the prompt; a failed read of a listed one is not fallback.
-   The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
+1. Fresh independent read-only **unadvised Sol medium** review. No self-review,
+   custom runner/bot or argv as evidence. Verify local session JSONL:
+   `model_change=openai-codex/gpt-6.2-sol`, `thinking_level_change=medium`,
+   no later model/effort change, fallback, advisor or delegation.
+   Match successful `read`/`grep`/`glob` results to calls. Require the full
+   pinned patch and policy (page truncated reads), relevant head content,
+   and each listed applicable `SKILL.md` (both for docs, policy, or contracts;
+   otherwise `code-review` only). Listings, failures and partial reads do
+   not prove coverage. Only unlisted skills fall back to the prompt.
+   Escalate unreachable evidence; the allowlist is not a sandbox.
    Publication defaults to `PASS`. For any accepted `BASELINE-ONLY`, require
    both pinned project policy and `review.accepted_verdicts` to permit it, and
    list the filed Pad refs in the PR body. A manual-only verdict never authorizes

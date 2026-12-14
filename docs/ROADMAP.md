@@ -142,10 +142,12 @@ TASK-428 tracks durable independent hook retries.
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
 completion evidence. Disposable log mode is unchanged.
 
-**TASK-425:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+**TASK-425 / TASK-430:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
 requires inspection of changed `.gitattributes` files and treats a binary
-summary for a text file as missing coverage. The recipe is unchanged; TASK-429
-tracks isolating the review diff from candidate and host attributes.
+summary for a text file as missing coverage. Both recipes use the pinned
+target's committed attributes, not the candidate's, and require Git 2.41+
+with `--attr-source`. Ambient attributes remain out of contract; TASK-429
+tracks deleted-text coverage. Consumer re-sync is Main-owned.
 
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The

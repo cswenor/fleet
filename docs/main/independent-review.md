@@ -40,9 +40,14 @@ runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
+Review diffs require Git 2.41+ (`--attr-source`): committed attributes come
+from the pinned target, not the candidate. Ambient attributes
+(`.git/info/attributes`, `core.attributesFile`, system attributes) are out of contract.
 
 ```bash
 review_git() { command git --no-replace-objects "$@"; }
+{ review_git --attr-source=HEAD version >/dev/null 2>&1 ||
+  { printf '%s\n' 'Review diff requires Git 2.41+ with --attr-source support.' >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 REVIEW_ORIGIN_RE='^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$' &&
 { [[ ${REVIEW_ORIGIN%.git} =~ $REVIEW_ORIGIN_RE ]] &&
@@ -99,11 +104,11 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-REVIEW_DIFF=(--no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
-review_git diff "${REVIEW_DIFF[@]}" --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+REVIEW_DIFF=(--attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+review_git "${REVIEW_DIFF[@]}" --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 REVIEW_FILE_COUNT=$(
   set -o pipefail
-  review_git diff "${REVIEW_DIFF[@]}" --name-only -z "$REVIEW_BASE..$REVIEW_HEAD" | tr -cd '\000' | wc -c
+  review_git "${REVIEW_DIFF[@]}" --name-only -z "$REVIEW_BASE..$REVIEW_HEAD" | tr -cd '\000' | wc -c
 ) &&
 (
   set -o pipefail -o noclobber

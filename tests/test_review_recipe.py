@@ -57,6 +57,26 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language, rewrite=True)
 
+    def test_review_refuses_git_without_attr_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            git = scratch / 'git'
+            git.write_text(
+                '#!/bin/sh\n'
+                'for arg do case "$arg" in --attr-source=*) exit 129;; esac; done\n'
+                f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+            )
+            git.chmod(0o700)
+            env = os.environ | {'PATH': f'{scratch}{os.pathsep}{os.environ["PATH"]}'}
+            for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+                with self.subTest(recipe=recipe):
+                    result = subprocess.run(
+                        ['bash', '-c', self.recipe_block(FLEET_ROOT / recipe, language)],
+                        cwd=scratch, env=env, capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
+
     def check_fetch(self, scratch, recipe, language, *, rewrite=False):
         consumer = scratch / 'consumer'
         consumer.mkdir()
@@ -82,13 +102,19 @@ class ReviewOriginTests(unittest.TestCase):
             shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
 
         git('init', '-q', '--initial-branch=main')
+        (consumer / '.gitattributes').write_text('late.bin -diff\n')
+        # Git's default binary sniff only checks the first 8,000 bytes.
+        late_nul = b'payload\n' * 1024 + b'\0'
+        (consumer / 'late.bin').write_bytes(late_nul + b'before\n')
         git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Target policy')
         env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
-        git('add', 'change.txt')
+        (consumer / '.gitattributes').write_text('* -diff\n')
+        (consumer / 'late.bin').write_bytes(late_nul + b'after\n')
+        git('add', '.gitattributes', 'change.txt', 'late.bin')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
         verified = 'ssh://git@github.com/owner/project.git'
@@ -136,7 +162,10 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
-        self.assertIn('+candidate change', (artifacts / 'diff.patch').read_text())
+        patch = (artifacts / 'diff.patch').read_text()
+        self.assertIn('+candidate change\n', patch)
+        self.assertIn('+* -diff\n', patch)
+        self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
