@@ -136,10 +136,12 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 never retry the turn or use `thread stop` to retire it. That emergency command
 submits a model turn.
 
-Before exit, verify the launch and checkout, preserve work on the existing task
-branch and verify unpublished commits are pushed. Record the pushed head,
+Before exit, verify the launch and checkout. Inspect staged and unstaged changes.
+Commit task-owned tracked WIP on the existing task branch, push it, and verify
+the remote branch head equals local HEAD. Leave unrelated files untouched. If
+tracked changes remain or preservation is unproven, stop. Record the pushed head,
 outstanding steering and concrete resume point on the task's Pad item. Do not
-mark unfinished work done or acknowledge steering as acted on.
+mark unfinished work done or acknowledge unprocessed steering.
 
 Inspect any retirement receipt. If exact process exit is already proven, skip
 input and verify the clean shell before reconciling. Otherwise, verify the exact
@@ -148,6 +150,13 @@ Require the exact pane to be done/idle, not interrupted, with any reported progr
 status also done/idle. The current screen must show an idle footer and empty
 composer, with no background job, menu or dialog. If proof is incomplete or prior
 input ambiguous, stop.
+
+Before typing, exclude all other pane input through verified exit. Coordinate
+with other operators and verify the project supervisor is already inactive or
+running with delivery or builder wake disabled. Reconcile any earlier wake
+attempt; no wake may still be in flight or have unknown input. Withhold exit
+if quiescence cannot be proved. This procedure does not authorize stopping or
+reconfiguring a service; arrange an approved window if needed.
 
 Type `/exit` without submitting it. Confirm the composer contains exactly `/exit`
 and the OMP slash menu highlights `exit`; recheck pane identity and idle status.
