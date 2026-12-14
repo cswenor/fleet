@@ -1,5 +1,6 @@
 """Owner-operated App creation; only live App APIs establish installation authority."""
 import base64
+import hashlib
 import html
 import json
 import re
@@ -15,8 +16,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
-from .review_bot_files import create_environment, private_parent, read_config, save_config
-from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
+from .review_bot_files import (create_environment, private_parent, read_config, reviewed_plan,
+                               save_config, save_plan)
+from .review_bot_inputs import inspect_trusted_inputs, trusted_main_revision
 
 
 EVENTS = {'review': ['pull_request', 'pull_request_review', 'pull_request_review_comment',
@@ -195,7 +197,7 @@ def verify_repository_scope(client, repo, *, timeout=None):
     return rows[0].get('id')
 
 
-def _hold_label(github, root, name, *, create=False):
+def _hold_label(github, root, name, *, create=False, reviewed_action=None):
     def existing_action():
         try:
             label = github.request('GET', f'{root}/labels/{quote(name, safe="")}')
@@ -211,11 +213,12 @@ def _hold_label(github, root, name, *, create=False):
         return (isinstance(label, dict) and isinstance(label.get('name'), str)
                 and label['name'].casefold() == name.casefold())
 
-    action = existing_action()
-    if action:
+    action = existing_action() or 'create'
+    if (reviewed_action is not None and action != reviewed_action
+            and not (reviewed_action in ('keep', 'archived') and action in ('keep', 'archived'))):
+        raise ValueError(f'hold label action changed ({reviewed_action} → {action}); review a fresh init --dry-run')
+    if action != 'create' or not create:
         return action
-    if not create:
-        return 'create'
     try:
         label = github.request('POST', f'{root}/labels', {'name': name, 'color': 'b60205'})
     except APIError as exc:
@@ -228,18 +231,25 @@ def _hold_label(github, root, name, *, create=False):
     return 'archived' if label.get('archived_at') else 'created'
 
 
-def initialize(c, *, apply=False, release='main', timeout=600, github=None,
+def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, github=None,
                notify=print, confirm=_confirm_install):
     bot = prerequisites(c)
     github = github or GitHub.owner()
     root = f'/repos/{c["repo"]}'
     repository = github.request('GET', root)
-    hold_label = c.get('publication', {}).get('hold_label', 'hold')
+    def publication_settings(config):
+        return {'mode': 'manual', 'release': 'main', 'review_app': '',
+                'hold_label': 'hold', 'merge_method': 'squash'} | config.get('publication', {})
+
+    current_publication = publication_settings(c)
+    hold_label = current_publication['hold_label']
     owner_type = {'user': 'User', 'organization': 'Organization'}[bot['apps']['owner_type']]
     if (not isinstance(repository, dict) or repository.get('full_name', '').lower() != c['repo'].lower()
             or repository.get('owner', {}).get('type') != owner_type):
         raise ValueError('repository identity/owner type differs from the private project config')
     from .review_bot_ruleset import RulesetMergeMethodUnavailable, verify_capability, verify_live_ruleset
+    bootstrap_blockers = []
+    publication_blockers = []
     plan = {'operation': 'init', 'apply': apply, 'repository': c['repo'],
             'webhook_url': bot['webhook_url'],
             'create_url': (f'https://github.com/organizations/{bot["apps"]["owner"]}/settings/apps/new'
@@ -253,57 +263,82 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
                      for role in ('review', 'builder')},
             'publication': {'mode': 'auto_merge', 'release': release, 'hold_label': hold_label,
                             'applied': False,
-                            'activation_prerequisite': 'Explicit live-verified App-bound ruleset; run ruleset --dry-run, ruleset --apply, then rerun init --apply'},
+                            'activation_prerequisite': 'Explicit live-verified App-bound ruleset; review and apply a ruleset dry-run first'},
             'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
             'pin': bot.get('source'),
             'owner_steps': ['Create each private App through the local manifest form',
                             'Install each App selecting ONLY this repository',
-                            'Review and apply the App-bound ruleset, enable repository auto-merge, then rerun init --apply to activate publication'],
-            'blockers': [] if bot.get('source') else ['An explicit verified version/commit/image pin is required before --apply']}
+                            'Review and apply the App-bound ruleset, enable repository auto-merge, then review and apply a fresh init dry-run'],
+            'bootstrap_blockers': bootstrap_blockers, 'publication_blockers': publication_blockers}
+    if not bot.get('source'):
+        bootstrap_blockers.append('An explicit verified version/commit/image pin is required before --apply')
 
-    def prepare_hold_label(*, create=False, recheck=False):
-        action = _hold_label(github, root, hold_label, create=create)
+    def prepare_hold_label(*, reviewed_action=None, recheck=False):
+        action = _hold_label(github, root, hold_label, create=reviewed_action is not None,
+                             reviewed_action=reviewed_action)
         if recheck and action == 'keep':
             return
         if recheck and action == 'create':
             action = 'missing'
         plan['hold_label_action'] = action
         if action == 'archived':
-            plan['blockers'].append(f'Configured hold label {hold_label!r} is archived; unarchive it before activating publication')
+            publication_blockers.append(f'Configured hold label {hold_label!r} is archived; unarchive it before activating publication')
         elif action == 'missing':
-            plan['blockers'].append(f'Configured hold label {hold_label!r} disappeared; rerun init before activating publication')
-        if hold_label != 'hold':
-            plan['blockers'].append("publication activation requires publication.hold_label to be literal 'hold'")
+            publication_blockers.append(f'Configured hold label {hold_label!r} disappeared; rerun init before activating publication')
 
     try:
         verify_capability(c, github)
     except ValueError as exc:
-        plan['blockers'].append(str(exc))
+        bootstrap_blockers.append(str(exc))
     if repository.get('default_branch') != 'main':
-        plan['blockers'].append('The current bot requires the main default branch')
+        bootstrap_blockers.append('The current bot requires the main default branch')
+    digest = hashlib.sha256(json.dumps(
+        [repository.get('id'), c['repo'], bot, current_publication, release], sort_keys=True
+    ).encode()).hexdigest()
     if not apply:
+        if not plan['repository_auto_merge_enabled']:
+            publication_blockers.append('Enable repository auto-merge before reviewing the init plan')
+        if hold_label != 'hold':
+            publication_blockers.append("publication activation requires publication.hold_label to be literal 'hold'")
         try:
             prepare_hold_label()
         except APIError as exc:
             status = f'HTTP {exc.status}' if exc.status is not None else 'no HTTP status'
             plan['hold_label_action'] = 'unknown'
-            plan['blockers'].append(f'hold label: unknown ({status})')
+            bootstrap_blockers.append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
-            plan['blockers'].extend(trusted_input_blockers(c, github))
+            revision, blockers = inspect_trusted_inputs(c, github)
+            publication_blockers.extend(blockers)
+            if not bootstrap_blockers and not publication_blockers:
+                try:
+                    verify_live_ruleset(c, github)
+                    if trusted_main_revision(root, github) != revision:
+                        raise ValueError('trusted main changed during init planning; review a fresh init --dry-run')
+                except ValueError as exc:
+                    publication_blockers.append(str(exc))
+        plan['blockers'] = bootstrap_blockers + publication_blockers
+        plan['plan_id'] = save_plan(c, 'init', digest, bootstrap_blockers=bootstrap_blockers,
+                                    publication_blockers=publication_blockers,
+                                    hold_label_action=plan['hold_label_action'])
         return plan
     if release not in ('main', 'none') or type(timeout) is not int or not 1 <= timeout <= 600:
         raise ValueError('invalid release policy or owner-step timeout (1–600 seconds)')
-    if plan['blockers']:
-        raise ValueError('; '.join(plan['blockers']))
-    if not shutil.which('openssl'):
-        raise ValueError('openssl is required for GitHub App authentication')
-    verify_pin(bot['source'], github)
     with state.lock(c, 'review-bot-install', operation='Review Bot installation'):
+        plan_receipt = reviewed_plan(c, 'init', plan_id)
+        if plan_receipt['bootstrap_blockers']:
+            raise ValueError('plan recorded bootstrap blockers; re-run --dry-run after fixing them: '
+                             + '; '.join(plan_receipt['bootstrap_blockers']))
+        if bootstrap_blockers:
+            raise ValueError('; '.join(bootstrap_blockers))
+        if plan_receipt['digest'] != digest:
+            raise ValueError('init repository, configuration or release changed; review a fresh init --dry-run before --apply')
+        reviewed_action = plan_receipt['hold_label_action']
+        _hold_label(github, root, hold_label, reviewed_action=reviewed_action)
+        if not shutil.which('openssl'):
+            raise ValueError('openssl is required for GitHub App authentication')
+        verify_pin(bot['source'], github)
         document, encoded = read_config(c)
-        if (document.get('review_bot') != bot
-                or document.get('publication', {}).get('hold_label', 'hold') != hold_label
-                or document.get('publication', {}).get('merge_method', 'squash')
-                != c.get('publication', {}).get('merge_method', 'squash')):
+        if document.get('review_bot') != bot or publication_settings(document) != current_publication:
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:
@@ -373,29 +408,34 @@ def initialize(c, *, apply=False, release='main', timeout=600, github=None,
             encoded = save_config(c, document, encoded)
             (state.directory(c) / ('review-bot-create-' + role + '.json')).unlink(missing_ok=True)
         unchanged()
-        prepare_hold_label(create=True)
+        prepare_hold_label(reviewed_action=reviewed_action)
+        plan['publication']['review_app'] = bot['apps']['review']['slug']
+        plan['blockers'] = publication_blockers
+        if plan_receipt['publication_blockers']:
+            publication_blockers.extend(reason for reason in plan_receipt['publication_blockers']
+                                        if reason not in publication_blockers)
+            publication_blockers.append('Bootstrap completed; publication is unchanged. Review a fresh init --dry-run to activate it')
+            return plan
         revision, blockers = inspect_trusted_inputs(c, github)
-        plan['blockers'].extend(blockers)
-        if plan['blockers']:
+        publication_blockers.extend(blockers)
+        if publication_blockers:
             return plan
         try:
             plan['protection'] = verify_live_ruleset(c, github)
             if trusted_main_revision(root, github) != revision:
                 raise ValueError('trusted main changed during init; rerun before activating publication')
         except RulesetMergeMethodUnavailable as exc:
-            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged']
+            publication_blockers.append(str(exc) + '; Apps are preserved, publication is unchanged')
             return plan
         except ValueError as exc:
-            plan['blockers'] = [str(exc) + '; Apps are preserved, publication is unchanged. Run ruleset --dry-run, ruleset --apply, then rerun init --apply']
+            publication_blockers.append(str(exc) + '; Apps are preserved, publication is unchanged. Review and apply a ruleset dry-run, then review and apply a fresh init dry-run')
             return plan
         prepare_hold_label(recheck=True)
-        if plan['blockers']:
+        if publication_blockers:
             return plan
         publication = document.setdefault('publication', {})
         unchanged()
         publication.update(mode='auto_merge', release=release, hold_label=hold_label, review_app=bot['apps']['review']['slug'])
         save_config(c, document, encoded)
         plan['publication']['applied'] = True
-    plan['publication']['review_app'] = bot['apps']['review']['slug']
-    plan['blockers'] = []
     return plan
