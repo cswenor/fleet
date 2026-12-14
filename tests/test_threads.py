@@ -398,6 +398,30 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
 
+    def test_typed_report_refuses_rebind_during_head_validation_without_journaling(self):
+        self.open()
+        bound = False
+        head = 'a' * 40
+        before = state.read(self.c, 'threads-TASK-1')
+
+        def git(argv, cwd):
+            nonlocal bound
+            bound = True
+            return head
+
+        def native(c, verb, *args):
+            if verb == 'run-current' and bound:
+                return {'run': {'id': 'main'}}
+            return self.request(c, verb, *args)
+
+        with patch.object(threads, 'run', side_effect=git), \
+                patch.object(threads, 'request', side_effect=native):
+            with self.assertRaisesRegex(ValueError, 'must not be Run-bound'):
+                threads.report(self.c, 'TASK-1', 'release_ready', 91, head, 'Release head')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'threads-TASK-1'), before)
+
+
 class ReadyTests(unittest.TestCase):
     open = ThreadTests.open
     request = ThreadTests.request

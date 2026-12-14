@@ -257,6 +257,7 @@ def question(c, ref, body, subject=None, *, payload=None):
             actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
             if typed_report['head'].lower() != actual_head.lower():
                 raise ValueError('report head differs from current task slot HEAD')
+            _require_unbound(c, caller)
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
