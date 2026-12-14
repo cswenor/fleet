@@ -62,11 +62,16 @@ either rule. Spinner output alone is not progress. Unknown launch/log evidence
 reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
 UI before deciding. No lane input, Esc or automatic restart is authorized.
 
-Legacy delivery rechecks newly queued CI-only stall retries against the current
-owner, branch and checks. Missing evidence, including partially visible hosts,
-defers delivery; confirmed obsolescence clears only that notice's debounce so a
-same-head reopened PR can alert again. Older notices without retry evidence and
-stalls independently observed from working UI keep the ordinary retry policy.
+A retried legacy CI stall notice can describe an old observation. Before acting:
+- Use `fleet --config CONFIG status --json` to confirm the same live launch still
+  owns the PR branch.
+- Check GitHub for the open PR's current head and the failing check on that head.
+- Check the current launch's canonical session JSONL for an event after the
+  failure. Later progress invalidates the CI stall; assess any independent
+  no-progress stall separately.
+
+If the owner, branch, CI or JSONL evidence cannot be confirmed, wait for a fresh
+observation. The queued notice alone does not establish a current stall.
 
 `builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
 new notices). The current launch's JSONL supplies `progress.assistant_turns`;
