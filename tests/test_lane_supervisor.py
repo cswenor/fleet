@@ -164,13 +164,22 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertIn('No fresh matching GitHub.com snapshot', err)
             self.assertEqual(state.read(self.c, 'critical-path'), {'repo_id': 123, 'prs': []})
 
+    def test_log_mode_review_bot_deploy_dry_run_reports_plan(self):
+        code, out, err = self.run_cli('review-bot', 'deploy', '--dry-run')
+        # An unconfigured bot still returns its read-only plan with blockers.
+        self.assertEqual(code, 2)
+        self.assertEqual(err, '')
+        plan = json.loads(out)
+        self.assertEqual(plan['operation'], 'deploy')
+        self.assertFalse(plan['apply'])
+        self.assertIn('configure a verified immutable release source/image pin', plan['blockers'])
+
     def test_log_mode_still_refuses_legacy_mutations_and_supervisor_delivery(self):
         for args in (
             ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
             ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
             ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
             ('park-reconcile', '--launch', 'L', '--evidence', 'approved'),
-            ('review-bot', 'status'),
             ('serve', '--once'),
         ):
             with self.subTest(args=args):

@@ -707,6 +707,34 @@ class ReviewBotTests(unittest.TestCase):
             applied = initialize(c, apply=True, plan_id=fresh['plan_id'], github=enabled)
         self.assertTrue(applied['publication']['applied'])
 
+    def test_log_mode_init_bootstraps_without_activating_publication(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        self.raw['publication'] = {'mode': 'manual'}
+        self.raw['builder']['slots'] = [str(self.root.resolve())]
+        legacy = self.installed()
+        labels = {}
+        github = self.client(legacy, self.existing(legacy), labels=labels)
+        legacy_plan = initialize(legacy, github=github)
+        self.assertEqual(legacy_plan['blockers'], [])
+
+        self.raw['lane_log'] = 'log'
+        c = self.load()
+        plan = initialize(c, github=github)
+        blocker = 'Log-mode builder launches require manual publication'
+        self.assertEqual(plan['bootstrap_blockers'], [])
+        self.assertIn(blocker, plan['publication_blockers'])
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'),
+              patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            with self.assertRaisesRegex(ValueError, 'configuration or release changed'):
+                initialize(c, apply=True, plan_id=legacy_plan['plan_id'], github=github)
+            result = initialize(c, apply=True, plan_id=plan['plan_id'], github=github)
+        self.assertIn(blocker, result['blockers'])
+        self.assertFalse(result['publication']['applied'])
+        self.assertEqual(result['hold_label_action'], 'created')
+        self.assertEqual(config.load(self.path)['publication']['mode'], 'manual')
+
     def test_init_requires_fresh_plan_after_protection_is_activated(self):
         self.raw['review_bot']['ruleset']['id'] = 1009
         c = self.installed()

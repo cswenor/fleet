@@ -687,7 +687,10 @@ not trigger alerts in log mode.
 Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.
 `carry` has no log-mode equivalent; do not attach a second task to the lease.
-`review-bot` commands remain refused; Fleet publishes manually.
+[Review Bot commands](../main/review-bot.md) are available without changing their
+verification or rollout requirements. `review-bot init` can bootstrap Apps and
+labels, but cannot activate auto-merge: log-mode builder launches require manual
+publication.
 
 Normal service installation remains legacy-only. Main coordinates an
 owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)

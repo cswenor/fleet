@@ -231,7 +231,7 @@ def main():
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
-                                    'relays', 'critical-path'):
+                                    'relays', 'critical-path', 'review-bot'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')

@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-474:** [Review Bot commands](main/review-bot.md) are available after
+`lane_log: log` cutover. Existing Review Bot prerequisites and rollout
+approvals still apply; legacy lane mutations remain unavailable.
+
 **TASK-353 / TASK-473:** Main applied and verified active, no-bypass GitHub
 rulesets `29511480` (`cswenor/fleet`) and `29511484` (`cswenor/fleet-review-bot`).
 Both block deletion and non-fast-forward updates, require squash-only PRs,
