@@ -208,8 +208,10 @@ class LaneRetirementTests(unittest.TestCase):
         stamp = datetime.fromtimestamp(lane.accepted_at + 1, timezone.utc).isoformat()
         merged = {'number': 42, 'merged_at': stamp, 'base': {'repo': {'id': 9}},
                   'head': {'ref': 'task', 'repo': {'id': 9}}}
+        recent = {**merged, 'merged_at': datetime.fromtimestamp(
+            lane.accepted_at - 59, timezone.utc).isoformat(timespec='seconds')}
         historical = {**merged, 'merged_at': datetime.fromtimestamp(
-            lane.accepted_at - 2, timezone.utc).isoformat()}
+            lane.accepted_at - 61, timezone.utc).isoformat(timespec='seconds')}
         closed = {**merged, 'merged_at': None}
         fork = {**merged, 'head': {'ref': 'task', 'repo': {'id': 99}}}
         item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
@@ -230,6 +232,7 @@ class LaneRetirementTests(unittest.TestCase):
               patch.object(lane_completion, 'gh', side_effect=[
                   {**repo, 'full_name': 'new-owner/project'},
                   repo, [[closed], [merged]],
+                  repo, [[closed], [recent]],
                   repo, CommandError('unavailable'),
                   repo, [[closed, historical], [fork]],
               ]) as github,
@@ -243,8 +246,9 @@ class LaneRetirementTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'GitHub repository identity changed'):
                 self.attest_no_pr()
             github.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/test/project')
-            with self.assertRaisesRegex(ValueError, 'PR #42 merged from the launch branch'):
-                self.attest_no_pr()
+            for case in ('post-launch merge', 'recent pre-launch merge'):
+                with self.subTest(case=case), self.assertRaisesRegex(ValueError, 'PR #42 merged from the launch branch'):
+                    self.attest_no_pr()
             with self.assertRaisesRegex(ValueError, 'could not verify merged PR history'):
                 self.attest_no_pr()
             self.idle.assert_not_called()

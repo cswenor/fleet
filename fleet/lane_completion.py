@@ -1,7 +1,7 @@
 """Read-only completion proof for a disposable journal-backed launch."""
 
 from dataclasses import dataclass
-from math import floor, isfinite
+from math import isfinite
 import re
 from urllib.parse import urlencode
 
@@ -140,6 +140,7 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
 
     root = f'https://api.github.com/repos/{c["repo"]}'
     unavailable = 'could not verify merged PR history for the launch branch'
+    cutoff = lane.accepted_at - _MARGIN
     try:
         remote_repo = gh(c, 'api', root)
         full_name = remote_repo['full_name']
@@ -154,9 +155,9 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
                 merged = pull['merged_at']
                 if merged is None:
                     continue
-                # GitHub reports whole seconds; a merge in the launch second
-                # cannot be proven to precede launch acceptance.
-                if _timestamp(merged).timestamp() < floor(lane.accepted_at):
+                # Reuse the clock margin in reverse: a recent pre-launch
+                # timestamp does not reliably establish that the merge predates launch.
+                if _timestamp(merged).timestamp() < cutoff:
                     continue
                 head = pull['head']
                 if head['ref'] != branch:
@@ -164,7 +165,7 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
                 if pull['base']['repo']['id'] != repo_id:
                     raise ValueError('GitHub PR base repository ID changed')
                 if head['repo']['id'] == repo_id:
-                    raise ValueError(f"PR #{pull['number']} merged from the launch branch at or after launch")
+                    raise ValueError(f"PR #{pull['number']} merged from the launch branch within 60 seconds before launch or later")
     except (CommandError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(unavailable) from exc
     return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}

@@ -486,7 +486,8 @@ For work moved to a replacement branch, use the [manual PARK workaround](main/la
 Automatic resume-branch selection is tracked in fleet Pad TASK-398.
 TASK-454 adds retirement-only `--attest-no-pr` for Run-bound Main when the
 exact settled result lacks a `No-PR:` marker, the launch-bound Pad item is
-done, and no PR merged from the launch branch since acceptance.
+done, and no PR merged from the launch branch at or after the 60-second
+lookback before acceptance.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.
