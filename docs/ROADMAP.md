@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
+to the launched Pad workspace and item. Older receipts cannot use a Pad note as
+completion evidence. Disposable log mode is unchanged.
+
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The
 consumer's pinned baseline determines the verdict class: a material defect

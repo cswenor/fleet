@@ -22,9 +22,9 @@ completion and settles the canonical attempt, then the builder ends its turn.
 Main confirms a fresh resume with
 `fleet --config CONFIG restart REF --slot PATH --finished-ref REF`, preserving
 the parked branch. PARKED never qualifies for FRESH-READY.
-Legacy PARK reports without this receipt still require positive manual exit and
-reconciliation; unknown liveness never permits input. Resume is always fresh
-and Main-confirmed.
+For launches without a Pad identity, use
+[legacy receipt recovery](../../README.md#finished-without-a-next-ref-explicit-park-completion).
+Resume is always fresh and Main-confirmed.
 
 For drills, run `python3 -m fleet.cli` in the candidate checkout or neutral cwd
 with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.

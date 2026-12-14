@@ -185,6 +185,31 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(UUID(second['session_id']).version, 4)
         self.assertNotEqual(first['session_id'], second['session_id'])
         self.assertEqual(state.read(self.c, 'launches')[self.slot]['session_id'], second['session_id'])
+        self.assertEqual(
+            [second[key] for key in ('pad_workspace', 'pad_workspace_id', 'pad_item_id')],
+            ['workspace', 'workspace-id', 'TASK-123-id'])
+
+    def test_legacy_launch_withholds_changed_or_missing_pad_identity(self):
+        for changed in ('different-item', None):
+            with self.subTest(item_id=changed):
+                item_id = 'original-item'
+
+                def pad_item(c, *args):
+                    row = type(self).pad_item(self, c, *args)
+                    if args[1:] == ('show', 'TASK-123'):
+                        row['id'] = item_id
+                    return row
+
+                def replace(*_):
+                    nonlocal item_id
+                    item_id = changed
+                    return 'task-123-test'
+
+                with patch.object(self, 'pad_item', side_effect=pad_item):
+                    with self.assertRaisesRegex(ValueError, 'Pad workspace or item (changed|identity unavailable)'):
+                        self.launch(preparation=replace)
+                self.assertEqual((self.sent, self.created), ([], 0))
+                self.assertFalse(state.read(self.c, 'launches', {}))
 
     def assert_dispatch_retry_withheld(self):
         self.prompt = 'user@host:~/slot$ '
@@ -1502,7 +1527,7 @@ class RestartTests(unittest.TestCase):
 
     def test_hook_failure_records_prepared_slot_without_authorizing_launch(self):
         self.c['hooks']['before_launch'] = 'prepare-slot'
-        with patch.object(launcher.snapshot, 'collect', return_value=self.s), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(dispatcher, 'check_launch'), patch.object(dispatcher, 'run', return_value='task-123'), patch.object(launcher, 'run', side_effect=CommandError('hook failed')):
+        with patch.object(launcher.snapshot, 'collect', return_value=self.s), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')), patch.object(dispatcher, 'run', return_value='task-123'), patch.object(launcher, 'run', side_effect=CommandError('hook failed')):
             with self.assertRaisesRegex(CommandError, 'hook failed; no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', self.slot)
         receipt = state.read(self.c, 'launch-preparations')[self.slot]
@@ -1539,7 +1564,7 @@ class RestartTests(unittest.TestCase):
         initial['inventory']['worktrees'] = []
         fresh = deepcopy(initial)
         fresh['quota'] = {'may_start': False, 'reason': 'quota unknown'}
-        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch'), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
+        with patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)), patch.object(launcher.snapshot, 'collect', side_effect=[initial, fresh]), patch.object(launcher, 'orca', return_value={'worktree': {'id': 'new-tree', 'path': missing}}) as orca, patch.object(dispatcher, 'check_launch', return_value=self.pad_item(self.c, 'item', 'show', 'TASK-123')), patch.object(launcher, 'run'), patch.object(service_env, 'run', side_effect=self.reset_probe):
             with self.assertRaisesRegex(ValueError, 'no builder input sent.*retry fleet launch'):
                 launcher.launch(self.c, 'TASK-123', missing)
         receipt = state.read(self.c, 'launch-preparations')[missing]
@@ -1917,7 +1942,9 @@ class BranchPreparationTests(unittest.TestCase):
         slot, ref, launch_id = str(self.slot), 'TASK-123', '100'
         branch = 'task-123-previous'
         launch = {'id': launch_id, 'ref': ref, 'at': 1, 'terminal': 'builder',
+                  'pad_workspace': 'workspace', 'pad_workspace_id': 'workspace-id', 'pad_item_id': 'item-id',
                   'terminal_incarnation_id': 'incarnation', 'worktree': {'path': slot}}
+        self.c['pad_workspace'] = 'workspace'
         self.c['builder'] = {'slots': [slot]}
         self.c['coordinator'] = {'terminal': 'main'}
         state.write(self.c, 'launches', {slot: launch})

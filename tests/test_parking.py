@@ -14,6 +14,7 @@ class ParkingTests(unittest.TestCase):
         self.c = {'_state': self.slot, 'root': self.slot, 'pad_workspace': 'scratch',
                   'builder': {'slots': [self.slot]}, 'coordinator': {'run': 'main'}}
         self.launch = {'id': 'launch', 'ref': 'TASK-1', 'terminal': 'builder',
+                       'pad_workspace': 'scratch', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
                        'at': 1767225600, 'terminal_incarnation_id': 'incarnation',
                        'worktree': {'id': 'tree', 'path': self.slot}}
         self.attempt = {'attempt_id': 'launch', 'terminal': 'builder', 'slot': self.slot,
@@ -124,6 +125,48 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(receipt['branch'], self.branch)
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
 
+    def test_same_ref_in_other_workspace_cannot_park_or_replay(self):
+        other = dict(self.c, pad_workspace='other')
+        other_item = {'id': 'other-item', 'workspace_id': 'other-workspace'}
+        other_note = dict(self.comments[0], id='other-resume', item_id=other_item['id'],
+                          workspace_id=other_item['workspace_id'])
+
+        def pad_read(argv, cwd):
+            if argv[2] == 'other':
+                return [other_note] if argv[4] == 'comments' else other_item
+            return self.pad_read(argv, cwd)
+
+        with patch.object(parking, 'json_run', side_effect=pad_read):
+            with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+                parking.parked(other, 'TASK-1', other_note['id'])
+            self.assertEqual(self.sent, [])
+            self.assertEqual(state.read(self.c, 'parks', {}), {})
+            receipt = self.park()
+            with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+                parking.parked(other, 'TASK-1', 'resume')
+            self.assertIsNone(parking.completion(other, 'TASK-1', self.launch))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
+
+    def test_current_item_and_note_cannot_replace_launch_identity(self):
+        for key, note_key in (('id', 'item_id'), ('workspace_id', 'workspace_id')):
+            with self.subTest(key=key), \
+                    patch.dict(self.item, {key: 'replacement'}), \
+                    patch.dict(self.comments[0], {note_key: 'replacement'}):
+                with self.assertRaisesRegex(ValueError, 'current Pad item does not match'):
+                    self.park()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pads, [])
+        self.assertEqual(state.read(self.c, 'parks', {}), {})
+
+    def test_pre_upgrade_launch_cannot_infer_identity_from_valid_note(self):
+        launch = {key: value for key, value in self.launch.items() if not key.startswith('pad_')}
+        state.write(self.c, 'launches', {self.slot: launch})
+        with self.assertRaisesRegex(ValueError, 'legacy launch has no Pad identity'):
+            self.park()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(state.read(self.c, 'parks', {}), {})
+
     def test_invalid_resume_notes_refuse(self):
         note = self.comments[0]
         other = dict(note, id='other')
@@ -186,6 +229,10 @@ class ParkingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Pad unavailable'):
                 self.park()
         self.assertIsNone(parking.completion(self.c, 'TASK-1', self.launch))
+        with patch.dict(self.item, id='replacement'):
+            with self.assertRaisesRegex(ValueError, 'current Pad item does not match'):
+                self.park()
+        self.assertEqual(self.pads, [])
         receipt = self.park()
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(receipt['recorded'])
@@ -203,7 +250,7 @@ class ParkingTests(unittest.TestCase):
 
     def test_same_ref_without_park_or_merge_refuses(self):
         with patch.object(restart, '_merged_prs', return_value=[]), \
-                patch.object(restart, 'json_run', return_value={'fields': {'status': 'done'}}):
+                patch.object(restart, 'json_run', return_value={**self.item, 'fields': {'status': 'done'}}):
             with self.assertRaisesRegex(ValueError, 'no merged PR'):
                 restart._completion(self.c, 'TASK-1', 'TASK-1', self.launch)
 

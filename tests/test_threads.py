@@ -397,7 +397,8 @@ class ReadyTests(unittest.TestCase):
         ancestry.start()
         self.addCleanup(ancestry.stop)
         self.launch = state.read(self.c, 'launches')[self.temp.name]
-        self.launch['at'] = 1767225599
+        self.launch.update(at=1767225599, pad_workspace='scratch',
+                           pad_workspace_id='workspace', pad_item_id='TASK-1')
         self.launch['terminal_incarnation_id'] = 'builder-incarnation'
         self.launch['worktree'] = {'id': 'repo::' + self.temp.name, 'path': self.temp.name}
         self.terminal = {'handle': 'term_builder', 'incarnationId': 'builder-incarnation',
@@ -415,11 +416,14 @@ class ReadyTests(unittest.TestCase):
         self.proof = patch.object(restart, '_merged_prs', side_effect=lambda *a, **k: self.prs)
         self.proof.start()
         self.addCleanup(self.proof.stop)
-        self.pad_reads = patch.object(restart, 'json_run',
-                                     side_effect=lambda argv, cwd: self.comments if 'comments' in argv
-                                     else {'fields': {'status': 'done'}})
-        self.pad_reads.start()
-        self.addCleanup(self.pad_reads.stop)
+        def read_pad(argv, cwd):
+            ref = argv[5]
+            if 'comments' in argv:
+                return [{'workspace_id': 'workspace', 'item_id': ref, **note} for note in self.comments]
+            return {'workspace_id': 'workspace', 'id': ref, 'fields': {'status': 'done'}}
+
+        self.enterContext(patch.object(restart, 'json_run', side_effect=read_pad))
+        self.enterContext(patch.object(threads, 'json_run', side_effect=read_pad))
         self.open()
         threads.result(self.c, 'TASK-1', 'published')
         self.sent.clear()
@@ -469,7 +473,8 @@ class ReadyTests(unittest.TestCase):
         self.investigation()
         for report in (lambda: threads.ready(self.c, 'TASK-2'),
                        lambda: threads.needs_next(self.c, 'TASK-1')):
-            with patch.object(restart, 'json_run', return_value={'fields': {'status': 'in-progress'}}):
+            with patch.object(restart, 'json_run', return_value={
+                    'id': 'TASK-1', 'workspace_id': 'workspace', 'fields': {'status': 'in-progress'}}):
                 with self.assertRaisesRegex(ValueError, 'Pad done'):
                     report()
         ledger = state.read(self.c, 'threads-TASK-1')
@@ -496,6 +501,17 @@ class ReadyTests(unittest.TestCase):
                 'evidence': 'Main confirms investigation closed without PR'}}})
         self.assertEqual(threads.needs_next(self.c, 'TASK-1')['completion']['evidence'],
                          'Main confirms investigation closed without PR')
+
+    def test_ready_rejects_foreign_handoff_and_workspace(self):
+        for ref in ('TASK-1', 'TASK-2'):
+            with self.subTest(ref=ref), patch.dict(self.comments[0], item_id='other-item'):
+                with self.assertRaisesRegex(ValueError, 'requires a concrete handoff'):
+                    threads.ready(self.c, ref)
+        with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+            threads.ready(dict(self.c, pad_workspace='other'), 'TASK-2')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pads, [])
+        self.assertEqual(threads.ready(self.c, 'TASK-2')['handoff'], 'handoff-1')
 
     def test_ready_cli_after_settle_is_idempotent_and_records_message_on_pad(self):
         argv = ['fleet', 'thread', 'ready', 'TASK-2', '--body', 'Ready to retire.']
@@ -542,6 +558,8 @@ class ReadyTests(unittest.TestCase):
             'next_ref': 'TASK-2', 'message_id': 'old-status', 'recorded': True,
             'status': 'sent'}
         state.write(self.c, 'threads-TASK-1', ledger)
+        pre_upgrade = {key: value for key, value in self.launch.items() if not key.startswith('pad_')}
+        state.write(self.c, 'launches', {self.temp.name: pre_upgrade})
         self.assertEqual(threads.ready(self.c, 'TASK-2')['message_id'], 'old-status')
         self.assertEqual(self.sent, [])
         self.assertEqual(self.pads, [])

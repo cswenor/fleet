@@ -1196,7 +1196,14 @@ and local HEAD equal to the actual origin branch head (not a tracking cache).
 Non-ignored untracked files are preserved regardless of age. Receipts/report
 bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.
-The exact Pad comment must exist on REF and be newer than the launch.
+The exact Pad comment must be newer than the launch and belong to the Pad
+workspace and item recorded at launch. Legacy readiness and retirement handoffs
+use that same workspace and must belong to the exact handoff target item.
+Launches without that binding cannot prove a PARK or handoff. Do not backfill
+the receipt or resend a submitted report. Preserve pushed WIP, ask Main to
+reconcile the original Pad and native evidence, then use positive manual exit
+and `fleet reconcile` if no independent completion proof qualifies. Unknown
+liveness never permits input; Main confirms any fresh resume.
 Legacy PARK checks tracked cleanliness after verifying the remote head and
 Pad note. It does not recheck the branch or HEAD after those reads. Wait for
 PARK to finish before committing or switching branches in the lane.

@@ -59,6 +59,7 @@ class RetirementTests(unittest.TestCase):
         self.log = root / 'probe.jsonl'
         self.write_log()
         self.record = {'id': 'old', 'at': 1, 'ref': 'TASK-1', 'worktree': self.tree, 'terminal': 'target',
+                       'pad_workspace': 'project', 'pad_workspace_id': 'workspace', 'pad_item_id': 'TASK-1',
                        'terminal_incarnation_id': 'incarnation', 'session_dir': self.slot,
                        'overlay': str(root / 'overlay'), 'prompt': str(root / 'prompt')}
         state.write(self.c, 'launches', {self.slot: self.record})
@@ -180,13 +181,17 @@ class RetirementTests(unittest.TestCase):
             return self.next_edges
         if args[2] == 'PLAN-1':
             return {'ref': args[2], 'fields': {'status': self.next_parent_status}}
-        return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1'}
+        return {'ref': args[2], 'title': 'Test', 'fields': {'status': self.next_status}, 'parent_ref': 'PLAN-1',
+                'id': args[2], 'workspace_id': 'workspace'}
 
     def pad(self, argv, cwd):
         if argv[1:3] == ['session', 'lease']:
             self.assertEqual(argv, ['omp', 'session', 'lease', '--json', '--', 'session'])
             return {'held': self.held_sessions, 'unknown': []}
-        return self.comments if 'comments' in argv else self.item
+        ref = argv[5]
+        if 'comments' in argv:
+            return [{'item_id': ref, 'workspace_id': 'workspace', **note} for note in self.comments]
+        return {'id': ref, 'workspace_id': 'workspace', **self.item}
 
     def orca(self, c, *args):
         if args[:2] == ('orchestration', 'run-show'):
@@ -653,10 +658,10 @@ class RetirementTests(unittest.TestCase):
             if argv[4] == 'comments':
                 return [{'id': 'resume', 'body': 'Resume on the pushed branch.',
                          'created_at': '2099-01-01T00:00:00Z',
-                         'item_id': 'item', 'workspace_id': 'workspace'}]
+                         'item_id': 'TASK-1', 'workspace_id': 'workspace'}]
             if save_during == 'Pad':
                 rules.write_text('saved during Pad item lookup\n')
-            return {'id': 'item', 'workspace_id': 'workspace'}
+            return {'id': 'TASK-1', 'workspace_id': 'workspace'}
 
         queried = []
 
