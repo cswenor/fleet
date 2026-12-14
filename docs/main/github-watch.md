@@ -194,9 +194,8 @@ review signals.
 
 ## Supervisor PR relays and critical paths
 
-The [log-mode supervisor](../design/lane-event-log.md#local-pr-notice-journal)
-records stuck and churn locally but does not send these relays. Main checks
-the snapshot and GitHub directly.
+The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
+does not send these relays. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
 
 Supervisors do not enqueue routine PR status mail by default. Set
 `github.relay_status_events: true` to opt in to PR status changes.

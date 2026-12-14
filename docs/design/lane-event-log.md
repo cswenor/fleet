@@ -652,16 +652,16 @@ log mode. Leave `--push-status` off for disposable observations, even if they
 inherit the live Central URL and token. The builder table shows lane tasks and
 states, including unreadable lanes. It does not link log-mode builder rows to
 PRs because the lane projection omits branch details.
-A push failure does not stop local snapshots. No legacy automation, hooks or
-native PR relays run. Main checks the snapshot and GitHub directly for PR
-activity and failures. Builders keep
-[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
+A push failure does not stop local snapshots. No legacy automation, hooks or PR
+relays run. Builders keep
+[`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
+uses the [manual PR checks](#manual-pr-notice-fallback).
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`
-can manage the local list against a fresh GitHub snapshot; listed PRs use the
-critical-path threshold for local stuck notices.
+can manage the local list against a fresh GitHub snapshot, but designations do
+not trigger alerts in log mode.
 
 Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.
@@ -674,28 +674,19 @@ after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migra
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.
 
-### Local PR notice journal
+### Manual PR notice fallback
 
-Log-mode `serve --no-deliver` records PR inactivity and churn in
-`local-notices.json` in the project state directory. It does not deliver these
-records to Main or change native Run mail. TASK-437 owns Main wait integration;
-until then, Main checks the snapshot and GitHub directly.
+Log-mode `serve --no-deliver` does not produce a local PR notice journal or
+deliver stuck or churn notices. Main checks the latest supervisor snapshot
+and GitHub directly for unattended PRs, inactivity, churn and failures.
+`watch-pr` reports PR transitions to builders; it does not track inactivity.
 
-Churn is recorded once per verified repository, PR and head; a same-head
-reopen does not record it again. A draft or configured parked label pauses
-both notices. The publication hold label pauses stuck tracking only in
-auto-merge mode. Observed progress, pause or closure ends a stuck episode;
-mergeability recalculation does not. A PR missing from collection keeps its
-episode and produces no stuck notice that cycle. A same-head reopen after an
-unobserved closure can therefore keep the old episode. The producer makes no
-extra GitHub reads. `local-notice-progress.json` preserves the episode and
-its start time through restarts and journal repair.
-
-If `serve` reports `local_notice_error`, snapshots and configured Central pushes
-continue. To rebuild the journal, coordinate an approved stop of the project's
-supervisor before archiving only `local-notices.json`; keep the progress file.
-After restarting, the next successful collection reconstructs still-eligible
-rows with their original IDs. It does not recover ended history.
+If a test build keeps its stuck timers only in a local notice journal,
+rebuilding that journal resets the timers and can change notice IDs. Main
+deduplicates manually: compare the repository, PR, head and underlying
+condition against the notice already handled. A different ID alone is not
+evidence of a new occurrence. Stable journal recovery is tracked in TASK-440;
+Main wait integration is tracked separately in TASK-437.
 
 ## Regression acceptance by piece
 
