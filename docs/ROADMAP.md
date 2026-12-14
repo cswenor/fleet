@@ -130,10 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-412:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
-pins the exact target tip. Both acceptance recipes reject a moved tip even when
-the merge base and policy blobs are unchanged. Consumer re-sync is Main-owned.
-
 **TASK-400:** Direct App-backed [PR watches](main/github-watch.md#github-read-identity-and-budgets)
 omit display-only review ancestry reads so they cannot delay required observations.
 Shared snapshots retain carrier display; a display-only change does not wake a watch.
@@ -255,6 +251,10 @@ before a synchronous GitHub.com merge that cannot enqueue the PR. Both
 review recipes record the PR and head in the private artifact directory
 before review starts. Fleet keeps its existing exact-head Main GO and merge
 command; consumer re-sync is Main-owned.
+
+**TASK-412:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+pins the exact target tip. Both acceptance recipes reject a moved tip even when
+the merge base and policy blobs are unchanged. Consumer re-sync is Main-owned.
 
 **TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
 can be stranded by a coordinator Run handoff. The runbook documents how to
