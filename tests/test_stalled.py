@@ -67,7 +67,8 @@ class StalledTests(unittest.TestCase):
         self.ui = 'idle'
         inventory = self.collect()
         check = {'name': 'CI', 'conclusion': 'failure', 'completed_at': '1970-01-01T00:02:40Z'}
-        pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'checks': [check]}
+        pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'head_in_project': True,
+              'checks': [check]}
         health.add_pr_stalls(self.c, inventory, {'prs': [pr]}, 200)
         self.assertIn('stalled', inventory['builders'][0]['flags'])
         self.assertEqual(inventory['builders'][0]['owned_prs'][0]['failed_checks'], ['CI'])
@@ -80,13 +81,31 @@ class StalledTests(unittest.TestCase):
             health.add_pr_stalls(self.c, inventory, {'prs': [{**pr, 'branch': branch, 'state': status}]}, now)
             self.assertNotIn('stalled', inventory['builders'][0]['flags'])
 
+    def test_ci_stall_and_relay_require_a_project_head(self):
+        self.ui = 'idle'
+        pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'checks': [
+            {'name': 'CI', 'conclusion': 'failure', 'completed_at': '1970-01-01T00:02:40Z'}]}
+        for head, owned in (({}, False), ({'head_in_project': False}, False),
+                            ({'head_in_project': True}, True)):
+            with self.subTest(head=head):
+                inventory = self.collect()
+                health.add_pr_stalls(self.c, inventory, {'prs': [{**pr, **head}]}, 200)
+                builder = inventory['builders'][0]
+                self.assertEqual('stalled' in builder['flags'], owned)
+                self.assertEqual([p['number'] for p in builder.get('owned_prs', [])],
+                                 [7] if owned else [])
+                alerts = supervisor.alerts({'inventory': inventory}, self.c)
+                self.assertEqual([a['subject'] for a in alerts if 'Builder stalled' in a['subject']],
+                                 ['Builder stalled: TASK-61'] if owned else [])
+
     def test_background_failed_pr_never_stalls(self):
         self.ui = 'background'
         self.c['builder']['stall_minutes'] = 1000
         inventory = self.collect(5500)
         health.add_pr_stalls(self.c, inventory, {'prs': [{
-            'number': 7, 'state': 'open', 'branch': 'task-61', 'checks': [
-                {'name': 'CI', 'conclusion': 'cancelled', 'completed_at': '1970-01-01T00:02:40Z'}]}]}, 5500)
+            'number': 7, 'state': 'open', 'branch': 'task-61', 'head_in_project': True,
+            'checks': [{'name': 'CI', 'conclusion': 'cancelled',
+                        'completed_at': '1970-01-01T00:02:40Z'}]}]}, 5500)
         self.assertNotIn('stalled', inventory['builders'][0]['flags'])
 
     def test_unknown_progress_never_silently_healthy(self):
@@ -221,6 +240,7 @@ class StalledTests(unittest.TestCase):
             inventory = self.collect()
             health.add_pr_stalls(self.c, inventory, {'prs': [{
                 'number': 7, 'head': 'sha', 'state': 'open', 'branch': 'task-61',
+                'head_in_project': True,
                 'checks': [{'id': check_id, 'name': 'CI', 'conclusion': 'failure',
                             'completed_at': '1970-01-01T00:02:40Z'}]}]}, 200)
             return supervisor.alerts({'inventory': inventory, 'quota': {'may_start': True}}, self.c)[0]

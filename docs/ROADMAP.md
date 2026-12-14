@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
+uses the same project-repository head rule as Central. A same-named fork branch
+does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.
+
 **TASK-389:** The legacy supervisor rechecks Pad done before sending a
 [lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
 completion. New merge and PARK receipts do not depend on Pad status.

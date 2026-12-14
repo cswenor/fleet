@@ -396,9 +396,9 @@ def _progress(c, terminal, slot, now, *, launch=None):
 
 
 def add_pr_stalls(c, inventory, github, now):
-    """Join only uniquely owned open PRs to the session's last durable progress."""
+    """Join open PRs from the project repository to their unique builder."""
     for pr in github.get('prs', []):
-        if pr['state'] != 'open':
+        if pr['state'] != 'open' or pr.get('head_in_project') is not True:
             continue
         handle = owner(inventory, pr['branch'])
         if not handle:
