@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 import time
 import uuid
-from . import snapshot, state
-from .commands import run, orca
+from . import legacy_pad, snapshot, state
+from .commands import json_run, run, orca
 from .mailbox import request, MailboxError, send_with_receipt
 
 
@@ -461,6 +461,13 @@ def ready(c, next_ref, body=''):
                     raise ValueError('ready already targets a different next ref')
                 if not report.get('message_id'):
                     raise ValueError('ambiguous ready send; reconcile native inbox before retrying; never resend')
+                # Returning a completed pre-upgrade receipt does not reuse its Pad note.
+                if 'pad_workspace' in launch or not report.get('recorded'):
+                    legacy_pad.binding(c, launch)
+                if not report.get('recorded'):
+                    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                                     ref, '--format', 'json'], c['root'])
+                    legacy_pad.check_primary(c, launch, item)
             else:
                 if state.read(c, 'needs-next', {}).get(key):
                     raise ValueError('launch already requested a next ref; use its native thread')

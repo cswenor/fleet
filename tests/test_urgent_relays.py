@@ -1048,12 +1048,13 @@ class CompletedIdleTests(unittest.TestCase):
         self.builder = self.s['inventory']['builders'][0]
         self.builder.update(flags=['idle'], incarnation_id='incarnation')
         self.launch = {'id': 'attempt', 'ref': 'TASK-37', 'terminal': 'builder',
+                       'pad_workspace': 'workspace', 'pad_workspace_id': 'workspace-id', 'pad_item_id': 'TASK-37',
                        'terminal_incarnation_id': 'incarnation', 'at': 1767225600}
         state.write(self.c, 'launches', {'/slot': self.launch})
         self.attempt = {'slot': '/slot', 'terminal': 'builder', 'settled': True,
                         'result': 'Published. Next TASK-38.'}
         self.save_attempt()
-        self.item = {'fields': {'status': 'done'}}
+        self.item = {'fields': {'status': 'done'}, 'id': 'TASK-37', 'workspace_id': 'workspace-id'}
         self.comments = []
         self.pad_calls = []
         pad = patch.object(supervisor, 'json_run', side_effect=self.pad)
@@ -1170,9 +1171,10 @@ class CompletedIdleTests(unittest.TestCase):
                 self.calls.clear()
                 state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
                                                   'active_alerts': []})
-                comments = [{'id': 'handoff', 'body': body, 'created_at': created}]
+                comments = [{'id': 'handoff', 'body': body, 'created_at': created,
+                             'workspace_id': 'workspace-id', 'item_id': 'TASK-38'}]
                 def pad(argv, cwd):
-                    return self.item if 'show' in argv else comments
+                    return dict(self.item, id=argv[5]) if 'show' in argv else comments
                 pr = {'number': 1, 'title': 'TASK-37', 'body': '',
                       'url': 'https://example/pr/1', 'mergedAt': '2026-01-01T00:00:00Z'}
                 page = {'data': {'search': {'issueCount': 1, 'nodes': [pr],

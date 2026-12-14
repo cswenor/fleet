@@ -5,7 +5,7 @@ import time
 import re
 from contextlib import nullcontext
 from pathlib import Path
-from . import config, health, quota, snapshot, state
+from . import config, health, legacy_pad, quota, snapshot, state
 from .commands import CommandError, json_run, run
 
 PRIORITY = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
@@ -181,8 +181,11 @@ def reconcile(c, slot, launch_id, evidence, *, clear_fresh_plan=False):
             if (current.get('id') != launch_id or plan.get('launch_id') != launch_id
                     or plan.get('next_ref') != current.get('ref') or not branch):
                 raise ValueError('reconcile --clear-fresh-plan requires the exact current fresh-piece plan')
-            if launch_id not in state.read(c, 'parks', {}):
-                raise ValueError('reconcile --clear-fresh-plan requires a PARK record for that launch')
+            completion = plan.get('completion', {})
+            if 'pad_workspace' in completion:
+                legacy_pad.binding(c, completion)
+                if launch_id not in state.read(c, 'parks', {}):
+                    raise ValueError('reconcile --clear-fresh-plan requires a PARK record or a pre-upgrade plan without Pad identity')
             abandoned = receipt.get('abandoned_fresh_plan', {})
             if abandoned.get('branch') != branch:
                 receipt['abandoned_fresh_plan'] = {

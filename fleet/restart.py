@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 import time
-from . import dispatcher, github, health, launcher, quota, snapshot, state, steering, threads
+from . import dispatcher, github, health, launcher, legacy_pad, quota, snapshot, state, steering, threads
 from .commands import CommandError, gh, json_run, orca
 from .process_identity import omp_executable
 from .service_env import _executable_identity, require_session_id_support
@@ -234,6 +234,8 @@ def _launch_time(record):
 
 def _finished_completion(c, ref, record):
     """Prove this launch completed, without requiring a next-task handoff."""
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     launched = _launch_time(record)
     from .parking import completion
     parked = completion(c, ref, record)
@@ -279,8 +281,12 @@ def _investigation_completion(c, finished, record, evidence=None):
             or attempt.get('slot') != record['worktree']['path']):
         raise ValueError('no-PR completion requires the exact launch settled thread result; '
                          'record fleet thread result before restarting or reporting readiness')
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
                      finished, '--format', 'json'], c['root'])
+    if 'pad_workspace' in record:
+        legacy_pad.check_primary(c, record, item)
     if dispatcher.fields(item).get('status') != 'done':
         raise ValueError('no-PR completion requires Pad done; finish the investigation on Pad first')
     if not explicit_main and _launch_time({'at': attempt.get('settled_at')}) <= _launch_time(record):
@@ -309,13 +315,27 @@ def _has_handoff_action(action):
     return any(open_spans)
 
 
-def _handoff_proofs(c, ref, finished, boundaries, *, concrete, structured=False):
+def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structured=False):
+    ids = legacy_pad.binding(c, record)
+    if ref != finished:
+        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                         ref, '--format', 'json'], c['root'])
+        next_ids = legacy_pad.item_ids(item)
+        if not next_ids[1] or ids[0] != next_ids[0]:
+            raise ValueError('next Pad item does not match the legacy launch workspace')
+        ids = next_ids
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
     prefix = f'{finished} handoff: Next-Action:'
+    # Fresh-piece plans survive exit and are replayed by launch. Keep the
+    # verified item with the candidate, not just the comment ID.
+    plan_identity = (dict(pad_workspace=c['pad_workspace'], pad_workspace_id=ids[0], pad_item_id=ids[1])
+                     if structured else {})
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          ref, '--format', 'json'], c['root'])
     for comment in comments:
+        if not legacy_pad.note_matches(comment, ids):
+            continue
         body = comment.get('body', '')
         if structured:
             line = next(iter(body.splitlines()), '')
@@ -334,7 +354,7 @@ def _handoff_proofs(c, ref, finished, boundaries, *, concrete, structured=False)
         remaining = []
         for boundary, proof in boundaries:
             if created > boundary:
-                yield boundary, {**proof, 'handoff': comment['id']}
+                yield boundary, {**proof, **plan_identity, 'handoff': comment['id']}
             else:
                 remaining.append((boundary, proof))
         if not remaining:
@@ -343,6 +363,8 @@ def _handoff_proofs(c, ref, finished, boundaries, *, concrete, structured=False)
 
 
 def _completion(c, ref, finished, record, *, require_handoff=False):
+    if 'pad_workspace' in record:
+        legacy_pad.binding(c, record)
     launched = _launch_time(record)
     same_ref = ref == finished
     from .parking import completion
@@ -359,10 +381,12 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         settled = _launch_time({'at': investigation['at']})
         if settled <= launched:
             raise ValueError('no-PR readiness requires settlement after this launch')
-        for _, proof in _handoff_proofs(c, ref, finished, [(settled, investigation)], concrete=True):
+        for _, proof in _handoff_proofs(c, ref, finished, record, [(settled, investigation)], concrete=True):
             return proof
         raise ValueError(f'no-PR readiness requires a concrete handoff on {ref} after settlement')
     item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', finished, '--format', 'json'], c['root'])
+    if 'pad_workspace' in record:
+        legacy_pad.check_primary(c, record, item)
     boundary = (launched - timedelta(days=1)).date().isoformat()
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     def matches(prs):
@@ -404,7 +428,7 @@ def _completion(c, ref, finished, record, *, require_handoff=False):
         boundaries.append((_timestamp(pr['mergedAt']), proof))
     if fresh_piece and not boundaries:
         raise ValueError('same-ref restart requires a new PR merged into main with a known merge commit')
-    handoffs = _handoff_proofs(c, ref, finished, boundaries,
+    handoffs = _handoff_proofs(c, ref, finished, record, boundaries,
                                concrete=same_ref or require_handoff, structured=fresh_piece)
     if fresh_piece:
         numbers = {pr['url']: pr['number'] for pr in prs}

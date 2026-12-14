@@ -4,7 +4,7 @@ import os
 import re
 import time
 from pathlib import Path
-from . import state, threads
+from . import legacy_pad, state, threads
 from .commands import json_run, run
 from .mailbox import request, send_with_receipt
 
@@ -16,6 +16,11 @@ def completion(c, ref, launch):
         return None
     slot = receipt.get('slot')
     authoritative = state.read(c, 'launches', {}).get(slot, {})
+    try:
+        if legacy_pad.binding(c, authoritative) != legacy_pad.binding(c, launch):
+            return None
+    except ValueError:
+        return None
     attempt = state.read(c, threads._name(ref), {}).get(ref, {}).get('attempts', {}).get(launch.get('id'), {})
     from .restart import _launch_time
     launched = _launch_time(launch)
@@ -44,6 +49,12 @@ def completion(c, ref, launch):
             or attempt.get('result') != receipt.get('body')):
         return None
     return {'finished_ref': ref, 'park': receipt}
+
+
+def _check_item(c, ref, launch):
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', ref,
+                     '--format', 'json'], c['root'])
+    legacy_pad.check_primary(c, launch, item)
 
 
 def _evidence(c, ref, launch, slot, resume_note, attempt):
@@ -85,12 +96,9 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or not re.search(r'\w', notes[0]['body'])
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
-    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', ref,
-                     '--format', 'json'], c['root'])
-    note = notes[0]
-    if (not item.get('id') or not item.get('workspace_id')
-            or note.get('item_id') != item['id'] or note.get('workspace_id') != item['workspace_id']):
-        raise ValueError('park requires the exact resume-note comment on the current Pad item')
+    _check_item(c, ref, launch)
+    if not legacy_pad.note_matches(notes[0], legacy_pad.binding(c, launch)):
+        raise ValueError('park requires the exact resume-note comment on the launched Pad item')
 
     # Check tracked files after the remote and Pad reads, just before journaling.
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
@@ -114,6 +122,7 @@ def parked(c, ref, resume_note):
         if len(matches) != 1 or matches[0][1].get('ref') != ref or not matches[0][1].get('id'):
             raise ValueError('park requires a unique authoritative primary launch')
         slot, launch = matches[0]
+        legacy_pad.binding(c, launch)
         threads._ownership(c, launch, slot, caller)
         with state.lock(c, name):
             ledger = state.read(c, name, {})
@@ -133,6 +142,8 @@ def parked(c, ref, resume_note):
                     raise ValueError('park already recorded for a different resume note or attempt')
                 if not receipt.get('message_id'):
                     raise ValueError('ambiguous park send; reconcile native inbox before retrying; never resend')
+                if not receipt.get('recorded'):
+                    _check_item(c, ref, launch)
             else:
                 if attempt.get('settled') is not False:
                     raise ValueError('park requires an unsettled canonical attempt')

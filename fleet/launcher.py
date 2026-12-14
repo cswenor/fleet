@@ -11,7 +11,7 @@ import sys
 import time
 from uuid import uuid4
 import yaml
-from . import dispatcher, health, lanelog, publication as publication_guard, snapshot, state
+from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
@@ -411,6 +411,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if next_piece_branch:
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
+        for proof in next_piece_candidates:
+            if 'pad_workspace' not in proof:
+                raise ValueError('fresh-piece plan has no Pad identity; Main must reconcile --clear-fresh-plan')
+            legacy_pad.check_primary(c, proof, item)
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
@@ -817,6 +821,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
             orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
         item = dispatcher.check_launch(c, ref, inventory, chosen)
+        if not logged:
+            pad_identity = legacy_pad.capture(c, item)
         existing = chosen is not None and Path(chosen).is_dir()
         if logged:
             if not existing:
@@ -913,10 +919,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             after = sorted((b['terminal'], str(b.get('incarnation_id'))) for b in fresh['inventory']['builders'] if b['path'] == w['path'])
             if before != after:
                 raise ValueError('slot terminal identity changed during preparation; launch withheld')
-        # The nearest PLAN is the only mutable input to the pinned model and
-        # quota provider. Compare it using the eligibility walk, not another read.
+        # Reuse the final eligibility read for the plan and item checks.
         item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
                                        expected_plan=c['_model_selection']['plan_ref'])
+        if not logged and legacy_pad.capture(c, item) != pad_identity:
+            raise ValueError('launch withheld: Pad workspace or item changed during preparation')
         b = c['builder']
         rules = Path(w['path']) / b['rules_file']
         if not rules.is_file():
@@ -1147,6 +1154,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         result = orca(c, *dispatch)
         # Persist receipt before any subsequent operation: failure is never permission to relaunch.
         receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
+                   **pad_identity,
                    'terminal': handle if handle is not None else result['terminal']['handle'],
                    'terminal_incarnation_id': (terminal if handle is not None else result['terminal']).get('incarnationId'),
                    'terminal_selection': {'action': 'reuse' if handle is not None else 'create',
