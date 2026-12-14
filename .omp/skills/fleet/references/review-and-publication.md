@@ -14,9 +14,9 @@ The target supplies the recipe, project policy, overlay and
 [shared Fleet review policy](review-policy.md). Review reads raw blobs
 (symlinks as text, no submodule traversal). Discovery is off; use readable,
 non-symlinked host skills at the listed paths or fall back to the prompt.
-Diffs require Git 2.41+ (`--attr-source`) and use the pinned target's committed
-attributes. Ambient attributes (`.git/info/attributes`, `core.attributesFile`,
-system attributes) are out of contract.
+Diffs require Git 2.41+ (`--attr-source`). Use the target's committed attributes;
+always render changed `.gitattributes` as text. Ambient attributes
+(`.git/info/attributes`, `core.attributesFile`, system attributes) are out of contract.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
@@ -77,8 +77,11 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
-  "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+REVIEW_DIFF=(--attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
+{
+  review_git "${REVIEW_DIFF[@]}" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
+  review_git "${REVIEW_DIFF[@]}" --text "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob)**/.gitattributes'
+} > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
   review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
@@ -123,9 +126,8 @@ Apply the shared Fleet review policy in the bundle for coverage, findings and th
 )
 ```
 
-Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
-Defaults: shared policy, `AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`,
-and both publication references.
+Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy,
+`AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`, both publication references.
 
 1. Fresh independent read-only **unadvised Sol medium** review. No self-review,
    custom runner/bot or argv as evidence. Verify local session JSONL:
@@ -137,10 +139,10 @@ and both publication references.
    otherwise `code-review` only). Listings, failures and partial reads do
    not prove coverage. Only unlisted skills fall back to the prompt.
    Escalate unreachable evidence; the allowlist is not a sandbox.
-   Publication defaults to `PASS`. For any accepted `BASELINE-ONLY`, require
-   both pinned project policy and `review.accepted_verdicts` to permit it, and
-   list the filed Pad refs in the PR body. A manual-only verdict never authorizes
-   arming. `WITHHOLD` or missing evidence never passes.
+   Default: `PASS`. `BASELINE-ONLY` requires pinned policy and
+   `review.accepted_verdicts` approval and filed Pad refs in the PR body.
+   Manual-only verdicts never authorize arming. `WITHHOLD` or missing
+   evidence never passes.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
    as an async background command. Process each event and re-arm after every
@@ -152,14 +154,12 @@ and both publication references.
    The watch verifies the repository ID once. Matching supervisor snapshots
    need no PR requests; freshness includes collection time, cycle period and
    15s slack. `--debug` shows source, timing and polls.
-   Stock auth verifies IDs only when no App is configured; invalid App auth
-   never falls back. On `snapshot_unavailable` (exit 6), diagnose App identity,
-   missed snapshot cycles or timeout before re-arming. Supervisor PR relays go
-   only to Main. `gh run watch` alone does not cover PR events. Fix named
-   failures even if repeated. Never hand-merge red.
+   Stock auth verifies IDs only without an App; invalid App auth never falls
+   back. On `snapshot_unavailable` (exit 6), diagnose identity, missed cycles
+   or timeout before re-arming. Only Main gets supervisor PR relays.
+   `gh run watch` cannot replace PR watches. Fix repeated failures; never merge red.
 
-Use the shared policy for triage, baseline follow-ups and the two-round cap.
-Resolve blocking findings and re-review the new head.
+Follow the shared policy for findings, follow-ups and review rounds.
 
 Before accepting a verdict, match the intended repository, PR number and head
 to the artifact directory and its `review-input.json`. Run

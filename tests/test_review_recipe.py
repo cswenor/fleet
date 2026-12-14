@@ -52,6 +52,11 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language)
 
+    def test_broad_target_rule_does_not_hide_its_own_correction(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
+                self.check_fetch(Path(directory), recipe, language, narrow_attributes=True)
+
     def test_fetch_refuses_second_url_rewrite(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
@@ -77,7 +82,7 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
 
-    def check_fetch(self, scratch, recipe, language, *, rewrite=False):
+    def check_fetch(self, scratch, recipe, language, *, rewrite=False, narrow_attributes=False):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
@@ -102,7 +107,13 @@ class ReviewOriginTests(unittest.TestCase):
             shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
 
         git('init', '-q', '--initial-branch=main')
-        (consumer / '.gitattributes').write_text('late.bin -diff\n')
+        broad_rule, binary_rule = '* -diff\n', 'late.bin -diff\n'
+        target_rule, candidate_rule = (broad_rule, binary_rule) if narrow_attributes else (binary_rule, broad_rule)
+        (consumer / '.gitattributes').write_text(target_rule)
+        if narrow_attributes:
+            (consumer / 'change.txt').write_text('candidate change\n')
+            (consumer / 'nested').mkdir()
+            (consumer / 'nested/.gitattributes').write_text('*.txt -diff\n')
         # Git's default binary sniff only checks the first 8,000 bytes.
         late_nul = b'payload\n' * 1024 + b'\0'
         (consumer / 'late.bin').write_bytes(late_nul + b'before\n')
@@ -112,9 +123,12 @@ class ReviewOriginTests(unittest.TestCase):
         env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
-        (consumer / '.gitattributes').write_text('* -diff\n')
+        (consumer / '.gitattributes').write_text(candidate_rule)
         (consumer / 'late.bin').write_bytes(late_nul + b'after\n')
-        git('add', '.gitattributes', 'change.txt', 'late.bin')
+        if narrow_attributes:
+            (consumer / 'nested/.gitattributes').write_text('*.txt diff\n')
+        git('add', '-u')
+        git('add', 'change.txt')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
         verified = 'ssh://git@github.com/owner/project.git'
@@ -163,8 +177,13 @@ class ReviewOriginTests(unittest.TestCase):
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
         patch = (artifacts / 'diff.patch').read_text()
-        self.assertIn('+candidate change\n', patch)
-        self.assertIn('+* -diff\n', patch)
+        if not narrow_attributes:
+            self.assertIn('+candidate change\n', patch)
+        self.assertIn('-' + target_rule, patch)
+        self.assertIn('+' + candidate_rule, patch)
+        if narrow_attributes:
+            self.assertIn('diff --git a/nested/.gitattributes b/nested/.gitattributes\n', patch)
+            self.assertIn('-*.txt -diff\n+*.txt diff\n', patch)
         self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
