@@ -379,6 +379,25 @@ class ThreadTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'threads-TASK-1'), before)
 
 
+    def test_typed_report_rechecks_head_after_waiting_for_task_lock(self):
+        self.open()
+        lock = state.lock
+        head = 'a' * 40
+
+        @contextlib.contextmanager
+        def moved_head(c, name, **kwargs):
+            nonlocal head
+            head = 'b' * 40
+            with lock(c, name, **kwargs):
+                yield
+
+        with patch.object(state, 'lock', side_effect=moved_head), \
+                patch.object(threads, 'run', side_effect=lambda *a: head):
+            with self.assertRaisesRegex(ValueError, 'differs from current task slot HEAD'):
+                threads.report(self.c, 'TASK-1', 'release_ready', 91, 'a' * 40, 'Release stale HEAD')
+        self.assertEqual(self.sent, [])
+
+
 class ReadyTests(unittest.TestCase):
     open = ThreadTests.open
     request = ThreadTests.request
@@ -568,7 +587,7 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already used'):
             threads.reopen(self.c, 'TASK-1', 'msg_approval')
 
-    def test_typed_report_validates_head_on_the_attempt_selected_after_reopen(self):
+    def test_typed_report_does_not_cross_a_reopen_on_the_same_head(self):
         ref = 'TASK-1'
         old = threads.reopen(self.c, ref, 'first-approval')
         lock = state.lock
@@ -576,27 +595,24 @@ class ReadyTests(unittest.TestCase):
 
         @contextlib.contextmanager
         def reopen_before_question_lock(c, name, **kwargs):
-            nonlocal head
             if kwargs.get('operation') == 'thread question/report':
                 threads.result(c, ref, 'first continuation complete')
                 threads.reopen(c, ref, 'second-approval')
-                head = 'b' * 40
             with lock(c, name, **kwargs):
                 yield
 
         def git(argv, cwd):
             return head if argv[1:] == ['rev-parse', 'HEAD'] else 'task-1'
 
-        with patch.object(state, 'lock', side_effect=reopen_before_question_lock), \
-                patch.object(threads, 'run', side_effect=git):
-            with self.assertRaisesRegex(ValueError, 'differs from current task slot HEAD'):
-                threads.report(self.c, ref, 'release_ready', 91, 'a' * 40, 'Release first continuation')
-
-        self.assertFalse(any('question' == args[args.index('--type') + 1] for args in self.sent))
         with patch.object(threads, 'run', side_effect=git):
+            with patch.object(state, 'lock', side_effect=reopen_before_question_lock):
+                with self.assertRaisesRegex(ValueError, 'task attempt changed before report'):
+                    threads.report(self.c, ref, 'release_ready', 91, head, 'Release first continuation')
+            self.assertFalse(any('question' == args[args.index('--type') + 1] for args in self.sent))
             report = threads.report(self.c, ref, 'release_ready', 91, head, 'Release second continuation')
-        self.assertFalse(report['thread_id'].startswith(old['thread_id'] + '/'))
-        self.assertEqual(report['payload']['fleet_report']['head'], head)
+        current = state.read(self.c, 'threads-TASK-1')[ref]['attempts']['one']
+        self.assertTrue(report['thread_id'].startswith(current['thread_id'] + '/'))
+        self.assertNotEqual(current['thread_id'], old['thread_id'])
 
     def test_reopen_refuses_unsettled_or_missing_authorization(self):
         with self.assertRaisesRegex(ValueError, 'authorization'):
