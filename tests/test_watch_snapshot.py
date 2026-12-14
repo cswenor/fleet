@@ -55,7 +55,7 @@ class SharedSnapshotTests(unittest.TestCase):
                                      return_value=history(pull(draft=True))) as collect:
                     state.write(self.c, 'snapshot', dict(self.saved, github=saved))
                     result = self.watch()
-                    collect.assert_called_once_with(self.c, 7, expected_repo_id=1234)
+                    collect.assert_called_once_with(self.c, 7, expected_repo_id=1234, include_carrier=False)
                     self.assertNotIn('event', result)
                     self.assertIn('draft', result['events'][0]['subject'])
 
@@ -97,7 +97,7 @@ class SharedSnapshotTests(unittest.TestCase):
                 with patch.object(watcher.time, 'time', return_value=1000), patch.object(
                         watcher.github, 'collect', return_value=self.current) as collect, patch('sys.stderr', stderr):
                     self.watch()
-                collect.assert_called_once_with(self.c, 7, expected_repo_id=1234)
+                collect.assert_called_once_with(self.c, 7, expected_repo_id=1234, include_carrier=False)
                 self.assertEqual(json.loads(stderr.getvalue())['snapshot'], reason)
 
     def test_direct_collection_uses_remaining_deadline_across_rest_and_graphql(self):
@@ -179,9 +179,8 @@ class SharedSnapshotTests(unittest.TestCase):
                 else:
                     self.assertIn('draft', result['events'][0]['subject'])
 
-    def test_direct_cli_prioritizes_required_history_over_review_carrier(self):
-        for remaining_at_reviews, expected_optional in (
-                (9, []), (10, []), (12, []), (13, ['commit']), (30, ['commit', 'compare'])):
+    def test_direct_cli_omits_carrier_reads_and_preserves_required_budget_behavior(self):
+        for remaining_at_reviews in (9, 10, 11, 30):
             with self.subTest(remaining_at_reviews=remaining_at_reviews), \
                     tempfile.TemporaryDirectory() as directory:
                 # A different verified repo ID makes every direct collection cold.
@@ -216,12 +215,8 @@ class SharedSnapshotTests(unittest.TestCase):
                     elif 'actions/runs?' in endpoint:
                         tail.append('history')
                         data = {'workflow_runs': []}
-                    elif '/git/commits/' in endpoint:
-                        tail.append('commit')
-                        data = {'parents': [{'sha': 'reviewed'}, {'sha': 'older-base'}]}
-                    elif '/compare/' in endpoint:
-                        tail.append('compare')
-                        data = {'status': 'ahead', 'merge_base_commit': {'sha': 'older-base'}}
+                    elif '/git/commits/' in endpoint or '/compare/' in endpoint:
+                        self.fail(f'direct watch requested display-only carrier evidence: {endpoint}')
                     else:
                         data = []
                     headers = (f'X-RateLimit-Limit: 100\nX-RateLimit-Remaining: {remaining}\n'
@@ -247,9 +242,7 @@ class SharedSnapshotTests(unittest.TestCase):
                 else:
                     self.assertEqual(code, 0)
                     self.assertIn('draft', result['events'][0]['subject'])
-                    self.assertEqual(tail, ['history', *expected_optional])
-                    self.assertEqual(json.loads(stderr.getvalue())['github_poll'].get(
-                        'optional_skipped_budget', 0), int(remaining_at_reviews != 30))
+                    self.assertEqual(tail, ['history'])
 
     def test_low_metadata_budget_does_not_delay_local_snapshot_polling(self):
         clock = [1000]

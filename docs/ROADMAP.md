@@ -131,8 +131,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-400:** Direct App-backed [PR watches](main/github-watch.md#github-read-identity-and-budgets)
-collect required observations before optional review ancestry. Near the REST
-reserve they skip carrier display reads without treating a stale approval as current.
+omit display-only review ancestry reads so they cannot delay required observations.
+Shared snapshots retain carrier display; a display-only change does not wake a watch.
 
 **TASK-407:** [Ordinary new task branches](../README.md#main-confirmed-ready-queue)
 start from the exact `refs/remotes/origin/main` ref in both lane modes.

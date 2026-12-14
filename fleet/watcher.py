@@ -245,7 +245,7 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
             if session.auth.get('kind') == 'app_installation':
                 try:
                     session.check_deadline()
-                    after = github.collect(c, number, expected_repo_id=repo_id)
+                    after = github.collect(c, number, expected_repo_id=repo_id, include_carrier=False)
                     waiting_snapshot = False
                 except github_api.CollectionDeadlineExpired:
                     waiting_snapshot = False

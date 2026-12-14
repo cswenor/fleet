@@ -46,7 +46,7 @@ def _revoke(client, deadline, *, debug):
             print('{"github_auth_cleanup": "late token revocation failed"}', file=sys.stderr)
 
 
-def resolve(c, *, deadline=None, cached_only=False):
+def resolve(c, *, deadline=None):
     auth = c.get('github', {}).get('read_auth')
     if not auth:
         return None, {'kind': 'stock'}
@@ -61,8 +61,6 @@ def resolve(c, *, deadline=None, cached_only=False):
         if cached and cached[1] > time.time() + 60:
             _TOKENS.move_to_end(key)
             token = cached[0]
-        elif cached_only:
-            return None, {'kind': 'stock'}
         else:
             app_id = int(values['BUILDER_GITHUB_APP_ID'])
             client = app_client({'id': app_id, 'env_file': auth['app_env_file']},
