@@ -21,7 +21,11 @@ def digest(value):
 
 def event_signature(event):
     if 'occurrence' in event:
-        return digest([event['subject'], event['occurrence'], event.get('type', 'status')])
+        content = [event['subject'], event['occurrence'], event.get('type', 'status')]
+        if event.get('ci_stall_prs') == []:
+            # A newly independent stall must not dedupe against a CI-only retry.
+            content.append('no-progress stall')
+        return digest(content)
     content = [event['subject'], event['body'], event.get('branch')]
     if event.get('type', 'status') != 'status':
         content.append(event['type'])
@@ -1017,26 +1021,36 @@ def _queued_ci_stall_prs(event):
             if occurrence else ())
 
 
-def _ci_stall_current(inventory, github_available, event, prs):
+def _ci_stall_current(inventory, current_g, event, prs):
     """Distinguish obsolete evidence (False) from unavailable evidence (None)."""
-    if inventory is None:
-        return None
-    identity = event['occurrence'][:3]
-    for b in inventory['builders']:
-        if [b['terminal'], b.get('incarnation_id'), b.get('launch_id')] != identity:
-            continue
-        if b.get('shell_ready'):
-            return False
-        if not b['connected'] or b.get('ui_state') in (None, 'unknown'):
-            return None
-        if b['ui_state'] in ('working', 'idle', 'draft') and not b.get('progress'):
-            return None
-        if 'ci_stall_prs' not in event and b.get('no_progress_stall'):
-            return True
-        if not github_available:
-            return None
-        return any(pr in prs for pr in b.get('ci_stall_prs', ()))
-    return False
+    terminal, incarnation, launch = event['occurrence'][:3]
+    if inventory is not None:
+        for b in inventory['builders']:
+            if b['terminal'] != terminal:
+                continue
+            if (b.get('shell_ready') or b.get('incarnation_id') not in (None, incarnation)
+                    or b.get('launch_id') not in (None, launch)):
+                return False
+            ui = b.get('ui_state')
+            if (not b['connected'] or not b.get('incarnation_id') or not b.get('launch_id')
+                    or ui in (None, 'unknown')
+                    or (ui in ('working', 'idle', 'draft') and not b.get('progress'))):
+                break
+            if 'ci_stall_prs' not in event and b.get('no_progress_stall'):
+                return True
+            if current_g is not None:
+                return any(pr in prs for pr in b.get('ci_stall_prs', ()))
+            break
+        else:
+            if not inventory.get('partial'):
+                return False
+    # Incomplete builder evidence does not erase the retry. GitHub may still
+    # independently rule out every queued project PR/head.
+    if current_g is not None and not any(
+            health.open_project_pr(pr) and [pr['number'], pr.get('head')] in prs
+            for pr in current_g['prs']):
+        return False
+    return None
 
 
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
@@ -1264,7 +1278,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         pending = reclassified
     for event in pending:
         if prs := _queued_ci_stall_prs(event):
-            eligible = _ci_stall_current(inventory, current_g is not None, event, prs)
+            eligible = _ci_stall_current(inventory, current_g, event, prs)
             if eligible is None:
                 remaining.append(event)
                 continue

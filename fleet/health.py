@@ -395,10 +395,14 @@ def _progress(c, terminal, slot, now, *, launch=None):
         return None
 
 
+def open_project_pr(pr):
+    return pr['state'] == 'open' and pr.get('head_in_project') is True
+
+
 def add_pr_stalls(c, inventory, github, now):
     """Join open PRs from the project repository to their unique builder."""
     for pr in github.get('prs', []):
-        if pr['state'] != 'open' or pr.get('head_in_project') is not True:
+        if not open_project_pr(pr):
             continue
         handle = owner(inventory, pr['branch'])
         if not handle:
@@ -464,7 +468,8 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     logged = c.get('lane_log') == 'log'
-    if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
+    partial = any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals))
+    if logged and partial:
         raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
@@ -546,6 +551,8 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
         for pattern in c['coordinator'].get('expected_worktree_globs', []))]
     result = {'builders': builders, 'worktrees': [{'id': w['id'], 'path': w['path'], 'branch': branch(w.get('branch')), 'comment': w.get('comment')} for w in trees],
               'stray_worktrees': stray, 'expected_worktrees': expected, 'errors': errors}
+    if partial:
+        result['partial'] = True
     if logged:
         result['panes'] = panes
         if lane_errors:
