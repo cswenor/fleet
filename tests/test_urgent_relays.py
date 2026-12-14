@@ -934,6 +934,39 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([(e['type'], r) for e, r in self.calls], [('question', 'run:r')])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def test_restart_retries_only_unsent_relay_after_reclassification(self):
+        self.s['github']['merge_queue'] = [{'headCommit': {'oid': 'old'}}]
+        self.s['github']['merge_group_runs'] = [{
+            'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1],
+            'url': 'https://example/group/42', 'membership_complete': True}]
+        unsent = {'key': 'main:other', 'subject': 'Other Main notice', 'body': 'Other',
+                  'branch': None}
+        state.write(self.c, 'supervisor', {'github': {}, 'pending': [unsent],
+                                          'sent': {}, 'active_alerts': {}})
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(0)
+
+        self.s['github']['merge_queue'] = []
+        self.c.update(root=self.c['_state'],
+                      hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
+
+        def partial_delivery(c, event, recipient):
+            if event['key'] == unsent['key']:
+                raise CommandError('offline')
+            self.enqueue(c, event, recipient)
+            return {'message': {'id': 'msg_queued'}}
+
+        with patch.object(supervisor, 'enqueue', side_effect=partial_delivery), \
+                self.assertRaisesRegex(CommandError, 'exited 23'):
+            self.cycle(1)
+
+        self.c['hooks'].clear()
+        del self.s['github']
+        _, report = self.cycle(2)
+        self.assertEqual([(e['key'], r) for e, r in self.calls], [
+            ('group:42:cancelled:superseded', 'run:r'), (unsent['key'], 'run:r')])
+        self.assertEqual(report['pending'], 0)
+
     def test_pending_real_failure_is_not_downgraded_by_later_cancellation(self):
         self.s['github']['merge_queue'] = []
         group = {'id': 42, 'head_sha': 'old', 'conclusion': 'failure', 'prs': [1],

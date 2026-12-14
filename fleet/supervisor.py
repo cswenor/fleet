@@ -1204,13 +1204,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         pending = [event for event in pending
                    if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
         ledger['pending'] = pending
-    state.write(c, 'snapshot', s)
-    state.write(c, 'supervisor', ledger)
-    inventory = s.get('inventory')
-    remaining = []
-    failures = []
-    lane_free_skipped = []
-    protected = set()
     if current_g is not None:
         reclassified = []
         for event in pending:
@@ -1224,7 +1217,17 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 if old_key in ledger['sent']:
                     ledger['sent'][new_key] = ledger['sent'][old_key]
             reclassified.append(updated)
-        pending = reclassified
+        # Persist the same relay keys that will index send receipts. If a
+        # later delivery or hook interrupts the cycle, recovery may have no
+        # GitHub observation with which to reproduce the reclassification.
+        pending = ledger['pending'] = reclassified
+    state.write(c, 'snapshot', s)
+    state.write(c, 'supervisor', ledger)
+    inventory = s.get('inventory')
+    remaining = []
+    failures = []
+    lane_free_skipped = []
+    protected = set()
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
