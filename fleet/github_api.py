@@ -177,7 +177,7 @@ class Session:
         token = next((os.environ[n] for n in names if os.environ.get(n)), None)
         if token is None and self.persistent:
             try:
-                process = commands._execute(['gh', 'auth', 'token', '--hostname', host], self.c['root'])
+                process = self.execute(['gh', 'auth', 'token', '--hostname', host], self.c['root'])
                 token = process.stdout.strip() if process.returncode == 0 else None
             except CommandError:
                 token = None

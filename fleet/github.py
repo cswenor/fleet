@@ -1,6 +1,7 @@
 """GitHub reads, pagination, and semantic event identities."""
 from base64 import b64decode
 from datetime import datetime, timezone, timedelta
+from hashlib import sha256
 import json
 import math
 import re
@@ -154,6 +155,15 @@ def _latest_checks(checks):
         if previous is None or check['id'] > previous['id']:
             latest[key] = check
     return list(latest.values()) + unversioned
+
+
+def _head_check_progress(checks, latest_statuses):
+    """Fingerprint direct execution evidence, not optional workflow history."""
+    runs = sorted((tuple(run.get(key) for key in ('id', 'status', 'conclusion', 'completed_at'))
+                   for run in checks), key=lambda row: row[0])
+    statuses = sorted((row['id'], row['state'], row.get('updated_at'))
+                      for row in latest_statuses.values())
+    return sha256(json.dumps([runs, statuses]).encode()).hexdigest()
 
 
 def _workflow_checks(c, sha, checks, unavailable=None):
@@ -518,6 +528,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             return _idle_history(idle_previous, cutoff, since)
     result = []
     check_signatures = {}
+    notice_checks = {} if pr_number is None and c.get('lane_log') == 'log' else None
     for p in by_number.values():
         number = p['number']
         checks = []
@@ -547,7 +558,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             checks += [{'id': s['id'], 'name': s['context'], 'status': s['state'],
                         'conclusion': s['state'], 'completed_at': s.get('updated_at')}
                        for s in latest.values()]
-            check_signatures[number] = {'raw': raw_checks, 'statuses': latest}
+            if notice_checks is not None:
+                notice_checks[number] = _head_check_progress(raw_checks, latest)
+            elif pr_number is not None:
+                check_signatures[number] = {'raw': raw_checks, 'statuses': latest}
             comments = pages(c, f'repos/{repo}/pulls/{number}/comments?per_page=100')
             comments += pages(c, f'repos/{repo}/issues/{number}/comments?per_page=100')
             reviews = pages(c, f'repos/{repo}/pulls/{number}/reviews?per_page=100')
@@ -640,6 +654,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             'repo_id': repo_id,
             'repo_move_error': repo_move_error(c, repo_metadata),
             'commits': [{'sha': x['sha'], 'url': x['html_url'], 'date': x['commit']['committer']['date']} for x in commits], 'since': since,
+            **({'_notice_checks': notice_checks} if notice_checks is not None else {}),
             **({'idle': quiet and not unavailable and _idle_groups(runs)
                        and (not idle_previous or idle_signature == idle_previous.get('_idle_signature')),
                 'full_collection': True,

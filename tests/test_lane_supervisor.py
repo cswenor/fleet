@@ -545,8 +545,8 @@ class LaneSupervisorTests(unittest.TestCase):
         pr = {**self.notice_pr(), 'reviews': [review]}
         self.c['urgent'] = {'pr_stuck_minutes': 1, 'events': ['pr_stuck']}
 
-        def produce(now, prs, *, repo_id=123):
-            self.github = {'repo_id': repo_id, 'prs': prs}
+        def produce(now, prs, *, repo_id=123, check_progress='raw-observation'):
+            self.github = {'repo_id': repo_id, 'prs': prs, '_notice_checks': {4: check_progress}}
             with patch.object(supervisor.time, 'time', return_value=now):
                 code, out, err = self.run_cli('serve', '--once', '--no-deliver')
             self.assertEqual(code, 0, err)
@@ -572,7 +572,10 @@ class LaneSupervisorTests(unittest.TestCase):
                 **live, 'state': 'closed', 'base': {'repo': {'id': 456}}}):
             self.assertEqual(produce(223, []), [])
         self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
-        rebuilt = produce(230, [pr])
+        # A cold workflow-history lookup can retain a superseded check. The
+        # directly observed raw runs are unchanged, so the episode survives.
+        fallback = {**pr, 'checks': [{'id': 42, 'status': 'completed', 'conclusion': 'cancelled'}]}
+        rebuilt = produce(230, [fallback])
         self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
         self.assertEqual({row['kind']: row['id'] for row in rebuilt},
                          {row['kind']: row['id'] for row in original})
@@ -605,6 +608,37 @@ class LaneSupervisorTests(unittest.TestCase):
         fresh, = produce(after_close + 150, [changed], repo_id=456)
         self.assertEqual(fresh['kind'], 'pr_churn')
         self.assertNotIn(fresh['id'], {row['id'] for row in final})
+        self.assertEqual(produce(after_close + 151, [changed], repo_id=456,
+                                 check_progress='real-new-run'), [fresh])
+        self.assertEqual(state.read(self.c, 'local-notice-progress')['4']['since'], after_close + 151)
+
+    def test_missing_pr_lookup_deadline_does_not_delay_push_or_retire_episodes(self):
+        self.github['prs'] = [self.notice_pr(), {**self.notice_pr(), 'number': 5}]
+        code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        checkpoint = state.read(self.c, 'local-notice-progress')
+        self.github['prs'] = []
+        self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
+        clock = 0
+
+        def slow_lookup(_, *args):
+            nonlocal clock
+            self.assertIn(args[-1], ('repos/owner/scratch/pulls/4', 'repos/owner/scratch/pulls/5'))
+            self.assertTrue(transport.called, 'snapshot push must precede optional probes')
+            clock += 6
+            raise CommandError('GitHub unavailable')
+
+        with (patch.dict(os.environ, {'FLEET_TEST_TOKEN': 'test-token', 'GH_TOKEN': 'scratch-token'}),
+              patch.object(supervisor.time, 'monotonic', side_effect=lambda: clock),
+              patch.object(supervisor.urllib.request, 'build_opener') as opener,
+              patch.object(github, 'gh', side_effect=slow_lookup) as lookup):
+            transport = opener.return_value.open
+            transport.return_value.__enter__.return_value.status = 204
+            code, out, err = self.run_cli('serve', '--once', '--no-deliver', '--push-status')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['delivery_failures'], [])
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
 
     def test_omitted_pr_with_verified_auto_merge_hold_ends_stuck_episode(self):
         pr = self.notice_pr()

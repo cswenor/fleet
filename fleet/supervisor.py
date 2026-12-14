@@ -526,7 +526,7 @@ def _stuck_progress_unknown(current, number):
         for entry in _stuck_queue_entries(current, number))
 
 
-def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), review_fields=None):
+def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), notice_checks=None):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
     repo_id = current.get('repo_id')
@@ -546,10 +546,14 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), review_fields=N
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
         reviews = p.get('reviews', [])
-        if review_fields is not None:
-            reviews = [{field: row.get(field) for field in review_fields} for row in reviews]
-        for field, rows in (('checks', p.get('checks', [])), ('reviews', reviews)):
-            progress[field] = sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
+        if notice_checks is not None:
+            # Carrier display and App attribution are not new reviews.
+            fields = ('id', 'state', 'submitted_at', 'commit_id')
+            reviews = [{field: row.get(field) for field in fields} for row in reviews]
+            progress['checks'] = notice_checks.get(p['number'])
+        else:
+            progress['checks'] = sorted(p.get('checks', []), key=lambda row: json.dumps(row, sort_keys=True))
+        progress['reviews'] = sorted(reviews, key=lambda row: json.dumps(row, sort_keys=True))
         queue = _stuck_queue_entries(current, p['number'])
         progress['queue'] = [
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
@@ -1034,19 +1038,24 @@ def _retain_missing_pr_episodes(c, prs, repo_id, previous, progress):
     if not missing:
         return
     progress.update(missing)
-    with github_api.Session(c, persistent=True):
-        for key in missing:
-            try:
-                pr = github.pr_lifecycle(c, int(key), repo_id)
-            except github_api.BudgetLow:
-                break
-            except (CommandError, ValueError, KeyError, TypeError):
-                continue
-            if pr['state'] == 'closed' or _stuck_pr_paused(c, pr):
-                del progress[key]
+    try:
+        # Share one timeout across authentication and all the optional lookups.
+        with github_api.Session(c, persistent=True, deadline=time.monotonic() + 5) as session:
+            for key in missing:
+                session.check_deadline()
+                try:
+                    pr = github.pr_lifecycle(c, int(key), repo_id)
+                except github_api.BudgetLow:
+                    break
+                except (CommandError, ValueError, KeyError, TypeError):
+                    continue
+                if pr['state'] == 'closed' or _stuck_pr_paused(c, pr):
+                    del progress[key]
+    except github_api.CollectionDeadlineExpired:
+        pass
 
 
-def _record_local_notices(c, current, now):
+def _record_local_notices(c, current, now, notice_checks):
     repo_id = current.get('repo_id')
     if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current or current.get('repo_move_error'):
         return
@@ -1057,9 +1066,8 @@ def _record_local_notices(c, current, now):
         critical_prs = critical_path.listed_prs(c, repo_id)
     except (OSError, ValueError):
         critical_prs = ()
-    # Optional carrier display and app attribution are not new GitHub reviews.
     stuck = stuck_pr_alerts(c, ledger, current, now, critical_prs=critical_prs,
-                           review_fields=('id', 'state', 'submitted_at', 'commit_id'))
+                           notice_checks=notice_checks)
     progress = ledger['pr_progress']
     for row in progress.values():
         if 'episode' not in row:
@@ -1108,22 +1116,24 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
         # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
+        current = s.get('github') or {}
+        notice_checks = current.pop('_notice_checks', {})
         _collection_timing(c, s, previous_snapshot, collection_started)
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
-        try:
-            _record_local_notices(c, s.get('github') or {}, s['generated_at'])
-        except local_notices.Unavailable as error:
-            report['local_notice_error'] = f'{error} unavailable'
-        except OSError:
-            report['local_notice_error'] = 'local notice write unavailable'
         if push_status:
             try:
                 _push_logged(c, s)
             except Exception:
                 # As in legacy mode, preserve the local snapshot and redact push errors.
                 report['delivery_failures'].append('snapshot push unavailable')
+        try:
+            _record_local_notices(c, current, s['generated_at'], notice_checks)
+        except local_notices.Unavailable as error:
+            report['local_notice_error'] = f'{error} unavailable'
+        except OSError:
+            report['local_notice_error'] = 'local notice write unavailable'
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
