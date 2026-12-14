@@ -11,7 +11,7 @@ import yaml
 from . import state
 from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_apps import prerequisites, verify_app, verify_installation
-from .review_bot_files import read_config, save_config
+from .review_bot_files import read_config, reviewed_plan, save_config, save_plan
 from .review_bot_config import queue_parameters
 from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
 
@@ -303,7 +303,7 @@ def _queue_workflow_warnings(c, github):
     return warnings
 
 
-def ruleset(c, *, apply=False, github=None):
+def ruleset(c, *, apply=False, plan_id=None, github=None):
     github = github or GitHub.owner()
     bot = c.get('review_bot', {})
     config = bot.get('ruleset', {})
@@ -347,7 +347,8 @@ def ruleset(c, *, apply=False, github=None):
         desired = None
     result['existing'] = _body(existing) if existing else None
     result['desired'] = desired
-    app_id = bot.get('apps', {}).get('review', {}).get('id')
+    apps = bot.get('apps', {})
+    app_id = apps.get('review', {}).get('id')
     result['approval authority'] = f'app-approval (Review App {app_id}), human approval count 0'
     if queue_parameters(c) is not None:
         result['queue approval authority'] = (
@@ -355,8 +356,9 @@ def ruleset(c, *, apply=False, github=None):
             'exact-head Review App APPROVE, issued only after passing review; '
             'codex-review is not published on synthetic merge-group heads')
         result['warnings'] = _queue_workflow_warnings(c, github)
-    if not app_id:
-        result['blockers'].append('Verified Review App id/slug/installation receipts are required before --apply')
+    for role in ('review', 'builder'):
+        if not all(apps.get(role, {}).get(key) for key in ('id', 'slug', 'installation_id')):
+            result['blockers'].append(f'verified {role} App receipts required before ruleset --apply')
     if not config.get('required_checks'):
         result['blockers'].append('Configure at least one project CI context and its integration_id')
     if not bot.get('source'):
@@ -366,27 +368,28 @@ def ruleset(c, *, apply=False, github=None):
                               _json(desired).splitlines(True), fromfile='live', tofile='proposed'))
     digest = hashlib.sha256(_json({'repo': c['repo'], 'repository_id': repository['id'], 'id': config.get('id'),
                                   'before': result['existing'], 'after': desired,
-                                  'source': bot.get('source')}).encode()).hexdigest()
+                                  'source': bot.get('source'), 'apps': apps,
+                                  'webhook_url': bot.get('webhook_url')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
-        if not result['blockers']:
-            state.write(c, 'review-bot-ruleset-plan', {'digest': digest})
+        result['plan_id'] = save_plan(c, 'ruleset', digest, bootstrap_blockers=[],
+                                      publication_blockers=result['blockers'])
         return result
-    if result['blockers']:
-        raise ValueError('; '.join(result['blockers']))
-    if repository.get('permissions', {}).get('admin') is not True:
-        raise ValueError('ruleset --apply requires repository administration authority')
     with state.lock(c, 'review-bot-install', operation='Review Bot ruleset application'):
-        receipt = state.read(c, 'review-bot-ruleset-plan', {})
+        receipt = reviewed_plan(c, 'ruleset', plan_id)
+        if receipt['publication_blockers']:
+            raise ValueError('plan recorded publication blockers; re-run --dry-run after fixing them: '
+                             + '; '.join(receipt['publication_blockers']))
+        if result['blockers']:
+            raise ValueError('; '.join(result['blockers']))
+        if repository.get('permissions', {}).get('admin') is not True:
+            raise ValueError('ruleset --apply requires repository administration authority')
         if receipt.get('digest') != digest:
             raise ValueError('run ruleset --dry-run and review its current diff before --apply; live/config changes invalidate the plan')
         prerequisites(c)
         verify_pin(bot['source'], github)
         for role in ('review', 'builder'):
-            app = bot['apps'][role]
-            if not all(app.get(key) for key in ('id', 'slug', 'installation_id')):
-                raise ValueError(f'verified {role} App receipts required before ruleset --apply')
-            client = app_client(app, role)
+            client = app_client(apps[role], role)
             verify_app(c, role, client)
             verify_installation(c, role, client)
         selected = config.get('id')
