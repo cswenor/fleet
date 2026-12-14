@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-377:** [Different-ref launch](../README.md#main-confirmed-ready-queue)
+checks out remote-only task branches from the exact origin tracking ref.
+Short-name tags do not shadow it; a missing or ambiguous discovered ref
+withholds launch in both lane modes.
+
 **TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
 uses the same project-repository head rule as Central. A same-named fork branch
 does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.

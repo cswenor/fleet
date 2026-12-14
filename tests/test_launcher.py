@@ -2219,6 +2219,51 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
 
+    def push_remote_only_task_branch(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.commit()
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        self.git('branch', '-D', branch)
+        return branch
+
+    def test_remote_only_task_branch_tracks_origin_despite_short_name_tags(self):
+        branch = self.push_remote_only_task_branch()
+        remote = f'refs/remotes/origin/{branch}'
+        self.git('tag', branch, self.base)
+        self.git('tag', f'origin/{branch}', self.base)
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), f'refs/heads/{branch}')
+        self.assertEqual(self.git('for-each-ref', '--format=%(upstream)', f'refs/heads/{branch}').strip(), remote)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', remote))
+        self.assertEqual((self.slot / 'file').read_text(), 'changed')
+
+    def test_remote_only_task_branch_refuses_ambiguous_full_ref(self):
+        branch = self.push_remote_only_task_branch()
+        remote = f'refs/remotes/origin/{branch}'
+        self.git('tag', remote, self.base)
+        with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
+            self.prepare()
+        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
+        self.assertEqual(self.git('branch', '--list', branch), '')
+
+    def test_remote_only_task_branch_refuses_missing_ref_after_discovery(self):
+        branch = self.push_remote_only_task_branch()
+        remote = f'refs/remotes/origin/{branch}'
+
+        def history(c, *args):
+            # Lose the discovered ref before reuse; a similarly named tag remains.
+            self.git('update-ref', '-d', remote)
+            self.git('tag', remote, self.base)
+            return []
+
+        with patch.object(launcher, 'gh', side_effect=history):
+            with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
+                self.prepare()
+        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
+        self.assertEqual(self.git('branch', '--list', branch), '')
+
     def test_merged_exact_name_is_preserved_and_new_suffix_starts_at_main(self):
         self.git('branch', 'task-123-fix-branch')
         with patch.object(launcher, 'gh', side_effect=lambda c, *args:
