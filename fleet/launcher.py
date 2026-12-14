@@ -1204,6 +1204,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
+        if resume_branch is not None:
+            receipt['resume_sha'] = resume_sha
         state.write(c, 'last-launch', receipt)
         # No native I/O in this commit section: acknowledgments serialize only
         # against publication, never against the slow launcher operation.

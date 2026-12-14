@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import health, state, supervisor
+from fleet import governor, health, state, supervisor
 
 
 class StalledTests(unittest.TestCase):
@@ -24,6 +24,7 @@ class StalledTests(unittest.TestCase):
                        'session_dir': str(self.logs), 'resolved_model': 'provider/model'}
         state.write(self.c, 'launches', {'/slot': self.record})
         self.ui = 'working'
+        self.branch = 'task-61'
         self.log(100)
 
     def log(self, second):
@@ -36,7 +37,7 @@ class StalledTests(unittest.TestCase):
 
     def native(self, c, *args):
         if args[:2] == ('worktree', 'list'):
-            return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'branch': 'task-61'}]}
+            return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'branch': self.branch}]}
         if args[:2] == ('terminal', 'list'):
             return {'terminals': [self.terminal]}
         if args[:2] == ('orchestration', 'run-current'):
@@ -48,6 +49,19 @@ class StalledTests(unittest.TestCase):
     def collect(self, now=200):
         with patch.object(health, 'orca', side_effect=self.native):
             return health.collect(self.c, now)
+
+    def test_quota_park_targets_launch_task_after_explicit_branch_resume(self):
+        self.branch = 'wip/task-456'
+        self.record['resume_sha'] = 'a' * 40
+        state.write(self.c, 'launches', {'/slot': self.record})
+        self.c['pad_workspace'] = 'workspace'
+        self.c['coordinator']['run'] = 'scratch'
+        inventory = self.collect()
+        s = {'inventory': inventory, 'quota': {'known': True, 'may_start': False}}
+        with patch.object(governor, 'json_run', return_value={'priority': 'medium'}):
+            event, = governor.advance(self.c, s, {}, now=200)
+        self.assertIn('thread parked TASK-61 ', event['body'])
+        self.assertEqual(event['recipients'], ['lane', 'run:scratch', 'pad:TASK-61'])
 
     def test_spinner_output_does_not_count_as_progress(self):
         b = self.collect()['builders'][0]

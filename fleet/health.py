@@ -524,9 +524,15 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
         elif terminal_binding['state'] == 'unknown':
             flags.append('binding_unknown')
         state = 'background' if omp_ui(text) == 'background' else 'active'
-        ref = REF.search(branch(w.get('branch'))) or REF.search(t.get('title', ''))
+        checkout = branch(w.get('branch'))
+        if not ready and launch and launch.get('resume_sha'):
+            # Explicit resume attests a checkout, not a task encoded in its name.
+            task = launch['ref']
+        else:
+            ref = REF.search(checkout) or REF.search(t.get('title', ''))
+            task = ref[1].upper() if ref else None
         builders.append({'terminal': t['handle'], 'worktree': w['id'], 'path': w['path'],
-                         'branch': branch(w.get('branch')), 'task': ref[1].upper() if ref else None,
+                         'branch': checkout, 'task': task,
                          'title': t.get('title'), 'model': model, 'flags': flags,
                          'thinking': progress.get('thinking') if progress else None,
                          'fallback': progress.get('fallback') if progress else None,
