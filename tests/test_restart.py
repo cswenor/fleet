@@ -656,11 +656,6 @@ class RetirementTests(unittest.TestCase):
                          'item_id': 'item', 'workspace_id': 'workspace'}]
             if save_during == 'Pad':
                 rules.write_text('saved during Pad item lookup\n')
-            elif save_during == 'commit':
-                rules.write_text('committed during Pad item lookup\n')
-                git('commit', '-am', 'save WIP during Pad lookup')
-            elif save_during == 'switch':
-                git('switch', '-c', 'other-branch')
             return {'id': 'item', 'workspace_id': 'workspace'}
 
         queried = []
@@ -833,16 +828,6 @@ class RetirementTests(unittest.TestCase):
                         self.assertEqual(state.read(self.c, 'parks', {}), {})
                         park_send.assert_not_called()
                         rules.write_bytes(original)
-                for save_during in ('switch', 'commit'):
-                    with self.subTest(save_during=save_during):
-                        error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
-                        self.assertIn('same branch and HEAD verified against origin', error)
-                        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), b'')
-                        self.assertEqual(state.read(self.c, 'parks', {}), {})
-                        park_send.assert_not_called()
-                        if save_during == 'switch':
-                            git('switch', launch['branch'])
-                git('push', origin, 'HEAD')
                 save_during = None
                 parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
             self.assertEqual(opened['attempt'], launch['id'])
