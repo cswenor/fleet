@@ -277,6 +277,30 @@ class RestartTests(unittest.TestCase):
         self.launch()
         self.assertEqual(self.sent, ['old-shell', 'old-shell'])
 
+    def test_completed_terminal_request_recovers_the_original_launch(self):
+        original = self.orca
+
+        def lost_reply(c, *args):
+            if args[:2] == ('orchestration', 'request-show'):
+                self.assertEqual(args[2:], ('--request', 'native-id'))
+                pending = state.read(c, 'launch-preparations')[self.slot]
+                self.assertEqual((pending['stage'], pending['request_id']), ('launch-attempted', 'native-id'))
+                self.assertEqual(state.read(c, 'launches', {}), {})
+                return {'requestId': 'native-id', 'state': 'completed', 'method': 'terminal.send',
+                        'receipt': {'send': {'handle': 'old-shell', 'accepted': True, 'prompt': {
+                            'requestId': 'native-id', 'processIncarnation': self.incarnation}}}}
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost reply', ambiguous_request_id='native-id')
+            return result
+
+        with patch.object(self, 'orca', side_effect=lost_reply):
+            receipt = self.launch()
+        self.assertEqual(self.sent, ['old-shell'])
+        self.assertEqual(receipt['receipt']['send']['prompt']['requestId'], 'native-id')
+        self.assertEqual(state.read(self.c, 'launches')[self.slot]['id'], receipt['id'])
+        self.assertEqual(state.read(self.c, 'launch-preparations')[self.slot]['stage'], 'launched')
+
     def test_lost_launch_reply_retains_uuid_sent_without_canonical_acceptance(self):
         original = self.orca
 

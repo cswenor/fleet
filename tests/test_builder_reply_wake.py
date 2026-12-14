@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import health, launcher, restart, state, supervisor, threads
+from fleet.commands import CommandError
 
 
 class BuilderWakeTests(unittest.TestCase):
@@ -208,6 +209,32 @@ class BuilderWakeTests(unittest.TestCase):
         self.assertEqual(len(self.sends), 1)
         attempt, = self.ledger['builder_wakes']['/lane']['attempts'].values()
         self.assertEqual(attempt['status'], 'unknown')
+
+    def test_lost_builder_wake_receipt_recovery_does_not_block_decision_wait(self):
+        def native(c, *args):
+            if args[:2] == ('orchestration', 'request-show'):
+                with state.lock(c, 'thread-wait-builder', wait_seconds=0):
+                    pass  # The awakened builder can read its reply during lookup.
+                with self.assertRaises(ValueError):
+                    with state.slot_lock(c, '/lane'):
+                        self.fail('receipt read lost the slot lease')
+                attempt, = state.read(c, 'supervisor')['builder_wakes']['/lane']['attempts'].values()
+                self.assertEqual((attempt['status'], attempt['request_id']), ('attempted', 'native-id'))
+                return {'requestId': 'native-id', 'state': 'completed', 'method': 'terminal.send',
+                        'receipt': {'send': {'handle': 'builder', 'accepted': True, 'prompt': {
+                            'requestId': 'native-id', 'processIncarnation': 'one'}}}}
+            result = self.native(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost wake reply', ambiguous_request_id='native-id')
+            return result
+
+        with patch.object(supervisor, 'orca', side_effect=native):
+            self.wake()
+            self.ledger = state.read(self.c, 'supervisor')
+            self.wake(10000)
+        self.assertEqual(len(self.sends), 1)
+        attempt, = self.ledger['builder_wakes']['/lane']['attempts'].values()
+        self.assertEqual(attempt['status'], 'sent')
 
     def test_settled_recorded_ambiguous_or_replaced_attempts_do_not_wake(self):
         for change in ({'settled': True}, {'recorded': False}, {'terminal': 'other'}):

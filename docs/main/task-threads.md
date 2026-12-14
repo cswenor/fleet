@@ -18,6 +18,9 @@ PARK send, Fleet saves it and looks up the receipt once with `request-show`.
 Only a matching, completed send receipt recovers the message ID. Without that
 proof, reconcile with Main/native history. Never use `send --retry-request`:
 Orca can create a new message when it has no receipt.
+The same lookup applies to the legacy supervisor's fenced lane-free notice.
+Other supervisor relays keep their existing queue policy.
+
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
