@@ -364,6 +364,8 @@ def alerts(s, c, lane_free=None):
                                            progress.get('launch_id') or b.get('launch_id'),
                                            progress.get('last_event_at'),
                                            prs]
+            if flag == 'stalled':
+                result[-1]['ci_stall_prs'] = [] if b.get('no_progress_stall') else b.get('ci_stall_prs', [])
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         if path in s['inventory'].get('expected_worktrees', []):
             add('expected:' + path, 'expected scratch worktree: ' + path, path)
@@ -1003,6 +1005,31 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
+def _queued_ci_stall_prs(c, event):
+    if not (event['key'].startswith('health:') and ':stalled:' in event['key']):
+        return ()
+    if 'ci_stall_prs' in event:
+        return event['ci_stall_prs']
+
+    # Older queues persisted both kinds as the same alert. The saved UI and
+    # age distinguish independent stalls even when their PR context is stale.
+    occurrence = event.get('occurrence')
+    if not occurrence:
+        return ()
+    context = event['body'].partition('; PRs/failed checks=')[0]
+    age = re.search(r'; last JSONL event age=(\d+)s; UI=working$', context)
+    if age and int(age[1]) >= c.get('builder', {}).get('stall_minutes', 60) * 60:
+        return ()
+    return [[pr['number'], pr.get('head')] for pr in occurrence[4] if pr['failed_checks']]
+
+
+def _ci_stall_current(inventory, event, prs):
+    identity = event['occurrence'][:3]
+    return any([b['terminal'], b.get('incarnation_id'), b.get('launch_id')] == identity
+               and any(pr in prs for pr in b.get('ci_stall_prs', ()))
+               for b in inventory['builders'])
+
+
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
@@ -1210,6 +1237,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     remaining = []
     failures = []
     lane_free_skipped = []
+    ci_stall_skipped = []
     protected = set()
     if current_g is not None:
         reclassified = []
@@ -1226,6 +1254,16 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             reclassified.append(updated)
         pending = reclassified
     for event in pending:
+        if prs := _queued_ci_stall_prs(c, event):
+            if current_g is None or inventory is None:
+                remaining.append(event)
+                continue
+            if not _ci_stall_current(inventory, event, prs):
+                ci_stall_skipped.append({
+                    'key': event['key'],
+                    'reason': 'no matching project PR/head still stalls this builder',
+                })
+                continue
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
             launch = state.read(c, 'launches', {}).get(slot, {})
@@ -1338,6 +1376,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
     if lane_free_skipped:
         report['lane_free_skipped'] = lane_free_skipped
+    if ci_stall_skipped:
+        report['ci_stall_skipped'] = ci_stall_skipped
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report

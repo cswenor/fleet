@@ -1,9 +1,11 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import health, state, supervisor
+from fleet import cli, health, snapshot, state, supervisor
 
 
 class StalledTests(unittest.TestCase):
@@ -97,6 +99,80 @@ class StalledTests(unittest.TestCase):
                 alerts = supervisor.alerts({'inventory': inventory}, self.c)
                 self.assertEqual([a['subject'] for a in alerts if 'Builder stalled' in a['subject']],
                                  ['Builder stalled: TASK-61'] if owned else [])
+
+    def test_serve_once_revalidates_queued_ci_stall(self):
+        failed = {'id': 87, 'name': 'CI', 'conclusion': 'failure',
+                  'completed_at': '1970-01-01T00:02:40Z'}
+        pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'head': 'old',
+              'head_in_project': True, 'checks': [failed], 'url': 'https://example/pr/7',
+              'comments': [], 'reviews': []}
+        c = {**self.c, 'repo': 'owner/scratch', 'hooks': {},
+             'coordinator': {'terminal': 'main', 'run': 'run-scratch', 'wake': False,
+                             'builder_wake': False},
+             'disk': {'path': self.tmp.name, 'min_free_gb': 0},
+             'status': {'url': '', 'token_env': ''}, 'interval_seconds': 60}
+
+        def serve(current_pr, send):
+            out = StringIO()
+            observed = {'repo_id': 123, 'prs': [current_pr], 'merge_group_runs': []}
+            with (patch('sys.argv', ['fleet', 'serve', '--once']),
+                  patch.object(cli, 'load', return_value=c),
+                  patch.object(health, 'orca', side_effect=self.native),
+                  patch.object(health, 'coordinator',
+                               return_value={'state': 'up', 'terminal': 'main'}),
+                  patch.object(snapshot, '_github', return_value=observed,
+                               side_effect=ValueError('unavailable') if current_pr is None else None),
+                  patch.object(snapshot.quota, 'collect', return_value={'known': True, 'may_start': True}),
+                  patch.object(supervisor.time, 'time', return_value=200),
+                  patch.object(supervisor, 'enqueue', side_effect=send),
+                  redirect_stdout(out)):
+                self.assertEqual(cli.main(), 0)
+            return json.loads(out.getvalue())
+
+        for label, legacy, independent, current_pr, outcome in (
+                ('pre-upgrade fork', True, False, {**pr, 'head_in_project': False}, 'drop'),
+                ('pre-upgrade project', True, False, pr, 'send'),
+                ('pre-upgrade no-progress', True, True, {**pr, 'head_in_project': False}, 'send'),
+                ('project', False, False, pr, 'send'),
+                ('new failed head', False, False, {**pr, 'head': 'new'}, 'drop'),
+                ('recovered', False, False, {**pr, 'checks': []}, 'drop'),
+                ('no-progress', False, True, {**pr, 'head_in_project': False}, 'send'),
+                ('unavailable', False, False, None, 'defer')):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                c['_state'] = directory
+                state.write(c, 'launches', {'/slot': self.record})
+                self.ui = 'working' if independent else 'idle'
+
+                def fail(_, event, recipient):
+                    if 'Builder stalled:' in event['subject']:
+                        raise ValueError('injected delivery failure')
+                    return {'id': 'other'}
+
+                first = serve(pr, fail)
+                self.assertEqual(len(first['delivery_failures']), 1)
+                ledger = state.read(c, 'supervisor')
+                queued, = ledger['pending']
+                if legacy:
+                    queued.pop('ci_stall_prs', None)
+                    state.write(c, 'supervisor', ledger)
+                self.ui = 'idle'  # A retry cannot reconstruct the original UI from the live pane.
+                sent = []
+
+                def send(_, event, recipient):
+                    sent.append(event['key'])
+                    return {'id': 'accepted'}
+
+                report = serve(current_pr, send)
+                key = queued['key']
+                pending = state.read(c, 'supervisor')['pending']
+                self.assertEqual(key in sent, outcome == 'send')
+                self.assertEqual(key in [event['key'] for event in pending], outcome == 'defer')
+                if outcome == 'drop':
+                    self.assertIn({'key': key, 'reason': 'no matching project PR/head still stalls this builder'},
+                                  report['ci_stall_skipped'])
+                if outcome == 'defer':
+                    serve(pr, send)
+                    self.assertIn(key, sent)
 
     def test_background_failed_pr_never_stalls(self):
         self.ui = 'background'
