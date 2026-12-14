@@ -146,9 +146,11 @@ or write to the remote task or PR branch.
 
 On the exact launch-bound Pad item, add a comment at least 60 seconds after
 launch acceptance. Start it with `TASK-N resume: Next-Action: <concrete action>`.
-Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself,
-then record outstanding steering and how to resume. Keep the Pad task open
-or in progress.
+Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself.
+For each sent but unacknowledged steer, add a separate `Steering: MESSAGE_ID`
+line using the native ID from the send receipt, and record how to carry it
+forward. Fleet refuses and lists any missing IDs. Keep the Pad task open or in
+progress.
 
 ```sh
 fleet --config CONFIG retire --slot SLOT --launch LAUNCH_ID --error-ended \
@@ -160,8 +162,10 @@ backup against clean tracked `HEAD`, exact Pad handoff, launch/pane/incarnation,
 live OMP session and foreground process, final assistant `stopReason=error`,
 native `programStatus=error`, and an empty idle composer without running tools
 or background jobs. Existing native auto-merge and queue guards still apply.
-No working, interrupted or unknown pane qualifies. Main must keep the lane
-quiescent while the command runs.
+No working, interrupted or unknown pane qualifies. Main keeps the lane
+quiescent, does not steer the attempt, and does not change the Run binding
+while retirement runs. Fleet rechecks the Run binding before journaling;
+the terminal send does not lock the binding.
 
 Fleet journals intent before one `/exit`. If the result is uncertain, use
 `reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current

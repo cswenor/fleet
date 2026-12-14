@@ -194,16 +194,23 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     _, attempt = lane_threads._read_attempt(c, lane)
     if 'park' in attempt:
         raise ValueError('PARK in progress; resume the same receipt before retirement')
+    steering_receipts = attempt.get('steering', {}).values()
     if (lane_threads._pending_decision(attempt) or 'result' in attempt
-            or any(row['status'] != 'sent' for row in attempt.get('steering', {}).values())):
+            or any(row['status'] != 'sent' for row in steering_receipts)):
         raise ValueError(f'{operation} requires Main to reconcile pending or ambiguous thread actions')
     note = lane_threads._resume_note(c, lane, resume_note, operation=operation)
+    note_lines = set(note.splitlines())
+    outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
+    missing = [message_id for message_id in outstanding if f'Steering: {message_id}' not in note_lines]
+    if missing:
+        raise ValueError(f'{operation} requires a dedicated "Steering: MESSAGE_ID" line in the Pad note for: '
+                         + ', '.join(missing))
     backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
 
     def verify_backup(head):
         line = f'{backup} {head}'
         refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
-        if line + ' ' not in refs.splitlines() or line not in note.splitlines():
+        if line + ' ' not in refs.splitlines() or line not in note_lines:
             raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
 
     branch, head = lane_threads._clean_checkout(
@@ -211,7 +218,8 @@ def _error_ended(c, lane, slot, resume_note, attestation):
         dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
     )
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
-            'backup_ref': backup, 'resume_note': resume_note, 'attestation': attestation}
+            'backup_ref': backup, 'resume_note': resume_note, 'outstanding_steering': outstanding,
+            'attestation': attestation}
 
 
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,
@@ -262,9 +270,6 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
         terminal = _terminal(c, lane, tree, active=True)
-        if error_ended:
-            # The slot lease does not fence Main's native Run binding.
-            steering._main(c, operation=operation)
         kwargs = {'error_ended': True} if error_ended else {}
         proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
         process = proof['process']
@@ -273,6 +278,9 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
             intent['completion'] = completion
+        if error_ended:
+            # Last native read before intent/input. Main must not rebind while retiring.
+            steering._main(c, operation=operation)
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
