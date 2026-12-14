@@ -134,7 +134,8 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 Use durable steering and cooperative PARK if the builder can still act.
 A queued steer is not proof of wake. If the builder remains error-ended,
 Main accounts for outstanding steering in the Pad note before proceeding.
-Pending decisions, ambiguous steering or an in-progress PARK block retirement.
+Pending decisions, ambiguous steering or thread registration, and in-progress
+PARK block retirement.
 
 In `lane_log: log`, have the configured Run-bound Main identify the exact
 launch and its checked-out task branch. Preserve any tracked WIP locally in a
@@ -165,7 +166,8 @@ or background jobs. Existing native auto-merge and queue guards still apply.
 The exact target pane must be positively Run-unbound. Bound, unknown or changed
 targets are refused before intent or input. Main keeps the lane quiescent and
 does not steer the attempt or change either Run binding during retirement.
-Fleet rechecks Main's binding before journaling; the send locks neither binding.
+Fleet rechecks Main's binding before the final target checks. Preflight reads
+finish before intent; the single send follows without another read.
 
 Fleet journals intent before one `/exit`. If the result is uncertain, use
 `reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current

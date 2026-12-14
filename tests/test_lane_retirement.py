@@ -226,20 +226,46 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.journal.read_bytes(), before)
         self.assertEqual(self.actions, [])
 
-    def test_error_retirement_refuses_if_main_loses_run_binding_during_builder_proof(self):
+    def test_error_retirement_refuses_if_main_loses_run_binding_during_preflight(self):
         self.error_checkout()
         before = self.journal.read_bytes()
-        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
 
-        def prove(*_args, **_kwargs):
-            bound['run'] = None
-            return {'process': self.process, 'digest': 'session-digest'}
+        def collect(_):
+            self.run_bindings['main'] = {'run': None}
+            return self.inventory
 
-        self.idle.side_effect = prove
-        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+        with patch.object(lane_retirement.health, 'collect', side_effect=collect):
             with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
                 self.retire_error()
         self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_refuses_if_target_exits_during_final_main_lookup(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+
+        def main_binding(c, *args):
+            if lookup.call_count == 2:
+                self.terminal.update(connected=False, writable=False)
+            return self.run_current(c, *args)
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=main_binding) as lookup:
+            with self.assertRaisesRegex(ValueError, 'exact retirement pane disconnected'):
+                self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_preserves_unfinished_thread_open_receipt(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        attempt = {**attempt, 'thread_id': 'fleet-registered-locally'}
+        del attempt['recorded']
+        state.write(self.c, name, attempt)
+        with self.assertRaisesRegex(ValueError, 'unfinished thread open receipt'):
+            self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(state.read(self.c, name, {}), attempt)
         self.assertEqual(self.actions, [])
 
     def test_error_retirement_requires_exact_ids_for_all_unacknowledged_steering(self):

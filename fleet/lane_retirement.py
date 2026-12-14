@@ -192,6 +192,8 @@ def _error_ended(c, lane, slot, resume_note, attestation):
             or lane.request.get('run') != attestation['run']):
         raise ValueError(f'{operation} requires a STARTED task launch on the configured Run')
     _, attempt = lane_threads._read_attempt(c, lane)
+    if attempt.get('thread_id') and not attempt.get('recorded'):
+        raise ValueError(f'{operation} requires reconciliation of the unfinished thread open receipt')
     if 'park' in attempt:
         raise ValueError('PARK in progress; resume the same receipt before retirement')
     steering_receipts = attempt.get('steering', {}).values()
@@ -269,6 +271,9 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         if (tree['id'] != lane.request.get('worktree') or
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
+        if error_ended:
+            # Finish the Main lookup before the final target proof.
+            steering._main(c, operation=operation)
         terminal = _terminal(c, lane, tree, active=True)
         if error_ended:
             threads._require_unbound(c, lane.terminal)
@@ -280,9 +285,6 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
             intent['completion'] = completion
-        if error_ended:
-            # Last native read before intent/input. Main must not rebind while retiring.
-            steering._main(c, operation=operation)
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
         try:
             result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
