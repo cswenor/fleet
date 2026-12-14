@@ -1204,23 +1204,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         pending = [event for event in pending
                    if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
         ledger['pending'] = pending
-    if current_g is not None:
-        reclassified = []
-        for event in pending:
-            updated = _group_alerts([event], current_g)[0]
-            if updated.get('superseded_cancelled'):
-                # Reclassify retries too; keep a successful coordinator receipt
-                # when collapsing old per-member urgent relays to one run status.
-                recipient = 'run:' + c['coordinator']['run']
-                old_key = digest([event['key'], recipient])
-                new_key = digest([updated['key'], recipient])
-                if old_key in ledger['sent']:
-                    ledger['sent'][new_key] = ledger['sent'][old_key]
-            reclassified.append(updated)
-        # Persist the same relay keys that will index send receipts. If a
-        # later delivery or hook interrupts the cycle, recovery may have no
-        # GitHub observation with which to reproduce the reclassification.
-        pending = ledger['pending'] = reclassified
     state.write(c, 'snapshot', s)
     state.write(c, 'supervisor', ledger)
     inventory = s.get('inventory')
@@ -1228,6 +1211,22 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     failures = []
     lane_free_skipped = []
     protected = set()
+    reclassified_keys = {}
+    if current_g is not None:
+        reclassified = []
+        for event in pending:
+            updated = _group_alerts([event], current_g)[0]
+            if updated['key'] != event['key']:
+                # Reclassify retries too; keep a successful coordinator receipt
+                # when collapsing old per-member urgent relays to one run status.
+                recipient = 'run:' + c['coordinator']['run']
+                old_key = digest([event['key'], recipient])
+                new_key = digest([updated['key'], recipient])
+                reclassified_keys.setdefault(new_key, []).append(old_key)
+                if old_key in ledger['sent']:
+                    ledger['sent'][new_key] = ledger['sent'][old_key]
+            reclassified.append(updated)
+        pending = reclassified
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
@@ -1311,7 +1310,12 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 receipt = enqueue(c, outgoing, recipient)
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
-                ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                sent = ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
+                # Keep the original queued classifications on disk until the
+                # cycle finishes, but make a known send visible under their
+                # keys if recovery cannot reproduce the reclassification.
+                for old_key in reclassified_keys.get(key, ()):
+                    ledger['sent'][old_key] = sent
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
