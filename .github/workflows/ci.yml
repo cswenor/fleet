@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '1' }}
       - name: Classify changed files
         id: scope
         shell: bash
@@ -29,14 +29,16 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! changed=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) || [[ -z "$changed" ]]; then
+          if ! changed=$(git diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null) || [[ -z "$changed" ]]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           docs_only=true
           while IFS= read -r path; do
+            # Explicit docs allowlist (bash case * matches /, so docs/*.md covers docs/**).
+            # Excludes .github/**, Python code, tests, scripts, and non-Markdown .omp config/helpers.
             case "$path" in
-              *.md|budgets.json) ;;
+              README.md|docs/*.md|templates/*.md|.omp/*.md|budgets.json) ;;
               *)
                 docs_only=false
                 break
