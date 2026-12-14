@@ -99,7 +99,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-REVIEW_DIFF=(--no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+REVIEW_DIFF=(--text --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
 review_git diff "${REVIEW_DIFF[@]}" --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 REVIEW_FILE_COUNT=$(
   set -o pipefail

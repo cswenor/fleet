@@ -75,7 +75,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git diff --text --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber

@@ -82,13 +82,15 @@ class ReviewOriginTests(unittest.TestCase):
             shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
 
         git('init', '-q', '--initial-branch=main')
+        (consumer / 'change.txt').write_text('target text\n')
         git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Target policy')
         env['REVIEW_RECIPE_COMMIT'] = git('rev-parse', 'HEAD')
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
-        git('add', 'change.txt')
+        (consumer / '.gitattributes').write_text('* -diff\n')
+        git('add', '.gitattributes', 'change.txt')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
         verified = 'ssh://git@github.com/owner/project.git'
@@ -136,7 +138,7 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
-        self.assertIn('+candidate change', (artifacts / 'diff.patch').read_text())
+        self.assertIn('\n-target text\n+candidate change\n', (artifacts / 'diff.patch').read_text())
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
