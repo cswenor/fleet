@@ -153,23 +153,13 @@ def _unknown_slots(sources, slots):
 
 
 def _check_former_slots(sources, slots, retired):
-    """Validate all former-slot dispositions and return their recorded pane identities."""
+    """Require exact dispositions for former-slot claims subject to launch review."""
     unknown = _unknown_slots(sources, slots)
     if missing := unknown - retired.keys():
         raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(missing))}; '
                          'supply exact --former-slot dispositions')
     if extra := retired.keys() - unknown:
         raise ValueError(f'not a former slot with legacy claims: {", ".join(sorted(extra))}')
-
-    handles, incarnations = set(), set()
-    if not retired:
-        return handles, incarnations
-
-    def add_pane(row, incarnation_key='terminal_incarnation_id'):
-        if _text(row.get('terminal')):
-            handles.add(row['terminal'])
-        if _text(row.get(incarnation_key)):
-            incarnations.add(row[incarnation_key])
 
     pointer = sources['last-launch']
     pointer_slot = _declared_slot(pointer)
@@ -222,15 +212,6 @@ def _check_former_slots(sources, slots, retired):
                 raise ValueError(f'invalid former slot disposition for {slot} launch {launch_id}')
             if method == 'RECONCILED' and not reconciled(launch_id):
                 raise ValueError(f'cutover withheld: no exact reconciliation for {slot} launch {launch_id}')
-        for row in (*launches, prep, retirement):
-            add_pane(row)
-    for row in sources['parks'].values():
-        if _declared_slot(row) in retired:
-            add_pane(row)
-    for row in sources[_GOVERNOR_HISTORY].values():
-        if row['path'] in retired:
-            add_pane(row, 'incarnation_id')
-    return handles, incarnations
 
 
 def _collect(sources, slot, slots):

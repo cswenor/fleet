@@ -16,7 +16,8 @@ class LaneCutoverTests(unittest.TestCase):
         self.slots = [str(self.root / name) for name in ('left', 'right')]
         for path in self.slots:
             Path(path).mkdir()
-        self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo', 'pad_workspace': 'test-space',
+        self.c = {'repo': 'team/fleet', 'root': str(self.root), 'orca_repo_id': 'orca-repo',
+                  'pad_workspace': 'test-space', 'coordinator': {'terminal': 'main'},
                   '_state': self.root / 'legacy', 'builder': {'slots': self.slots, 'max': 2}}
         self.left = self.slots[0]
         self.launch = {'id': 'current', 'ref': 'TASK-2', 'terminal': 'current-pane',
@@ -148,19 +149,22 @@ class LaneCutoverTests(unittest.TestCase):
         state.write(self.c, 'parks', {'older': {'slot': former, 'launch_id': 'older',
                                                'terminal': 'park-pane',
                                                'terminal_incarnation_id': 'park-incarnation'}})
+        archived_only = str(self.root / 'former-park-only')
         state.write(self.c, 'supervisor', {'governor': {'parked': [
-            {'key': 'prior-request', 'path': former, 'launch_id': 'older',
+            {'key': 'prior-request', 'path': archived_only, 'launch_id': 'older',
              'terminal': 'governor-pane', 'incarnation_id': 'governor-incarnation'},
         ]}})
         reviewed = self.claims(**options)
         trees = [{'path': slot, 'id': slot, 'repoId': self.c['orca_repo_id']}
-                 for slot in [*self.slots, former]]
+                 for slot in [*self.slots, former, archived_only]]
         for pane in (
                 {'handle': 'new-pane', 'worktreeId': former, 'worktreePath': former},
                 {'handle': launch['terminal'], 'worktreeId': None, 'worktreePath': None},
                 {'handle': 'restored-pane', 'worktreeId': None, 'worktreePath': None,
                  'incarnationId': launch['terminal_incarnation_id']},
                 {'handle': 'park-pane', 'worktreeId': None, 'worktreePath': None},
+                {'handle': 'new-pane', 'worktreeId': archived_only, 'worktreePath': archived_only},
+                {'handle': 'governor-pane', 'worktreeId': None, 'worktreePath': None},
                 {'handle': 'restored-park-pane', 'worktreeId': None, 'worktreePath': None,
                  'incarnationId': 'governor-incarnation'}):
             with (self.subTest(pane=pane),

@@ -20,6 +20,34 @@ def _retired_slots(former_slots):
     return retired
 
 
+def _former_pane_scope(sources, configured, retired):
+    """Inventory includes historical PARK paths even without launch dispositions."""
+    archived = sources[lane_import._GOVERNOR_HISTORY]
+    former = retired.keys() | {row['path'] for row in archived.values() if row['path'] not in configured}
+    handles, incarnations = set(), set()
+
+    def add(row, incarnation_key='terminal_incarnation_id'):
+        if lane_import._text(row.get('terminal')):
+            handles.add(row['terminal'])
+        if lane_import._text(row.get(incarnation_key)):
+            incarnations.add(row[incarnation_key])
+
+    if former:
+        for name in ('launches', 'launch-preparations', 'retirements'):
+            for slot in former:
+                add(sources[name].get(slot, {}))
+        pointer = sources['last-launch']
+        if lane_import._declared_slot(pointer) in former:
+            add(pointer)
+        for row in sources['parks'].values():
+            if lane_import._declared_slot(row) in former:
+                add(row)
+        for row in archived.values():
+            if row['path'] in former:
+                add(row, 'incarnation_id')
+    return sorted(former), (handles, incarnations)
+
+
 def _disposition_ids(sources):
     stop_ids = sorted(key for key, row in sources['stops'].items() if row)
     park_ids = {key for key, row in sources['parks'].items() if row}
@@ -87,9 +115,11 @@ def attest(c, digest, evidence, *, pad_ref, former_slots=()):
     with state.lock(c, 'supervisor'), state.lock(c, 'launcher', operation='lane-cutover attest'):
         sources = _read_sources(c)
         retired = _retired_slots(former_slots)
-        pane_identities = lane_import._check_former_slots(sources, set(c['builder']['slots']), retired)
+        configured = set(c['builder']['slots'])
+        lane_import._check_former_slots(sources, configured, retired)
+        former, pane_identities = _former_pane_scope(sources, configured, retired)
         inventory = health.collect(
-            {**c, 'lane_log': 'log', 'builder': {**c['builder'], 'slots': [*c['builder']['slots'], *retired]}},
+            {**c, 'lane_log': 'log', 'builder': {**c['builder'], 'slots': [*c['builder']['slots'], *former]}},
             pane_identities=pane_identities)
         if inventory['errors'] or inventory['panes']:
             raise ValueError('cutover withheld: configured or former lane inventory is not complete and empty')

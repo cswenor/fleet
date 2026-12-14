@@ -96,10 +96,13 @@ reconciliation receipts, cover their exact launch IDs.
 - `EXITED-ATTESTED` requires Main's positive evidence that the exact launch
   exited. State the proof; an absent directory, worktree or pane is not proof.
 
-A remaining pane on the path or matching a recorded launch or PARK terminal
-identity, unknown launch ownership, unresolved native input, or active governor
-PARK still withholds cutover. A dispatch journal is settled only by a matching
-per-slot session receipt or exact legacy dispatch reconciliation.
+Attest checks all former paths in the reviewed receipts, including paths
+whose only history is archived governor PARKs. A pane on one of those paths
+or matching a recorded launch or PARK terminal identity blocks cutover, even
+if the pane is no longer assigned to that worktree. Unknown launch ownership,
+unresolved native input, and active governor PARK still withhold cutover.
+A dispatch journal is settled only by a matching per-slot session receipt
+or exact legacy dispatch reconciliation.
 The reviewed digest binds the dispositions as retired history in
 `lane-cutover.json`. Copy that receipt unchanged. Import refuses missing or stale
 dispositions before writing logs, and creates lanes only for configured paths.
