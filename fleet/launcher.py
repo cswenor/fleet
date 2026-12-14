@@ -555,12 +555,6 @@ def _exact_tree(inventory, path):
     return matches[0]
 
 
-def _require_log_launch_mode(c):
-    if c.get('publication', {}).get('mode', 'manual') != 'manual':
-        raise ValueError('auto-merge launch is unavailable in disposable log mode')
-    require_descriptor_exec()
-
-
 def _log_main_refusal(main):
     status = main.get('state')
     return None if status == 'up' else f"configured Main not proven up ({status or 'unknown'})"
@@ -635,7 +629,7 @@ def _log_slot_admission(c, inventory, folds, requested):
 
 def log_proposal_preflight(c):
     """Verify Main liveness and the non-quota gates before sampling providers."""
-    _require_log_launch_mode(c)
+    require_descriptor_exec()
     s = snapshot.collect(c, with_quota=False)
     _log_project_admission(c, s, with_quota=False)
 
@@ -667,7 +661,7 @@ def log_may_start(c):
     """Check current project admission without a task, branch prep or reservation."""
     s = {}
     try:
-        _require_log_launch_mode(c)
+        require_descriptor_exec()
         s = snapshot.collect(c)
         _log_project_admission(c, s)
         inventory = health.collect(c)
@@ -769,8 +763,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
     if logged:
-        _require_log_launch_mode(c)
-    elif c.get('publication', {}).get('mode') == 'auto_merge':
+        require_descriptor_exec()
+    if c.get('publication', {}).get('mode') == 'auto_merge':
         protection = publication_guard.guard(c)
         if protection.get('verified') is not True:
             raise ValueError('launch withheld: ' + protection['reason'])

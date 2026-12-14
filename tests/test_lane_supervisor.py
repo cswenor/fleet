@@ -222,6 +222,22 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(json.loads(out)['proposal'], {'ref': 'TASK-1', 'slot': self.a})
         self.assertEqual({p: p.read_bytes() for p in self.directory.glob('*.jsonl')}, before)
 
+    def test_log_next_applies_live_auto_merge_protection(self):
+        self.c['publication'] = {'mode': 'auto_merge'}
+        self.collect_quota = lambda *_, **__: {'may_start': True, 'fetched_at': time.time()}
+        tasks = [self.queued('TASK-1')]
+        with patch.object(snapshot.publication, 'guard') as guard:
+            guard.return_value = {'verified': False, 'reason': 'protection unavailable'}
+            code, out, err = self.proposal_cli(tasks)
+            self.assertEqual(code, 1, err)
+            refused = json.loads(out)
+            self.assertIsNone(refused['proposal'])
+            self.assertEqual(refused['admission']['reasons'], ['protection unavailable'])
+            guard.return_value = {'verified': True}
+            code, out, err = self.proposal_cli(tasks)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['proposal'], {'ref': 'TASK-1', 'slot': self.a})
+
     def test_log_next_keeps_pad_inventory_errors_distinct_from_no_proposal(self):
         for tasks, error, expected in (
                 ([], CommandError('Pad unavailable'), 'Pad unavailable'),
@@ -453,10 +469,13 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(lanelog.read_snapshot(self.c, self.a).phase, 'DISPATCHING')
         self.assertEqual(self.terminals, [])
 
-    def test_plain_admission_does_not_inherit_legacy_auto_merge_or_file_capacity(self):
+    def test_plain_auto_merge_admission_requires_protection_not_just_file_capacity(self):
         self.c['publication'] = {'mode': 'auto_merge'}
-        with patch.object(snapshot.publication, 'guard', return_value={'verified': True}):
-            self.assertAdmission('auto-merge launch is unavailable')
+        with patch.object(snapshot.publication, 'guard') as guard:
+            guard.return_value = {'verified': False, 'reason': 'protection unavailable'}
+            self.assertAdmission('protection unavailable')
+            guard.return_value = {'verified': True}
+            self.assertAdmission()
         code, out, err = self.run_cli('may-start', '--lane-log', '--json')
         self.assertEqual(code, 0, err)
         self.assertTrue(json.loads(out)['lane_capacity_available'])

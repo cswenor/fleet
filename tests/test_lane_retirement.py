@@ -138,6 +138,44 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
+    def test_auto_merge_retirement_requires_clear_publication_on_entire_launch_branch(self):
+        self.c['publication'] = {'mode': 'auto_merge'}
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        head = 'a' * 40
+        pull = {'number': 43, 'state': 'open', 'auto_merge': None,
+                'base': {'repo': repo, 'ref': 'release'},
+                'head': {'ref': 'task', 'repo': repo, 'sha': head}}
+        fork = {**pull, 'number': 44, 'auto_merge': {},
+                'head': {**pull['head'], 'repo': {'id': 10}}}
+        initial = self.journal.read_bytes()
+        cases = [
+            ({**pull, 'auto_merge': {}}, (head, None), 'native auto-merge armed'),
+            (pull, (head, {'id': 'queued'}), 'native merge queue'),
+            (pull, CommandError('queue denied'), 'state unavailable'),
+            (pull, ('b' * 40, None), 'state unavailable'),
+            ({k: v for k, v in pull.items() if k != 'auto_merge'}, (head, None), 'state unavailable'),
+        ]
+        for item, observation, reason in cases:
+            with (self.subTest(reason=reason, observation=observation),
+                  patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [item]]]),
+                  patch.object(lane_retirement.github, '_pr_queue') as queue):
+                if isinstance(observation, Exception):
+                    queue.side_effect = observation
+                else:
+                    queue.return_value = observation
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.retire()
+                self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+        self.idle.assert_not_called()
+
+        with (patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]]]) as gh,
+              patch.object(lane_retirement.github, '_pr_queue', return_value=(head, None)) as queue):
+            self.assertEqual(self.retire()['phase'], 'FREE')
+            gh.assert_any_call(self.c, 'api', '--paginate', '--slurp',
+                               'https://api.github.com/repos/test/project/pulls?state=open&head=test%3Atask&per_page=100')
+            queue.assert_called_once_with(self.c, 43)
+        self.assertEqual(self.fold().released_completion['pr'], 42)
+
     def attest(self, evidence='Verified #42 against the exact launch and result.'):
         return lane_retirement.retire(self.c, self.slot, 'launch', attest_pr=42, evidence=evidence)
 
