@@ -72,6 +72,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   Pad's current `project ready` returns in-progress work, omitting open backlog.
 - **Review gates:** fresh independent read-only unadvised Sol medium review then
   final-head green CI. No fleet review bot; do not claim one or a second model review.
+- **TASK-353 (owner, 2026-12-14; PLAN-9):** Approved strict up-to-date required
+  checks on `main` for Fleet and Fleet Review Bot. Keep the live base/head
+  preflight and exact-head Main GO; strict checks do not pin the target branch.
+  For repos without strict checks, Main keeps one outstanding manual GO per repo.
 - **TASK-220 (owner, 2026-12-10; PLAN-9):** Manual reviews for Fleet and
   Fleet Review Bot guard against honest mistakes and normal concurrency,
   not deliberate bypass. The [target review policy](main/independent-review.md#threat-model)
@@ -129,6 +133,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   no shared restart/deployment. TASK-34 separately owns restart race/self-claim.
 
 ## Phase status and evidence
+
+**TASK-353 / TASK-473:** Main applied and verified active, no-bypass GitHub
+rulesets `29511480` (`cswenor/fleet`) and `29511484` (`cswenor/fleet-review-bot`).
+Both block deletion and non-fast-forward updates, require squash-only PRs,
+and require status checks in strict mode. GitHub now refuses a merge into
+`main` if the PR head is not up to date with it. See
+[Fleet manual publication](main/auto-merge.md#fleet-manual-publication).
 
 **TASK-470:** Both review recipes require the project-authorized target branch
 before fetching. They run the attribute helper from the recipe's fetched
