@@ -221,6 +221,13 @@ receipt for the same head.
 **TASK-354** reads the live `main` tip through the PR's `baseRef`, so a stale
 `baseRefOid` does not block publication.
 
+**TASK-401:** The [portable manual merge](../.omp/skills/fleet/references/manual-publication.md)
+rechecks the authorized target tip, head, merge base and reviewer session
+before a synchronous GitHub.com merge that cannot enqueue the PR. Both
+review recipes record the PR and head in the private artifact directory
+before review starts. Fleet keeps its existing exact-head Main GO and merge
+command; consumer re-sync is Main-owned.
+
 **TASK-343:** Legacy [decision requests](main/task-threads.md#before-a-coordinator-run-handoff)
 can be stranded by a coordinator Run handoff. The runbook documents how to
 pause, drain and transfer safely; reply matching is unchanged. TASK-346

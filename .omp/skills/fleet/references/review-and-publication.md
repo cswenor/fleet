@@ -3,12 +3,11 @@
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
 from Fleet config or the intended PR URL. Confirm `git remote get-url origin`
 points to that GitHub.com repository, not a fork. Identify the base with
-`gh pr view --repo "github.com/$REVIEW_REPO"`, fetch it by the verified URL, and set
-`REVIEW_RECIPE_COMMIT` to its SHA. Before any fetch by URL, require
-`git ls-remote --get-url "$url"` to return that exact URL without rewriting it.
-Keep Git configuration unchanged during review; URL redirection (`insteadOf`,
-`pushInsteadOf`, or remote-dependent `includeIf`) is out of contract, and the
-acceptance recheck remains the backstop. Extract this recipe with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`,
+fetch it by the verified URL, and set `REVIEW_RECIPE_COMMIT` to its SHA.
+Before fetching, require `git ls-remote --get-url "$url"` to return that URL
+unchanged. Keep Git configuration unchanged; URL redirection is out of contract.
+Extract this recipe with
 `git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
 Bash (including on macOS).
 The target supplies the recipe, project policy, overlay and the
@@ -33,7 +32,7 @@ REVIEW_PR_HEAD=$(printf '%s\n' "$REVIEW_PR" | jq -er .headRefOid) &&
 REVIEW_HEAD=$(review_git rev-parse HEAD) &&
 { test "$REVIEW_HEAD" = "$REVIEW_PR_HEAD" ||
   { printf '%s\n' "Local HEAD does not match PR #$PR_NUMBER head" >&2; false; }; } &&
-REVIEW_DIR=$(mktemp -d) &&
+REVIEW_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fleet-review-${REVIEW_REPO//\//+}-pr${PR_NUMBER}-${REVIEW_HEAD}.XXXXXXXX") &&
 REVIEW_DIR=$(CDPATH= cd -- "$REVIEW_DIR" && pwd -P) &&
 REVIEW_REF="refs/fleet-review/${REVIEW_DIR##*/}" &&
 RESOLVED_FETCH_URL=$(review_git ls-remote --get-url "$REVIEW_ORIGIN") &&
@@ -49,6 +48,10 @@ REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBO
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
 REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
+  --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
+  '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
+  > "$REVIEW_DIR/review-input.json" &&
 mkdir "$REVIEW_DIR/session" "$REVIEW_DIR/tree" &&
 review_git show "$TARGET_COMMIT:.omp/unadvised-review.yml" > "$REVIEW_DIR/review.yml" &&
 REVIEW_SHARED_POLICY=.omp/skills/fleet/references/review-policy.md &&
@@ -57,7 +60,8 @@ REVIEW_SHARED_POLICY=.omp/skills/fleet/references/review-policy.md &&
   ) &&
   [[ $mode == 100644 || $mode == 100755 ]] && [[ $size =~ ^[1-9][0-9]*$ ]] ||
   { printf '%s\n' "Pinned shared policy must be a nonempty regular file: $REVIEW_SHARED_POLICY" >&2; false; }; } &&
-REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK" "${REVIEW_POLICY_PATHS[@]}") &&
+REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/review-policy.md "$REVIEW_RUNBOOK"
+  .omp/skills/fleet/references/manual-publication.md "${REVIEW_POLICY_PATHS[@]}") &&
 (
   for path in "${REVIEW_POLICY_PATHS[@]}"; do
     entry=$(review_git --literal-pathspecs ls-tree --full-tree "$TARGET_COMMIT" -- "$path") || exit 1
@@ -114,8 +118,8 @@ Apply the shared Fleet review policy in the bundle for coverage, findings and th
 ```
 
 Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
-Defaults: the required shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
-`.github/review-policy.md`, and this reference.
+Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
+`.github/review-policy.md`, and both publication references.
 
 1. Independent fresh read-only **unadvised Sol medium** review. Do not substitute
    self-review, a custom runner/bot or requested argv for evidence. Inspect the
@@ -146,22 +150,22 @@ Defaults: the required shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
    supervisor snapshots need no PR requests. Freshness includes collection time
    and observed cycle period, plus 15s. `--debug` shows source, timing and polls.
    Without an App, stock credentials are used for the ID lookup, not PR polling.
-   `snapshot_unavailable` (exit 6) means unverified App identity or three missed cycles plus slack
-   or watch timeout while evidence is unavailable: diagnose the supervisor before
-   re-arming. Invalid App credentials never authorize stock fallback. `status`
-   reuses fresh GitHub snapshots while refreshing local health/quota.
-   PR/check/comment/review/merge-group supervisor relays go only to Main;
-   `watch-pr` retains builder visibility. Never rely on retired
-   `pr-wait.sh` scripts or a single-workflow `gh run watch` alone. A watcher
-   reports initial failing/DIRTY/merged/closed state too; initial failures can
-   return immediately again. Fix the named failing checks rather than ignoring
-   the event; do not hand-merge red. Inbox enqueue alone cannot wake a builder.
+   `snapshot_unavailable` (exit 6): diagnose unverified App identity, three
+   missed cycles plus slack, or timeout without evidence before re-arming.
+   Invalid App credentials never permit stock fallback. `status` reuses fresh
+   snapshots while refreshing local health/quota. Supervisor PR relays go only
+   to Main. Neither retired `pr-wait.sh` scripts nor `gh run watch` alone cover
+   builder PR events. Initial failing/DIRTY/merged/closed states also surface;
+   fix named failures even if repeated. Never hand-merge red. Enqueue alone
+   cannot wake a builder.
 
 Use the shared policy for triage, baseline follow-ups and the two-round cap.
 Resolve blocking findings and re-review the new head.
 
-Before accepting a verdict, look up the PR with `--repo "github.com/$REVIEW_REPO"`
-and require the same publication repository/PR, `REVIEW_TARGET`, and head.
+Before accepting a verdict, match the intended repository, PR number and head
+to the artifact directory and its `review-input.json`. Run
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO"`
+and match the live PR URL, target branch and head to that record.
 In the verification shell, define `review_git() { command git --no-replace-objects "$@"; }`.
 Fetch the target using the URL saved in `origin-url` in the private review
 directory, not the current `origin`. Use `review_git` throughout and refuse if
@@ -174,11 +178,9 @@ path in `REVIEW_POLICY_PATHS`. A successful empty result means absent; addition
 or removal counts as a change. Rerun review if any value changed; do not accept
 the verdict if the recheck fails. A changed PR head also requires fresh CI.
 
-Record reviewer session ID, repository/PR, target branch and commit,
-review base and head, findings/resolutions and CI run URL on Pad/PR; never upload
-raw credential-bearing logs. In default
-`publication.mode: manual`, self-merge only after both gates; no review bot or
-second model reviewer is implied.
+Record session ID, PR, target branch/commit, review base/head, findings and CI
+run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow
+the [guarded manual merge](manual-publication.md) after both gates and any Main GO.
 
 ### Opt-in bot/native auto-merge mode
 
