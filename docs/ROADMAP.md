@@ -144,6 +144,11 @@ Main-owned.
 uses the same project-repository head rule as Central. A same-named fork branch
 does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.
 
+**TASK-368:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+checks the supplied resume-note ID against the current Pad item and rejects
+sparse checkouts and assume-unchanged or skip-worktree paths. Typed-report
+ownership is tracked separately in TASK-409.
+
 **TASK-389:** The legacy supervisor rechecks Pad done before sending a
 [lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
 completion. New merge and PARK receipts do not depend on Pad status.

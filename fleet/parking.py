@@ -52,6 +52,11 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
     if actual != str(Path(slot).resolve()):
         raise ValueError('park requires the actual launched git worktree')
+    if run(['git', 'config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout'], slot).strip() == 'true':
+        raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
+    index = run(['git', 'ls-files', '-v', '-z'], slot, text=False)
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
     if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
         raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     untracked = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
@@ -79,6 +84,12 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
             or not re.search(r'\w', notes[0]['body'])
             or _timestamp(notes[0].get('created_at')) <= launched):
         raise ValueError('park requires the exact meaningful resume-note comment created after launch')
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show', ref,
+                     '--format', 'json'], c['root'])
+    note = notes[0]
+    if (not item.get('id') or not item.get('workspace_id')
+            or note.get('item_id') != item['id'] or note.get('workspace_id') != item['workspace_id']):
+        raise ValueError('park requires the exact resume-note comment on the current Pad item')
     return branch, head, tolerated, untracked_count
 
 

@@ -1197,6 +1197,8 @@ Non-ignored untracked files are preserved regardless of age. Receipts/report
 bodies list up to 50 relative paths and the total count (`untracked_files`,
 `untracked_count` in the receipt). Launch refuses tracked changes, not untracked files.
 The exact Pad comment must exist on REF and be newer than the launch.
+Legacy PARK also refuses sparse checkouts and tracked paths marked
+assume-unchanged or skip-worktree.
 The command reports PARKED, records the park receipt and settles the attempt;
 no merged PR or fake done status is required. Main can use guarded different-ref
 restart to reassign the slot, or same-ref restart to confirm a fresh resume on
