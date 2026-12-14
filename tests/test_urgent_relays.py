@@ -960,9 +960,17 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertRaisesRegex(CommandError, 'exited 23'):
             self.cycle(1)
 
-        self.c['hooks'].clear()
+        hook_log = Path(self.c['_state']) / 'hook.log'
+        self.c['hooks']['event'] = [
+            sys.executable, '-c', 'import sys; open(sys.argv[1], "a").write("event\\n")',
+            str(hook_log)]
         del self.s['github']
-        _, report = self.cycle(2)
+        with patch.object(supervisor.time, 'time', return_value=2):
+            _, no_delivery = supervisor.cycle(self.c, deliver=False)
+        self.assertEqual(no_delivery['pending'], 1)
+        self.assertEqual(hook_log.read_text(), 'event\n')
+        _, report = self.cycle(3)
+        self.assertEqual(hook_log.read_text(), 'event\nevent\n')
         self.assertEqual([(e['key'], r) for e, r in self.calls], [
             ('group:42:cancelled:superseded', 'run:r'), (unsent['key'], 'run:r')])
         self.assertEqual(report['pending'], 0)
@@ -991,6 +999,27 @@ class UrgentRelayTests(unittest.TestCase):
         self.s['github']['merge_queue'] = queue
         self.cycle(2)
         self.assertEqual([(e['type'], r) for e, r in self.calls[1:]], [('question', 'run:r')])
+
+    def test_failed_downgrade_retries_as_urgent_when_queue_recovers(self):
+        queue = [{'headCommit': {'oid': 'old'}}]
+        self.s['github']['merge_queue'] = queue
+        self.s['github']['merge_group_runs'] = [{
+            'id': 42, 'head_sha': 'old', 'conclusion': 'cancelled', 'prs': [1, 2],
+            'url': 'https://example/group/42', 'membership_complete': True}]
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(0)
+
+        self.s['github']['merge_queue'] = []
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')) as send:
+            self.cycle(1)
+        self.assertEqual([(call.args[1]['type'], call.args[2]) for call in send.call_args_list],
+                         [('status', 'run:r')])
+
+        self.s['github']['merge_queue'] = queue
+        _, report = self.cycle(2)
+        self.assertEqual([(e['type'], e['pr'], r) for e, r in self.calls],
+                         [('question', 1, 'run:r'), ('question', 2, 'run:r')])
+        self.assertEqual(report['pending'], 0)
 
     def test_pending_real_failure_is_not_downgraded_by_later_cancellation(self):
         self.s['github']['merge_queue'] = []

@@ -2148,7 +2148,8 @@ possible, as before. Fleet never acknowledges mail for Main. Rollout remains Mai
 
 **TASK-357:** Legacy supervisor retries skip Main notices with a recorded
 successful send, including reclassified merge-group cancellations after an
-interrupted cycle and loss of GitHub visibility. An unknown send can still retry.
+interrupted cycle and loss of GitHub visibility. An unsent downgrade retains
+its original urgency for re-evaluation on retry. An unknown send can still retry.
 
 Scratch Run `run_897600d0861f`, session
 `01a1c597-189b-70f7-b8e6-a5fb126ab27a`: two read-only peeks retained
