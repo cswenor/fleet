@@ -249,7 +249,8 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
         raise ValueError('repository identity/owner type differs from the private project config')
     from .review_bot_ruleset import RulesetMergeMethodUnavailable, verify_capability, verify_live_ruleset
     bootstrap_blockers = []
-    publication_blockers = []
+    log_mode = c.get('lane_log') == 'log'
+    publication_blockers = ['Log-mode builder launches require manual publication'] if log_mode else []
     plan = {'operation': 'init', 'apply': apply, 'repository': c['repo'],
             'webhook_url': bot['webhook_url'],
             'create_url': (f'https://github.com/organizations/{bot["apps"]["owner"]}/settings/apps/new'
@@ -267,9 +268,13 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             'repository_auto_merge_enabled': repository.get('allow_auto_merge') is True,
             'pin': bot.get('source'),
             'owner_steps': ['Create each private App through the local manifest form',
-                            'Install each App selecting ONLY this repository',
-                            'Review and apply the App-bound ruleset, enable repository auto-merge, then review and apply a fresh init dry-run'],
+                            'Install each App selecting ONLY this repository'],
             'bootstrap_blockers': bootstrap_blockers, 'publication_blockers': publication_blockers}
+    if log_mode:
+        plan['publication']['activation_prerequisite'] = publication_blockers[0]
+    else:
+        plan['owner_steps'].append(
+            'Review and apply the App-bound ruleset, enable repository auto-merge, then review and apply a fresh init dry-run')
     if not bot.get('source'):
         bootstrap_blockers.append('An explicit verified version/commit/image pin is required before --apply')
 
@@ -292,11 +297,12 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
         bootstrap_blockers.append(str(exc))
     if repository.get('default_branch') != 'main':
         bootstrap_blockers.append('The current bot requires the main default branch')
-    digest = hashlib.sha256(json.dumps(
-        [repository.get('id'), c['repo'], bot, current_publication, release], sort_keys=True
-    ).encode()).hexdigest()
+    plan_inputs = [repository.get('id'), c['repo'], bot, current_publication, release]
+    if log_mode:
+        plan_inputs.append('log')
+    digest = hashlib.sha256(json.dumps(plan_inputs, sort_keys=True).encode()).hexdigest()
     if not apply:
-        if not plan['repository_auto_merge_enabled']:
+        if not log_mode and not plan['repository_auto_merge_enabled']:
             publication_blockers.append('Enable repository auto-merge before reviewing the init plan')
         if hold_label != 'hold':
             publication_blockers.append("publication activation requires publication.hold_label to be literal 'hold'")
@@ -338,7 +344,8 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             raise ValueError('openssl is required for GitHub App authentication')
         verify_pin(bot['source'], github)
         document, encoded = read_config(c)
-        if document.get('review_bot') != bot or publication_settings(document) != current_publication:
+        if (document.get('review_bot') != bot or publication_settings(document) != current_publication
+                or (document.get('lane_log') == 'log') != log_mode):
             raise ValueError('Review Bot configuration changed during pin verification; reload before init')
         def unchanged():
             if read_config(c)[1] != encoded:
@@ -411,10 +418,13 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
         prepare_hold_label(reviewed_action=reviewed_action)
         plan['publication']['review_app'] = bot['apps']['review']['slug']
         plan['blockers'] = publication_blockers
-        if plan_receipt['publication_blockers']:
+        if log_mode or plan_receipt['publication_blockers']:
             publication_blockers.extend(reason for reason in plan_receipt['publication_blockers']
                                         if reason not in publication_blockers)
-            publication_blockers.append('Bootstrap completed; publication is unchanged. Review a fresh init --dry-run to activate it')
+            message = 'Bootstrap completed; publication is unchanged.'
+            if not log_mode:
+                message += ' Review a fresh init --dry-run to activate it'
+            publication_blockers.append(message)
             return plan
         revision, blockers = inspect_trusted_inputs(c, github)
         publication_blockers.extend(blockers)
