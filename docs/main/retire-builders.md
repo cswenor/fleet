@@ -26,43 +26,40 @@ For launches without a Pad identity, use
 [legacy receipt recovery](../../README.md#finished-without-a-next-ref-explicit-park-completion).
 Resume is always fresh and Main-confirmed.
 
-For drills, run `python3 -m fleet.cli` in the candidate checkout or neutral cwd
+For drills, run candidate `python3 -m fleet.cli` in its checkout or neutral cwd
 with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
 
-For merged work, different-ref `restart` requires a PR carrying OLD plus Pad OLD
-done or a post-publication handoff on NEXT. Same-ref restart selects an OLD PR
-merged into `main` after launch, reachable from fetched `main`, with a concrete
-same-ref handoff after the merge. Prefer the latest GitHub `mergedAt`; ties use
-highest PR number, not inferred chronology. Multiple candidates require a
-non-partial clone; fallback also requires non-shallow history.
-The effective lane `origin` fetch URL and its single push URL must both name
-the configured repo as `https://github.com/OWNER/REPO` or
-`git@github.com:OWNER/REPO`, optionally with `.git`. Only owner and repo casing
-may differ. Fleet checks both URLs before exit and again after checkout.
-Fetched `main` must match GitHub, and fresh admission must match the PR's
-repo ID. During restart, don't rename or transfer the repo, reuse its slug,
-or switch `gh` accounts. Inspect the receipt before retrying.
-Submodules in either tree and populated submodule checkouts block preparation.
-No Git environment overrides or concurrent Git mutations in the lane
-repository, including linked worktrees, during restart. Fleet checks Git's
-worktree is the lane and refuses repository-local overrides, replace refs and
-grafts. Do not rewrite objects, including via alternates. Reconcile manually
-before retrying. The Pad handoff's first line
-must name the finished ref and a real action, for example
+Different-ref restart needs a merged OLD PR plus Pad OLD done or a later NEXT
+handoff. Same-ref needs an OLD PR merged into `main` after launch and reachable
+from fetched `main`, plus a concrete post-merge same-ref handoff. Latest GitHub
+`mergedAt` wins, then highest PR number. Multiple candidates require a
+non-partial clone; fallback also needs non-shallow history.
+
+Before exit and after checkout, Fleet verifies the effective `origin` fetch URL
+and sole push URL name the configured repo (`https://github.com/OWNER/REPO` or
+`git@github.com:OWNER/REPO`, optional `.git`, case-insensitive owner/repo only).
+Fetched `main` must match GitHub; fresh admission must match the PR repo ID.
+During restart, don't rename/transfer the repo, reuse its slug or switch `gh`
+accounts. Inspect receipts before retrying.
+
+Submodules in either tree or populated submodule checkouts block preparation.
+No Git environment overrides, concurrent Git mutations (including linked
+worktrees), or object rewriting (including alternates). Fleet verifies the
+worktree is the lane and rejects repository-local overrides, replace refs and
+grafts. Reconcile manually before retrying.
+
+Main judges the concrete first-line Pad action, e.g.
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
-Fleet rejects `TBD`, angle-enclosed placeholders, and text without ASCII
-alphanumerics outside angle spans. Main judges the action before restart.
-No durable fresh-branch plan means no `/exit`; inspect the retirement receipt
-before recovery.
-After verified exit, Fleet creates
-`task-N-piece-<retiring-launch-id>` from fetched `origin/main` and records it
-in the new launch. Fleet lists the non-ignored untracked files from the
-prepared branch, including files its ignore rules have made visible.
-Local commits stay on the old branch. A retry accepts an
-existing piece branch only at the pinned base; extra commits are preserved and
-require Main reconciliation. PARK uses the branch opened by that attempt. A
-valid park receipt qualifies for either restart without a merge; a same-ref
-PARK resume keeps its existing branch.
+Fleet rejects `TBD`, angle-enclosed placeholders and text without ASCII
+alphanumerics outside angle spans. No durable branch plan means no `/exit`;
+inspect the retirement receipt before recovery.
+
+After verified exit, the new launch records `task-N-piece-<retiring-launch-id>`
+from fetched `origin/main` and lists non-ignored untracked files, including those
+newly visible under its ignore rules. Old commits stay on the old branch. A retry
+accepts an existing piece only at the pinned base; preserve extra commits and have
+Main reconcile. Valid PARK qualifies for either restart without a merge; same-ref
+resume keeps the branch opened by that attempt.
 
 For an investigation finished without a PR, Main may instead run:
 
@@ -212,29 +209,39 @@ No stock CLI terminal resize/refresh command was found; no exit override was add
 Upstream geometry/resize API changes require an owner decision. See
 [the feature map](../orca-feature-map.md#task-88-post-restart-screen-investigation-2026-11-10).
 
+### Legacy builder stopped with an error
+
+`restart` requires a normal final stop, not `stopReason=error` (e.g. provider
+refusal). Don't retry the turn or use emergency `thread stop`, which submits one.
+
+Main verifies the launch and branch, pushes unpublished commits and records
+the pushed head, outstanding steering and resume point on Pad before exit.
+Don't mark unfinished work done or acknowledge unprocessed steering.
+
+Follow [manual exit and reconcile steps 1–3](#manual-recovery-after-agent_prompt_blocked).
+In step 1, substitute the final error and Pad note for settled completion, not
+identity or idle proof. `/exit` is local, not a model turn. Include the error and
+Pad note in `--evidence` as context, not exit proof. Normal launch gates apply.
+
 ### Manual recovery after agent_prompt_blocked
 
-Orca can misread a leading ✋ in OMP's automatic session title as a permission
-menu. The combined `/exit` send can also return `agent_prompt_blocked` after a
-PTY write; the error does not establish that no input arrived. Fleet keeps
-`exit-attempted` and refuses another `restart` for that launch.
+Orca can mistake a leading ✋ in OMP's automatic title for a permission menu.
+`agent_prompt_blocked` can follow a PTY write; it doesn't prove no input arrived.
+Fleet keeps `exit-attempted` and refuses another `restart` for that launch.
 
-This is Main-only recovery for a finished builder, not an automated fallback.
-Inspect the retirement receipt first. If the exact OMP process has already
-exited, do not send input; verify the clean shell and reconcile. If the outcome
-remains uncertain, stop.
+Main only; never automated. Inspect the retirement receipt first. If exact OMP
+exit is proven, skip input and verify the clean shell before reconciling. If prior
+input is unresolved, stop.
 
-1. Verify the exact launch, terminal incarnation, foreground OMP PID/starttime,
-   session lease and settled completion. Require the exact Orca pane to be
-   `done` or `idle`, not interrupted, with any reported program status also
-   `done` or `idle`. The current OMP screen must show the idle footer and an
-   empty composer, with no background-job indicator, menu or dialog.
-2. Send `/exit` as text only. Re-read the pane and confirm that the composer
-   contains exactly `/exit` and the OMP slash-command menu highlights `exit`.
-   Withhold Enter if any proof is missing or the pane identity or idle status
-   changed. Otherwise send Enter alone, once; never repeat ambiguous input.
-3. Verify that exact OMP PID/starttime exited and the same-incarnation terminal
-   now has a clean foreground shell. Record the positive proof with
+1. Verify exact launch, incarnation, foreground OMP PID/starttime, session lease
+   and settled completion (for finished work). Require a non-interrupted
+   `done`/`idle` pane and, if reported, `done`/`idle` program status. Verify
+   the current idle footer and empty composer; no background job, menu or dialog.
+2. Send `/exit` as text only. Re-read: composer exactly `/exit`, slash menu
+   highlighting `exit`, unchanged pane identity and idle status. Withhold Enter
+   without all proof; otherwise send Enter alone once. Never retry ambiguous input.
+3. Verify exact OMP PID/starttime exit and a same-incarnation clean foreground
+   shell. Record positive proof with
    `fleet --config CONFIG reconcile --slot PATH --launch EXACT_ID --evidence TEXT`,
    then run `fleet --config CONFIG launch NEXT --slot PATH`, **not restart**.
    If the original restart supplied `--model` and `--thinking`, pass the same

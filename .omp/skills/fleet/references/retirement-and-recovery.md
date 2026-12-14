@@ -129,4 +129,32 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Legacy builder stopped with an error
+
+`stopReason=error` (including a provider refusal) is not a normal stop for
+`restart`, proof of idle, or task completion. Main handles this manually;
+never retry the turn or use `thread stop` to retire it. That emergency command
+submits a model turn.
+
+Before exit, verify the launch and checkout, preserve work on the existing task
+branch and verify unpublished commits are pushed. Record the pushed head,
+outstanding steering and concrete resume point on the task's Pad item. Do not
+mark unfinished work done or acknowledge steering as acted on.
+
+Inspect any retirement receipt. If exact process exit is already proven, skip
+input and verify the clean shell before reconciling. Otherwise, verify the exact
+launch, terminal incarnation, foreground OMP PID/starttime and live session lease.
+Require the exact pane to be done/idle, not interrupted, with any reported program
+status also done/idle. The current screen must show an idle footer and empty
+composer, with no background job, menu or dialog. If proof is incomplete or prior
+input ambiguous, stop.
+
+Type `/exit` without submitting it. Confirm the composer contains exactly `/exit`
+and the OMP slash menu highlights `exit`; recheck pane identity and idle status.
+Only then press Enter once. This local command does not start a model turn.
+Verify that exact OMP process exited and the same-incarnation terminal has a
+clean foreground shell before `reconcile --evidence` as above. Record the error
+and Pad note as context, not exit proof. Use normal Main-approved `launch`,
+not `restart`, for any fresh work.
+
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
