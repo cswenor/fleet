@@ -77,6 +77,14 @@ file:line, feasible failure steps, the observable consequence, source evidence
 and the strongest counterargument checked. Verify claimed prior resolutions
 against pinned evidence. Reopen a verified resolution only with new evidence.
 
+Fleet legacy mode supports one active private config per repository. Where the
+pinned target policy treats sharing live legacy launch, task-thread or
+supervisor state across configs as out of contract, classify concerns that
+require that setup as out-of-contract **FOLLOW-UP**, not **INTRODUCED**.
+An unsupported setup is not by itself an out-of-threat-model trigger.
+In consuming projects, do not infer the exclusion from vendoring this policy
+alone; apply the target's declared scope.
+
 End with exactly one standalone verdict:
 
 | Verdict | Meaning |

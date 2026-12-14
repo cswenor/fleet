@@ -19,7 +19,8 @@ Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or r
    repair below. Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
-   state privately. Keep `lane_log: legacy` or its default throughout cleanup.
+   state privately. Keep `lane_log: legacy` or its default throughout cleanup
+   and use only the repository's canonical private config for live legacy state.
 2. Do not use `restart` for this: it launches a replacement. For each finished
    or durably parked builder, prove its exact launch/terminal/incarnation,
    positive idle empty composer and foreground OMP/session lease. Follow the
@@ -111,8 +112,9 @@ taking another copy. Never edit receipts to manufacture vacancy.
    steps 2–3 with the legacy config and quiescent canonical source. Include the
    matching attestation. Require every slot `FREE` at sequence 1 (`import_free`) and
    successful previews. Keep the originals and the private copy.
-2. In a separate private config with the same project, slots and Pad workspace, set
-   `lane_log: log`. Against only the copied state (`XDG_STATE_HOME="$DRILL/xdg"`),
+2. For the disposable copy only, use a temporary config with the same project,
+   slots and Pad workspace and set `lane_log: log`. Against only the copied
+   state (`XDG_STATE_HOME="$DRILL/xdg"`),
    run plain `fleet --config "$LOG_CONFIG" status --json` from the exact
    candidate build. Require every `.lane_log.lanes[]` to be `FREE` at sequence
    1, no lane errors, and `lane_capacity_available: true`. Require fresh stock

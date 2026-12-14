@@ -14,6 +14,11 @@ concurrency, including ordinary overlap and stale state. A benign error or
 unhealthy status that fails closed is acceptable; a false pass is not. For
 other repositories use their pinned declaration, not Fleet's model.
 
+Fleet legacy mode supports one active private config per repository. A second
+config against the same live launch, task-thread or supervisor state is out of
+contract, even for diagnostics. Findings requiring that setup are FOLLOW-UP;
+a finding with a supported trigger is still in scope.
+
 #### Run the pinned recipe
 
 Use stock omp. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended
