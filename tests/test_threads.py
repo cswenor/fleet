@@ -746,12 +746,36 @@ class ReadyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'settled'):
             threads.needs_next(self.c, 'TASK-1')
 
-    def test_needs_next_pad_failure_retries_without_resending(self):
+    def test_needs_next_pad_failure_retries_only_on_launch_item(self):
         with patch.object(threads, 'pad', side_effect=ValueError('offline')):
             with self.assertRaisesRegex(ValueError, 'offline'):
                 threads.needs_next(self.c, 'TASK-1')
+        pending = state.read(self.c, 'needs-next')['one']
+        with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+            threads.needs_next(dict(self.c, pad_workspace='another'), 'TASK-1')
+        with patch.object(threads, 'json_run', return_value={'workspace_id': 'workspace', 'id': 'replacement'}):
+            with self.assertRaisesRegex(ValueError, 'current Pad item does not match'):
+                threads.needs_next(self.c, 'TASK-1')
+        self.assertEqual(self.pads, [])
+        self.assertFalse(state.read(self.c, 'needs-next')['one'].get('recorded'))
+        self.assertFalse(state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']
+                         ['needs_next'].get('recorded'))
         receipt = threads.needs_next(self.c, 'TASK-1')
         self.assertTrue(receipt['recorded'])
+        self.assertEqual(receipt['message_id'], pending['message_id'])
+        self.assertEqual(len(self.pads), 1)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_needs_next_prebinding_launch_cannot_finish_pending_pad_write(self):
+        with patch.object(threads, 'pad', side_effect=ValueError('offline')):
+            with self.assertRaisesRegex(ValueError, 'offline'):
+                threads.needs_next(self.c, 'TASK-1')
+        old_launch = {k: v for k, v in self.launch.items() if not k.startswith('pad_')}
+        state.write(self.c, 'launches', {self.temp.name: old_launch})
+        with self.assertRaisesRegex(ValueError, 'legacy launch has no Pad identity'):
+            threads.needs_next(self.c, 'TASK-1')
+        self.assertEqual(self.pads, [])
+        self.assertFalse(state.read(self.c, 'needs-next')['one'].get('recorded'))
         self.assertEqual(len(self.sent), 1)
 
     def test_needs_next_known_receipt_repairs_shared_copy_without_resending(self):
@@ -767,6 +791,10 @@ class ReadyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'needs-next already running'):
                 threads.needs_next(self.c, 'TASK-1')
         known = state.read(self.c, 'threads-TASK-1')['TASK-1']['attempts']['one']['needs_next']
+        with self.assertRaisesRegex(ValueError, 'configured Pad workspace does not match'):
+            threads.needs_next(dict(self.c, pad_workspace='another'), 'TASK-1')
+        self.assertFalse(state.read(self.c, 'needs-next')['one'].get('message_id'))
+        self.assertEqual(self.pads, [])
         receipt = threads.needs_next(self.c, 'TASK-1')
         self.assertEqual(receipt['message_id'], known['message_id'])
         self.assertEqual(state.read(self.c, 'needs-next')['one']['message_id'], known['message_id'])
