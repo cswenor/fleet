@@ -1527,11 +1527,12 @@ Treat fleet.yml and hooks as trusted local code.
 
 A legacy supervisor's `hooks.event` can fail after a notice has already been
 sent. The command failure appears in the supervisor log, not `fleet status`.
-The same pending event can run the failing hook again on restart and block
-later notices without resending the receipted notice. To resume delivery,
-repair or disable the hook, then use the project's approved supervisor
-restart procedure. If you disable it, check what the failed invocation
-already did before manually rerunning any missed hook work.
+The same pending event can rerun the hook on restart and block later notices.
+The receipt prevents resending the notice, not repeating hook side effects.
+Disable the hook and use the project's approved supervisor restart procedure
+to resume delivery. Before restarting with the hook enabled or manually
+rerunning missed hook work, reconcile anything the failed invocation already
+did and make sure replay won't repeat those effects.
 
 Snapshot push is optional. `status.url` must be HTTPS and `token_env` names an
 environment variable, never a token in YAML. Unset URL/token silently skips it;
