@@ -84,4 +84,7 @@ def reconcile(c, slot, launch_id, seq):
                 updated = lane_retirement._release(c, log, lane, tree)
             else:
                 raise ValueError(f'no witness-based reconciliation is available in {lane.phase}')
-        return {'launch_id': launch_id, 'phase': updated.phase, 'seq': updated.seq, 'event': updated.last_event}
+        result = {'launch_id': launch_id, 'phase': updated.phase, 'seq': updated.seq, 'event': updated.last_event}
+        if (updated.evidence or {}).get('outcome') == 'ERROR-ENDED':
+            result['outcome'] = 'ERROR-ENDED'
+        return result

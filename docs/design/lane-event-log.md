@@ -369,7 +369,9 @@ With `--pr`, the known merge must be attributable to this launch and its task
 thread must be settled without a `No-PR:` marker. Omit completion flags for an
 investigation with an exact settled `No-PR:` result and matching live Pad item
 marked done, a `PARKED` lane with its exact recorded `thread parked` receipt,
-or a historical startup probe. Pending PARK does not qualify. Under the slot
+or a historical startup probe. Pending PARK does not qualify. An unfinished
+builder with a proven terminal error uses [error-ended retirement](../main/retire-builders.md#disposable-builder-stopped-with-an-error)
+instead. Under the slot
 lease, `retire` reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
@@ -381,8 +383,8 @@ before idle proof and intent, regardless of target branch. Switching to manual
 does not clear the launch's requirement. Older launch records without the
 setting use current config. The same live GitHub observation must show both
 native auto-merge and queue membership absent for each PR head. Armed, queued
-or unavailable evidence withholds retirement without input, including for PARK
-and both attestation paths. Disarm/dequeue or restore GitHub visibility before
+or unavailable evidence withholds retirement without input on every path.
+Disarm/dequeue or restore GitHub visibility before
 retrying. Main waits for any in-flight publication action to settle and
 serializes retirement with arming or queueing. Concurrent publication mutations
 during `retire` are out of contract: the GitHub reads do not lock publication.

@@ -50,7 +50,7 @@ def _compaction_summary(event):
             message.get('customType') == 'eval-state-context')
 
 
-def _final_stop(events):
+def _final_stop(events, *, reason='stop'):
     messages = [i for i, event in enumerate(events) if event.get('type') == 'message' and
                 not (i > 0 and events[i - 1].get('type') == 'compaction' and
                      _compaction_summary(event))]
@@ -58,9 +58,9 @@ def _final_stop(events):
         raise ValueError('session has no completed assistant turn')
     last = messages[-1]
     message = events[last]['message']
-    if (message.get('role') != 'assistant' or message.get('stopReason') != 'stop' or
+    if (message.get('role') != 'assistant' or message.get('stopReason') != reason or
             any(part.get('type') == 'toolCall' for part in message.get('content', []))):
-        raise ValueError('session has no final assistant stop; turn running or unfinished')
+        raise ValueError(f'session has no final assistant {reason}; turn running or unfinished')
     if not _post_turn_metadata(events[last + 1:]):
         raise ValueError('session has later work or unknown events after final assistant stop')
 
@@ -487,7 +487,7 @@ def _session_log(record, *, purpose):
     return log
 
 
-def _session(record, slot, previous=None, *, stopped=None):
+def _session(record, slot, previous=None, *, stopped=None, error_ended=False):
     if not record.get('session_dir'):
         raise ValueError('launch record has no session directory; manual reconciliation required')
     log = _session_log(record, purpose='launch')
@@ -502,7 +502,7 @@ def _session(record, slot, previous=None, *, stopped=None):
     if 'session_id' in record and headers[0].get('id') != record['session_id']:
         raise ValueError('session log header does not match the recorded session ID')
     if stopped is None:
-        _final_stop(events)
+        _final_stop(events, reason='error' if error_ended else 'stop')
     elif stopped.get('session') != headers[0].get('id'):
         raise ValueError('stop journal belongs to a different session')
     proof = {'path': str(log), 'id': headers[0]['id'],
@@ -557,7 +557,7 @@ def _terminal_predates_runtime(c, record, tree, handle):
         return False
 
 
-def _idle(c, record, tree, handle, previous=None, *, stopped=None):
+def _idle(c, record, tree, handle, previous=None, *, stopped=None, error_ended=False):
     terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
     if (not terminal.get('connected') or terminal.get('orphaned') or not terminal.get('writable') or
             terminal.get('worktreeId') != tree['id'] or terminal.get('agentIdentity') != 'omp' or
@@ -584,13 +584,17 @@ def _idle(c, record, tree, handle, previous=None, *, stopped=None):
     trees = [w for w in ps['worktrees'] if w['worktreeId'] == tree['id']]
     key = terminal.get('tabId', '') + ':' + terminal.get('leafId', '')
     agents = [a for w in trees for a in w.get('agents', []) if a.get('paneKey') == key and not a.get('parentPaneKey')]
-    if (len(agents) != 1 or agents[0].get('agentType') != 'omp' or
-            agents[0].get('state') not in ('done', 'idle') or agents[0].get('interrupted') or
-            (agents[0].get('programStatus') is not None and
-             (not isinstance(agents[0]['programStatus'], dict) or
-              agents[0]['programStatus'].get('state') not in ('done', 'idle')))):
+    agent = agents[0] if len(agents) == 1 else {}
+    status = agent.get('programStatus')
+    states = ('done', 'idle', 'error') if error_ended else ('done', 'idle')
+    if agent.get('agentType') != 'omp' or agent.get('state') not in states or agent.get('interrupted'):
         raise ValueError('exact-pane agent is running, interrupted, or unknown')
-    proof = _session(record, tree['path'], previous, stopped=stopped)
+    if error_ended:
+        if not isinstance(status, dict) or status.get('state') != 'error':
+            raise ValueError('error-ended retirement requires exact-pane programStatus error')
+    elif status is not None and (not isinstance(status, dict) or status.get('state') not in states):
+        raise ValueError('exact-pane agent is running, interrupted, or unknown')
+    proof = _session(record, tree['path'], previous, stopped=stopped, error_ended=error_ended)
     lease = json_run(['omp', 'session', 'lease', '--json', '--', proof['id']], c['root'])
     if lease.get('held') != [proof['id']] or lease.get('unknown') != []:
         raise ValueError('recorded session is no longer positively owned by a live omp process')

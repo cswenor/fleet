@@ -1,9 +1,9 @@
-"""Retire a canonically finished disposable log-mode task without legacy state."""
+"""Retire a finished or positively error-ended disposable log-mode launch."""
 from pathlib import Path
 import sys
 from urllib.parse import urlencode
 
-from . import health, lane_threads, lanelog, steering
+from . import health, lane_threads, lanelog, steering, threads
 from .commands import CommandError, gh, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
@@ -61,6 +61,8 @@ def _settle(log, pending, proof):
     evidence = {**_exact(pending), 'disposition': 'EXITED', 'proof': proof}
     if 'completion' in pending.intent:
         evidence['completion'] = pending.intent['completion']
+    if 'error_ended' in pending.intent:
+        evidence.update(outcome='ERROR-ENDED', error_ended=pending.intent['error_ended'])
     return log.append('settled_outcome', {
         **lanelog._launch_observation(pending), 'evidence': evidence,
     }, expected_seq=pending.seq)
@@ -184,20 +186,69 @@ def _require_publication_quiescent(c, lane):
         raise ValueError(unavailable) from error
 
 
-def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, evidence=None):
+def _error_ended(c, lane, slot, resume_note, attestation):
+    operation = 'error-ended retirement'
+    if (lane.phase != 'STARTED' or lane.accepted_at is None
+            or lane.request.get('run') != attestation['run']):
+        raise ValueError(f'{operation} requires a STARTED task launch on the configured Run')
+    _, attempt = lane_threads._read_attempt(c, lane)
+    if attempt.get('thread_id') and not attempt.get('recorded'):
+        raise ValueError(f'{operation} requires reconciliation of the unfinished thread open receipt')
+    if 'park' in attempt:
+        raise ValueError('PARK in progress; resume the same receipt before retirement')
+    steering_receipts = attempt.get('steering', {}).values()
+    if (lane_threads._pending_decision(attempt) or 'result' in attempt
+            or any(row['status'] != 'sent' for row in steering_receipts)):
+        raise ValueError(f'{operation} requires Main to reconcile pending or ambiguous thread actions')
+    note = lane_threads._resume_note(c, lane, resume_note, operation=operation, require_concrete_action=True)
+    note_lines = set(note.splitlines())
+    outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
+    if outstanding:
+        disposition_ids = set()
+        for line in note_lines:
+            message_id, _, disposition = line.partition(':')
+            if disposition.strip():
+                disposition_ids.add(message_id)
+        missing = [message_id for message_id in outstanding if message_id not in disposition_ids]
+        if missing:
+            raise ValueError(f'{operation} requires a dedicated "MESSAGE_ID: disposition" line in the Pad note for: '
+                             + ', '.join(missing))
+    backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
+
+    def verify_backup(head):
+        line = f'{backup} {head}'
+        refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
+        if line + ' ' not in refs.splitlines() or line not in note_lines:
+            raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
+
+    branch, head = lane_threads._clean_checkout(
+        lane, slot, verify_backup, operation=operation,
+        dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
+    )
+    return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
+            'backup_ref': backup, 'resume_note': resume_note, 'outstanding_steering': outstanding,
+            'attestation': attestation}
+
+
+def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,
+           resume_note=None, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
     if not sys.platform.startswith('linux'):
         raise ValueError('log-mode retirement requires local Linux process proof')
     attestation = None
-    if attest_pr is None and not attest_no_pr:
+    if error_ended and not resume_note:
+        raise ValueError('retire --error-ended requires --resume-note')
+    if not error_ended and resume_note is not None:
+        raise ValueError('retire --resume-note requires --error-ended')
+    if attest_pr is None and not attest_no_pr and not error_ended:
         if evidence is not None:
-            raise ValueError('retire --evidence requires --attest-pr or --attest-no-pr')
+            raise ValueError('retire --evidence requires --attest-pr, --attest-no-pr or --error-ended')
         actor = steering._main_terminal(c, operation='retire')
     else:
-        if pr is not None or (attest_pr is not None and attest_no_pr):
-            raise ValueError('retire --pr, --attest-pr and --attest-no-pr are mutually exclusive')
-        operation = 'retire --attest-no-pr' if attest_no_pr else 'retire --attest-pr'
+        if sum((pr is not None, attest_pr is not None, attest_no_pr, error_ended)) != 1:
+            raise ValueError('retire --pr, --attest-pr, --attest-no-pr and --error-ended are mutually exclusive')
+        operation = 'retire ' + ('--error-ended' if error_ended else '--attest-no-pr' if attest_no_pr else '--attest-pr')
         if evidence is None or not evidence.strip() or len(evidence) > 2000 or not evidence.isprintable():
             raise ValueError(f'{operation} requires one non-empty printable line of evidence (at most 2000 characters)')
         actor = steering._main(c, operation=operation)
@@ -215,19 +266,29 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             raise ValueError('only exec-only OMP panes support automatic retirement; manual recovery required')
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
-        # Resolve all completion evidence before proving the composer is idle.
-        completion = _completion(c, lane, pr, attestation=attestation)
+        # Finish remote reads before proving the composer is idle.
+        completion = None if error_ended else _completion(c, lane, pr, attestation=attestation)
         if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
             _require_publication_quiescent(c, lane)
+        error_proof = _error_ended(c, lane, slot, resume_note, attestation) if error_ended else None
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}
         if (tree['id'] != lane.request.get('worktree') or
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
+        if error_ended:
+            # Finish the Main lookup before the final target proof.
+            steering._main(c, operation=operation)
         terminal = _terminal(c, lane, tree, active=True)
-        process = _idle(c, _process_record(lane), tree, lane.terminal)['process']
+        if error_ended:
+            threads._require_unbound(c, lane.terminal)
+        kwargs = {'error_ended': True} if error_ended else {}
+        proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
+        process = proof['process']
         intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
+        if error_proof is not None:
+            intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
             intent['completion'] = completion
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
@@ -243,4 +304,5 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         witness = _wait_exited(c, pending, process)
         settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
         released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))
-        return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq}
+        return {'launch_id': launch_id, 'terminal': lane.terminal, 'phase': released.phase, 'seq': released.seq,
+                **({'outcome': 'ERROR-ENDED'} if error_ended else {})}

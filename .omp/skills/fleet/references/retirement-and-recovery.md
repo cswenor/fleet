@@ -129,6 +129,57 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Disposable builder stopped with an error
+
+Use durable steering and cooperative PARK if the builder can still act.
+A queued steer is not proof of wake. If the builder remains error-ended,
+Main accounts for outstanding steering in the Pad note before proceeding.
+Pending decisions, ambiguous steering or thread registration, and in-progress
+PARK block retirement.
+
+In `lane_log: log`, have the configured Run-bound Main identify the exact
+launch and its checked-out task branch. Preserve any tracked WIP locally in a
+commit before proceeding; coordinate with the owner before changing someone
+else's tracked work. Leave untracked files alone. On that exact slot, create
+the local backup branch `fleet-backup/TASK-N-LAUNCH_ID` at `HEAD` without
+switching branches or overwriting an existing backup. Do not push this backup
+or write to the remote task or PR branch.
+
+On the exact launch-bound Pad item, add a comment at least 60 seconds after
+launch acceptance. Start it with `TASK-N resume: Next-Action: <concrete action>`.
+Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself.
+For each sent but unacknowledged steer, add a separate `MESSAGE_ID: disposition`
+line using the exact native ID from the send receipt. Keep the disposition on
+that line, for example `msg_a1b2c3: Carry the approved scope into the fresh brief`.
+Fleet requires non-placeholder text in `Next-Action` (text inside angle
+brackets does not count) and lists outstanding IDs without a non-empty
+disposition. Fleet checks structure; Main is responsible for what the note
+means and making its instructions actionable. Keep the Pad task open or in
+progress.
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch LAUNCH_ID --error-ended \
+  --resume-note COMMENT_ID --evidence 'Verified terminal error and accounted for steering'
+```
+
+Do not combine with `--pr`, `--attest-pr` or `--attest-no-pr`. Fleet checks the
+backup against clean tracked `HEAD`, exact Pad handoff, launch/pane/incarnation,
+live OMP session and foreground process, final assistant `stopReason=error`,
+native `programStatus=error`, and an empty idle composer without running tools
+or background jobs. Existing native auto-merge and queue guards still apply.
+The exact target pane must be positively Run-unbound. Bound, unknown or changed
+targets are refused before intent or input. Main keeps the lane quiescent and
+does not steer the attempt or change either Run binding during retirement.
+Fleet rechecks Main's binding before the final target checks. Preflight reads
+finish before intent; the single send follows without another read.
+
+Fleet journals intent before one `/exit`. If the result is uncertain, use
+`reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current
+journal sequence; do not retry input or close the pane. Zero exit and confirmed
+vacancy are separate proofs. `ERROR-ENDED` is not completion, PARK or
+FRESH-READY. Once `FREE`, Main may use normal `fleet launch TASK-N --slot SLOT`
+for a fresh session on the clean same-task branch, subject to all launch gates.
+
 ### Legacy builder stopped with an error
 
 Fleet Main's interim guidance below refers to the

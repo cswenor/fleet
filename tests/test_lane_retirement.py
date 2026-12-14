@@ -7,7 +7,7 @@ import time
 from unittest.mock import patch
 
 from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
-from fleet.commands import CommandError
+from fleet.commands import CommandError, run
 
 
 class LaneRetirementTests(unittest.TestCase):
@@ -137,6 +137,208 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+
+    def error_checkout(self):
+        def git(*args):
+            return run(['git', *args], self.slot).strip()
+
+        git('init', '-q', '-b', 'task')
+        tree = git('hash-object', '-t', 'tree', '-w', '/dev/null')
+        head = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                   'commit-tree', tree, '-m', 'local work')
+        git('update-ref', 'HEAD', head)
+        backup = 'refs/heads/fleet-backup/TASK-1-launch'
+        git('update-ref', backup, head)
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True})
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}},
+                             'pane': {'run': None}}
+        self.enterContext(patch.object(lane_retirement.steering, 'request', side_effect=self.run_current))
+        self.enterContext(patch.object(lane_retirement.threads, 'request', side_effect=self.run_current))
+        self.enterContext(patch.object(lane_completion, '_require_clock'))
+        note = {'id': 'note', 'workspace_id': 'workspace', 'item_id': 'item',
+                'created_at': datetime.fromtimestamp(lane.accepted_at + 70, timezone.utc).isoformat(),
+                'body': f'TASK-1 resume: Next-Action: Finish the test\n{backup} {head}'}
+        self.enterContext(patch.object(lane_threads, 'json_run', return_value=[note]))
+        self.idle.return_value = {'process': self.process, 'digest': 'session-digest'}
+        return git, backup, head, note
+
+    def run_current(self, c, command, option, terminal):
+        self.assertEqual((command, option), ('run-current', '--from'))
+        return self.run_bindings[terminal]
+
+    def retire_error(self, **kwargs):
+        return lane_retirement.retire(self.c, self.slot, 'launch', **{
+            'error_ended': True, 'resume_note': 'note', 'evidence': 'Verified terminal error and steering custody',
+            **kwargs,
+        })
+
+    def test_error_exit_and_release_preserve_backup_without_completion_credit(self):
+        git, backup, head, _ = self.error_checkout()
+        before = git('show-ref')
+        result = self.retire_error()
+        self.assertEqual((result['phase'], result['outcome']), ('FREE', 'ERROR-ENDED'))
+        lane = self.fold()
+        self.assertEqual(lane.evidence['error_ended']['backup_ref'], backup)
+        self.assertEqual(lane.evidence['error_ended']['head'], head)
+        self.assertEqual(lane.evidence['error_ended']['attestation']['run'], 'run_test')
+        self.assertIsNone(lane.released_completion)
+        self.assertIsNone(lane.park)
+        self.assertEqual(git('show-ref'), before)
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertTrue(self.idle.call_args.kwargs['error_ended'])
+        self.c['builder']['max'] = 1
+        self.assertEqual(launcher._lane_admission(self.c, 'TASK-1', self.slot)[self.slot].phase, 'FREE')
+
+    def test_error_exit_with_lost_receipt_can_only_reconcile(self):
+        self.error_checkout()
+        self.sent = CommandError('lost exit reply')
+        with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
+            self.retire_error()
+        with self.assertRaisesRegex(ValueError, 'RETIRING'):
+            self.retire_error()
+        self.c['builder']['max'] = 1
+        with self.assertRaisesRegex(ValueError, 'RETIRING'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot)
+        self.assertEqual(self.reconcile(6)['outcome'], 'ERROR-ENDED')
+        self.assertEqual(self.reconcile(7)['outcome'], 'ERROR-ENDED')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_error_retirement_refuses_bound_or_unverified_target_before_exit_intent(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+        for binding, reason in (
+            ({'run': {'id': 'run_other', 'coordinator_handle': 'pane'}}, 'must not be Run-bound'),
+            ({}, 'Run binding is unknown'),
+        ):
+            with self.subTest(binding=binding):
+                self.run_bindings['pane'] = binding
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        self.run_bindings['pane'] = {'run': None}
+        self.terminal['incarnationId'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'exact retirement pane disconnected, changed or unknown'):
+            self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_refuses_if_main_loses_run_binding_during_preflight(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+
+        def collect(_):
+            self.run_bindings['main'] = {'run': None}
+            return self.inventory
+
+        with patch.object(lane_retirement.health, 'collect', side_effect=collect):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_refuses_if_target_exits_during_final_main_lookup(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+
+        def main_binding(c, *args):
+            if lookup.call_count == 2:
+                self.terminal.update(connected=False, writable=False)
+            return self.run_current(c, *args)
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=main_binding) as lookup:
+            with self.assertRaisesRegex(ValueError, 'exact retirement pane disconnected'):
+                self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_preserves_unfinished_thread_open_receipt(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        attempt = {**attempt, 'thread_id': 'fleet-registered-locally'}
+        del attempt['recorded']
+        state.write(self.c, name, attempt)
+        with self.assertRaisesRegex(ValueError, 'unfinished thread open receipt'):
+            self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(state.read(self.c, name, {}), attempt)
+        self.assertEqual(self.actions, [])
+
+    def test_error_retirement_refuses_placeholder_only_next_action(self):
+        _, _, _, note = self.error_checkout()
+        _, backup_line = note['body'].split('\n', 1)
+        before = self.journal.read_bytes()
+        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>'):
+            with self.subTest(action=action):
+                note['body'] = f'TASK-1 resume: Next-Action: {action}\n{backup_line}'
+                with self.assertRaisesRegex(ValueError, 'concrete Next-Action'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        note['body'] = f'TASK-1 resume: Next-Action: <branch> Re-run the regression <test>\n{backup_line}'
+        self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
+
+    def test_error_retirement_requires_dispositions_for_all_unacknowledged_steering(self):
+        _, _, _, note = self.error_checkout()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**attempt, 'steering': {
+            'first': {'status': 'sent', 'message_id': 'msg_first'},
+            'second': {'status': 'sent', 'message_id': 'msg_second'},
+            'ack': {'status': 'sent', 'message_id': 'msg_ack', 'acknowledged_at': 1},
+        }})
+        note['body'] += '\nmsg_first: Carry forward the approved change'
+        with_first = note['body']
+        before = self.journal.read_bytes()
+        for invalid in (
+            '', 'Steering: msg_second', 'msg_second', 'msg_second:', 'msg_second: \t',
+            'msg_second:\nDefer until Main confirms', 'msg_second_extra: Defer',
+            'See msg_second: Defer',
+        ):
+            with self.subTest(invalid=invalid):
+                note['body'] = f'{with_first}\n{invalid}'
+                with self.assertRaisesRegex(ValueError, r'Pad note for: msg_second$'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        note['body'] = f'{with_first}\nmsg_second: Superseded: use the updated brief'
+        self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
+        self.assertEqual(self.fold().evidence['error_ended']['outstanding_steering'], ['msg_first', 'msg_second'])
+
+    def test_error_retirement_refuses_without_bound_main_backup_and_exact_pad_note(self):
+        git, backup, _, note = self.error_checkout()
+        with patch.object(lane_retirement.steering, 'request', return_value={'run': None}):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.retire_error()
+        with self.assertRaisesRegex(ValueError, 'mutually exclusive'):
+            self.retire_error(pr=42)
+        with patch.dict(note, item_id='other'):
+            with self.assertRaisesRegex(ValueError, 'exact resume-note'):
+                self.retire_error()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        for key, receipt, diagnostic in (
+            ('question', {'status': 'sent'}, 'pending or ambiguous thread actions'),
+            ('steering', {'token': {'status': 'sending'}}, 'pending or ambiguous thread actions'),
+            ('park', {'status': 'sending'}, 'PARK in progress'),
+        ):
+            with self.subTest(key=key):
+                state.write(self.c, name, {**attempt, key: receipt})
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    self.retire_error()
+        state.write(self.c, name, attempt)
+        path = Path(self.slot) / 'staged.txt'
+        path.write_text('work not represented by the backup')
+        blob = git('hash-object', '-w', str(path))
+        git('update-index', '--add', '--cacheinfo', f'100644,{blob},staged.txt')
+        with self.assertRaisesRegex(ValueError, 'clean tracked worktree'):
+            self.retire_error()
+        git('symbolic-ref', backup, 'refs/heads/task')
+        with self.assertRaisesRegex(ValueError, 'direct local backup'):
+            self.retire_error()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
     @staticmethod
     def publication(*, head='a' * 40, armed=None, queued=None, repo_id=9):
