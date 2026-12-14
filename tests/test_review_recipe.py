@@ -90,7 +90,8 @@ class ReviewOriginTests(unittest.TestCase):
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
         (consumer / '.gitattributes').write_text('* -diff\n')
-        git('add', '.gitattributes', 'change.txt')
+        (consumer / 'asset.bin').write_bytes(b'\0' * (192 * 1024))
+        git('add', '.gitattributes', 'change.txt', 'asset.bin')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')
         verified = 'ssh://git@github.com/owner/project.git'
@@ -125,9 +126,23 @@ class ReviewOriginTests(unittest.TestCase):
         block = self.recipe_block(consumer / recipe, language)
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
  
-        def prepare_review():
+        def prepare_review(**overrides):
             return subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
-                                  cwd=consumer, env=env, capture_output=True, text=True)
+                                  cwd=consumer, env=env | overrides, capture_output=True, text=True)
+
+        if not rewrite:
+            legacy_bin = scratch / 'legacy-bin'
+            legacy_bin.mkdir()
+            legacy_git = legacy_bin / 'git'
+            legacy_git.write_text(
+                '#!/bin/sh\n'
+                'case "$2" in --attr-source=*) exit 129 ;; esac\n'
+                f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+            )
+            legacy_git.chmod(0o700)
+            legacy = prepare_review(PATH=f'{legacy_bin}{os.pathsep}{os.environ["PATH"]}')
+            self.assertEqual(legacy.returncode, 1, legacy.stderr)
+            self.assertIn('Review requires Git 2.41 or newer', legacy.stderr)
 
         result = prepare_review()
         if rewrite:
@@ -138,7 +153,10 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
-        self.assertIn('\n-target text\n+candidate change\n', (artifacts / 'diff.patch').read_text())
+        patch = (artifacts / 'diff.patch').read_bytes()
+        self.assertTrue(b'\n-target text\n+candidate change\n' in patch, 'text hunk missing')
+        self.assertTrue(b'\nBinary files /dev/null and b/asset.bin differ\n' in patch,
+                        'binary addition missing its summary')
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']

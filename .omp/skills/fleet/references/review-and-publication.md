@@ -1,25 +1,26 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Save `git remote get-url origin` as
-`REVIEW_ORIGIN` after verifying it points to that GitHub.com repository, not a
-fork. Identify the base branch with
+from Fleet config or the intended PR URL. Verify `git remote get-url origin`
+names that GitHub.com repository and save it as `REVIEW_ORIGIN`. Identify the
+target branch with
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Fetch that branch using `$REVIEW_ORIGIN`, and set `REVIEW_RECIPE_COMMIT` to the
-fetched SHA, not `baseRefOid`. Before fetching, require
-`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that URL unchanged.
-Keep Git configuration unchanged; URL redirection is out of contract.
-Extract this recipe with
-`git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
-Bash (including on macOS).
-The target supplies the recipe, project policy, overlay and the
-[shared Fleet review policy](review-policy.md).
-Review reads raw committed blobs; symlinks are link text and submodule trees
-are not traversed. Skill discovery is off. Only readable, non-symlinked host
-skills at the fixed paths below are listed; otherwise use the prompt.
+Require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return the same URL
+before fetching that branch from it. Set `REVIEW_RECIPE_COMMIT` to the fetched
+SHA, not `baseRefOid`. Keep Git configuration unchanged.
+Extract with `git --no-replace-objects show`; set `PR_NUMBER` and run
+asynchronously in Bash on Linux or macOS. The target supplies the recipe,
+policy, overlay and [shared review policy](review-policy.md).
+Git 2.41+ is required: an empty attribute tree prevents committed attributes
+from hiding text as binary. Review reads raw blobs; symlinks are link text and
+submodules aren't traversed. Skill discovery is off; use only the listed host
+skills or the prompt.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
+REVIEW_ATTR_SOURCE=$(review_git hash-object -t tree --stdin </dev/null) &&
+{ review_git --attr-source="$REVIEW_ATTR_SOURCE" version >/dev/null 2>&1 ||
+  { printf '%s\n' "Review requires Git 2.41 or newer (--attr-source)" >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 { jq -en --arg origin "${REVIEW_ORIGIN%.git}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" '
     $origin | capture("\\A(https://github\\.com/|git@github\\.com:|ssh://git@(github\\.com|ssh\\.github\\.com:443)/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\z")
@@ -75,7 +76,8 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git diff --text --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
+review_git --attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv \
+  --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
@@ -121,9 +123,7 @@ Apply the shared Fleet review policy in the bundle for coverage, findings and th
 )
 ```
 
-Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
-Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
-`.github/review-policy.md`, and both publication references.
+Extend `REVIEW_POLICY_PATHS` for additional target policy files.
 
 1. Independent fresh read-only **unadvised Sol medium** review. Do not substitute
    self-review, a custom runner/bot or requested argv for evidence. Inspect the
@@ -161,8 +161,8 @@ Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
 Use the shared policy for triage, baseline follow-ups and the two-round cap.
 Resolve blocking findings and re-review the new head.
 
-Before accepting a verdict, match the intended repository, PR number and head
-to the artifact directory and its `review-input.json`. Run
+Before acceptance, match the repository, PR and head to the artifact directory
+and `review-input.json`. Run
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
 and match the live PR URL, target branch and head to that record. Set `REVIEW_DIR`
 to that artifact directory. Check the live target SHA via the saved URL, not
