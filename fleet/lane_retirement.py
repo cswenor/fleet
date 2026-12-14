@@ -200,7 +200,7 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     if (lane_threads._pending_decision(attempt) or 'result' in attempt
             or any(row['status'] != 'sent' for row in steering_receipts)):
         raise ValueError(f'{operation} requires Main to reconcile pending or ambiguous thread actions')
-    note = lane_threads._resume_note(c, lane, resume_note, operation=operation)
+    note = lane_threads._resume_note(c, lane, resume_note, operation=operation, require_concrete_action=True)
     note_lines = set(note.splitlines())
     outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
     if outstanding:

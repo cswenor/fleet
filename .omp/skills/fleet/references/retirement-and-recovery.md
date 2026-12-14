@@ -151,9 +151,11 @@ Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself.
 For each sent but unacknowledged steer, add a separate `MESSAGE_ID: disposition`
 line using the exact native ID from the send receipt. Keep the disposition on
 that line, for example `msg_a1b2c3: Carry the approved scope into the fresh brief`.
-Fleet refuses and lists any outstanding IDs without a non-empty disposition.
-Main is responsible for making each written disposition actionable; Fleet
-does not judge its meaning. Keep the Pad task open or in progress.
+Fleet requires non-placeholder text in `Next-Action` (text inside angle
+brackets does not count) and lists outstanding IDs without a non-empty
+disposition. Fleet checks structure; Main is responsible for what the note
+means and making its instructions actionable. Keep the Pad task open or in
+progress.
 
 ```sh
 fleet --config CONFIG retire --slot SLOT --launch LAUNCH_ID --error-ended \

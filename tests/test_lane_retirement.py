@@ -268,6 +268,20 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, name, {}), attempt)
         self.assertEqual(self.actions, [])
 
+    def test_error_retirement_refuses_placeholder_only_next_action(self):
+        _, _, _, note = self.error_checkout()
+        _, backup_line = note['body'].split('\n', 1)
+        before = self.journal.read_bytes()
+        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>'):
+            with self.subTest(action=action):
+                note['body'] = f'TASK-1 resume: Next-Action: {action}\n{backup_line}'
+                with self.assertRaisesRegex(ValueError, 'concrete Next-Action'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        note['body'] = f'TASK-1 resume: Next-Action: <branch> Re-run the regression <test>\n{backup_line}'
+        self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
+
     def test_error_retirement_requires_dispositions_for_all_unacknowledged_steering(self):
         _, _, _, note = self.error_checkout()
         name, attempt = lane_threads._read_attempt(self.c, self.fold())

@@ -137,8 +137,8 @@ In log mode, use [`retire` (including `--attest-no-pr`) then `launch`](../design
 #### Disposable builder stopped with an error
 
 [Error-ended retirement](../../.omp/skills/fleet/references/retirement-and-recovery.md#disposable-builder-stopped-with-an-error)
-requires Run-bound Main and one `MESSAGE_ID: disposition` Pad line per outstanding
-steer. Fleet checks exact IDs and non-empty text; Main owns actionable dispositions.
+requires Run-bound Main. Fleet checks a non-placeholder `Next-Action` and one
+`MESSAGE_ID: disposition` line per outstanding steer; Main owns the note's meaning.
 
 #### Unbound legacy investigation
 
