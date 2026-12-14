@@ -321,7 +321,17 @@ def _turn_limit_reports(c, s, ledger):
     return reports
 
 
-def alerts(s, c, lane_free=None, unconfirmed_lane_free=None):
+def _builder_alert(builder, flag):
+    identity = digest([builder['worktree'], builder['terminal'], builder.get('incarnation_id')])
+    return {'key': f'health:{identity}:{flag}',
+            'legacy_key': f'health:{builder["worktree"]}:{flag}',
+            'subject': f'Builder {flag}: {builder["task"] or builder["title"]}',
+            'body': f'{builder["terminal"]} {builder["path"]}; '
+                    f'model={builder["model"] or "unknown"}; flag={flag}',
+            'branch': None}
+
+
+def alerts(s, c, lane_free=None):
     result = []
     def add(key, subject, body):
         result.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
@@ -335,27 +345,23 @@ def alerts(s, c, lane_free=None, unconfirmed_lane_free=None):
         for flag in b['flags']:
             if starting and flag in ('model_unknown', 'progress_unknown'):
                 continue
-            if flag == 'idle' and (b['path'] in (lane_free or {}) or
-                                   (b['path'] not in (unconfirmed_lane_free or {}) and
-                                    _completed_idle(c, b))):
+            if flag == 'idle' and (b['path'] in (lane_free or {}) or _completed_idle(c, b)):
                 continue
-            body = f'{b["terminal"]} {b["path"]}; model={b["model"] or "unknown"}; flag={flag}'
+            alert = _builder_alert(b, flag)
             if flag in ('model_unknown', 'progress_unknown'):
                 observed = (datetime.fromtimestamp(observed_at, timezone.utc).isoformat()
                             if isinstance(observed_at, (int, float))
                             and not isinstance(observed_at, bool)
                             and math.isfinite(observed_at) else 'unknown')
-                body += f'; observed at {observed}'
+                alert['body'] += f'; observed at {observed}'
             if flag in ('stalled', 'progress_unknown'):
                 progress = b.get('progress') or {}
                 prs = b.get('owned_prs', [])
-                body += (f'; task={progress.get("task") or b["task"]}; '
-                         f'last JSONL event age={progress.get("event_age_seconds", "unknown")}s; '
-                         f'UI={b.get("ui_state", "unknown")}; '
-                         f'PRs/failed checks={json.dumps(prs, sort_keys=True)}')
-            identity = digest([b['worktree'], b['terminal'], b.get('incarnation_id')])
-            add(f'health:{identity}:{flag}', f'Builder {flag}: {b["task"] or b["title"]}', body)
-            result[-1]['legacy_key'] = f'health:{b["worktree"]}:{flag}'
+                alert['body'] += (f'; task={progress.get("task") or b["task"]}; '
+                                  f'last JSONL event age={progress.get("event_age_seconds", "unknown")}s; '
+                                  f'UI={b.get("ui_state", "unknown")}; '
+                                  f'PRs/failed checks={json.dumps(prs, sort_keys=True)}')
+            result.append(alert)
             if flag == 'model_unknown':
                 # Delivery can be delayed; observation time is not new evidence.
                 result[-1]['occurrence'] = [b['terminal'], b.get('incarnation_id'),
@@ -1111,24 +1117,16 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     pending.extend(governor.advance(c, s, ledger))
     s['governor'] = ledger['governor']
     lane_free = {}
-    unconfirmed_lane_free = {}
     for builder in (s.get('inventory') or {}).get('builders', []):
         candidate = _lane_free_candidate(c, builder)
-        if not candidate:
-            continue
-        identity, investigation = candidate
-        # The same fresh Pad observation gates idle suppression and delivery.
-        if investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
-            unconfirmed_lane_free[builder['path']] = (identity, reason)
-        else:
-            lane_free[builder['path']] = identity
+        if candidate:
+            lane_free[builder['path']] = candidate[0]
     failures = {error for error in s.get('errors', [])
                 if error.endswith(' collection unavailable')}
     previous_failures = ledger.get('collection_failure_streaks', {})
     streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in failures}
     ledger['collection_failure_streaks'] = streaks
-    active = (alerts(s, c, lane_free, unconfirmed_lane_free)
-              + pr_alerts + main_alerts(c, s, ledger, time.time()))
+    active = alerts(s, c, lane_free) + pr_alerts + main_alerts(c, s, ledger, time.time())
     active = [a for a in active if a['key'].removeprefix('error:') not in streaks
               or streaks[a['key'].removeprefix('error:')] >= 2]
     for alert in active:
@@ -1168,6 +1166,20 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     missing = ledger.get('health_absent_cycles', {})
     next_active = dict(active_stuck)
     legacy_keys = set()
+    def alert_event(alert):
+        key = alert['key']
+        signature = event_signature(alert)
+        legacy_key = alert.pop('legacy_key', None)
+        previous = prior.get(key)
+        if legacy_key:
+            legacy_keys.add(legacy_key)
+            if previous is None:
+                previous = prior.get(legacy_key)
+        next_active[key] = signature
+        if previous != signature:
+            # Content changes and every recovery→recurrence receive a new identity.
+            return {**alert, 'key': key + ':' + str(time.time_ns())}
+
     churn_notified = {r['churn_pr'] for r in ledger['sent'].values() if 'churn_pr' in r}
     for a in active:
         if a['key'].startswith('pr_churn:'):
@@ -1194,17 +1206,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                                 'repo_id': repo_id})
             next_active[a['key']] = kind if previous in (None, 'status') else previous
             continue
-        signature = event_signature(a)
-        legacy_key = a.pop('legacy_key', None)
-        previous = prior.get(a['key'])
-        if legacy_key:
-            legacy_keys.add(legacy_key)
-            if previous is None:
-                previous = prior.get(legacy_key)
-        if previous != signature:
-            # Content changes and every recovery→recurrence receive a new identity.
-            pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns())})
-        next_active[a['key']] = signature
+        if event := alert_event(a):
+            pending.append(event)
     next_missing = {}
     recovery_cycles = c.get('builder', {}).get('alert_recovery_cycles', 2)
     for key, signature in prior.items():
@@ -1232,6 +1235,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     inventory = s.get('inventory')
     remaining = []
     failures = []
+    lane_free_skipped = []
     protected = set()
     reclassified_from = {}
     if current_g is not None:
@@ -1272,7 +1276,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             continue
         if event.get('lane_free'):
             identity = event['lane_free']
-            slot = identity['slot']
+            builder = next((b for b in (inventory or {}).get('builders', [])
+                            if b.get('path') == identity['slot']), {})
             candidate = _ready_candidate(c, identity)
             reported = _lane_free_reported(c, identity)
             if reported is True:
@@ -1282,16 +1287,29 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 # attempt, not the launch's right to a later completion request.
                 ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
                 continue
-            rejected, _ = unconfirmed_lane_free.get(slot, (None, None))
-            if rejected == identity:
-                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
-                continue
-            if reported is None or candidate is None or lane_free.get(slot) != identity:
+            current = _lane_free_candidate(c, builder)
+            if reported is None or not current or current[0] != identity:
                 # Unknown/busy observations defer, never authorize a decision alert.
                 remaining.append(event)
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
+            investigation = current[1]
+            if deliver and investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
+                lane_key = event['key']
+                ledger['lane_free_reports'].pop(lane_key.removeprefix('lane_free:'), None)
+                lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})
+                if 'idle' not in builder['flags']:
+                    continue
+                # Restore the ordinary idle episode that the lane-free candidate suppressed.
+                alert = urgent_event(c, _builder_alert(builder, 'idle'))
+                next_missing.pop(alert['key'], None)
+                if not (event := alert_event(alert)):
+                    continue
+                # Checkpoint the replacement before transport, just like other alerts.
+                ledger['pending'] = [event if queued['key'] == lane_key else queued
+                                     for queued in ledger['pending']]
+                state.write(c, 'supervisor', ledger)
         if event.get('missing_ready') and event['missing_ready']['slot'] in lane_free:
             continue
         if event.get('missing_ready'):
@@ -1378,11 +1396,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
-    if unconfirmed_lane_free:
-        report['lane_free_skipped'] = [
-            {'ref': identity['ref'], 'reason': reason}
-            for identity, reason in unconfirmed_lane_free.values()
-        ]
+    if lane_free_skipped:
+        report['lane_free_skipped'] = lane_free_skipped
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report

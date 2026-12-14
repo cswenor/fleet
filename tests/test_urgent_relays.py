@@ -1578,13 +1578,12 @@ class LaneFreeReportTests(unittest.TestCase):
     def test_no_pr_lane_free_checks_pad_again_after_completion(self):
         self.settle_investigation()
 
-        def complete_then_reopen(*args):
-            proof = self.finished_completion(*args)
+        def reopen_during_wakes(*args):
             self.item['fields']['status'] = 'in-progress'
-            return proof
+            return []
 
-        self.proof.side_effect = complete_then_reopen
-        _, report = self.cycle(100)
+        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
+            _, report = self.cycle(100)
         self.assertEqual(self.lane_calls(), [])
         self.assertEqual(report['lane_free_skipped'],
                          [{'ref': 'TASK-37', 'reason': 'pad_not_done'}])
@@ -1594,7 +1593,6 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, 'needs-next', {}), {})
 
         self.item['fields']['status'] = 'done'
-        self.proof.side_effect = self.finished_completion
         self.cycle(101)
         self.assertEqual(len(self.lane_calls()), 1)
 
