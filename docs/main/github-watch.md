@@ -195,8 +195,7 @@ review signals.
 ## Supervisor PR relays and critical paths
 
 The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
-does not send these relays. `critical-path` can still manage the local
-designations, but they do not enable alerts in log mode.
+does not send these relays. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
 
 Supervisors do not enqueue routine PR status mail by default. Set
 `github.relay_status_events: true` to opt in to PR status changes.

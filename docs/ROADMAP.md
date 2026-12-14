@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
+remain the supported fallback. TASK-440 tracks stable stuck timers and
+notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
+
 **TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
 Main rechecks the live owner and branch, failing check, and canonical session
 progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.

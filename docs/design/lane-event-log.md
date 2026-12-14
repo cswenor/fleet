@@ -655,8 +655,7 @@ PRs because the lane projection omits branch details.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
 relays run. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
-checks the snapshot and GitHub directly for unattended PRs, inactivity and
-urgent failures. `watch-pr` does not replace the PR-stuck timer.
+uses the [manual PR checks](#manual-pr-notice-fallback).
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
@@ -674,6 +673,20 @@ owner-approved project flip using the [live cutover runbook](../main/lane-cutove
 after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.
+
+### Manual PR notice fallback
+
+Log-mode `serve --no-deliver` does not produce a local PR notice journal or
+deliver stuck or churn notices. Main checks the latest supervisor snapshot
+and GitHub directly for unattended PRs, inactivity, churn and failures.
+`watch-pr` reports PR transitions to builders; it does not track inactivity.
+
+If a test build keeps its stuck timers only in a local notice journal,
+rebuilding that journal resets the timers and can change notice IDs. Main
+deduplicates manually: compare the repository, PR, head and underlying
+condition against the notice already handled. A different ID alone is not
+evidence of a new occurrence. Stable journal recovery is tracked in TASK-440;
+Main wait integration is tracked separately in TASK-437.
 
 ## Regression acceptance by piece
 
