@@ -114,6 +114,7 @@ class ReviewOriginTests(unittest.TestCase):
             shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
 
         git('init', '-q', '--initial-branch=main')
+        git('config', 'grep.patternType', 'fixed')
         broad_rule, binary_rule = '* -diff\n', 'late.bin -diff\n'
         target_rule, candidate_rule = (broad_rule, binary_rule) if narrow_attributes else (binary_rule, broad_rule)
         (consumer / '.gitattributes').write_text(target_rule)

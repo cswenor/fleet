@@ -105,7 +105,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
 REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
 (
   set -o pipefail
-  { LC_ALL=C review_git --no-literal-pathspecs grep --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
+  { LC_ALL=C review_git --no-literal-pathspecs grep --basic-regexp --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
     [ "$?" -eq 1 ]; } |
     while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _; do
       if [ "$line" = 1 ]; then
