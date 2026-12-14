@@ -271,6 +271,7 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(options=options), patch.object(cli, 'load', return_value=self.c), \
                     patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2', '--slot', self.slot,
                                                   '--finished-ref', 'TASK-1', *options]), \
+                    patch.object(restart.threads, 'pad'), redirect_stdout(io.StringIO()), \
                     redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(cli.main(), 2)
                 self.assertIn('fleet reconcile --evidence', errors.getvalue())
