@@ -272,103 +272,21 @@ class UrgentRelayTests(unittest.TestCase):
         self.cycle(2)
         self.assertIn('signals=divergence marker', self.urgent_calls()[0][0]['body'])
 
-    def test_failed_event_hook_does_not_starve_later_main_notices(self):
-        self.s['github']['prs'].clear()
-        notices = [{'key': key, 'subject': key, 'body': key, 'branch': None}
-                   for key in ('main:first', 'main:second')]
-        state.write(self.c, 'supervisor', {'github': {}, 'pending': notices,
-                                          'sent': {}, 'active_alerts': {}})
-        self.c.update(root='.', hooks={'event': ['optional-hook']})
-        error = CommandError('hook failed')
-        with patch.object(supervisor, 'run', side_effect=[error, '', *([error] * 5), '']) as hook:
-            _, first = self.cycle(100)
-            self.assertEqual([(e['key'], r) for e, r in self.calls],
-                             [('main:first', 'run:r'), ('main:second', 'run:r')])
-            failure = first['event_hook_failures']['main:first']
-            self.assertEqual(failure['attempts'], 1)
-            self.assertEqual(first['pending'], 0)
-            self.assertEqual(state.read(self.c, 'supervisor')['event_hooks'], first['event_hook_failures'])
-
-            retry_at = failure['retry_at']
-            _, waiting = self.cycle(retry_at - 1)
-            self.assertEqual(waiting['event_hook_failures'], first['event_hook_failures'])
-            self.assertEqual(hook.call_count, 2)
-            for attempts, delay in enumerate((120, 240, 480, 900, 900), start=2):
-                _, retried = self.cycle(retry_at)
-                failure = retried['event_hook_failures']['main:first']
-                self.assertEqual(failure['attempts'], attempts)
-                self.assertEqual(failure['retry_at'], retry_at + delay)
-                retry_at = failure['retry_at']
-            _, recovered = self.cycle(retry_at)
-            self.assertNotIn('event_hook_failures', recovered)
-            self.assertEqual(hook.call_count, 8)
-            self.assertEqual(len(self.calls), 2)
-
-    def test_churn_hook_survives_interruption_after_delivery_receipt(self):
-        pr = self.s['github']['prs'][0]
-        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        self.c.update(root='.', hooks={'event': ['optional-hook']})
-        later = {'key': 'main:after-churn', 'subject': 'Later', 'body': 'Later', 'branch': None}
-
-        def interrupt_after_churn(c, event, recipient):
-            if not event['key'].startswith('pr_churn:'):
-                raise KeyboardInterrupt
-            return self.enqueue(c, event, recipient)
-
-        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')), \
-                patch.object(supervisor, 'wake_main', return_value=[later]), \
-                patch.object(supervisor, 'enqueue', side_effect=interrupt_after_churn):
-            with self.assertRaises(KeyboardInterrupt):
-                self.cycle(100)
-        event, _ = self.calls[0]
-        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
-            _, report = self.cycle(101)
-        self.assertIn(event['key'], report['event_hook_failures'])
-        self.assertEqual(len([e for e, _ in self.calls if e['key'].startswith('pr_churn:')]), 1)
-
-    def test_slow_hook_yields_to_next_delivery_pass(self):
-        self.s['github']['prs'].clear()
-        notices = [{'key': key, 'subject': key, 'body': key, 'branch': None}
-                   for key in ('main:first', 'main:second')]
-        state.write(self.c, 'supervisor', {'github': {}, 'pending': notices,
-                                          'sent': {}, 'active_alerts': {}})
-        self.c.update(root='.', hooks={'event': ['optional-hook']})
-        elapsed = 0
-
-        def slow_hook(*args, **kwargs):
-            nonlocal elapsed
-            elapsed += 60
-            raise CommandError('timed out')
-
-        with patch.object(supervisor.time, 'monotonic', side_effect=lambda: elapsed), \
-                patch.object(supervisor, 'run', side_effect=slow_hook) as hook:
-            _, first = self.cycle(100)
-            self.assertEqual(list(first['event_hook_failures']), ['main:first'])
-            self.assertEqual(hook.call_count, 1)
-            _, later = self.cycle(160)
-            self.assertEqual(later['event_hook_failures']['main:second']['attempts'], 1)
-            self.assertEqual(later['event_hook_failures']['main:first']['attempts'], 1)
-            self.assertEqual(hook.call_count, 2)
-        self.assertEqual([(e['key'], r) for e, r in self.calls],
-                         [('main:first', 'run:r'), ('main:second', 'run:r')])
-
     def test_observed_close_resets_churn_even_if_event_hook_fails(self):
         pr = self.s['github']['prs'][0]
         pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        self.c.update(root='.', github={'relay_status_events': True},
-                      hooks={'event': ['optional-hook']})
+        self.c.update(root='.', github={'relay_status_events': True})
+        self.cycle(0)
+        self.assertEqual(len(self.urgent_calls()), 1)
+        self.c['hooks']['event'] = ['optional-hook']
+        pr['state'] = 'closed'
         with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
-            _, initial = self.cycle(0)
-            old, = initial['event_hook_failures']
-            pr['state'] = 'closed'
-            self.cycle(1)
-            pr['state'] = 'open'
-            _, reopened = self.cycle(2)
-        closed_then_reopened, new = (event['key'] for event, _ in self.urgent_calls())
-        self.assertEqual(closed_then_reopened, old)
-        self.assertNotEqual(old, new)
-        self.assertEqual(reopened['event_hook_failures'][old]['retry_at'], 60)
-        self.assertEqual(reopened['event_hook_failures'][new]['retry_at'], 62)
+            with self.assertRaisesRegex(CommandError, 'hook failed'):
+                self.cycle(1)
+        self.c['hooks'].clear()
+        pr['state'] = 'open'
+        self.cycle(2)
+        self.assertEqual(len(self.urgent_calls()), 2)
 
     def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
@@ -825,27 +743,6 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def test_receipted_stuck_hook_survives_interruption_then_draft(self):
-        self.c.update(root='.', hooks={'event': ['optional-hook']})
-        self.cycle(0)
-        inventory = self.s.pop('inventory')
-        self.cycle(2700)
-        notice, = [e for e, _ in self.calls if e['key'].startswith('pr_stuck:')]
-        inventory['builders'].clear()
-        self.s['inventory'] = inventory
-        later = {'key': 'main:later', 'subject': 'Later', 'body': 'Later', 'branch': None}
-        with patch.object(supervisor, 'wake_main', return_value=[later]), \
-                patch.object(supervisor, 'enqueue', side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                self.cycle(2701)
-
-        self.s['github']['prs'][0]['draft'] = True
-        with patch.object(supervisor, 'run', side_effect=[CommandError('hook failed'), '']):
-            _, report = self.cycle(2702)
-        self.assertIn(notice['key'], report['event_hook_failures'])
-        self.assertEqual([(e['key'], r) for e, r in self.calls if e['key'].startswith('pr_stuck:')],
-                         [(notice['key'], 'run:r')])
-
     def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
         for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
             with self.subTest(case=case):
@@ -871,20 +768,16 @@ class UrgentRelayTests(unittest.TestCase):
                         del self.s['github']['repo_id']
                 self.c.update(root=self.c['_state'],
                               hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
-                _, report = self.cycle(2701)
-                self.assertIn('unrelated', report['event_hook_failures'])
-                expected = [('unrelated', 'run:r')]
-                stuck_sends = [(notice['key'], r) for r in ('run:r', 'builder')]
-                if case == 'active':
-                    expected.extend(stuck_sends)
-                self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
+                with self.assertRaisesRegex(CommandError, 'exited 23'):
+                    self.cycle(2701)
+                self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
 
                 self.c['hooks'].clear()
                 del self.s['github']
-                _, report = self.cycle(2702)  # Reload the ledger without a fresh PR observation.
-                self.assertNotIn('event_hook_failures', report)
-                # The prior pass reached the existing paused-PR skip even when
-                # repository evidence was insufficient to discard it earlier.
+                self.cycle(2702)  # Reload the on-disk ledger without a fresh PR observation.
+                expected = [('unrelated', 'run:r')]
+                if case not in ('replacement', 'parked'):
+                    expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
                 self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
     def test_parked_stuck_retry_after_wake_and_snapshot_write_failure(self):
@@ -1063,20 +956,20 @@ class UrgentRelayTests(unittest.TestCase):
             self.enqueue(c, event, recipient)
             return {'message': {'id': 'msg_queued'}}
 
-        with patch.object(supervisor, 'enqueue', side_effect=partial_delivery):
-            _, failed = self.cycle(1)
-        retry_at = failed['event_hook_failures']['group:42:cancelled:superseded']['retry_at']
+        with patch.object(supervisor, 'enqueue', side_effect=partial_delivery), \
+                self.assertRaisesRegex(CommandError, 'exited 23'):
+            self.cycle(1)
 
         hook_log = Path(self.c['_state']) / 'hook.log'
         self.c['hooks']['event'] = [
             sys.executable, '-c', 'import sys; open(sys.argv[1], "a").write("event\\n")',
             str(hook_log)]
         del self.s['github']
-        with patch.object(supervisor.time, 'time', return_value=retry_at - 1):
+        with patch.object(supervisor.time, 'time', return_value=2):
             _, no_delivery = supervisor.cycle(self.c, deliver=False)
         self.assertEqual(no_delivery['pending'], 1)
-        self.assertFalse(hook_log.exists())
-        _, report = self.cycle(retry_at)
+        self.assertEqual(hook_log.read_text(), 'event\n')
+        _, report = self.cycle(3)
         self.assertEqual(hook_log.read_text(), 'event\nevent\n')
         self.assertEqual([(e['key'], r) for e, r in self.calls], [
             ('group:42:cancelled:superseded', 'run:r'), (unsent['key'], 'run:r')])
@@ -1096,17 +989,13 @@ class UrgentRelayTests(unittest.TestCase):
             self.cycle(0)
 
         self.s['github']['merge_queue'] = []
-
-        def interrupt_before_group(c, event, recipient):
-            if event['key'].startswith('group:'):
-                raise KeyboardInterrupt
-            return self.enqueue(c, event, recipient)
-
-        with patch.object(supervisor, 'enqueue', side_effect=interrupt_before_group):
-            with self.assertRaises(KeyboardInterrupt):
-                self.cycle(1)
+        self.c.update(root=self.c['_state'],
+                      hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
+        with self.assertRaisesRegex(CommandError, 'exited 23'):
+            self.cycle(1)
         self.assertEqual([e['subject'] for e, _ in self.calls], ['Earlier notice'])
 
+        self.c['hooks'].clear()
         self.s['github']['merge_queue'] = queue
         self.cycle(2)
         self.assertEqual([(e['type'], r) for e, r in self.calls[1:]], [('question', 'run:r')])

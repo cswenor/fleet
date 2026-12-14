@@ -205,7 +205,8 @@ can interrupt a filtered wait.
 Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
 merge-group relays, stuck-PR detection, and health/decision alerts continue.
 Suppressed relays don't invoke [event hooks](../../README.md#local-hooks).
-Enable routine relays if your hook needs those events.
+Enable routine relays if your hook needs those events. A failing hook can stall
+later deliveries; see the linked recovery guidance.
 
 On GitHub.com, churn advisory suppression and auto-merge transition relays
 use the collected repository ID and PR number. A replacement repository does

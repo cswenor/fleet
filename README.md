@@ -1525,12 +1525,13 @@ without a shell in the project checkout (launch hooks use the slot when known).
 Their output is discarded and only redacted command failures are reported.
 Treat fleet.yml and hooks as trusted local code.
 
-The legacy supervisor runs `hooks.event` after the delivery pass. Failures
-are listed per event in `fleet status` and the supervisor log. Fleet retries
-the hook, not the notice, after 60 seconds, doubling to a 15-minute cap on
-continued failure. A slow hook defers further hook work to later cycles.
-Removing the hook clears outstanding retries on the next cycle with that
-configuration.
+A legacy supervisor's `hooks.event` can fail after a notice has already been
+sent. The command failure appears in the supervisor log, not `fleet status`.
+The same pending event can run the failing hook again on restart and block
+later notices without resending the receipted notice. To resume delivery,
+repair or disable the hook, then use the project's approved supervisor
+restart procedure. If you disable it, check what the failed invocation
+already did before manually rerunning any missed hook work.
 
 Snapshot push is optional. `status.url` must be HTTPS and `token_env` names an
 environment variable, never a token in YAML. Unset URL/token silently skips it;
