@@ -43,6 +43,8 @@ class StalledTests(unittest.TestCase):
             return {'terminals': [self.terminal]}
         if args[:2] == ('orchestration', 'run-current'):
             return {'run': None}
+        if self.ui == 'unavailable':
+            raise RuntimeError('terminal temporarily unavailable')
         glyph = 'π' if self.ui == 'idle' else '⠙ 30s'
         gear = ' ⚙ 1' if self.ui == 'background' else ''
         return {'terminal': {'tail': [f' {glyph} > ◑ model >{gear}', '╰─']}}
@@ -129,40 +131,48 @@ class StalledTests(unittest.TestCase):
                 self.assertEqual(cli.main(), 0)
             return json.loads(out.getvalue())
 
-        for label, legacy, independent, current_pr, outcome in (
-                ('pre-upgrade fork', True, False, {**pr, 'head_in_project': False}, 'drop'),
-                ('pre-upgrade project', True, False, pr, 'send'),
-                ('pre-upgrade no-progress', True, True, {**pr, 'head_in_project': False}, 'send'),
-                ('project', False, False, pr, 'send'),
-                ('new failed head', False, False, {**pr, 'head': 'new'}, 'drop'),
-                ('recovered', False, False, {**pr, 'checks': []}, 'drop'),
-                ('no-progress', False, True, {**pr, 'head_in_project': False}, 'send'),
-                ('unavailable', False, False, None, 'defer')):
+        fork = {**pr, 'head_in_project': False}
+        recovered = {**pr, 'checks': []}
+        for label, legacy, first_pr, old_ui, old_minutes, new_pr, new_ui, outcome in (
+                ('old fork with lowered threshold', True, pr, 'working', 10, fork, 'idle', 'drop'),
+                ('old project', True, pr, 'idle', 1, pr, 'idle', 'send'),
+                ('old mixed still stalled', True, pr, 'working', 1, fork, 'working', 'send'),
+                ('old mixed still stalled without GitHub', True, pr, 'working', 1, None, 'working', 'send'),
+                ('old mixed no longer stalled', True, pr, 'working', 1, fork, 'idle', 'drop'),
+                ('old independent', True, recovered, 'working', 1, fork, 'idle', 'send'),
+                ('project', False, pr, 'idle', 1, pr, 'idle', 'send'),
+                ('new failed head', False, pr, 'idle', 1, {**pr, 'head': 'new'}, 'idle', 'drop'),
+                ('recovered', False, pr, 'idle', 1, recovered, 'idle', 'drop'),
+                ('no-progress', False, pr, 'working', 1, fork, 'idle', 'send'),
+                ('missing GitHub', False, pr, 'idle', 1, None, 'idle', 'defer'),
+                ('missing screen', False, pr, 'idle', 1, pr, 'unavailable', 'defer')):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
                 c['_state'] = directory
+                c['builder'] = {**self.c['builder'], 'stall_minutes': old_minutes}
                 state.write(c, 'launches', {'/slot': self.record})
-                self.ui = 'working' if independent else 'idle'
+                self.ui = old_ui
 
                 def fail(_, event, recipient):
                     if 'Builder stalled:' in event['subject']:
                         raise ValueError('injected delivery failure')
                     return {'id': 'other'}
 
-                first = serve(pr, fail)
+                first = serve(first_pr, fail)
                 self.assertEqual(len(first['delivery_failures']), 1)
                 ledger = state.read(c, 'supervisor')
                 queued, = ledger['pending']
                 if legacy:
                     queued.pop('ci_stall_prs', None)
                     state.write(c, 'supervisor', ledger)
-                self.ui = 'idle'  # A retry cannot reconstruct the original UI from the live pane.
+                c['builder']['stall_minutes'] = 1
+                self.ui = new_ui
                 sent = []
 
                 def send(_, event, recipient):
                     sent.append(event['key'])
                     return {'id': 'accepted'}
 
-                report = serve(current_pr, send)
+                report = serve(new_pr, send)
                 key = queued['key']
                 pending = state.read(c, 'supervisor')['pending']
                 self.assertEqual(key in sent, outcome == 'send')
@@ -171,6 +181,7 @@ class StalledTests(unittest.TestCase):
                     self.assertIn({'key': key, 'reason': 'no matching project PR/head still stalls this builder'},
                                   report['ci_stall_skipped'])
                 if outcome == 'defer':
+                    self.ui = 'idle'
                     serve(pr, send)
                     self.assertIn(key, sent)
 

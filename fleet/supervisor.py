@@ -1005,29 +1005,38 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def _queued_ci_stall_prs(c, event):
+def _queued_ci_stall_prs(event):
     if not (event['key'].startswith('health:') and ':stalled:' in event['key']):
         return ()
     if 'ci_stall_prs' in event:
         return event['ci_stall_prs']
 
-    # Older queues persisted both kinds as the same alert. The saved UI and
-    # age distinguish independent stalls even when their PR context is stale.
+    # Legacy alerts recorded failed PR context but not the original cause.
     occurrence = event.get('occurrence')
-    if not occurrence:
-        return ()
-    context = event['body'].partition('; PRs/failed checks=')[0]
-    age = re.search(r'; last JSONL event age=(\d+)s; UI=working$', context)
-    if age and int(age[1]) >= c.get('builder', {}).get('stall_minutes', 60) * 60:
-        return ()
-    return [[pr['number'], pr.get('head')] for pr in occurrence[4] if pr['failed_checks']]
+    return ([[pr['number'], pr.get('head')] for pr in occurrence[4] if pr['failed_checks']]
+            if occurrence else ())
 
 
-def _ci_stall_current(inventory, event, prs):
+def _ci_stall_current(inventory, github_available, event, prs):
+    """Distinguish obsolete evidence (False) from unavailable evidence (None)."""
+    if inventory is None:
+        return None
     identity = event['occurrence'][:3]
-    return any([b['terminal'], b.get('incarnation_id'), b.get('launch_id')] == identity
-               and any(pr in prs for pr in b.get('ci_stall_prs', ()))
-               for b in inventory['builders'])
+    for b in inventory['builders']:
+        if [b['terminal'], b.get('incarnation_id'), b.get('launch_id')] != identity:
+            continue
+        if b.get('shell_ready'):
+            return False
+        if not b['connected'] or b.get('ui_state') in (None, 'unknown'):
+            return None
+        if b['ui_state'] in ('working', 'idle', 'draft') and not b.get('progress'):
+            return None
+        if 'ci_stall_prs' not in event and b.get('no_progress_stall'):
+            return True
+        if not github_available:
+            return None
+        return any(pr in prs for pr in b.get('ci_stall_prs', ()))
+    return False
 
 
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
@@ -1254,11 +1263,12 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             reclassified.append(updated)
         pending = reclassified
     for event in pending:
-        if prs := _queued_ci_stall_prs(c, event):
-            if current_g is None or inventory is None:
+        if prs := _queued_ci_stall_prs(event):
+            eligible = _ci_stall_current(inventory, current_g is not None, event, prs)
+            if eligible is None:
                 remaining.append(event)
                 continue
-            if not _ci_stall_current(inventory, event, prs):
+            if not eligible:
                 ci_stall_skipped.append({
                     'key': event['key'],
                     'reason': 'no matching project PR/head still stalls this builder',

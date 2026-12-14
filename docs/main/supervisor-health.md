@@ -58,8 +58,11 @@ in working/idle/draft UI. CI counts only when the PR head is from the project
 repository; a matching fork branch or unknown head repository does not count.
 Before retrying a CI-only alert, the legacy supervisor requires the same
 builder and PR head to still meet that rule. It reports obsolete retries in
-`ci_stall_skipped` and defers retries when collection is unavailable, without
-extra GitHub reads. Independent no-progress alerts retain normal retries.
+`ci_stall_skipped` and defers retries when GitHub or builder evidence is
+unavailable, without extra GitHub reads. Independent no-progress alerts
+retain normal retries. Older alerts that include failed PRs but do not
+record the trigger require either a current no-progress stall or matching
+CI stall evidence.
 Both thresholds are per-project config. Background UI
 (live async-job ⚙ indicator) counts as progress and never raises stalled under
 either rule. Spinner output alone is not progress. Unknown launch/log evidence
