@@ -18,7 +18,7 @@ from .review_bot_api import APIError, GitHub, app_client, verify_pin
 from .review_bot_config import PERMISSIONS
 from .review_bot_files import (create_environment, private_parent, read_config, reviewed_plan,
                                save_config, save_plan)
-from .review_bot_inputs import inspect_trusted_inputs, trusted_input_blockers, trusted_main_revision
+from .review_bot_inputs import inspect_trusted_inputs, trusted_main_revision
 
 
 EVENTS = {'review': ['pull_request', 'pull_request_review', 'pull_request_review_comment',
@@ -307,12 +307,15 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
             plan['hold_label_action'] = 'unknown'
             bootstrap_blockers.append(f'hold label: unknown ({status})')
         if repository.get('default_branch') == 'main':
-            publication_blockers.extend(trusted_input_blockers(c, github))
-        if not bootstrap_blockers and not publication_blockers:
-            try:
-                verify_live_ruleset(c, github)
-            except ValueError as exc:
-                publication_blockers.append(str(exc))
+            revision, blockers = inspect_trusted_inputs(c, github)
+            publication_blockers.extend(blockers)
+            if not bootstrap_blockers and not publication_blockers:
+                try:
+                    verify_live_ruleset(c, github)
+                    if trusted_main_revision(root, github) != revision:
+                        raise ValueError('trusted main changed during init planning; review a fresh init --dry-run')
+                except ValueError as exc:
+                    publication_blockers.append(str(exc))
         plan['blockers'] = bootstrap_blockers + publication_blockers
         plan['plan_id'] = save_plan(c, 'init', digest, bootstrap_blockers=bootstrap_blockers,
                                     publication_blockers=publication_blockers,

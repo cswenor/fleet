@@ -138,7 +138,7 @@ the contents-read App toward human approval. Its `app-approval` check requires
 a non-dismissed exact-head App APPROVE, including each merge-group member.
 Stale dismissal and last-push approval are unnecessary with count 0; other
 rulesets' human requirements remain. The ruleset receipt binds the diff, repo
-ID and bot pin. Apply revalidates trusted `main` inputs after App verification.
+ID, Apps and pin. Apply revalidates trusted `main` inputs after App verification.
 Live/config drift or a new pin requires a fresh plan.
 
 #### Known residual risks (accepted)

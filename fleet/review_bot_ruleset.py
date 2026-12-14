@@ -347,7 +347,8 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
         desired = None
     result['existing'] = _body(existing) if existing else None
     result['desired'] = desired
-    app_id = bot.get('apps', {}).get('review', {}).get('id')
+    apps = bot.get('apps', {})
+    app_id = apps.get('review', {}).get('id')
     result['approval authority'] = f'app-approval (Review App {app_id}), human approval count 0'
     if queue_parameters(c) is not None:
         result['queue approval authority'] = (
@@ -355,8 +356,9 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
             'exact-head Review App APPROVE, issued only after passing review; '
             'codex-review is not published on synthetic merge-group heads')
         result['warnings'] = _queue_workflow_warnings(c, github)
-    if not app_id:
-        result['blockers'].append('Verified Review App id/slug/installation receipts are required before --apply')
+    for role in ('review', 'builder'):
+        if not all(apps.get(role, {}).get(key) for key in ('id', 'slug', 'installation_id')):
+            result['blockers'].append(f'verified {role} App receipts required before ruleset --apply')
     if not config.get('required_checks'):
         result['blockers'].append('Configure at least one project CI context and its integration_id')
     if not bot.get('source'):
@@ -366,7 +368,7 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
                               _json(desired).splitlines(True), fromfile='live', tofile='proposed'))
     digest = hashlib.sha256(_json({'repo': c['repo'], 'repository_id': repository['id'], 'id': config.get('id'),
                                   'before': result['existing'], 'after': desired,
-                                  'source': bot.get('source')}).encode()).hexdigest()
+                                  'source': bot.get('source'), 'apps': apps}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
         result['plan_id'] = save_plan(c, 'ruleset', digest, bootstrap_blockers=[],
@@ -386,10 +388,7 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
         prerequisites(c)
         verify_pin(bot['source'], github)
         for role in ('review', 'builder'):
-            app = bot['apps'][role]
-            if not all(app.get(key) for key in ('id', 'slug', 'installation_id')):
-                raise ValueError(f'verified {role} App receipts required before ruleset --apply')
-            client = app_client(app, role)
+            client = app_client(apps[role], role)
             verify_app(c, role, client)
             verify_installation(c, role, client)
         selected = config.get('id')

@@ -394,6 +394,26 @@ class ReviewBotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'plan recorded publication blockers'):
                 ruleset(c, apply=True, plan_id=result['plan_id'], github=self.client(c, None))
 
+    def test_ruleset_apply_requires_review_of_current_app_receipts(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        builder = self.raw['review_bot']['apps']['builder']
+        installation_id = builder.pop('installation_id')
+        c = self.load()
+        blocked = ruleset(c, github=self.client(c, live))
+        self.assertIn('verified builder App receipts required before ruleset --apply', blocked['blockers'])
+        builder['installation_id'] = installation_id
+        c = self.load()
+        with patch('fleet.review_bot_ruleset.verify_pin', side_effect=AssertionError('stale plan reached apply')):
+            with self.assertRaisesRegex(ValueError, 'plan recorded publication blockers'):
+                ruleset(c, apply=True, plan_id=blocked['plan_id'], github=self.client(c, live))
+            reviewed = ruleset(c, github=self.client(c, live))
+            builder['installation_id'] += 1
+            c = self.load()
+            with self.assertRaisesRegex(ValueError, 'current diff'):
+                ruleset(c, apply=True, plan_id=reviewed['plan_id'], github=self.client(c, live))
+
     def test_changed_live_rules_invalidate_a_previously_reviewed_apply_plan(self):
         c = self.load()
         c['review_bot']['source'] = self.source()
@@ -695,6 +715,32 @@ class ReviewBotTests(unittest.TestCase):
             fresh = initialize(c, github=github)
             applied = initialize(c, apply=True, plan_id=fresh['plan_id'], github=github)
         self.assertTrue(applied['publication']['applied'])
+
+    def test_init_plan_blocks_if_trusted_main_moves_during_protection_read(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        github = self.client(c, self.existing(c))
+        request = github.request
+        moved = False
+
+        def move_main(method, path, body=None):
+            nonlocal moved
+            response = request(method, path, body)
+            if path.endswith('/rulesets/1009'):
+                moved = True
+            if moved and path.endswith('/git/ref/heads/main'):
+                response['object']['sha'] = 'b' * 40
+            return response
+
+        with patch.object(github, 'request', side_effect=move_main):
+            plan = initialize(c, github=github)
+        with (patch('fleet.review_bot_apps.verify_pin'), patch('fleet.review_bot_apps.app_client'),
+              patch('fleet.review_bot_apps.verify_app'),
+              patch('fleet.review_bot_apps.verify_installation',
+                    side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
+            applied = initialize(c, apply=True, plan_id=plan['plan_id'], github=github)
+        self.assertFalse(applied['publication']['applied'])
+        self.assertTrue(any('trusted main changed during init planning' in b for b in applied['blockers']))
 
     def test_init_cannot_override_publication_policy_changed_after_dry_run(self):
         self.raw['review_bot']['ruleset']['id'] = 1009
