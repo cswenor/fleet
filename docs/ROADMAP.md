@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
+how to restore Main delivery after a hook failure. Behavior is unchanged;
+TASK-428 tracks durable independent hook retries.
+
 **TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
 completion evidence. Disposable log mode is unchanged.
