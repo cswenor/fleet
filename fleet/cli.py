@@ -60,10 +60,10 @@ def main():
                    help='preserve tracked/staged WIP and identify it in the fresh builder prompt')
     p.add_argument('--model', help='one-shot replacement builder model; requires --thinking and an allowed pair')
     p.add_argument('--thinking', help='one-shot replacement builder thinking level; requires --model')
-    p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch, unresolved dispatch, or orphan PARK')
+    p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch or unresolved dispatch')
     p.add_argument('--slot', required=True)
-    p.add_argument('--launch', required=True, dest='launch_id', help='launch ID, unresolved dispatch ID, or orphan PARK launch_id')
-    p.add_argument('--evidence', help='legacy only: non-secret proof of exit, impossible dispatch, or missing PARK pane')
+    p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
+    p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon an exact fresh-piece plan with a PARK conflict or no Pad identity')

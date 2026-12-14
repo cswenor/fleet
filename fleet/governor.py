@@ -5,7 +5,7 @@ import os
 import time
 import uuid
 from . import health, quota, state
-from .commands import json_run, orca, CommandError
+from .commands import json_run, CommandError
 
 CONSENT = 'Saved resets require explicit owner approval recorded as a Pad DECISION comment BEFORE spend; Fleet never spends resets.'
 PRIORITY = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
@@ -74,67 +74,27 @@ def reconcile(c, launch_id, evidence):
         active = state.read(c, 'supervisor', {}).get('governor', {}).get('active')
         if not active or active.get('launch_record_id') != launch_id:
             raise ValueError('park-reconcile requires the exact active park launch ID')
-        return _queue_reconciliation(c, active, launch_id, evidence, actor)
-
-
-def _orphan_reconcile(c, slot, launch_id, evidence, actor):
-    """Called under the launcher lock after legacy reconcile authorizes Main."""
-    active = state.read(c, 'supervisor', {}).get('governor', {}).get('active')
-    if (not active or active.get('launch_record_id') is not None
-            or active.get('path') != slot or active.get('launch_id') != launch_id):
-        return None
-    terminal, incarnation = active.get('terminal'), active.get('incarnation_id')
-    error = 'reconcile withheld: governor PARK pane is live or unknown'
-    if not terminal or not incarnation:
-        raise ValueError(error)
-    try:
-        roster = orca(c, 'terminal', 'list', '--limit', '1000')
-    except CommandError as exc:
-        raise ValueError(error) from exc
-    # Slot health filters out unrelated or remapped panes. Use the complete
-    # native roster and count any match, including a disconnected pane.
-    if not isinstance(roster, dict) or roster.get('truncated') is not False:
-        raise ValueError(error)
-    scope, panes = roster.get('hostScope'), roster.get('terminals')
-    if (not isinstance(scope, dict) or scope.get('omittedHostIds') != []
-            or not isinstance(panes, list) or roster.get('totalCount') != len(panes)
-            or any(not isinstance(pane, dict) or not pane.get('handle') or not pane.get('incarnationId')
-                   or pane['handle'] == terminal or pane['incarnationId'] == incarnation for pane in panes)
-            or not any(pane['handle'] == actor for pane in panes)):
-        raise ValueError(error)
-    return _queue_reconciliation(c, active, launch_id, evidence, actor, slot=slot)
-
-
-def _queue_reconciliation(c, active, launch_id, evidence, actor, *, slot=None):
-    receipts = state.read(c, 'park-reconciliations', {})
-    receipt = next((r for r in receipts.values() if r['park_key'] == active['key']), None)
-    if receipt is None:
-        receipt = {'id': str(uuid.uuid4()), 'launch_id': launch_id, 'park_key': active['key'],
-                   'at': time.time(), 'actor': actor, 'evidence': evidence.strip()}
-        if slot is not None:
-            receipt['slot'] = slot
-        receipts[receipt['id']] = receipt
-        state.write(c, 'park-reconciliations', receipts)
-    return {**receipt, 'notice': 'takes effect on the next supervisor cycle'}
+        receipts = state.read(c, 'park-reconciliations', {})
+        receipt = next((r for r in receipts.values() if r['park_key'] == active['key']), None)
+        if receipt is None:
+            receipt = {'id': str(uuid.uuid4()), 'launch_id': launch_id, 'park_key': active['key'],
+                       'at': time.time(), 'actor': actor, 'evidence': evidence.strip()}
+            receipts[receipt['id']] = receipt
+            state.write(c, 'park-reconciliations', receipts)
+        return {**receipt, 'notice': 'takes effect on the next supervisor cycle'}
 
 
 def _reconciliations(c, g, events, now):
     # Outcomes live in the supervisor transaction, not the immutable request ledger.
     outcomes = g.setdefault('reconciliations', {})
-    orphan_cleared = False
     for receipt_id, receipt in state.read(c, 'park-reconciliations', {}).items():
         if receipt_id in outcomes:
             continue
         active = g['active']
-        matches = active and receipt.get('park_key') == active['key']
-        if matches and 'slot' in receipt:
-            matches = (receipt['slot'] == active.get('path') and active.get('launch_record_id') is None
-                       and receipt.get('launch_id') == active.get('launch_id'))
-        elif matches:
-            matches = receipt.get('launch_id') == active.get('launch_record_id')
+        matches = (active and receipt.get('park_key') == active['key']
+                   and receipt.get('launch_id') == active.get('launch_record_id'))
         outcomes[receipt_id] = {'status': 'consumed' if matches else 'ignored', 'at': now}
         if matches:
-            orphan_cleared |= 'slot' in receipt
             active.update(status='reconciled', resolved_at=now, resolution=receipt)
             g['parked'].append(active)
             g['active'] = None
@@ -143,7 +103,6 @@ def _reconciliations(c, g, events, now):
                        'body': f"Receipt {receipt_id} for launch {receipt['launch_id']}: "
                                + ('Main evidence accepted; active park cleared.' if matches else
                                   'No matching active park; receipt ignored, no later park authorized.')})
-    return orphan_cleared
 
 
 def advance(c, s, ledger, now=None):
@@ -161,7 +120,7 @@ def advance(c, s, ledger, now=None):
     builders = inventory.get('builders', []) if inventory else []
     def report(key, subject, body):
         events.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
-    orphan_cleared = _reconciliations(c, g, events, now)
+    _reconciliations(c, g, events, now)
     active = g['active']
     if active:
         replacement = _superseding_launch(c, active)
@@ -204,8 +163,7 @@ def advance(c, s, ledger, now=None):
         g['blocked_episode'] = g['episode']
         report(g['episode'] + ':blocked', 'Fleet park blocked by unresolved ' + g['active']['ref'],
                f"Launch {g['active']['launch_record_id']} still has an unresolved park; Main reconciliation required. No second park authorized.")
-    # This cycle's inventory can predate the roster that proved the pane absent.
-    if orphan_cleared or g['active'] or not inventory or inventory.get('errors'):
+    if g['active'] or not inventory or inventory.get('errors'):
         return events
     launches = state.read(c, 'launches', {})
     candidates = []

@@ -298,16 +298,9 @@ and reports each outcome once. A stale receipt never clears a later park, even
 for the same launch. Resolved requests move from `active` to `parked`: status
 `parked` means verified shell exit, `superseded` verified guarded replacement,
 and `reconciled` explicit Main evidence. This command neither stops a builder
-nor reconciles launch-slot admission.
-
-#### Reconcile an orphaned governor PARK
-If an active legacy governor PARK has no launch receipt and its pane is gone,
-Main can run `fleet reconcile --slot SLOT --launch PARK_LAUNCH_ID --evidence TEXT`.
-Use `governor.active.launch_id` from `supervisor.json`, not the request key.
-A complete Orca terminal roster must show neither the recorded handle nor its
-incarnation; a disconnected match or incomplete roster refuses. This queues
-the same supervisor reconciliation, not launch-slot admission or terminal input.
-Verify consumption before stopping the supervisor for cutover.
+nor reconciles launch-slot admission; `fleet reconcile` remains separate.
+If neither command applies to a receiptless PARK whose pane vanished, use the
+[manual legacy cutover recovery](docs/main/lane-cutover.md#repair-an-orphaned-governor-park).
 
 Builder launch overlays and the stock `.omp/unadvised-review.yml` review overlay
 set every current Codex and Claude `autoRedeem*` switch to `'no'` and Codex
