@@ -710,6 +710,7 @@ class ReviewBotTests(unittest.TestCase):
     def test_log_mode_init_bootstraps_without_activating_publication(self):
         self.raw['review_bot']['ruleset']['id'] = 1009
         self.raw['publication'] = {'mode': 'manual'}
+        self.raw['builder']['slots'] = [str(self.root.resolve())]
         legacy = self.installed()
         labels = {}
         github = self.client(legacy, self.existing(legacy), labels=labels)
