@@ -457,10 +457,11 @@ def _log_pane(terminal, by_id, slots, lane_errors):
     raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
 
 
-def collect(c, now=None, *, isolate_lane_conflicts=False):
+def collect(c, now=None, *, isolate_lane_conflicts=False, former_paths=(), former_identities=None):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
-    terminals = orca(c, 'terminal', 'list')
+    terminal_args = ('--limit', '1000') if former_paths else ()
+    terminals = orca(c, 'terminal', 'list', *terminal_args)
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     logged = c.get('lane_log') == 'log'
@@ -473,6 +474,10 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
     errors = []
     slots = set(c['builder']['slots'])
     lane_errors = {} if isolate_lane_conflicts else None
+    if former_paths:
+        slots.update(former_paths)
+        former_trees, former_handles, former_incarnations = former_identities
+        former_trees = former_trees | {w['id'] for w in trees if w['path'] in former_paths}
     if logged:
         for w in trees:
             if w['path'] not in slots or sum(other['id'] == w['id'] or other['path'] == w['path']
@@ -484,6 +489,15 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
             lane_errors[w['path']] = reason
     for t in terminals['terminals']:
         if logged:
+            if former_paths:
+                if not all(isinstance(t.get(key), str) and t[key] for key in ('handle', 'incarnationId')):
+                    raise ValueError('Orca pane identity is unknown; refusing former slot inventory')
+                if not all(key in t and (t[key] is None or isinstance(t[key], str) and t[key])
+                           for key in ('worktreeId', 'worktreePath')):
+                    raise ValueError('Orca pane membership is unknown; refusing former slot inventory')
+                if (t['worktreeId'] in former_trees or t['handle'] in former_handles
+                        or t['incarnationId'] in former_incarnations):
+                    raise ValueError('cutover withheld: former lane has a matching Orca pane')
             if pane := _log_pane(t, by_id, slots, lane_errors):
                 panes.append(pane)
             continue
