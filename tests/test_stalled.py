@@ -115,9 +115,11 @@ class StalledTests(unittest.TestCase):
              'disk': {'path': self.tmp.name, 'min_free_gb': 0},
              'status': {'url': '', 'token_env': ''}, 'interval_seconds': 60}
 
-        def serve(current_pr, send):
+        def serve(current_pr, send, *, repo_moved=False):
             out = StringIO()
             observed = {'repo_id': 123, 'prs': [current_pr], 'merge_group_runs': []}
+            if repo_moved:
+                observed['repo_move_error'] = 'repository moved'
             with (patch('sys.argv', ['fleet', 'serve', '--once']),
                   patch.object(cli, 'load', return_value=c),
                   patch.object(health, 'orca', side_effect=self.native),
@@ -134,6 +136,7 @@ class StalledTests(unittest.TestCase):
 
         fork = {**pr, 'head_in_project': False}
         recovered = {**pr, 'checks': []}
+        pre_progress_failure = {**pr, 'checks': [{**failed, 'completed_at': '1970-01-01T00:01:30Z'}]}
         for label, legacy, first_pr, old_ui, old_minutes, new_pr, new_ui, outcome in (
                 ('old fork with lowered threshold', True, pr, 'working', 10, fork, 'idle', 'drop'),
                 ('old project', True, pr, 'idle', 1, pr, 'idle', 'send'),
@@ -141,7 +144,10 @@ class StalledTests(unittest.TestCase):
                 ('old mixed still stalled without GitHub', True, pr, 'working', 1, None, 'working', 'send'),
                 ('old mixed no longer stalled', True, pr, 'working', 1, fork, 'idle', 'drop'),
                 ('old independent', True, recovered, 'working', 1, fork, 'idle', 'send'),
+                ('old failure predates builder progress', True, pre_progress_failure, 'working', 1,
+                 {**pr, 'head': 'new'}, 'idle', 'send'),
                 ('project', False, pr, 'idle', 1, pr, 'idle', 'send'),
+                ('repository moved', False, pr, 'idle', 1, fork, 'idle', 'send'),
                 ('new failed head', False, pr, 'idle', 1, {**pr, 'head': 'new'}, 'idle', 'drop'),
                 ('fork then project', False, pr, 'idle', 1, fork, 'idle', 'drop'),
                 ('recovered', False, pr, 'idle', 1, recovered, 'idle', 'send'),
@@ -177,7 +183,7 @@ class StalledTests(unittest.TestCase):
                         sent.append(event['key'])
                     return {'id': 'accepted'}
 
-                report = serve(new_pr, send)
+                report = serve(new_pr, send, repo_moved=label == 'repository moved')
                 key = queued['key']
                 pending = state.read(c, 'supervisor')['pending']
                 self.assertEqual(key in sent, outcome == 'send')

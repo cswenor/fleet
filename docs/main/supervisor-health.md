@@ -59,8 +59,8 @@ repository; a matching fork branch or unknown head repository does not count.
 The legacy supervisor drops a queued CI-only alert when the current snapshot
 shows its PR evidence is all from forks or superseded heads. It records the
 reason in `ci_stall_skipped`. Retrying when the evidence is unavailable or
-inconclusive is unchanged, and there are no extra GitHub reads. Independent
-no-progress alerts retain normal retries.
+inconclusive (including a repository move) is unchanged. No extra GitHub reads.
+Independent no-progress alerts retain normal retries.
 Both thresholds are per-project config. Background UI
 (live async-job ⚙ indicator) counts as progress and never raises stalled under
 either rule. Spinner output alone is not progress. Unknown launch/log evidence

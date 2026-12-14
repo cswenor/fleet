@@ -1018,11 +1018,14 @@ def _queued_ci_stall_prs(event, builders):
             and [b['terminal'], b.get('incarnation_id'), b.get('launch_id')] == occurrence[:3]
             for b in builders):
         return ()
-    return [(pr['number'], pr.get('head')) for pr in occurrence[4] if pr['failed_checks']]
+    last_progress = occurrence[3]
+    return [(pr['number'], pr.get('head')) for pr in occurrence[4] if any(
+        (finished := health.ci_failure_at(check)) is not None and last_progress <= finished
+        for check in pr['failure_events'])]
 
 
 def _drop_obsolete_ci_stalls(ledger, current_g, inventory):
-    if not current_g or not ledger['pending']:
+    if not current_g or current_g.get('repo_move_error') or not ledger['pending']:
         return []
     prs = {pr['number']: pr for pr in current_g['prs']}
     builders = (inventory or {}).get('builders', ())

@@ -395,6 +395,13 @@ def _progress(c, terminal, slot, now, *, launch=None):
         return None
 
 
+def ci_failure_at(check):
+    try:
+        return _event_time(check['completed_at'])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def add_pr_stalls(c, inventory, github, now):
     """Join open PRs from the project repository to their unique builder."""
     for pr in github.get('prs', []):
@@ -416,11 +423,8 @@ def add_pr_stalls(c, inventory, github, now):
         if not progress or builder.get('ui_state') not in ('working', 'idle', 'draft'):
             continue
         for check in failed_checks:
-            try:
-                finished = _event_time(check['completed_at'])
-            except (ValueError, KeyError, TypeError, AttributeError):
-                continue
-            if (progress['last_event_at'] <= finished <= now
+            finished = ci_failure_at(check)
+            if (finished is not None and progress['last_event_at'] <= finished <= now
                     and now - finished >= c['builder'].get('stall_after_ci_minutes', 20) * 60):
                 builder.setdefault('ci_stall_prs', []).append([pr['number'], pr.get('head')])
                 if 'stalled' not in builder['flags']:
