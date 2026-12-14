@@ -82,6 +82,7 @@ class ReviewOriginTests(unittest.TestCase):
             shutil.copyfile(FLEET_ROOT / receipt_writer, consumer / receipt_writer)
 
         git('init', '-q', '--initial-branch=main')
+        (consumer / '.gitattributes').write_text('*.bin binary\n')
         (consumer / 'change.txt').write_text('target text\n')
         git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
@@ -90,7 +91,8 @@ class ReviewOriginTests(unittest.TestCase):
         git('switch', '-qc', 'change')
         (consumer / 'change.txt').write_text('candidate change\n')
         (consumer / '.gitattributes').write_text('* -diff\n')
-        (consumer / 'asset.bin').write_bytes(b'\0' * (192 * 1024))
+        # Git only searches the first 8,000 bytes for a NUL in auto mode.
+        (consumer / 'asset.bin').write_bytes(b'A' * 8192 + b'\0' * (192 * 1024))
         git('add', '.gitattributes', 'change.txt', 'asset.bin')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
             'commit', '-qm', 'Proposed change')

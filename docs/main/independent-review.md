@@ -37,15 +37,15 @@ repository with `bash /path/to/review.sh`. Set shell-local inputs in that
 script before the block; do not paste it into Zsh or `sh`. The recipe checks
 that the runbook at the declared source commit matches the pinned target's
 runbook. It cannot verify pasted shell text. The pinned target also supplies the
-overlay and review policy. Git 2.41 or newer is required: the patch uses an empty
-attribute tree so committed attributes cannot hide text as binary. The pinned
-head tree uses raw committed blobs, bypassing checkout and export attributes.
-Symlinks are plain files containing their link text; submodule trees are not traversed.
+overlay, review policy and Git attributes. Git 2.41 or newer is required:
+the patch uses the pinned target's attributes, not the candidate's.
+The pinned head tree uses raw committed blobs, bypassing checkout and export
+attributes. Symlinks are plain files containing their link text; submodule
+trees are not traversed.
 
 ```bash
 review_git() { command git --no-replace-objects "$@"; }
-REVIEW_ATTR_SOURCE=$(review_git hash-object -t tree --stdin </dev/null) &&
-{ review_git --attr-source="$REVIEW_ATTR_SOURCE" version >/dev/null 2>&1 ||
+{ review_git --attr-source=HEAD version >/dev/null 2>&1 ||
   { printf '%s\n' "Review requires Git 2.41 or newer (--attr-source)" >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 REVIEW_ORIGIN_RE='^(https://github\.com/|git@github\.com:|ssh://git@(github\.com|ssh\.github\.com:443)/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$' &&
@@ -103,7 +103,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-REVIEW_DIFF=(--attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+REVIEW_DIFF=(--attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
 review_git "${REVIEW_DIFF[@]}" --stat --patch "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 REVIEW_FILE_COUNT=$(
   set -o pipefail

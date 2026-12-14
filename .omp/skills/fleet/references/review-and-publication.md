@@ -11,15 +11,14 @@ SHA, not `baseRefOid`. Keep Git configuration unchanged.
 Extract with `git --no-replace-objects show`; set `PR_NUMBER` and run
 asynchronously in Bash on Linux or macOS. The target supplies the recipe,
 policy, overlay and [shared review policy](review-policy.md).
-Git 2.41+ is required: an empty attribute tree prevents committed attributes
-from hiding text as binary. Review reads raw blobs; symlinks are link text and
+Git 2.41+ is required: the patch uses pinned target attributes, never the
+candidate's. Review reads raw blobs; symlinks are link text and
 submodules aren't traversed. Skill discovery is off; use only the listed host
 skills or the prompt.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
-REVIEW_ATTR_SOURCE=$(review_git hash-object -t tree --stdin </dev/null) &&
-{ review_git --attr-source="$REVIEW_ATTR_SOURCE" version >/dev/null 2>&1 ||
+{ review_git --attr-source=HEAD version >/dev/null 2>&1 ||
   { printf '%s\n' "Review requires Git 2.41 or newer (--attr-source)" >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 { jq -en --arg origin "${REVIEW_ORIGIN%.git}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" '
@@ -76,7 +75,7 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git --attr-source="$REVIEW_ATTR_SOURCE" diff --no-ext-diff --no-textconv \
+review_git --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv \
   --ignore-submodules=none --no-relative --submodule=short --stat --patch \
   "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
 (

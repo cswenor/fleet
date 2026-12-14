@@ -140,9 +140,9 @@ completion evidence. Disposable log mode is unchanged.
 
 **TASK-425:** The [Fleet](main/independent-review.md#run-the-pinned-recipe) and
 [portable](../.omp/skills/fleet/references/review-and-publication.md) recipes
-use Git 2.41+'s empty attribute tree to keep text changes visible without
-expanding genuine binaries into raw patch lines. A binary summary alone does
-not cover a text change. Consumer re-sync is Main-owned.
+use the pinned target's Git attributes (Git 2.41+). Candidate attribute
+changes cannot hide text hunks or override the target's binary rules. A
+binary summary alone does not cover a text change. Consumer re-sync is Main-owned.
 
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The
