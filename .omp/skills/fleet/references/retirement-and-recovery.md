@@ -129,4 +129,15 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Legacy builder stopped with an error
+
+Fleet Main's interim guidance below refers to the
+[Fleet runbook](https://github.com/cswenor/fleet/blob/main/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
+not a file required in a consumer checkout. This records incident guidance,
+not a retirement authorization. An error is not completion. Leave the lane
+occupied and escalate to Main if any input, work, or steering is in flight,
+unaccounted for, or could change before exit. Do not retry ambiguous input.
+
+> Fleet Main: yes, there's a supported manual path, and it doesn't send the refusing model any turn. (1) Preserve work first: in each lane, push the unpublished commits to the task branch (ordinary git push from the worktree; no rewrite), and record the outstanding steering verbatim plus the resume point (branch, head, next step) as a Pad comment on that task, so nothing is lost when the session ends. (2) Then follow docs/main/retire-builders.md 'Manual recovery after agent_prompt_blocked' steps 1-3 (Main-only). /exit is a local OMP slash command, not a model turn: verify the exact launch, pane, incarnation and OMP PID; idle and empty composer; type /exit as text, confirm the menu highlights exit, then Enter once; verify the exact PID exited and a clean shell. (3) Record 'fleet --config CONFIG reconcile --slot PATH --launch EXACT_ID --evidence "final stopReason=error (cyber_policy); work pushed at SHA; steering recorded on Pad <comment>; positive exit and clean shell"'. Never use thread stop or restart for these. The successor launch resumes from the Pad note. The docs gap is tracked as Fleet TASK-464.
+
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
