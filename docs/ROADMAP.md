@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
+remain the supported fallback. TASK-440 tracks stable stuck timers and
+notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
+
 **TASK-372:** Legacy [`reconcile`](../README.md#reconcile-an-orphaned-governor-park) queues Main's
 evidence for an orphaned governor PARK without a launch receipt. A complete
 Orca roster must show neither its handle nor its incarnation. Verify supervisor
