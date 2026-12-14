@@ -1296,6 +1296,9 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 continue
             investigation = current[1]
             if deliver and investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
+                # A rejected proof must not mask idle or missing-ready on the next cycle.
+                c['_lane_free_completions'].pop(identity['slot'], None)
+                c.get('_completed_idle_launches', {}).pop(identity['slot'], None)
                 lane_key = event['key']
                 ledger['lane_free_reports'].pop(lane_key.removeprefix('lane_free:'), None)
                 lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})

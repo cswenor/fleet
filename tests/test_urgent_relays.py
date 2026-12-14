@@ -1623,6 +1623,33 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual(self.calls, self.lane_calls())
         self.assertEqual(len(self.lane_calls()), 1)
 
+    def test_reopened_pad_restores_cached_missing_ready_handoff(self):
+        from fleet import restart
+        self.settle_investigation()
+        self.attempt['result'] += '\nNext TASK-38.'
+        self.save_attempt()
+        settled = self.attempt['settled_at']
+        self.builder.update(ui_state='working', flags=[])
+        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
+            self.cycle(settled + 1)
+
+        self.builder.update(ui_state='idle', flags=['idle'])
+
+        def reopen_during_wakes(*args):
+            self.item['fields']['status'] = 'in-progress'
+            return []
+
+        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
+            self.cycle(settled + 899)
+        self.assertEqual([e['subject'] for e, _ in self.calls],
+                         ['[urgent] Builder idle: TASK-37'])
+
+        self.calls.clear()
+        self.cycle(settled + 900)
+        self.assertEqual([e['subject'] for e, _ in self.calls],
+                         ['Builder settled, no ready report: TASK-37'])
+        self.assertIn('handoff to TASK-38', self.calls[0][0]['body'])
+
     def test_merge_completion_does_not_require_pad_done(self):
         self.item['fields']['status'] = 'in-progress'
         self.cycle(100)
