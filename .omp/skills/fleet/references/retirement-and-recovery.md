@@ -148,10 +148,12 @@ or write to the remote task or PR branch.
 On the exact launch-bound Pad item, add a comment at least 60 seconds after
 launch acceptance. Start it with `TASK-N resume: Next-Action: <concrete action>`.
 Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself.
-For each sent but unacknowledged steer, add a separate `Steering: MESSAGE_ID`
-line using the native ID from the send receipt, and record how to carry it
-forward. Fleet refuses and lists any missing IDs. Keep the Pad task open or in
-progress.
+For each sent but unacknowledged steer, add a separate `MESSAGE_ID: disposition`
+line using the exact native ID from the send receipt. Keep the disposition on
+that line, for example `msg_a1b2c3: Carry the approved scope into the fresh brief`.
+Fleet refuses and lists any outstanding IDs without a non-empty disposition.
+Main is responsible for making each written disposition actionable; Fleet
+does not judge its meaning. Keep the Pad task open or in progress.
 
 ```sh
 fleet --config CONFIG retire --slot SLOT --launch LAUNCH_ID --error-ended \

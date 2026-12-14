@@ -268,7 +268,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, name, {}), attempt)
         self.assertEqual(self.actions, [])
 
-    def test_error_retirement_requires_exact_ids_for_all_unacknowledged_steering(self):
+    def test_error_retirement_requires_dispositions_for_all_unacknowledged_steering(self):
         _, _, _, note = self.error_checkout()
         name, attempt = lane_threads._read_attempt(self.c, self.fold())
         state.write(self.c, name, {**attempt, 'steering': {
@@ -276,11 +276,21 @@ class LaneRetirementTests(unittest.TestCase):
             'second': {'status': 'sent', 'message_id': 'msg_second'},
             'ack': {'status': 'sent', 'message_id': 'msg_ack', 'acknowledged_at': 1},
         }})
-        note['body'] += '\nSteering: msg_first\nSteering: msg_second_extra'
-        with self.assertRaisesRegex(ValueError, r'Pad note for: msg_second$'):
-            self.retire_error()
-        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
-        note['body'] += '\nSteering: msg_second'
+        note['body'] += '\nmsg_first: Carry forward the approved change'
+        with_first = note['body']
+        before = self.journal.read_bytes()
+        for invalid in (
+            '', 'Steering: msg_second', 'msg_second', 'msg_second:', 'msg_second: \t',
+            'msg_second:\nDefer until Main confirms', 'msg_second_extra: Defer',
+            'See msg_second: Defer',
+        ):
+            with self.subTest(invalid=invalid):
+                note['body'] = f'{with_first}\n{invalid}'
+                with self.assertRaisesRegex(ValueError, r'Pad note for: msg_second$'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        note['body'] = f'{with_first}\nmsg_second: Superseded: use the updated brief'
         self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
         self.assertEqual(self.fold().evidence['error_ended']['outstanding_steering'], ['msg_first', 'msg_second'])
 

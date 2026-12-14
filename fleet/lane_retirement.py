@@ -203,10 +203,16 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     note = lane_threads._resume_note(c, lane, resume_note, operation=operation)
     note_lines = set(note.splitlines())
     outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
-    missing = [message_id for message_id in outstanding if f'Steering: {message_id}' not in note_lines]
-    if missing:
-        raise ValueError(f'{operation} requires a dedicated "Steering: MESSAGE_ID" line in the Pad note for: '
-                         + ', '.join(missing))
+    if outstanding:
+        disposition_ids = set()
+        for line in note_lines:
+            message_id, _, disposition = line.partition(':')
+            if disposition.strip():
+                disposition_ids.add(message_id)
+        missing = [message_id for message_id in outstanding if message_id not in disposition_ids]
+        if missing:
+            raise ValueError(f'{operation} requires a dedicated "MESSAGE_ID: disposition" line in the Pad note for: '
+                             + ', '.join(missing))
     backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
 
     def verify_backup(head):
