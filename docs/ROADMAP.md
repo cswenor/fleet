@@ -2141,11 +2141,15 @@ Regressions cover the reported restored-pane shape, capped backlogs, unsafe
 surfaces, cooldown, consumption and journal bounds; all 470 tests pass.
 
 TASK-211 refreshes the Run's unread mail after initial pane inspection. A failed
-refresh skips the wake decision and queues no new relay that cycle; previously
-queued retries are unchanged (TASK-357). The refreshed prefix can include mail
-exposed when an acknowledgment frees space. Fleet rechecks the pane before
-input, so acknowledgment during the final proof remains possible, as before.
-Fleet never acknowledges mail for Main. Rollout remains Main-owned.
+refresh skips the wake decision and queues no new relay that cycle. The refreshed
+prefix can include mail exposed when an acknowledgment frees space. Fleet
+rechecks the pane before input, so acknowledgment during the final proof remains
+possible, as before. Fleet never acknowledges mail for Main. Rollout remains Main-owned.
+
+**TASK-357:** Legacy supervisor retries skip Main notices with a recorded
+successful send, including reclassified merge-group cancellations after an
+interrupted cycle and loss of GitHub visibility. An unsent downgrade retains
+its original urgency for re-evaluation on retry. An unknown send can still retry.
 
 Scratch Run `run_897600d0861f`, session
 `01a1c597-189b-70f7-b8e6-a5fb126ab27a`: two read-only peeks retained
