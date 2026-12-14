@@ -1525,8 +1525,11 @@ without a shell in the project checkout (launch hooks use the slot when known).
 Their output is discarded and only redacted command failures are reported.
 Treat fleet.yml and hooks as trusted local code.
 
-The legacy supervisor queues one `hooks.event` invocation per receipted send
-and runs due hooks after the notice pass. Failures appear as
+The legacy supervisor queues one `hooks.event` invocation per send recorded
+in its delivery ledger and runs due hooks after the notice pass. A lane-free
+send recorded only in `needs-next` is not covered: if the supervisor stops
+before writing its delivery receipt, it will not resend the notice or run
+its hook (TASK-435). Hook failures appear as
 `event_hook_failures` in the supervisor log, not `fleet status`. Fleet retries
 the hook, not the notice, after 60 seconds, doubling to a 15-minute cap. A slow
 hook defers further hook work to the next pass. Removing the hook pauses jobs;
