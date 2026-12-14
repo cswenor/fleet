@@ -301,14 +301,18 @@ def _require_github_main(c, repo_id, destination):
                          'check lane origin and retry')
 
 
-def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
+def _require_lane_git_context(slot, operation):
     overrides = [key for key in run(['git', 'rev-parse', '--local-env-vars'], slot).split()
                  if key in os.environ]
     if overrides:
-        raise ValueError('next-piece preparation refuses Git environment overrides: ' + ', '.join(overrides))
+        raise ValueError(f'{operation} preparation refuses Git environment overrides: ' + ', '.join(overrides))
     worktree = run(['git', 'rev-parse', '--show-toplevel'], slot).removesuffix('\n')
     if Path(worktree).resolve() != Path(slot).resolve():
-        raise ValueError('next-piece Git worktree is not the configured lane')
+        raise ValueError(f'{operation} Git worktree is not the configured lane')
+
+
+def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
+    _require_lane_git_context(slot, 'next-piece')
     repo_id = candidates[0].get('main_repo_id')
     if (type(repo_id) is not int or repo_id < 1
             or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
@@ -385,6 +389,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
 
 
 def _require_resume_checkout(slot, branch, sha):
+    _require_lane_git_context(slot, 'explicit resume')
     if (run(['git', 'branch', '--show-current'], slot).strip() != branch
             or run(['git', 'rev-parse', 'HEAD'], slot).strip() != sha):
         raise ValueError(f'launch withheld: resume checkout does not match {branch} at {sha}')
@@ -411,6 +416,8 @@ def _switch_resume_branch(slot, branch, sha):
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None, resume_sha=None):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
+    if resume_branch is not None:
+        _require_lane_git_context(slot, 'explicit resume')
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')

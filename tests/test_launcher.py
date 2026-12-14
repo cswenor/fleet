@@ -696,6 +696,14 @@ class RestartTests(unittest.TestCase):
 
             refuses('must be supplied together', '--resume-branch', branch)
             exact = ('--resume-branch', branch, '--resume-sha', parked)
+            other_checkout = str(Path(self.directory.name) / 'other')
+            git('clone', '--branch', 'main', remote, other_checkout)
+            git('-C', other_checkout, 'switch', '-c', 'task-123-original')
+            with patch.dict(os.environ, GIT_DIR=str(Path(other_checkout) / '.git'),
+                            GIT_WORK_TREE=other_checkout):
+                refuses('refuses Git environment overrides', *exact)
+            self.assertEqual(git('branch', '--show-current'), 'task-123-original')
+            self.assertEqual(git('rev-parse', 'HEAD'), base)
             with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'):
                 refuses('requires the configured Main terminal', *exact)
             for unsafe_branch in ('task-456-wip', 'wip/task-456', 'task-123-', 'task-1234-wip'):

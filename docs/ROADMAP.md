@@ -198,10 +198,11 @@ added on the target. Both recipes verify ancestry at review and acceptance;
 manual merge rechecks it.
 
 **TASK-417:** Explicit PARK can record a pushed replacement branch under the
-same task prefix. After ordinary retirement, Main can use `launch
---resume-branch NAME --resume-sha FULL_SHA --slot SLOT`; Fleet refuses if the
-checkout differs from the attested branch or commit after switching or before
-dispatch. Ordinary PARK and launch remain unchanged.
+same task prefix. When ordinary admission permits the ref, Main can use
+`launch --resume-branch NAME --resume-sha FULL_SHA --slot SLOT`. Fleet checks
+the configured lane's branch and commit after checkout and before dispatch.
+Log-mode PARK retirement still requires a different ref to be accepted before
+the parked ref is eligible again. Ordinary PARK and launch remain unchanged.
 
 **TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 documents that a clean branch switch or commit during the evidence reads can
