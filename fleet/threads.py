@@ -547,6 +547,8 @@ def needs_next(c, ref):
                     raise ValueError('launch already has a ready report; use its native thread')
                 from .restart import _finished_completion
                 proof = _finished_completion(c, ref, launch)
+                if 'pr' in proof:
+                    _check_launch_pad_item(c, launch)
                 report = {'ref': ref, 'slot': slot, 'status': 'sending',
                           'completion': proof,
                           'body': f'Pad-Ref: {ref}\nNEEDS-NEXT-REF\n'
