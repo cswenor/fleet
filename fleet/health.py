@@ -457,21 +457,28 @@ def _log_pane(terminal, by_id, slots, lane_errors):
     raise ValueError('Orca pane membership is unknown; refusing partial ownership map')
 
 
-def collect(c, now=None, *, isolate_lane_conflicts=False):
+def collect(c, now=None, *, isolate_lane_conflicts=False, former_paths=(), former_identities=None):
     now = time.time() if now is None else now
     trees = orca(c, 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
-    terminals = orca(c, 'terminal', 'list')
+    terminal_args = ('--limit', '1000') if former_paths else ()
+    terminals = orca(c, 'terminal', 'list', *terminal_args)
     if trees.get('truncated') or terminals.get('truncated'):
         raise ValueError('Orca inventory truncated; refusing partial ownership map')
     logged = c.get('lane_log') == 'log'
     if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
         raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
+    slots = set(c['builder']['slots'])
+    if former_paths:
+        slots.update(former_paths)
+        cutover_trees, cutover_handles, cutover_incarnations = former_identities
+        # A disconnected pane can retain the ID of an archived registration.
+        cutover_trees = cutover_trees | {w['id'] for w in trees['worktrees']
+                                          if w.get('repoId') == c['orca_repo_id'] and w['path'] in slots}
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
     panes = []
     errors = []
-    slots = set(c['builder']['slots'])
     lane_errors = {} if isolate_lane_conflicts else None
     if logged:
         for w in trees:
@@ -484,6 +491,15 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
             lane_errors[w['path']] = reason
     for t in terminals['terminals']:
         if logged:
+            if former_paths:
+                if not all(isinstance(t.get(key), str) and t[key] for key in ('handle', 'incarnationId')):
+                    raise ValueError('Orca pane identity is unknown; refusing former slot inventory')
+                if not all(key in t and (t[key] is None or isinstance(t[key], str) and t[key])
+                           for key in ('worktreeId', 'worktreePath')):
+                    raise ValueError('Orca pane membership is unknown; refusing former slot inventory')
+                if (t['worktreeId'] in cutover_trees or t['handle'] in cutover_handles
+                        or t['incarnationId'] in cutover_incarnations):
+                    raise ValueError('cutover withheld: a configured or former lane has a matching Orca pane')
             if pane := _log_pane(t, by_id, slots, lane_errors):
                 panes.append(pane)
             continue

@@ -17,6 +17,7 @@ class LaneCutoverTests(unittest.TestCase):
         for path in self.slots:
             Path(path).mkdir()
         self.c = {'repo': 'team/fleet', 'orca_repo_id': 'orca-repo', 'pad_workspace': 'test-space',
+                  'root': str(self.root), 'coordinator': {},
                   '_state': self.root / 'legacy', 'builder': {'slots': self.slots, 'max': 2}}
         self.left = self.slots[0]
         self.launch = {'id': 'current', 'ref': 'TASK-2', 'terminal': 'current-pane',
@@ -34,16 +35,23 @@ class LaneCutoverTests(unittest.TestCase):
         state.write(self.c, 'stops', {'old': {'ref': 'TASK-1', 'token': 'old-stop'}})
         state.write(self.c, 'parks', {'older': {'slot': self.left, 'resume_note': 'pad-note'}})
 
-    def claims(self, pad_ref='TASK-9'):
+    def claims(self, pad_ref='TASK-9', *, former_slots=()):
         with patch.object(lane_cutover.steering, '_main', return_value='main'):
-            return lane_cutover.claims(self.c, pad_ref=pad_ref)
+            return lane_cutover.claims(self.c, pad_ref=pad_ref, former_slots=former_slots)
 
     def attest(self, evidence='STOP old settled by replacement; PARK older handed off on Pad',
-               *, digest=None, pad_ref='TASK-9'):
-        with (patch.object(lane_cutover.steering, '_main', return_value='main'),
-              patch.object(lane_cutover.health, 'collect', return_value=self.inventory)):
-            return lane_cutover.attest(self.c, self.claims()['claim_digest'] if digest is None else digest,
-                                      evidence, pad_ref=pad_ref)
+               *, digest=None, pad_ref='TASK-9', former_slots=(), native=None):
+        if digest is None:
+            digest = self.claims(former_slots=former_slots)['claim_digest']
+        inventory = (patch.object(lane_cutover.health, 'collect', return_value=self.inventory)
+                     if native is None else patch.object(lane_cutover.health, 'orca', side_effect=native))
+        with patch.object(lane_cutover.steering, '_main', return_value='main'), inventory:
+            return lane_cutover.attest(self.c, digest, evidence, pad_ref=pad_ref, former_slots=former_slots)
+
+    def import_copy(self, name):
+        scratch = self.root / name
+        shutil.copytree(self.c['_state'], scratch)
+        return lane_import.import_legacy(self.c, scratch)
 
     def test_exact_disposition_imports_free_without_rewriting_history(self):
         stops = state.read(self.c, 'stops')
@@ -236,19 +244,235 @@ class LaneCutoverTests(unittest.TestCase):
                'launch_id': 'former-pane:TASK-1', 'incarnation_id': 'former-incarnation'}
         state.write(self.c, 'supervisor', {'governor': {'active': None, 'parked': [row]}})
         reviewed = self.claims()
-        claim = reviewed['slots'][self.left]['governor-park-history']['former-request']
+        claim = reviewed['former_slots'][former]['claims']['governor-park-history']['former-request']
         self.assertEqual(claim['slot'], former)
         with self.assertRaisesRegex(ValueError, 'exact PARK request IDs: former-request'):
             self.attest('STOP old PARK older former-pane:TASK-1', digest=reviewed['claim_digest'])
-        scratch = self.root / 'before-former'
-        shutil.copytree(self.c['_state'], scratch)
-        self.assertTrue(all(row['phase'] == 'LEGACY_INPUT_PENDING'
-                            for row in lane_import.import_legacy(self.c, scratch).values()))
-        self.attest('STOP old PARK older former-pane:TASK-1 former-request disposed on Pad',
-                    digest=reviewed['claim_digest'])
-        scratch = self.root / 'after-former'
-        shutil.copytree(self.c['_state'], scratch)
-        self.assertEqual(list(lane_import.import_legacy(self.c, scratch).values()), [{'phase': 'FREE', 'seq': 1}] * 2)
+        # Valid under v2, which did not prove that the former scope was scanned.
+        sources = lane_import._read_sources(self.c['_state'])
+        attestation = {'version': 2, 'actor': 'main', 'pad_ref': 'TASK-9', 'pad_workspace': 'test-space',
+                       'evidence': 'STOP old PARK older former-pane:TASK-1 former-request disposed on Pad',
+                       'claim_digest': lane_import._claim_digest(self.c, sources, 'TASK-9', {}, {})}
+        state.write(self.c, 'lane-cutover', attestation)
+        with self.assertRaisesRegex(ValueError, 'fresh matching cutover attestation'):
+            self.import_copy('before-former')
+        self.assertFalse(list((self.root / 'before-former').glob('slot-*')))
+        self.attest(attestation['evidence'], digest=reviewed['claim_digest'])
+        self.assertEqual(self.import_copy('after-former'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+        state.write(self.c, 'supervisor', {'governor': {'parked': [{**row, 'status': 'superseded'}]}})
+        with self.assertRaisesRegex(ValueError, 'fresh matching cutover attestation'):
+            self.import_copy('changed-former')
+        self.assertFalse(list((self.root / 'changed-former').glob('slot-*')))
+        state.write(self.c, 'supervisor', {})
+        with self.assertRaisesRegex(ValueError, 'former slot claims changed'):
+            self.import_copy('missing-former')
+        self.assertFalse(list((self.root / 'missing-former').glob('slot-*')))
+
+    def test_exact_former_dispositions_bind_last_launch_and_retirement(self):
+        former = str(self.root / 'matters-lane3')
+        launch = {**self.launch, 'id': 'former-current', 'worktree': {'path': former}}
+        pointer = {**launch, 'id': 'former-pointer'}
+        state.write(self.c, 'last-launch', pointer)
+        state.write(self.c, 'launches', {self.left: self.launch, former: launch})
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'former-current': {'launch_id': 'former-current', 'slot': former},
+        })
+        state.write(self.c, 'retirements', {
+            former: {'stage': 'launched', 'launch_id': 'former-retired', 'next_launch_id': 'former-current'},
+        })
+        required = self.claims()['former_slots'][former]['required_launch_ids']
+        self.assertEqual(required, ['former-current', 'former-pointer', 'former-retired'])
+        current = (former, 'former-current', 'RECONCILED', 'Exact legacy reconciliation')
+        pointer = (former, 'former-pointer', 'EXITED-ATTESTED', 'Positive pointer exit proof')
+        retired = (former, 'former-retired', 'EXITED-ATTESTED', 'Recorded shell verification')
+        with self.assertRaisesRegex(ValueError, 'missing former slot disposition.*former-pointer'):
+            self.attest(former_slots=[current, retired])
+        with self.assertRaisesRegex(ValueError, 'no exact reconciliation.*former-pointer'):
+            self.claims(former_slots=[(former, 'former-pointer', 'RECONCILED', 'Wrong launch')])
+        dispositions = [current, pointer, retired]
+        with self.assertRaisesRegex(ValueError, 'claim digest changed'):
+            self.attest(former_slots=dispositions, digest=self.claims()['claim_digest'])
+        self.attest(former_slots=dispositions)
+        self.assertEqual(self.import_copy('disposition-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+    def test_failed_inventory_refresh_revokes_an_already_copied_attestation(self):
+        former = str(self.root / 'matters-lane3')
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': former, 'launch_id': 'historical'},
+        })
+        tree = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots]}
+        for case, native, reason in (
+                ('occupied', [tree, {'terminals': [{'handle': 'pane', 'incarnationId': 'i',
+                                                   'worktreeId': None, 'worktreePath': former}]}], 'membership'),
+                ('unknown', [tree, {'terminals': [], 'truncated': True}], 'inventory truncated')):
+            with self.subTest(case=case):
+                first = self.attest()
+                scratch = self.root / case
+                shutil.copytree(self.c['_state'], scratch)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.attest(digest=first['claim_digest'], native=native)
+                with self.assertRaisesRegex(ValueError, 'no longer current'):
+                    lane_import.import_legacy(self.c, scratch)
+                self.assertFalse(list(scratch.glob('slot-*.jsonl')))
+                # Republishing the same claim digest must not reauthorize a stale copy.
+                self.attest(digest=first['claim_digest'])
+                with self.assertRaisesRegex(ValueError, 'no longer current'):
+                    lane_import.import_legacy(self.c, scratch)
+        self.assertEqual(self.import_copy('fresh-proof'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+    def test_former_retirement_needs_exact_verified_replacement(self):
+        former = str(self.root / 'matters-lane3')
+        retirement = {'stage': 'launch-attempted', 'at': 10, 'retired': True, 'launch_id': 'old',
+                      'finished_ref': 'TASK-1', 'next_ref': 'TASK-2', 'session': {'id': 'old-session'}}
+        preparation = {'stage': 'launched', 'started_at': 20, 'session_id': 'new-session',
+                       'ref': 'TASK-2', 'worktree': {'path': former}}
+        successor = {**self.launch, 'id': 'new', 'at': 30, 'worktree': {'path': former},
+                     'session_id': 'new-session'}
+        state.write(self.c, 'launches', {self.left: self.launch, former: successor})
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation, 'new': {'slot': former, 'launch_id': 'new'},
+        })
+        for changed in (
+                {'next_ref': 'TASK-3'}, {'at': 25}, {'retired': False},
+                {'session': {'id': 'new-session'}}, {'residue_cleanup': {'stage': 'input-attempted'}}):
+            with self.subTest(changed=changed):
+                state.write(self.c, 'retirements', {former: {**retirement, **changed}})
+                state.write(self.c, 'launch-preparations', {former: preparation})
+                with self.assertRaisesRegex(ValueError, 'unresolved (replacement|retirement or input)'):
+                    self.claims()
+        state.write(self.c, 'retirements', {former: retirement})
+        # An exactly reconciled dispatch without a matching accepted successor
+        # can settle preparation, but is not evidence this replacement started.
+        wrong = {**preparation, 'stage': 'launch-attempted', 'session_id': 'other-session'}
+        state.write(self.c, 'launch-preparations', {former: wrong})
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation, 'new': {'slot': former, 'launch_id': 'new'},
+            'other-session': {'slot': former, 'launch_id': 'other-session'},
+        })
+        with self.assertRaisesRegex(ValueError, 'unresolved (replacement|retirement or input)'):
+            self.claims()
+        state.write(self.c, 'launch-preparations', {former: {**preparation, 'stage': 'launch-attempted'}})
+        self.assertEqual(self.claims()['former_slots'][former]['required_launch_ids'], ['new', 'old'])
+        with self.assertRaisesRegex(ValueError, 'missing former slot disposition.*new'):
+            self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit')])
+        self.attest(former_slots=[(former, 'old', 'EXITED-ATTESTED', 'Recorded exact old exit'),
+                                 (former, 'new', 'RECONCILED', 'Exact successor reconciliation')])
+        self.assertEqual(self.import_copy('replacement-proof'),
+                         dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+        self.assertEqual(state.read(self.c, 'retirements'), {former: retirement})
+
+    def test_former_task_branch_failure_requires_no_fake_launch(self):
+        former = str(self.root / 'not-launched')
+        prep = {'stage': 'preparation-attempted', 'action': 'task-branch', 'ref': 'TASK-10',
+                'safe_state': 'no-builder-input-sent', 'worktree': {'path': former, 'id': 'former-tree'}}
+        state.write(self.c, 'launch-preparations', {former: prep})
+        self.assertEqual(self.claims()['former_slots'][former]['required_launch_ids'], [])
+        self.attest()
+        self.assertEqual(self.import_copy('prep-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+        launch = {**self.launch, 'id': 'older-launch', 'worktree': {'path': former}}
+        state.write(self.c, 'launches', {self.left: self.launch, former: launch})
+        with self.assertRaisesRegex(ValueError, 'missing former slot disposition.*older-launch'):
+            self.attest()
+        self.attest(former_slots=[(former, 'older-launch', 'EXITED-ATTESTED', 'Exact older launch exit')])
+
+        state.write(self.c, 'launch-preparations', {former: {**prep, 'action': 'before-launch-hook'}})
+        with self.assertRaisesRegex(ValueError, 'unknown preparation'):
+            self.claims()
+
+    def test_former_dispatch_needs_same_slot_session_or_exact_reconciliation(self):
+        former = str(self.root / 'former-dispatch')
+        prep = {'stage': 'launch-attempted', 'session_id': 'session', 'ref': 'TASK-10'}
+        state.write(self.c, 'launch-preparations', {former: prep})
+        for row in ({'slot': self.left, 'launch_id': 'session'}, {'slot': former, 'launch_id': 'wrong'}):
+            state.write(self.c, 'reconciliations', {'current': self.reconciliation, 'session': row})
+            with self.assertRaisesRegex(ValueError, 'unresolved legacy dispatch.*session'):
+                self.claims()
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation, 'session': {'slot': former, 'launch_id': 'session'},
+        })
+        self.attest()
+        self.assertEqual(self.import_copy('dispatch-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+        state.write(self.c, 'reconciliations', {'current': self.reconciliation})
+        state.write(self.c, 'launches', {self.left: self.launch, former: {
+            **self.launch, 'id': 'accepted-former', 'worktree': {'path': former},
+        }})
+        self.attest(former_slots=[(former, 'accepted-former', 'EXITED-ATTESTED', 'Exact accepted launch exit')])
+
+    def test_former_pane_checks_include_archived_only_path_and_historical_park(self):
+        parked, archived = (str(self.root / name) for name in ('parked', 'archived'))
+        history = {'key': 'former-request', 'path': archived, 'worktree': 'old-tree',
+                   'terminal': 'old-handle', 'incarnation_id': 'old-incarnation',
+                   'launch_id': 'former-governor-launch', 'status': 'parked'}
+        state.write(self.c, 'supervisor', {'governor': {'parked': [history]}})
+        state.write(self.c, 'parks', {'former-pk': {'slot': parked, 'launch_id': 'former-pk',
+                                                  'terminal': 'parked-handle'}})
+        dispositions = [(parked, 'former-pk', 'EXITED-ATTESTED', 'Positive exit proof for parked launch')]
+        evidence = 'STOP and PARK exact IDs old older former-pk former-request former-governor-launch'
+        tree = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots]}
+        pane = {'handle': 'other', 'incarnationId': 'other-incarnation',
+                'worktreePath': None, 'worktreeId': None, 'connected': False}
+        for change in ({'worktreePath': archived},
+                       {'worktreeId': 'old-tree'}, {'handle': 'old-handle'},
+                       {'incarnationId': 'old-incarnation'}, {'handle': 'parked-handle'},
+                       {'incarnationId': None}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, 'membership|matching Orca pane|identity is unknown'):
+                    self.attest(evidence, former_slots=dispositions, native=[tree, {'terminals': [{**pane, **change}]}])
+                self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        self.attest(evidence, former_slots=dispositions, native=[tree, {'terminals': [pane]}])
+        self.assertEqual(self.import_copy('former-park-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+    def test_former_pane_checks_include_skipped_shell_and_archived_registration(self):
+        former, archived = (str(self.root / name) for name in ('former', 'archived'))
+        state.write(self.c, 'launches', {self.left: self.launch, former: {
+            **self.launch, 'id': 'former-launch', 'worktree': {'path': former},
+            'terminal_selection': {'action': 'create', 'reason': 'run_bound',
+                                   'skipped_terminals': [{'terminal': 'skipped-shell', 'binding': {'state': 'bound'}}]},
+        }})
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': archived, 'launch_id': 'historical'},
+        })
+        evidence = [(former, 'former-launch', 'EXITED-ATTESTED', 'Accepted builder exited')]
+        trees = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots] + [
+            {'id': 'archived-tree', 'path': archived, 'repoId': self.c['orca_repo_id'], 'isArchived': True},
+        ]}
+        pane = {'handle': 'reparented', 'incarnationId': 'other-incarnation',
+                'worktreePath': str(self.root / 'elsewhere'), 'worktreeId': 'elsewhere', 'connected': False}
+        for change in ({'handle': 'skipped-shell'}, {'worktreeId': 'archived-tree'}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, 'matching Orca pane'):
+                    self.attest(former_slots=evidence, native=[trees, {'terminals': [{**pane, **change}]}])
+                self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        self.attest(former_slots=evidence, native=[trees, {'terminals': [pane]}])
+        self.assertEqual(self.import_copy('skipped-shell-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
+    def test_mixed_cutover_vetoes_reparented_skipped_shell_from_configured_lane(self):
+        former = str(self.root / 'former')
+        launch = {**self.launch, 'terminal_selection': {
+            'action': 'create', 'reason': 'run_bound',
+            'skipped_terminals': [{'terminal': 'skipped-configured', 'binding': {'state': 'bound'}}],
+        }}
+        state.write(self.c, 'last-launch', launch)
+        state.write(self.c, 'launches', {self.left: launch})
+        trees = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots]}
+        reparented = {'handle': 'skipped-configured', 'incarnationId': 'original',
+                      'worktreePath': str(self.root / 'elsewhere'), 'worktreeId': 'elsewhere', 'connected': True}
+        native = [trees, {'terminals': [reparented]}]
+        self.assertEqual(self.attest(native=native)['version'], 2)
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': former, 'launch_id': 'historical'},
+        })
+        only_former = self.claims()['former_slots']
+        self.assertEqual(set(only_former), {former})
+        with self.assertRaisesRegex(ValueError, 'matching Orca pane'):
+            self.attest(native=native)
+        self.assertEqual(self.attest(native=[trees, {'terminals': []}])['version'], 4)
 
     def test_governor_park_uses_request_identity_not_absent_or_stale_receipt(self):
         for slot_receipt in (None, 'stale-receipt'):

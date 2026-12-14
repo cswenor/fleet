@@ -476,7 +476,7 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 | TASK-388 | [#161](https://github.com/cswenor/fleet/pull/161): Main's pre-launch `wrong_model` check remains the control; #216 closed unmerged. | TASK-451: legacy dispatch-time provider revalidation. |
 | TASK-372 | [#209](https://github.com/cswenor/fleet/pull/209): [manual receiptless governor PARK repair](main/lane-cutover.md#repair-an-orphaned-governor-park) during quiescent legacy cutover, with the pane absent from a complete Orca roster. | TASK-441: automate safe reconciliation. |
 | TASK-417 | [#172](https://github.com/cswenor/fleet/pull/172): [manual moved-branch PARK workaround](main/launch-builders.md#brief-and-launch-builders); #190 and #218 did not ship. | TASK-453: protect untracked paths (including FIFOs) before explicit moved-branch resume; prove clean exact-SHA resume. |
-| TASK-458 | [#220](https://github.com/cswenor/fleet/pull/220): [inspect former-slot panes and record positive exit evidence](main/lane-cutover.md#verify-former-slots-before-attesting). No claims/import bypass. | TASK-459: accept evidenced former-slot dispositions in claims/attest and import; blocks Matters and Evermore. |
+| TASK-458 / TASK-459 / TASK-462 | [Former-slot cutover](main/lane-cutover.md#verify-former-slots-before-attesting) requires exact dispositions, a current attestation for import, and a fresh mixed-scope pane check just before the switch. [#220](https://github.com/cswenor/fleet/pull/220) documented the original manual procedure. | Matters and Evermore still need owning Main's quiescent cutover and positive exit proof. |
 | TASK-274 | [Bot #95](https://github.com/cswenor/fleet-review-bot/pull/95): GitHub's shared-head check ordering is documented; bot #94 closed unmerged. | TASK-422: prevent stale passing checks for open PRs sharing a head. |
 | TASK-359 / TASK-426 / TASK-427 | [Bot #97](https://github.com/cswenor/fleet-review-bot/pull/97): for pre-upgrade rollback history, use `/rereview` and wait for a fresh pass on the current head even if prior App approval or queue checks are green. No automatic backfill, durable review requirement or native fence shipped; TASK-426 was design-only and bot #103 closed unmerged. | TASK-460: durable full-review requirement; blocks TASK-455 and the deferred TASK-426 fence integration. |
 | TASK-329 | [Bot #74](https://github.com/cswenor/fleet-review-bot/pull/74) documents retained App greens after an exact-head blocker; use `/rereview` and wait for a fresh pass on the current head before merging. Bot #102 closed without a new grant fence. | TASK-455: repair cached greens and omitted-group receipts; also tracks deferred rollback-fence integration. |
@@ -484,20 +484,20 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 | TASK-397 | [Bot #84](https://github.com/cswenor/fleet-review-bot/pull/84): bare fix-citation list limitation; bot #101 closed unmerged. | TASK-442: agree citation grammar with Main before another parser change. |
 | TASK-362 | [Bot #100](https://github.com/cswenor/fleet-review-bot/pull/100): README-only rollback limitation; neither structural dependency tracking nor the line-less slice shipped. | TASK-439: original-blob absence and tree-aware source lookup; TASK-396: line-less original-file dependencies. |
 
-### PLAN-9 — Legacy retirement (owner decision pending)
+### PLAN-9 — Legacy retirement (owner approved)
 
 TASK-456 rehearsed imports on read-only copies. None of the five projects
 was ready; a successful import of blocking folds is not vacancy proof.
 
-| Proposed order (not approved) | Rehearsal blockers and owning Main's next step |
+| Approved order (PLAN-9) | Rehearsal blockers and owning Main's next step |
 |---|---|
 | 1. Email Sherpa | Both lanes `LEGACY_UNRESOLVED`: drain TASK-632's pending question and prove both exact exits before pane closure; disposition PARK history. |
 | 2. Muster | Both lanes `LEGACY_INPUT_PENDING`: drain pending decisions and steering, prove both exits and disposition two STOPs and PARK history. |
 | 3. mp-web-app | `LEGACY_INPUT_PENDING`: disposition the STOP and older decisions; verify lane 1's pane and prove TASK-290's exit. An empty lane is not exit evidence. |
-| 4. Matters | Import refuses former `matters-lane3` despite exact reconciliation in its history. Preserve receipts, resolve current lanes and STOP/PARK claims, and wait for TASK-459. |
-| 5. Evermore | Import refuses eight former unconfigured paths with unproven exits. Resolve those claims through TASK-459, drain the four configured lanes and historical decisions, and disposition the active launch-backed PARK and four STOPs. |
+| 4. Matters | Rehearse exact dispositions for former `matters-lane3` from the saved reconciliation and retirement evidence. Resolve current lanes and STOP/PARK claims. |
+| 5. Evermore | Prove exits for eight former unconfigured paths, drain the four configured lanes and historical decisions, and disposition the active launch-backed PARK and four STOPs. |
 
-If the owner approves rollout and sets the order, each owning Main follows the
+Each owning Main follows the
 [cutover runbook](main/lane-cutover.md):
 quiesce legacy writes, drain native input and decisions, record exact exits
 and claim dispositions, prove configured lanes empty, attest the reviewed
