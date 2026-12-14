@@ -332,7 +332,11 @@ for reviewer evidence, verdicts, baseline follow-ups and the two-round cap.
 Onboarding projects reference the copy pinned in their target branch and keep
 their own threat model and publication checks. Fleet's manual receipt format,
 final-head CI and exact-head Main GO are unchanged. Existing project adoption
-is Main-owned.
+is Main-owned. **TASK-404:** [Fleet Review Bot #91](https://github.com/cswenor/fleet-review-bot/pull/91)
+adopted the shared policy and verified-origin recipe. The
+[cross-repository procedure](main/cross-repo-bot.md) uses portable evidence
+from the pinned bot target for manual Main GO; no legacy Fleet tooling pin,
+Review App behavior change or deployment.
 
 ## Remaining work and concrete acceptance
 

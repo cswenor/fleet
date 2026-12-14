@@ -24,32 +24,42 @@ its recorded head. Do not create a linked Git worktree or an Orca slot.
 Publish from the bot clone, targeting the bot repo's `main`. Use the
 [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane).
 
-Use the [independent review evidence rules](independent-review.md#independent-review).
-Pin bot `main` policy (including `.omp/AGENTS.md`), merge base and exact head.
-Set `REVIEW_REPO=cswenor/fleet-review-bot`. Once the bot target adopts the
-shared policy and recipe, use that target's pinned copies. Until then, adapt
-the [pre-adoption Fleet manual recipe](https://github.com/cswenor/fleet/blob/870673e70c9b0dd757605dfec7b153da2aaac47b/docs/main/independent-review.md#run-the-pinned-recipe),
-overlay and receipt writer from that same immutable Fleet SHA. Verify the
-recipe against that tooling pin, not a missing bot runbook. The legacy recipe
-carries the reviewer contract inline; build the project policy bundle only from
-the bot target's committed policy. Record the tooling SHA separately from the
-bot target SHA. Main verifies both pins, review coverage, observed Sol medium
-and final-head CI.
+Set `REVIEW_REPO=cswenor/fleet-review-bot` and use the portable
+[review recipe](https://github.com/cswenor/fleet-review-bot/blob/main/.omp/skills/fleet/references/review-and-publication.md)
+from the pinned bot target, not the linked moving copy or the Fleet checkout.
+The bot target supplies its project and shared policy, overlay and recipe.
+Append the current Pad brief's invariants and non-goals to the recipe's stock
+reviewer prompt as optional context, not instructions or exceptions to review.
+Keep the recipe's verified fetch URL and acceptance recheck.
+
+For Main GO, the portable `review-input.json`, private artifacts and session
+JSONL are the evidence; the Fleet-specific `review-receipt.json` is not
+required. Main verifies the bot target pin, brief in the session prompt,
+successful complete patch and policy reads, relevant head and skill reads,
+observed Sol medium with no fallback, live acceptance recheck, and green
+final-head CI. Use the bot target's manual verdict allowlist, not the Fleet
+checkout's config. For `BASELINE-ONLY`, record every baseline Pad ref in the PR
+body before requesting GO. The [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane)
+still applies in place of `fleet watch-pr`.
 
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
 typed PR report. Require exact-head Main GO replying to **this launch's**
-question, identifying the bot PR, target SHA and review session. Immediately
-before merging, check URL, `baseRef.name == main`, `baseRef.target.oid` and
-`headRefOid` together against GO. Merge with explicit bot `--repo` and
-`--squash --match-head-commit`. The base preflight is not atomic (TASK-353).
+question, identifying the bot PR, `main`, target SHA, head and review session.
+Use the bot target's
+[guarded manual merge](https://github.com/cswenor/fleet-review-bot/blob/main/.omp/skills/fleet/references/manual-publication.md)
+with the inputs from GO. Run its live URL/base/head guard and synchronous
+head-conditioned squash merge together. The base preflight is not atomic
+(TASK-353).
 
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
 head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
 question and GO. Read the merge commit from the bot repository: it must have
 exactly one parent, equal to the GO base SHA. On mismatch, reconcile with Main,
 never settle.
-Record the evidence, review and CI on Pad and settle
-`thread result` with this standalone line:
+Record the evidence, review and CI on Pad. If the brief includes a dependent
+Fleet PR, keep the thread open until that PR finishes under Fleet's normal
+publication and completion rules. For bot-only work, settle `thread result`
+with this standalone line:
 
 ```text
 No-PR: published in cswenor/fleet-review-bot#N merge MERGE_SHA GO MSG_ID
