@@ -33,6 +33,10 @@ def _former_pane_scope(former):
                     (incarnations, row.get('incarnation_id' if governor else 'terminal_incarnation_id'))):
                 if lane_import._text(value):
                     target.add(value)
+            if name in ('launches', 'last-launch'):
+                # Creating a builder can leave a skipped shell in this lane.
+                skipped = (row.get('terminal_selection') or {}).get('skipped_terminals', ())
+                handles.update(pane['terminal'] for pane in skipped if lane_import._text(pane.get('terminal')))
     return trees, handles, incarnations
 
 

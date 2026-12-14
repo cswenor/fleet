@@ -467,17 +467,19 @@ def collect(c, now=None, *, isolate_lane_conflicts=False, former_paths=(), forme
     logged = c.get('lane_log') == 'log'
     if logged and any(reply.get('hostScope', {}).get('omittedHostIds') for reply in (trees, terminals)):
         raise ValueError('Orca inventory omits hosts; refusing partial ownership map')
+    slots = set(c['builder']['slots'])
+    if former_paths:
+        slots.update(former_paths)
+        former_trees, former_handles, former_incarnations = former_identities
+        # A disconnected pane can retain the ID of an archived registration.
+        former_trees = former_trees | {w['id'] for w in trees['worktrees']
+                                      if w.get('repoId') == c['orca_repo_id'] and w['path'] in former_paths}
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
     panes = []
     errors = []
-    slots = set(c['builder']['slots'])
     lane_errors = {} if isolate_lane_conflicts else None
-    if former_paths:
-        slots.update(former_paths)
-        former_trees, former_handles, former_incarnations = former_identities
-        former_trees = former_trees | {w['id'] for w in trees if w['path'] in former_paths}
     if logged:
         for w in trees:
             if w['path'] not in slots or sum(other['id'] == w['id'] or other['path'] == w['path']

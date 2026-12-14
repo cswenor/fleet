@@ -359,6 +359,31 @@ class LaneCutoverTests(unittest.TestCase):
         self.attest(evidence, former_slots=dispositions, native=[tree, {'terminals': [pane]}])
         self.assertEqual(self.import_copy('former-park-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
 
+    def test_former_pane_checks_include_skipped_shell_and_archived_registration(self):
+        former, archived = (str(self.root / name) for name in ('former', 'archived'))
+        state.write(self.c, 'launches', {self.left: self.launch, former: {
+            **self.launch, 'id': 'former-launch', 'worktree': {'path': former},
+            'terminal_selection': {'action': 'create', 'reason': 'run_bound',
+                                   'skipped_terminals': [{'terminal': 'skipped-shell', 'binding': {'state': 'bound'}}]},
+        }})
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': archived, 'launch_id': 'historical'},
+        })
+        evidence = [(former, 'former-launch', 'EXITED-ATTESTED', 'Accepted builder exited')]
+        trees = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots] + [
+            {'id': 'archived-tree', 'path': archived, 'repoId': self.c['orca_repo_id'], 'isArchived': True},
+        ]}
+        pane = {'handle': 'reparented', 'incarnationId': 'other-incarnation',
+                'worktreePath': str(self.root / 'elsewhere'), 'worktreeId': 'elsewhere', 'connected': False}
+        for change in ({'handle': 'skipped-shell'}, {'worktreeId': 'archived-tree'}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(ValueError, 'matching Orca pane'):
+                    self.attest(former_slots=evidence, native=[trees, {'terminals': [{**pane, **change}]}])
+                self.assertIsNone(state.read(self.c, 'lane-cutover'))
+        self.attest(former_slots=evidence, native=[trees, {'terminals': [pane]}])
+        self.assertEqual(self.import_copy('skipped-shell-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
+
     def test_governor_park_uses_request_identity_not_absent_or_stale_receipt(self):
         for slot_receipt in (None, 'stale-receipt'):
             with self.subTest(slot_receipt=slot_receipt), tempfile.TemporaryDirectory(dir=self.root) as dest:
