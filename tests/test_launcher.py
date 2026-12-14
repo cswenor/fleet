@@ -668,6 +668,14 @@ class RestartTests(unittest.TestCase):
         git('switch', 'task-123-original')
         git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
         git('tag', f'refs/remotes/origin/{branch}', base)
+        git('config', 'fetch.pruneTags', 'true')
+        git('config', 'remote.origin.pruneTags', 'true')
+        git('tag', 'local-only', base)
+        git('switch', '-c', 'replacement-fixture')
+        (Path(self.slot) / 'RULES.md').write_text('Replaced rules\n')
+        git('commit', '-am', 'Replacement tree')
+        replacement = git('rev-parse', 'HEAD')
+        git('switch', 'task-123-original')
 
         def invoke(*options):
             args = ['fleet', 'launch', 'TASK-123', '--slot', self.slot, *options]
@@ -708,7 +716,17 @@ class RestartTests(unittest.TestCase):
                 refuses('requires the configured Main terminal', *exact)
             for unsafe_branch in ('task-456-wip', 'wip/task-456', 'task-123-', 'task-1234-wip'):
                 refuses('must be task-123-<suffix>', '--resume-branch', unsafe_branch, '--resume-sha', parked)
+            git('replace', parked, replacement)
+            refuses('does not support Git replace refs or grafts', *exact)
+            self.assertEqual(git('show-ref', '--hash', f'refs/replace/{parked}'), replacement)
+            git('replace', '-d', parked)
+            grafts = Path(self.slot) / '.git/info/grafts'
+            grafts.write_text(parked + '\n')
+            refuses('does not support Git replace refs or grafts', *exact)
+            self.assertEqual(grafts.read_text(), parked + '\n')
+            grafts.unlink()
             refuses(f'expected {base}', '--resume-branch', branch, '--resume-sha', base)
+            self.assertEqual(git('show-ref', '--hash', 'refs/tags/local-only'), base)
             # Delete on the bare remote without removing the lane's cached ref.
             git('--git-dir=' + remote, 'update-ref', '-d', f'refs/heads/{branch}')
             refuses('missing fetched resume branch', *exact)
@@ -756,6 +774,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(git('branch', '--show-current'), branch)
         self.assertEqual(git('rev-parse', 'HEAD'), parked)
         self.assertEqual(git('for-each-ref', '--format=%(upstream)', f'refs/heads/{branch}'), '')
+        self.assertEqual(git('show-ref', '--hash', 'refs/tags/local-only'), base)
 
     def test_log_launch_correlates_create_to_the_worktree(self):
         self._log_mode()

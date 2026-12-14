@@ -311,6 +311,13 @@ def _require_lane_git_context(slot, operation):
         raise ValueError(f'{operation} Git worktree is not the configured lane')
 
 
+def _refuse_git_history_overrides(slot, operation):
+    replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
+    grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
+    if replacements or os.path.lexists(os.path.join(slot, grafts)):
+        raise ValueError(f'{operation} does not support Git replace refs or grafts; reconcile manually')
+
+
 def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_run):
     _require_lane_git_context(slot, 'next-piece')
     repo_id = candidates[0].get('main_repo_id')
@@ -318,10 +325,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
             or any(not proof.get('main_merge') or proof.get('main_repo_id') != repo_id for proof in candidates)):
         raise ValueError('launch withheld: next-piece plan lacks a main merge commit or a common repository ID')
     _check_next_piece_origin(c, slot)
-    replacements = run(['git', 'for-each-ref', '--count=1', '--format=%(refname)', 'refs/replace/'], slot)
-    grafts = run(['git', 'rev-parse', '--git-path', 'info/grafts'], slot).rstrip('\n')
-    if replacements or os.path.lexists(os.path.join(slot, grafts)):
-        raise ValueError('next-piece branch preparation does not support Git replace refs or grafts; reconcile manually')
+    _refuse_git_history_overrides(slot, 'next-piece branch preparation')
     multiple = len(candidates) > 1
     if multiple and git_has_promisor_remote(slot):
         raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
@@ -418,6 +422,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     if resume_branch is not None:
         _require_lane_git_context(slot, 'explicit resume')
+        _refuse_git_history_overrides(slot, 'explicit resume')
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
@@ -468,7 +473,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     else:
         # Refresh the exact tracking namespace, even in a narrow clone. A
         # deleted branch must not pass against an old tracking ref.
-        run(['git', 'fetch', '--prune', '--no-tags', '--refmap=', 'origin',
+        run(['git', 'fetch', '--prune', '--no-prune-tags', '--no-tags', '--refmap=', 'origin',
              '+refs/heads/*:refs/remotes/origin/*'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
