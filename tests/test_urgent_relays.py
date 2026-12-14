@@ -825,6 +825,27 @@ class UrgentRelayTests(unittest.TestCase):
                                  expected)
                 self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
+    def test_receipted_stuck_hook_survives_interruption_then_draft(self):
+        self.c.update(root='.', hooks={'event': ['optional-hook']})
+        self.cycle(0)
+        inventory = self.s.pop('inventory')
+        self.cycle(2700)
+        notice, = [e for e, _ in self.calls if e['key'].startswith('pr_stuck:')]
+        inventory['builders'].clear()
+        self.s['inventory'] = inventory
+        later = {'key': 'main:later', 'subject': 'Later', 'body': 'Later', 'branch': None}
+        with patch.object(supervisor, 'wake_main', return_value=[later]), \
+                patch.object(supervisor, 'enqueue', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cycle(2701)
+
+        self.s['github']['prs'][0]['draft'] = True
+        with patch.object(supervisor, 'run', side_effect=[CommandError('hook failed'), '']):
+            _, report = self.cycle(2702)
+        self.assertIn(notice['key'], report['event_hook_failures'])
+        self.assertEqual([(e['key'], r) for e, r in self.calls if e['key'].startswith('pr_stuck:')],
+                         [(notice['key'], 'run:r')])
+
     def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
         for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
             with self.subTest(case=case):

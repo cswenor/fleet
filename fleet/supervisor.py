@@ -1384,8 +1384,11 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             retry = reclassified_from.get(event['key'], (event,))
             remaining.extend(retry)
             protected.update(digest([queued['key'], r]) for queued in retry for r in recipients)
-        elif hook:
-            hooks.setdefault(event['key'], {'retry_at': time.time()})
+        elif hook and event['key'] not in hooks:
+            # Existing receipts can complete a notice without a fresh send.
+            # Persist its hook before advancing, even if a later cycle drops it.
+            hooks[event['key']] = {'retry_at': time.time()}
+            state.write(c, 'supervisor', ledger)
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
