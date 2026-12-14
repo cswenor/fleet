@@ -64,6 +64,14 @@ def validate_statuses(statuses, *, allow_no_progress=False):
     return statuses
 
 
+def resolve_orca(c):
+    executable = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
+                  shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
+    if not executable:
+        raise ValueError('set orca to the absolute Orca CLI path')
+    return executable
+
+
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     c = yaml.safe_load(path.read_text())
@@ -274,10 +282,7 @@ def load(path, *, require_orca=True):
         from .review_bot_config import validate
         validate(c)
     if require_orca:
-        c['orca'] = (c.get('orca') or os.environ.get('ORCA_CLI_COMMAND') or
-                     shutil.which('orca' if sys.platform == 'darwin' else 'orca-ide'))
-        if not c['orca']:
-            raise ValueError('set orca to the absolute Orca CLI path')
+        c['orca'] = resolve_orca(c)
     c['_path'] = str(path)
     c['_state'] = str(project_path(c['repo']))
     return c

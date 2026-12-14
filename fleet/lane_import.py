@@ -16,6 +16,7 @@ _RECEIPT_FILES = (*_DISK_RECEIPTS, _GOVERNOR_HISTORY)
 _RECORD_FILES = (*_SLOT_FILES, 'last-launch', *_DISK_RECEIPTS)
 ATTESTATION = 'lane-cutover'
 ATTESTATION_VERSION = 2
+FORMER_ATTESTATION_VERSION = 5
 
 
 def _claim_digest(c, sources, pad_ref):
@@ -136,18 +137,25 @@ def _declared_slot(row, *, worktree_is_id=False):
     return slot if slot is not None else path
 
 
-def _unknown_slots(sources, slots):
-    unknown = {key for name in _SLOT_FILES for key, row in sources[name].items()
-               if row and key not in slots}
-    for name in ('last-launch', *_DISK_RECEIPTS):
+def _slot_claims(sources):
+    """One exact path/kind/key projection for former dispositions and roster checks."""
+    claims = {}
+
+    def add(slot, name, key, row):
+        if slot is not None and row:
+            claims.setdefault(slot, {})[name, key] = row
+
+    for name in _SLOT_FILES:
+        for slot, row in sources[name].items():
+            add(slot, name, slot, row)
+    pointer = sources['last-launch']
+    add(_declared_slot(pointer), 'last-launch', '', pointer)
+    for name in _RECEIPT_FILES:
         if name == 'stops':
             continue  # The launch-wide guard has no slot attribution.
-        records = (sources[name],) if name == 'last-launch' else sources[name].values()
-        for row in records:
-            declared = _declared_slot(row)
-            if declared is not None and declared not in slots:
-                unknown.add(declared)
-    return unknown
+        for key, row in sources[name].items():
+            add(row['path'] if name == _GOVERNOR_HISTORY else _declared_slot(row), name, key, row)
+    return claims
 
 
 def _collect(sources, slot, slots):
@@ -168,6 +176,10 @@ def _collect(sources, slot, slots):
     return rows
 
 
+def _receipt_digest(row):
+    return sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()
+
+
 def _summary(row):
     # Retain exact correlation and a digest without copying commands, PTY bytes,
     # prompts, arbitrary evidence prose or environments.
@@ -184,7 +196,7 @@ def _summary(row):
                 summary['worktree_' + key] = tree[key]
     if isinstance(cleanup := row.get('residue_cleanup'), dict) and _text(cleanup.get('stage')):
         summary['cleanup_stage'] = cleanup['stage']
-    summary['digest'] = sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()
+    summary['digest'] = _receipt_digest(row)
     return summary
 
 
@@ -193,6 +205,24 @@ def _governor_summary(row, summary):
                         ('park_key', 'key'), ('worktree_id', 'worktree'), ('stage', 'status')):
         if _text(row.get(source)):
             summary[key] = row[source]
+
+
+def _former_summary(name, row):
+    summary = _summary(row)
+    if name == 'parks' and _text(row.get('status')):
+        summary['stage'] = row['status']
+    if name == _GOVERNOR_HISTORY:
+        _governor_summary(row, summary)
+        if isinstance(resolution := row.get('resolution'), dict):
+            if _text(successor := resolution.get('next_launch_id')):
+                summary['next_launch_id'] = successor
+            if isinstance(retirement := resolution.get('retirement'), dict):
+                summary['retirement'] = _summary(retirement)
+    return summary
+
+
+def _former_dispositions(former):
+    return sorted({_receipt_digest(row) for rows in former.values() for row in rows.values()})
 
 
 def _event(rows):
@@ -264,14 +294,39 @@ def import_legacy(c, scratch_dir):
         sources = _read_sources(scratch)
     except (OSError, ValueError, RecursionError) as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
-    if unknown := _unknown_slots(sources, slots):
-        raise ValueError(f'legacy claims name unconfigured slots: {", ".join(sorted(unknown))}')
     attestation = _read_attestation(scratch)
+    claims = _slot_claims(sources)
+    former = {slot: rows for slot, rows in claims.items() if slot not in slots}
+    if former:
+        from . import lane_cutover
+
+        root = Path(c['_state'])
+        lane_cutover._require_former_disposition(c, sources, former, attestation)
+        try:
+            with state.existing_read_lease(root, 'supervisor'), state.existing_read_lease(root, 'launcher'):
+                canonical = _read_sources(root)
+                if (attestation != _read_attestation(root)
+                        or attestation['claim_digest'] != _claim_digest(c, canonical, attestation['pad_ref'])):
+                    raise ValueError('cutover withheld: canonical claims or disposition changed; take a fresh copy')
+                lane_cutover._require_vacant(c, claims)
+                for slot in slots:
+                    lock = scratch / (state.slot_key(slot) + '.lock')
+                    if os.path.lexists(lock):
+                        os.close(state.open_private_regular(lock, os.O_RDONLY))
+                return _seed_lanes(c, scratch, slots, sources, attestation)
+        except OSError as exc:
+            raise ValueError('cutover withheld: existing canonical state or private scratch lease unavailable') from exc
+    if attestation.get('version') == FORMER_ATTESTATION_VERSION:
+        raise ValueError('cutover withheld: former claims missing from scratch copy')
     released = (type(attestation.get('version')) is int and attestation['version'] == ATTESTATION_VERSION
                 and _text(attestation.get('actor')) and _text(attestation.get('evidence'))
                 and _pad_ref(attestation.get('pad_ref')) and _text(attestation.get('pad_workspace'))
                 and attestation['pad_workspace'] == c.get('pad_workspace')
                 and attestation.get('claim_digest') == _claim_digest(c, sources, attestation['pad_ref']))
+    return _seed_lanes(c, scratch, slots, sources, attestation if released else None)
+
+
+def _seed_lanes(c, scratch, slots, sources, attestation):
     c = {**c, '_state': scratch}
     result = {}
     for slot in slots:
@@ -279,7 +334,7 @@ def import_legacy(c, scratch_dir):
             key = state.slot_key(slot)
             _check_output(scratch / (key + '.lock'))
             with lanelog.locked(c, slot) as log:
-                if released:
+                if attestation:
                     kind, evidence = 'import_free', {
                         'disposition': 'LEGACY-RELEASED',
                         'proof': {'claim_digest': attestation['claim_digest'], 'pad_ref': attestation['pad_ref'],

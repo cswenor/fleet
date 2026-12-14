@@ -209,12 +209,17 @@ if its startup or hook fails. The supervisor need not see that successor first.
 
 ## Legacy import and cutover
 
-The internal `fleet.lane_import.import_legacy` API reads only an isolated copy
+The internal `fleet.lane_import.import_legacy` API takes an isolated copy
 of quiesced legacy state. Under the slot lease it appends exactly one import
 event: `import_free` for no legacy claims or a matching Main cutover
 attestation, `import_pending_input` for recorded pending native input, or
 `import_unresolved` for all other claims. Both claim states occupy the slot.
-Import does not consult Orca or infer a result by joining legacy files.
+Configured-only import does not consult Orca. For former slots, import
+requires matching canonical and copied claims and Main disposition under
+the existing supervisor and launcher leases, plus a fresh complete Orca
+roster with no matching pane. It never writes canonical state or imports a
+former slot as a lane. An ambiguous native input, including a builder PARK
+send without a recorded message ID, withholds rather than inferring settlement.
 Log-mode reconcile cannot resolve legacy claims. Main attests the exact
 project, slots and claim digest under legacy authority, after complete native
 vacancy checks. A missing, invalid or mismatched attestation cannot lift a
@@ -236,12 +241,14 @@ See the [Main-only cutover runbook](../main/lane-cutover.md).
 
 The scratch importer requires an explicit absolute path to an existing copy,
 outside both configured and default live state trees and not an alias of either root.
-Fixed-copy contract: piece 2 reads a fixed, quiescent copy: a fresh scratch per input, no concurrent writers during import or preview, no mount aliases; coherent live reads are deferred to cutover.
+Use a fixed, quiescent copy: fresh scratch per input, no concurrent writers
+during import or preview, and no mount aliases.
 Input precondition: the scratch dir is a COMPLETE copy of the named legacy receipt files. FREE describes the supplied files only, never the live source; the preview never authorizes a launch.
 The import is one-shot: if a lane log exists, use a fresh scratch copy, even
 after a partial failure. Linked scratch output locks or logs are out of scope.
 The importer rejects receipt symlinks, nonregular entries, ambiguous JSON,
-noncanonical slot paths, and conflicting or unconfigured slot assignments.
+noncanonical slot paths, conflicting assignments, and unconfigured slots
+without a matching former-slot disposition.
 It writes sanitized identities and digests, not commands or screen contents.
 Only a fold with an import as its first event counts as a completed import.
 The previews do not require Orca installed or accept nonregular lock or log files.
