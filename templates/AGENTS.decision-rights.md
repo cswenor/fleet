@@ -66,10 +66,15 @@ policy at `../.omp/skills/fleet/references/review-policy.md` and declares only
 project-specific rules: threat model, checks and publication constraints.
 Use the target's committed copy of the skill, policy, and reviewer overlay.
 
-In `publication.mode: manual` (the default), self-merge small task-linked PRs only
-after BOTH gates on the final head:
-1. Fresh independent read-only unadvised review using the bound reviewer policy;
-   resolve findings and retain reviewer/session and exact-head evidence.
+In `publication.mode: manual` (the default, for repositories without an
+automated review bot), self-merge small task-linked PRs only after BOTH gates
+on the final head:
+1. Fresh independent read-only unadvised review using the bound reviewer policy
+   (P0/P1 INTRODUCED defects only; P2/P3 and pre-existing notes are advisory
+   with no pre-merge Pad filing gate; trivial docs-only PRs are exempt from
+   full code-review ceremony). Retain reviewer/session and exact-head evidence.
+   Do not re-review merely because `main` advances on unrelated files; rely on
+   GitHub merge queue / conflict checks instead.
 2. Green required CI on that same head; fix task-caused failures before merge.
 
 While owning an open PR, builders **MUST** keep `fleet --config CONFIG watch-pr N`
@@ -101,29 +106,28 @@ the workflow skill and use its stock omp review procedure. Other reviewer
 bindings require Main-approved project policy, not a silent model substitution.
 Use the shared policy for reviewer evidence, verdicts and round handling.
 
-Do not assume a review bot exists or count CI as a second model review. A project
-may require its own bot in addition to these gates. Verify the actual changed
-surface and, where applicable, probe both what was added and what was removed.
-Record underlying exit codes from logs, not wrappers, and list unrun suites
-with reasons in the PR and durable result.
+When a repository has an automated review bot (e.g., Fleet Review Bot), use it
+as the single automated reviewer of record rather than stacking local
+independent review + review bot + Main GO. Do not assume a review bot exists or
+count CI as a second model review. Verify the actual changed surface and, where
+applicable, probe both what was added and what was removed. Record underlying
+exit codes from logs, not wrappers, and list unrun suites with reasons in the PR
+and durable result.
 
-In `publication.mode: auto_merge`, both gates remain required for merge, not
-necessarily for arming. Builders NEVER merge directly or with admin bypass, and
-NEVER modify the hold label. `publication.release` is `main` (default) or `none`
-and is ignored in manual mode. For either release mode, require a final-head
-verdict allowed by both the pinned target review policy and
-`review.accepted_verdicts` (default `[PASS]`). Fleet's own manual publication
-still requires exact-head Main GO.
+In `publication.mode: auto_merge`, builders NEVER merge directly or with admin
+bypass, and NEVER modify the hold label. `publication.release` is `none`
+(recommended with an automated review bot) or `main`, and is ignored in manual
+mode. Fleet's own manual publication still requires exact-head Main GO.
 
+- `none`: arm native auto-merge after opening/updating the PR without stacking
+  a separate local independent review or waiting for Main RELEASE. GitHub
+  itself enforces configured Review App exact-head APPROVE, required App-owned
+  `app-approval`, and CI checks; no bypass is authorized.
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
-  review, required CI, the configured `publication.review_app` successful check
-  and exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
+  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies
+  required CI, the configured `publication.review_app` successful check and
+  exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
   evidence cannot authorize release; aggregate check success is not eligibility.
-- `none`: immediately after an accepted final-head verdict is posted on the PR,
-  the builder arms native auto-merge before CI/App completion, without Main
-  RELEASE. GitHub itself still enforces configured Review App exact-head APPROVE,
-  required App-owned `app-approval` and CI checks; no bypass is authorized.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. Fleet verifies
@@ -132,9 +136,8 @@ Builder App token and configured merge method. Unknown protection or bypass
 visibility blocks launch and arming; never substitute raw GitHub arming.
 Before **any push after arming**, disable
 auto-merge/dequeue and verify removal; unknown evidence blocks the push. Then
-push, post a fresh accepted independent exact-head verdict on the PR, and rearm.
-For `main`, also obtain fresh CI/App gates and a new RELEASE; pushing invalidates
-the old ruling. Keep watching until GitHub actually merges or closes the PR;
+push and rearm for the new head (with fresh CI/App gates and new RELEASE when
+using `main`). Keep watching until GitHub actually merges or closes the PR;
 arming or queue entry is not task completion.
 
 Require Review-App-bound `codex-review` and App-owned `app-approval` on live

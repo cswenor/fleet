@@ -1,4 +1,9 @@
-# Publication: two independent gates
+# Publication and review gates
+
+When a repository has an automated review bot (e.g. Fleet Review Bot), use it
+as the single automated reviewer instead of stacking local independent review +
+review bot + Main GO. Trivial docs-only PRs are exempt from full code-review
+ceremony. Use the local review recipe below only for repos without a review bot.
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
 from Fleet config or the intended PR URL. Set `REVIEW_TARGET_BRANCH` to the
@@ -66,9 +71,9 @@ REVIEW_ATTR_BLOB=$(review_git rev-parse --verify "$REVIEW_RECIPE_COMMIT:$REVIEW_
 REVIEW_TARGET_ATTR_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_ATTR_HELPER") &&
 { test "$REVIEW_ATTR_BLOB" = "$REVIEW_TARGET_ATTR_BLOB" ||
   { printf '%s\n' 'Target attribute helper changed; fetch the authorized branch and use its current recipe' >&2; false; }; } &&
-{ review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
-  { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
-REVIEW_BASE=$TARGET_COMMIT &&
+REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+{ test -n "$REVIEW_BASE" ||
+  { printf '%s\n' "Could not determine merge base between target and PR head" >&2; false; }; } &&
 jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
   --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
   '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
@@ -155,10 +160,9 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    patch and policy reads, relevant head content and applicable `SKILL.md`
    reads (both for docs, policy or contracts; otherwise `code-review` only).
    Only unlisted skills fall back to the prompt. Escalate missing evidence.
-   Default: `PASS`. `BASELINE-ONLY` requires pinned policy and
-   `review.accepted_verdicts` approval and filed Pad refs in the PR body.
-   Manual-only verdicts never authorize arming. `WITHHOLD` or missing
-   evidence never passes.
+   Only P0/P1 INTRODUCED defects block (`WITHHOLD`); P2/P3 and pre-existing
+   notes are advisory only (`PASS`, no pre-merge Pad filing or `BASELINE-ONLY`
+   deferral gate). `WITHHOLD` or missing evidence never passes.
 2. Green GitHub CI on the **same final head**. Keep
    `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously;
    process events and re-arm on every completion, including errors and timeouts.
@@ -171,10 +175,10 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
 
 Follow the shared policy for findings, follow-ups and review rounds.
 
-Before accepting a verdict, match repository, PR and head to `REVIEW_DIR` and
-its `review-input.json`. Recheck live PR URL, target branch and head with
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Check the live target SHA via the saved URL, not `origin` or `baseRefOid`:
+Before accepting a verdict, match repo, PR, and head to `REVIEW_DIR/review-input.json`,
+recheck live PR URL/base/head with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`,
+and verify origin URL, target branch reachability, and merge-base ancestry:
 
 ```sh
 (
@@ -183,21 +187,18 @@ Check the live target SHA via the saved URL, not `origin` or `baseRefOid`:
   resolved=$(review_git ls-remote --get-url "$url") &&
   test "$resolved" = "$url" &&
   branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
-  tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  base=$(jq -er .base_sha "$REVIEW_DIR/review-input.json") &&
   head=$(jq -er .head_sha "$REVIEW_DIR/review-input.json") &&
-  live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
-  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" &&
-  review_git merge-base --is-ancestor "$tip" "$head" &&
-  jq -e --arg tip "$tip" '.base_sha == $tip' "$REVIEW_DIR/review-input.json" >/dev/null || {
-    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip and ancestry.' >&2
+  review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch" >/dev/null &&
+  review_git merge-base --is-ancestor "$base" "$head" || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned review target and base ancestry.' >&2
     exit 1
   }
 )
 ```
 
-If the target moved, merge or rebase onto it and rerun CI and review. A matching
-tip pins the overlay and policy. Re-resolve the same policy paths. Withhold on
-failed rechecks; any head change requires fresh CI.
+Do not re-review when the target moves on unrelated files; rely on GitHub's
+merge queue and conflict checks. Any changed PR head needs fresh CI and review.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow
@@ -206,23 +207,18 @@ the [guarded manual merge](manual-publication.md) after both gates and any Main 
 ### Opt-in bot/native auto-merge mode
 
 With `publication.mode: auto_merge`, builders NEVER merge directly or with
-`--admin`, and NEVER touch `publication.hold_label` (default `hold`). Both gates
-above remain necessary for merge, not necessarily for arming.
-Both release modes require an independent exact-head verdict accepted by the
-pinned target and `review.accepted_verdicts` (default `[PASS]`).
-`publication.release` accepts `main` (default) or `none` and is ignored in manual
-mode. Fleet's own manual policy still requires exact-head Main GO.
+`--admin`, and NEVER touch `publication.hold_label` (default `hold`).
+An active review bot is the single automated reviewer (do not stack local
+review + bot + Main GO). `publication.release` accepts `none` (recommended with
+a bot) or `main`; ignored in manual mode. Fleet itself still needs Main GO.
 
+- `none`: arm native auto-merge after opening/updating the PR without a local
+  review or Main RELEASE; GitHub enforces Review App APPROVE, `app-approval`,
+  and required CI.
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
-  review, required current-head CI, the configured `publication.review_app`
-  successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
-  box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
-  insufficient; generic check success is not eligibility.
-- `none`: immediately after an accepted final-head verdict is posted on the PR,
-  the builder arms native auto-merge before CI/App completion, without a Main
-  ruling. GitHub still enforces configured Review App exact-head APPROVE,
-  required checks and the App-owned `app-approval` gate; no bypass is authorized.
+  "evidence"` and wait for Main's exact-head **RELEASE** after verifying
+  required CI, `publication.review_app` check + exact-head APPROVE, and no
+  hold/draft/veto.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, using
 the same repository as `REVIEW_REPO`. Fleet revalidates live protection

@@ -9,10 +9,10 @@ uses its [project-specific GO and merge procedure](https://github.com/cswenor/fl
 In Bash, set `REVIEW_DIR` to the accepted review's private artifact directory.
 Where Main GO is required, take **all** other inputs from that ruling, not
 from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
-`GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (target commit), and
+`GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (reviewed merge base), and
 `GATED_SESSION` (reviewer session ID). Otherwise take them from the accepted
-review. Reconfirm its applicable policy paths. The live target tip must still
-equal the reviewed target SHA and be an ancestor of the authorized PR head.
+review. The reviewed merge base must be an ancestor of the authorized PR head;
+an unrelated advance on the target branch does not invalidate the review.
 
 Run the guard and synchronous merge together, with no intervening work. Use the
 project's configured `merge_method` in place of `squash` if different.
@@ -26,10 +26,10 @@ check_manual_pr() {
     'first(inputs | select(.type == "session")).id == $session' "$1" >/dev/null &&
   command git --no-replace-objects merge-base --is-ancestor "${GATED_BASE:?}" "${GATED_HEAD:?}" &&
   jq -e --arg repo "${REVIEW_REPO:?}" --arg pr "${PR_NUMBER:?}" --arg target "${GATED_TARGET:?}" \
-    --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" '
+    --arg base "$GATED_BASE" --arg head "$GATED_HEAD" '
       (.target_repo | ascii_downcase) == ($repo | ascii_downcase) and
       (.pr_number | tostring) == $pr and .target_branch == $target and
-      .head_sha == $head and .target_sha == $tip and .base_sha == $tip
+      .head_sha == $head and .base_sha == $base
     ' "$REVIEW_DIR/review-input.json" >/dev/null &&
   live=$(GH_HOST=github.com gh api graphql --hostname github.com \
     -f owner="${REVIEW_REPO%/*}" -f name="${REVIEW_REPO#*/}" -F pr="$PR_NUMBER" -f query='
@@ -39,9 +39,9 @@ check_manual_pr() {
       }
     }' --jq '.data.repository.pullRequest') &&
   jq -e --arg url "https://github.com/$REVIEW_REPO/pull/$PR_NUMBER" \
-    --arg target "$GATED_TARGET" --arg tip "$GATED_BASE" --arg head "$GATED_HEAD" '
+    --arg target "$GATED_TARGET" --arg head "$GATED_HEAD" '
       (.url | ascii_downcase) == ($url | ascii_downcase) and
-      .baseRef.name == $target and .baseRef.target.oid == $tip and .headRefOid == $head
+      .baseRef.name == $target and .headRefOid == $head
     ' <<< "$live" >/dev/null || {
     printf '%s\n' 'Withhold publication: live PR or review evidence does not match the authorized inputs.' >&2
     return 1
@@ -63,9 +63,9 @@ reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
 `--auto` or `--admin`.
 
 If a lookup fails, do not merge. On a retarget, restore the authorized branch
-and recheck. If the target tip moved, merge or rebase onto it, rerun CI and
-review the resulting head against the new tip. Any changed head also requires
-fresh review and CI. Obtain any required new GO for the exact head.
+and recheck. Do not re-review merely because the target tip moved on unrelated
+files; rely on GitHub's merge queue and conflict checks instead. Any changed PR
+head requires fresh review, fresh CI, and any required new GO for that head.
 GitHub enforces the head match at merge time. Where the target branch has strict
 (up-to-date) required checks, GitHub also refuses a merge if the head is not
 up to date with that branch. Keep the preflight to catch retargets: neither

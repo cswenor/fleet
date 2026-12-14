@@ -1,25 +1,82 @@
 name: CI
+
 on:
   pull_request:
   push:
     branches: [main]
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
+
 jobs:
-  test:
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu
-            runner: 3c-16g
-          - os: macos
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+  test-ubuntu:
+    name: test (ubuntu, 3c-16g)
+    runs-on: 3c-16g
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Classify changed files
+        id: scope
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) || [[ -z "$changed" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only=true
+          while IFS= read -r path; do
+            case "$path" in
+              *.md|budgets.json) ;;
+              *)
+                docs_only=false
+                break
+                ;;
+            esac
+          done <<< "$changed"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "Changed files scope: docs_only=$docs_only"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Run fast doc and budget checks (docs-only PR)
+        if: steps.scope.outputs.docs_only == 'true'
+        run: |
+          python scripts/check_budgets.py --root .
+          python -m unittest tests/test_instruction_docs.py tests/test_review_recipe.py -v
+      - name: Install package
+        if: steps.scope.outputs.docs_only != 'true'
+        run: pip install .
+      - name: Run full test suite
+        if: steps.scope.outputs.docs_only != 'true'
+        run: python -m unittest discover -s tests -v
+      - name: Smoke test CLI
+        if: steps.scope.outputs.docs_only != 'true'
+        run: fleet --help
+
+  test-macos:
+    name: test (macos, macos-latest)
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: pip install .
       - run: python -m unittest discover -s tests -v
       - run: fleet --help

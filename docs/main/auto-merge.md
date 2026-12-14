@@ -5,11 +5,10 @@
 Fleet PRs target `main`. Use the same `review-receipt.json` for Main GO and
 the builder's merge check. Set `PR_NUMBER` to the PR number and
 `REVIEW_RECEIPT` to the local receipt path. Main sets `GATED_HEAD`, `GATED_BASE`
-and `GATED_SESSION` from the accepted receipt's `head_sha`, `target_sha` and
-`session_id`. The guard reads the PR's target branch, its live tip
-(`baseRef.target.oid`) and the PR head in one GitHub query. The PR's
-`baseRefOid` can still reflect the base at its last push.
-The guard does not substitute for review or CI.
+and `GATED_SESSION` from the accepted receipt's `head_sha`, `base_sha` and
+`session_id`. The guard reads the PR's target branch and the PR head in one
+GitHub query without invalidating the review merely because `main` moved on
+unrelated files. The guard does not substitute for review or CI.
 
 ```bash
 check_manual_pr() {
@@ -27,8 +26,7 @@ check_manual_pr() {
       ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
       ($r.pr_number | tostring) == $pr and $r.session_id == $session and
       $r.target_branch == "main" and .baseRef.name == $r.target_branch and
-      $r.target_sha == $base and $r.base_sha == $base and .baseRef.target.oid == $base and
-      .headRefOid == $head and $r.head_sha == $head
+      $r.base_sha == $base and .headRefOid == $head and $r.head_sha == $head
     ' <<< "$live" >/dev/null &&
   command git --no-replace-objects merge-base --is-ancestor "$GATED_BASE" "$GATED_HEAD" || {
       printf '%s\n' 'Withhold publication: live PR base/head, target ancestry or review receipt did not match.' >&2
@@ -53,8 +51,9 @@ check_manual_pr &&
 ```
 
 Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
-`main` and recheck. If the target tip moved, merge or rebase onto it. A changed
-target or head requires fresh review, green exact-head CI and new Main GO.
+`main` and recheck. Do not re-review merely because `main` moved on unrelated
+files; rely on GitHub's merge queue and conflict checks instead. A changed PR
+head requires fresh review, green exact-head CI and new Main GO.
 GitHub enforces the head match at merge time. On `cswenor/fleet` and
 `cswenor/fleet-review-bot`, TASK-353's strict required checks also refuse a merge
 into `main` if the head is not up to date with it. Keep the preflight: it checks

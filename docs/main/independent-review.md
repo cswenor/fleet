@@ -2,10 +2,13 @@
 
 ### Independent review
 
-For manual `cswenor/fleet` reviews, apply the pinned target's
-[shared independent review policy](../../.omp/skills/fleet/references/review-policy.md)
-and this runbook. For Review Bot PRs use the [cross-repository procedure](cross-repo-bot.md);
-for other projects use the [portable recipe](../../.omp/skills/fleet/references/review-and-publication.md).
+For manual `cswenor/fleet` reviews (no review bot configured), apply the pinned
+target's [shared review policy](../../.omp/skills/fleet/references/review-policy.md)
+and this runbook. Trivial docs-only PRs are exempt from full code-review
+ceremony. Repositories with an automated review bot use it as the single
+automated reviewer instead of stacking local review + bot + Main GO.
+For Review Bot PRs use [cross-repo-bot.md](cross-repo-bot.md); for other repos
+without a bot use [review-and-publication.md](../../.omp/skills/fleet/references/review-and-publication.md).
 
 #### Threat model
 
@@ -89,9 +92,9 @@ REVIEW_ATTR_BLOB=$(review_git rev-parse --verify "$REVIEW_RECIPE_COMMIT:$REVIEW_
 REVIEW_TARGET_ATTR_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_ATTR_HELPER") &&
 { test "$REVIEW_ATTR_BLOB" = "$REVIEW_TARGET_ATTR_BLOB" ||
   { printf '%s\n' 'Target attribute helper changed; fetch the authorized branch and use its current recipe' >&2; false; }; } &&
-{ review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
-  { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
-REVIEW_BASE=$TARGET_COMMIT &&
+REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+{ test -n "$REVIEW_BASE" ||
+  { printf '%s\n' "Could not determine merge base between target and PR head" >&2; false; }; } &&
 jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
   --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
   '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
@@ -223,26 +226,25 @@ Before accepting a verdict, Main checks that the review request recorded in the
 session JSONL includes every invariant in the current brief; if any is missing,
 rerun the review.
 
-For triage, follow-up filing and the two-round cap, use the shared policy.
+For triage, P0/P1-only blocking, advisory P2/P3 handling, and the two-round
+cap, use the shared policy. P2/P3 and pre-existing notes are advisory only; no
+deferral or `BASELINE-ONLY` Pad task filing gate is required before merge.
 An eligible verdict for a changed head requires a fresh review.
 If Main changes the brief, reconcile the head with it and obtain a fresh review
 before GO, even if the head SHA or the brief's listed invariants did not change.
-For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
-satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
-GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
-review evidence and final-head CI is green. GO verification applies the project's
-current `review.accepted_verdicts` if set, in addition to the pinned target review
-policy. If Main narrows the list, notify in-flight builders; their launch prompts
-do not update. A Fleet manual verdict cannot authorize arming.
+For Fleet's manual publication, an accepted `PASS` (with or without advisory
+FOLLOW-UP notes) satisfies gate one; a legacy `BASELINE-ONLY` verdict also
+contains no blocking findings and requires no pre-merge Pad filing gate.
+A Fleet manual verdict cannot authorize arming.
 
-Before accepting either verdict, match the intended repository, PR number and
+Before accepting a verdict, match the intended repository, PR number and
 head to the private directory name and `review-input.json` written before omp.
 Match all six input fields to `review-receipt.json` beside it. Run the same
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
 lookup again and match the live PR URL, target branch and head to the receipt.
-Set `REVIEW_DIR` to the directory containing both records. Check the live
-target SHA via the saved URL, not the current `origin` or the potentially
-stale PR `baseRefOid`:
+Set `REVIEW_DIR` to the directory containing both records. Verify the saved
+origin URL, target branch reachability, and merge-base ancestry without
+invalidating the review merely because `main` moved on unrelated files:
 
 ```bash
 (
@@ -251,25 +253,19 @@ stale PR `baseRefOid`:
   resolved=$(review_git ls-remote --get-url "$url") &&
   test "$resolved" = "$url" &&
   branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
-  tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  base=$(jq -er .base_sha "$REVIEW_DIR/review-input.json") &&
   head=$(jq -er .head_sha "$REVIEW_DIR/review-input.json") &&
-  live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
-  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" &&
-  review_git merge-base --is-ancestor "$tip" "$head" &&
-  jq -e --arg tip "$tip" '.base_sha == $tip' "$REVIEW_DIR/review-input.json" >/dev/null || {
-    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip and ancestry.' >&2
+  review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch" >/dev/null &&
+  review_git merge-base --is-ancestor "$base" "$head" || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned review target and base ancestry.' >&2
     exit 1
   }
 )
 ```
 
-If the target tip moved, merge or rebase onto it, rerun CI on the resulting
-head, and obtain a fresh review pinned to the new tip. A matching tip pins
-the overlay and policy blobs. Re-resolve the receipt's applicable policy paths.
-Do not accept if any recheck fails. Any changed PR head requires fresh CI.
-For Fleet's manual GO, finish with the [live base and head guard](auto-merge.md#fleet-manual-publication).
-It matches the live `main` tip, the PR's target branch and its head to the receipt.
-Record session ID, target branch and commit, review base and head,
-findings/resolutions and final-head CI run URL on Pad/PR; never upload raw logs
-or credential metadata.
-No model or stock command bypasses the two publication gates.
+Do not re-review merely because `main` moved on unrelated files; rely on
+GitHub's merge queue and conflict checks. Rerun CI and review only when the PR
+head changes. For Fleet's manual GO, finish with the
+[live base and head guard](auto-merge.md#fleet-manual-publication).
+Record session ID, target branch/commit, review base/head, findings/resolutions,
+and final-head CI URL on Pad/PR; never upload raw logs or credentials.

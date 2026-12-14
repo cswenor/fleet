@@ -287,32 +287,36 @@ class ReviewOriginTests(unittest.TestCase):
         git('switch', '-q', 'change')
         self.assertEqual(git('merge-base', newer, head), target)
         self.assertEqual(git('diff', '--name-only', target, newer), 'target-only.txt')
-        # GitHub's PR baseRefOid still describes the old tip; Git sees the advance.
+        # Unrelated advance on main does not invalidate an accepted review.
         for shell in shells:
             if shell == 'zsh' and not shutil.which(shell):
                 continue
-            with self.subTest(shell=shell, target='advanced'):
+            with self.subTest(shell=shell, target='advanced unrelated'):
                 result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
                                         capture_output=True, text=True)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn('Withhold review acceptance', result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
-        # A fresh attempt sees the actual advanced tip, despite the stale PR baseRefOid.
+        # A fresh review against an advanced target diffs from the merge base
+        # without requiring main to be merged into the PR branch first.
         git('remote', 'set-url', 'origin', verified)
         with self.subTest(target='diverged at review start'):
-            stale = prepare_review()
-            self.assertEqual(stale.returncode, 1, stale.stderr)
-            self.assertIn('Review head must contain the pinned target tip', stale.stderr)
+            diverged = prepare_review()
+            self.assertEqual(diverged.returncode, 0, diverged.stderr)
+            diverged_artifacts = Path(diverged.stdout.splitlines()[0])
+            self.assertEqual(
+                json.loads((diverged_artifacts / 'review-input.json').read_text()),
+                review_input | {'target_sha': newer, 'base_sha': target},
+            )
+            self.assertNotIn('target-only.txt', (diverged_artifacts / 'diff.patch').read_text())
 
-        # Older recipes could issue this record. The live tip matches, but the
-        # reviewed tree is missing the target-only caller.
-        legacy = review_input | {'target_sha': newer}
+        # Tampered base_sha that is not an ancestor of head still fails acceptance.
+        bad_base = review_input | {'base_sha': newer}
         record = artifacts / 'review-input.json'
-        record.write_text(json.dumps(legacy))
+        record.write_text(json.dumps(bad_base))
         for shell in shells:
             if shell == 'zsh' and not shutil.which(shell):
                 continue
-            with self.subTest(shell=shell, target='legacy divergent review'):
+            with self.subTest(shell=shell, target='non-ancestor base'):
                 result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1, result.stderr)
@@ -341,16 +345,19 @@ class ReviewOriginTests(unittest.TestCase):
     def check_fleet_publication(self, consumer, env, artifacts, review_input, newer):
         guard = self.recipe_block(FLEET_ROOT / FLEET_MERGE, 'bash')
         receipt = artifacts / 'review-receipt.json'
-        for tip, expected in ((review_input['target_sha'], 0), (newer, 1)):
-            with self.subTest(fleet_publication_tip=tip):
+        for name, live_tip, gated_base, expected in (
+                ('unchanged target', review_input['target_sha'], review_input['base_sha'], 0),
+                ('target advanced unrelated', newer, review_input['base_sha'], 0),
+                ('non-ancestor base', newer, newer, 1)):
+            with self.subTest(fleet_publication=name):
                 receipt.write_text(json.dumps(review_input | {
-                    'target_repo': 'cswenor/fleet', 'target_sha': tip, 'session_id': 'accepted-review',
+                    'target_repo': 'cswenor/fleet', 'base_sha': gated_base, 'session_id': 'accepted-review',
                 }))
                 live = {'headRefOid': review_input['head_sha'],
-                        'baseRef': {'name': 'main', 'target': {'oid': tip}}}
+                        'baseRef': {'name': 'main', 'target': {'oid': live_tip}}}
                 result = subprocess.run(
                     ['bash', '-c', 'gh() { printf "%s\\n" "$LIVE_PR"; }\n' + guard + '\ncheck_manual_pr'],
-                    cwd=consumer, env=env | {'GATED_HEAD': review_input['head_sha'], 'GATED_BASE': tip,
+                    cwd=consumer, env=env | {'GATED_HEAD': review_input['head_sha'], 'GATED_BASE': gated_base,
                                              'GATED_SESSION': 'accepted-review', 'LIVE_PR': json.dumps(live),
                                              'REVIEW_RECEIPT': str(receipt)},
                     capture_output=True, text=True)
@@ -397,11 +404,11 @@ class ReviewOriginTests(unittest.TestCase):
             ('GO from another session for the same PR and head', {}, {},
              {'GATED_SESSION': 'other-review'}, False),
             ('wrong merge base', {}, {'base_sha': head}, {}, False),
-            ('target advanced with unchanged policy and merge base',
-             {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, False),
-            ('legacy divergent review matching current target',
+            ('target advanced on unrelated files still merges',
+             {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, True),
+            ('non-ancestor gated base refused',
              {'baseRef': {'name': 'main', 'target': {'oid': newer}}},
-             {'target_sha': newer}, {'GATED_BASE': newer}, False),
+             {'base_sha': newer}, {'GATED_BASE': newer}, False),
         )
         for name, live_changes, receipt_changes, go_changes, merges in cases:
             with self.subTest(case=name):

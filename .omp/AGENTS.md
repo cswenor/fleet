@@ -124,14 +124,19 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 
 ## Publication: two independent gates
 
-Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
+Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Trivial
+docs-only PRs are exempt from full code-review ceremony (fast doc/budget CI
+checks and author/Main sanity check suffice). Every code/config/workflow PR has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
-   head: `PASS` (allows only FOLLOW-UP), or `BASELINE-ONLY` for Fleet manual
-   publication only. Never record the latter as PASS; confirmed baseline
-   findings need Pad follow-up refs before Main GO. Follow the
-   [shared review policy](skills/fleet/references/review-policy.md) for findings
-   and review rounds, and the [pinned recipe](../docs/main/independent-review.md)
-   for Fleet's receipts.
+   head (`PASS` — only P0/P1 INTRODUCED defects block; P2/P3 and pre-existing
+   notes are advisory only with no deferral or `BASELINE-ONLY` Pad filing gate
+   before merge). Do not invalidate an accepted review merely because `main`
+   moves on unrelated files; rely on GitHub merge queue / conflict checks.
+   Follow the [shared review policy](skills/fleet/references/review-policy.md)
+   for findings and review rounds, and the
+   [pinned recipe](../docs/main/independent-review.md) for Fleet's receipts.
+   (For repositories with an automated review bot, use that bot as the single
+   automated reviewer instead of stacking local independent review + bot + Main GO.)
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 
