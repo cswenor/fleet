@@ -129,6 +129,47 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Disposable builder stopped with an error
+
+Use durable steering and cooperative PARK if the builder can still act.
+A queued steer is not proof of wake. If the builder remains error-ended,
+Main accounts for outstanding steering in the Pad note before proceeding.
+Pending decisions, ambiguous steering or an in-progress PARK block retirement.
+
+In `lane_log: log`, have the configured Run-bound Main identify the exact
+launch and its checked-out task branch. Preserve any tracked WIP locally in a
+commit before proceeding; coordinate with the owner before changing someone
+else's tracked work. Leave untracked files alone. On that exact slot, create
+the local backup branch `fleet-backup/TASK-N-LAUNCH_ID` at `HEAD` without
+switching branches or overwriting an existing backup. Do not push this backup
+or write to the remote task or PR branch.
+
+On the exact launch-bound Pad item, add a comment at least 60 seconds after
+launch acceptance. Start it with `TASK-N resume: Next-Action: <concrete action>`.
+Include `refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA` on a line by itself,
+then record outstanding steering and how to resume. Keep the Pad task open
+or in progress.
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch LAUNCH_ID --error-ended \
+  --resume-note COMMENT_ID --evidence 'Verified terminal error and accounted for steering'
+```
+
+Do not combine with `--pr`, `--attest-pr` or `--attest-no-pr`. Fleet checks the
+backup against clean tracked `HEAD`, exact Pad handoff, launch/pane/incarnation,
+live OMP session and foreground process, final assistant `stopReason=error`,
+native `programStatus=error`, and an empty idle composer without running tools
+or background jobs. Existing native auto-merge and queue guards still apply.
+No working, interrupted or unknown pane qualifies. Main must keep the lane
+quiescent while the command runs.
+
+Fleet journals intent before one `/exit`. If the result is uncertain, use
+`reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current
+journal sequence; do not retry input or close the pane. Zero exit and confirmed
+vacancy are separate proofs. `ERROR-ENDED` is not completion, PARK or
+FRESH-READY. Once `FREE`, Main may use normal `fleet launch TASK-N --slot SLOT`
+for a fresh session on the clean same-task branch, subject to all launch gates.
+
 ### Legacy builder stopped with an error
 
 Fleet Main's interim guidance below refers to the
