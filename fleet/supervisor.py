@@ -13,6 +13,7 @@ import urllib.request
 from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
+from .mailbox import send_with_receipt, terminal_send_with_receipt
 
 
 def digest(value):
@@ -621,24 +622,29 @@ def _enqueue(c, event, recipient):
     # Explicit sender permits a systemd process. Never inject terminal input.
     target_run = (recipient[4:] if event['key'].startswith('main:') and recipient.startswith('run:')
                   else c['coordinator']['run'])
-    receipt = orca(c, 'orchestration', 'send', '--from', c['coordinator']['terminal'],
-                   '--to', recipient, '--run', target_run, '--type', event.get('type', 'status'),
-                   '--subject', prefix + event['subject'], '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
-    if event.get('lane_free'):
-        message_id = receipt.get('message', {}).get('id')
-        if not isinstance(message_id, str) or not message_id:
-            raise ValueError('ambiguous lane-free response; reconcile native inbox; never resend')
-        from .threads import _record_next_report
-        notice.update(message_id=message_id, status='sent', at=time.time())
-        try:
-            _record_next_report(c, identity['id'], notice)
-        except ValueError:
-            # The native ID is known: journal it now, never repeat the send.
-            pending = {identity['id']: notice}
-            ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
-            ledger.setdefault('pending_receipts', {}).update(pending)
-            state.write(c, 'supervisor', ledger)
-            receipt['pending_receipts'] = pending
+    args = ('--from', c['coordinator']['terminal'], '--to', recipient, '--run', target_run,
+            '--type', event.get('type', 'status'), '--subject', prefix + event['subject'],
+            '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
+    if not event.get('lane_free'):
+        return orca(c, 'orchestration', 'send', *args)
+    from .threads import _record_next_report
+    def submit(config, *argv):
+        return orca(config, 'orchestration', *argv)
+    receipt = send_with_receipt(
+        submit, c, notice, lambda: _record_next_report(c, identity['id'], notice), *args)
+    message_id = receipt.get('message', {}).get('id')
+    if not isinstance(message_id, str) or not message_id:
+        raise ValueError('ambiguous lane-free response; reconcile native inbox; never resend')
+    notice.update(message_id=message_id, status='sent', at=time.time())
+    try:
+        _record_next_report(c, identity['id'], notice)
+    except ValueError:
+        # The native ID is known: journal it now, never repeat the send.
+        pending = {identity['id']: notice}
+        ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
+        ledger.setdefault('pending_receipts', {}).update(pending)
+        state.write(c, 'supervisor', ledger)
+        receipt['pending_receipts'] = pending
     return receipt
 
 
@@ -827,10 +833,11 @@ def wake_main(c, ledger, now, deliver):
         journal['attempts'] = journal['attempts'][-200:]
         state.write(c, 'supervisor', ledger)
         try:
-            attempt['receipt'] = orca(
-                c, 'terminal', 'send', '--terminal', coordinator['terminal'], '--text',
+            attempt['receipt'] = terminal_send_with_receipt(
+                orca, c, attempt, lambda: state.write(c, 'supervisor', ledger),
+                coordinator['terminal'], proof['incarnation_id'],
                 f'fleet: unread messages on Run {coordinator["run"]} since {since}; '
-                'check your inbox (fleet wait / orchestration check) and act on them.', '--enter')
+                'check your inbox (fleet wait / orchestration check) and act on them.')
             attempt['status'] = 'sent'
         except (RuntimeError, ValueError):
             attempt['status'] = 'unknown'
@@ -949,12 +956,12 @@ def wake_builders(c, ledger, now, deliver):
                         lane['last_at'] = now
                         state.write(c, 'supervisor', ledger)
                     try:
-                        attempt['receipt'] = orca(
-                            c, 'terminal', 'send', '--terminal', launch['terminal'], '--text',
+                        attempt['receipt'] = terminal_send_with_receipt(
+                            orca, c, attempt, lambda: state.write(c, 'supervisor', ledger),
+                            launch['terminal'], proof['incarnation_id'],
                             f'fleet: Main replied to your pending decision {question["message_id"]} '
                             f'on {ref}; run {check}, then {wait} '
-                            'to read and record the decision before continuing.',
-                            '--enter')
+                            'to read and record the decision before continuing.')
                         attempt['status'] = 'sent'
                     except (RuntimeError, ValueError):
                         attempt['status'] = 'unknown'

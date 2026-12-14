@@ -805,7 +805,7 @@ class UrgentRelayTests(unittest.TestCase):
             self.fail((group, verb, args))
 
         with (patch('fleet.orca_capture._mailbox', return_value=mailbox),
-              patch.object(health, 'main_wake_proof', return_value={}),
+              patch.object(health, 'main_wake_proof', return_value={'incarnation_id': 'main-inc'}),
               patch.object(supervisor, 'orca', side_effect=native),
               patch.object(state, 'write', side_effect=fail_snapshot),
               self.assertRaisesRegex(OSError, 'snapshot write failed')):

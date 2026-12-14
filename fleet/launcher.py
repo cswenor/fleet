@@ -14,6 +14,7 @@ import yaml
 from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
 from .config import model_allowed
+from .mailbox import terminal_send_with_receipt
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
                           require_descriptor_exec, require_session_id_support)
 
@@ -1137,12 +1138,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 skipped.append({'terminal': candidate, 'binding': binding})
         if handle is not None:
             reason = 'ready_unbound_shell'
-            dispatch = ('terminal', 'send', '--terminal', handle, '--text', command, '--enter')
-        else:
-            if skipped:
-                reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
-            dispatch = ('terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
-                        '--command', command)
+        elif skipped:
+            reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
         # All external observations are complete. Refuse before recording a
         # dispatch intent so an expired report cannot leave an ambiguous launch.
         _require_fresh_dispatch_quota(c, fresh)
@@ -1151,7 +1148,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         preparations = state.read(c, 'launch-preparations', {})
         preparations[w['path']] = preparation
         state.write(c, 'launch-preparations', preparations)
-        result = orca(c, *dispatch)
+        if handle is not None:
+            result = terminal_send_with_receipt(
+                orca, c, preparation, lambda: state.write(c, 'launch-preparations', preparations),
+                handle, terminal['incarnationId'], command)
+        else:
+            result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'],
+                          '--title', ref + ' builder', '--command', command)
         # Persist receipt before any subsequent operation: failure is never permission to relaunch.
         receipt = {'id': nonce, 'at': time.time(), 'ref': ref, 'branch': branch, 'worktree': w,
                    **pad_identity,

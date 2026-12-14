@@ -9,9 +9,28 @@ from urllib.parse import urlsplit
 
 
 class CommandError(RuntimeError):
-    def __init__(self, message, *, code='command_failed'):
+    def __init__(self, message, *, code='command_failed', ambiguous_request_id=None):
         super().__init__(message)
         self.code = code
+        self.ambiguous_request_id = ambiguous_request_id
+
+
+def send_request_id(error, *, terminal=False):
+    """Retain only Orca's recovery ID, never its original command or body."""
+    details = error.get('data')
+    if not isinstance(details, dict) or details.get('provider') == 'old-host':
+        return None
+    if not terminal:
+        recovery = details.get('recovery')
+        if (not isinstance(recovery, dict)
+                or recovery.get('disposition') not in ('outcome_unknown', 'in_progress')):
+            return None
+    # Orca's terminal prompt CLI attaches the ID without a disposition, and
+    # withholds it for old hosts, unverified runtimes and no-effects refusals.
+    request_id = details.get('orchestrationRequestId')
+    if isinstance(request_id, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', request_id):
+        return request_id
+    return None
 
 
 def _gh_reason(text):
@@ -213,7 +232,10 @@ def orca(c, *args, timeout=60):
         error = data.get('error')
         code = error.get('code') if isinstance(error, dict) else None
         code = code if isinstance(code, str) and re.fullmatch('[a-z][a-z0-9_]{0,79}', code) else 'orca_rejected'
-        raise CommandError(code, code=code)
+        request_id = send_request_id(error, terminal=args[0] == 'terminal') if (
+            isinstance(error, dict) and args[:2] in (
+                ('terminal', 'send'), ('orchestration', 'send'))) else None
+        raise CommandError(code, code=code, ambiguous_request_id=request_id)
     if p.returncode or data.get('ok') is not True or 'result' not in data:
         raise CommandError('invalid Orca response')
     return data['result']

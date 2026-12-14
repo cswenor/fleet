@@ -28,6 +28,12 @@ from its configured terminal; live/unknown/incomplete health refuses. For an
 dispatch ID only after verifying the dispatch cannot take effect. Reconcile
 records evidence; it never infers exit from missing terminals or stops processes.
 
+On reuse of a ready shell, Fleet can recover lost input acceptance from one
+read-only Orca receipt lookup. The receipt must name the same terminal and
+process incarnation; it does not prove a builder turn started. Missing or
+inconclusive receipts still require reconciliation. Fleet never reissues the
+send. Terminal creation is unchanged.
+
 ```text
 Pad-Ref: TASK-N
 Goal / Why (optional): outcome, motivation, and where to exercise judgment.

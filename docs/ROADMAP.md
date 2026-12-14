@@ -244,8 +244,12 @@ to pick up the new plan's model and quota provider.
 
 **TASK-361:** [Builder task sends](main/task-threads.md#builder-task-threads)
 recover a lost reply from a completed Orca request receipt without reissuing
-the send. Missing or inconclusive receipts stay fenced. Launch, wake and
-other terminal sends are unchanged.
+the send. Slice 2 extends this to the legacy supervisor lane-free notice,
+[ready-shell dispatch](main/launch-builders.md#brief-and-launch-builders) and
+[supervisor wakes](main/supervisor-health.md#health-signals-and-wake-delivery).
+Terminal receipts prove acceptance for the matched incarnation, not a started
+turn. Missing or inconclusive receipts retain existing fences. Disposable
+terminal creation and generic relay retries are unchanged.
 
 **TASK-358** documents the [lane origin contract](main/launch-builders.md#brief-and-launch-builders):
 use a full, nonsparse clone, point `origin` at the configured GitHub.com

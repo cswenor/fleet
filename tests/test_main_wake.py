@@ -9,6 +9,7 @@ from unittest.mock import patch
 import yaml
 
 from fleet import config, health, state, supervisor
+from fleet.commands import CommandError
 
 
 class MainWakeTests(unittest.TestCase):
@@ -291,6 +292,28 @@ class MainWakeTests(unittest.TestCase):
         self.wake(1)
         self.assertEqual(len(self.sends), 1)
         self.assertEqual(self.ledger['main_wakes']['attempts'][0]['status'], 'unknown')
+
+    def test_lost_wake_receipt_recovers_without_repeating_input(self):
+        original = self.native
+        def native(c, *args):
+            if args[:2] == ('orchestration', 'request-show'):
+                self.assertEqual(args[2:], ('--request', 'native-id'))
+                attempt = state.read(c, 'supervisor')['main_wakes']['attempts'][-1]
+                self.assertEqual((attempt['status'], attempt['request_id']), ('attempted', 'native-id'))
+                return {'requestId': 'native-id', 'state': 'completed', 'method': 'terminal.send',
+                        'receipt': {'send': {'handle': 'main', 'accepted': True, 'prompt': {
+                            'requestId': 'native-id', 'processIncarnation': 'one'}}}}
+            result = original(c, *args)
+            if args[:2] == ('terminal', 'send'):
+                raise CommandError('lost wake reply', ambiguous_request_id='native-id')
+            return result
+
+        with patch.object(supervisor, 'orca', side_effect=native):
+            self.wake()
+            self.wake(1)
+        self.assertEqual(len(self.sends), 1)
+        attempt, = state.read(self.c, 'supervisor')['main_wakes']['attempts']
+        self.assertEqual(attempt['status'], 'sent')
 
     def test_changed_set_wakes_but_return_to_prior_set_keeps_cooldown(self):
         self.wake()

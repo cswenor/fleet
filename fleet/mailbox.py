@@ -12,14 +12,13 @@ import unicodedata
 import tempfile
 import subprocess
 import time
-from .commands import CommandError, orchestration_args
+from .commands import CommandError, orchestration_args, send_request_id
 
 
 class MailboxError(CommandError):
     def __init__(self, message, *, metadata=None, ambiguous_request_id=None):
-        super().__init__(message)
+        super().__init__(message, ambiguous_request_id=ambiguous_request_id)
         self.metadata = metadata or {}
-        self.ambiguous_request_id = ambiguous_request_id
 
 
 class NativeProcessNotStarted(MailboxError):
@@ -36,21 +35,6 @@ def _metadata(data):
     return {key: data[key] for key in (
         'deliveryId', 'mutation', 'requestId', 'deliveryAcknowledged', 'acknowledged')
         if key in data}
-
-
-def _ambiguous_send_id(error):
-    # Orca includes this structured recovery metadata on an uncertain send.
-    # Do not retain its command lines (which include the message body).
-    details = error.get('data')
-    if not isinstance(details, dict) or details.get('provider') == 'old-host':
-        return None
-    recovery = details.get('recovery')
-    request_id = details.get('orchestrationRequestId')
-    if (isinstance(recovery, dict) and recovery.get('disposition') in ('outcome_unknown', 'in_progress')
-            and isinstance(request_id, str)
-            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', request_id)):
-        return request_id
-    return None
 
 
 def _binding(bound, run, caller):
@@ -174,17 +158,17 @@ def request(c, *args, timeout=60, before_submit=None):
         raise MailboxError(code if isinstance(code, str) and re.fullmatch('[a-z_]+', code)
                            else 'orca_rejected',
                            metadata={**_metadata(data), **_metadata(error)},
-                           ambiguous_request_id=_ambiguous_send_id(error) if args[0] == 'send' else None)
+                           ambiguous_request_id=send_request_id(error) if args[0] == 'send' else None)
     if p.returncode or data.get('ok') is not True or not isinstance(data.get('result'), dict):
         raise MailboxError('invalid_orca_response')
     return data['result']
 
 
-def send_with_receipt(submit, c, record, save, *args, **kwargs):
-    """Send once; recover a lost successful reply without another mutation."""
+def _send_once(send, lookup, record, save, method, matches):
+    """Recover a lost successful reply without another mutation."""
     try:
-        return submit(c, 'send', *args, **kwargs)
-    except MailboxError as error:
+        return send()
+    except CommandError as error:
         request_id = error.ambiguous_request_id
         if request_id is None:
             raise
@@ -192,17 +176,44 @@ def send_with_receipt(submit, c, record, save, *args, **kwargs):
         save()
         # --retry-request can send again if the receiver has no receipt.
         try:
-            observed = submit(c, 'request-show', '--request', request_id)
-        except MailboxError as lookup_error:
+            observed = lookup(request_id)
+        except CommandError as lookup_error:
             raise error from lookup_error
-        if (observed.get('requestId') == request_id and observed.get('state') == 'completed'
-                and observed.get('method') == 'orchestration.send'):
+        if (isinstance(observed, dict) and observed.get('requestId') == request_id
+                and observed.get('state') == 'completed' and observed.get('method') == method):
             receipt = observed.get('receipt')
-            message = receipt.get('message') if isinstance(receipt, dict) else None
-            message_id = message.get('id') if isinstance(message, dict) else None
-            if isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id):
+            if isinstance(receipt, dict) and matches(receipt, request_id):
                 return receipt
         raise
+
+
+def send_with_receipt(submit, c, record, save, *args, **kwargs):
+    def matches(receipt, _):
+        message = receipt.get('message')
+        message_id = message.get('id') if isinstance(message, dict) else None
+        return isinstance(message_id, str) and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message_id)
+
+    return _send_once(lambda: submit(c, 'send', *args, **kwargs),
+                      lambda request_id: submit(c, 'request-show', '--request', request_id),
+                      record, save, 'orchestration.send', matches)
+
+
+def terminal_send_with_receipt(submit, c, record, save, handle, incarnation, text):
+    """Recover input acceptance for the already-proven terminal incarnation."""
+    def matches(receipt, request_id):
+        send = receipt.get('send')
+        if (not isinstance(send, dict) or send.get('accepted') is not True
+                or send.get('handle') != handle):
+            return False
+        prompt = send.get('prompt')
+        return (isinstance(prompt, dict) and prompt.get('requestId') == request_id
+                and prompt.get('processIncarnation') == incarnation
+                and prompt.get('provider') != 'old-host')
+
+    return _send_once(
+        lambda: submit(c, 'terminal', 'send', '--terminal', handle, '--text', text, '--enter'),
+        lambda request_id: submit(c, 'orchestration', 'request-show', '--request', request_id),
+        record, save, 'terminal.send', matches)
 
 
 def delivery(result, run):

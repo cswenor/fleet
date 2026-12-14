@@ -64,6 +64,47 @@ class DeliveryTests(unittest.TestCase):
                 self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
                 self.assertEqual(send.call_count, 1)
 
+    def test_lane_free_lost_reply_looks_up_once_and_keeps_inconclusive_send_fenced(self):
+        for completed in (True, False):
+            with self.subTest(completed=completed), tempfile.TemporaryDirectory() as directory:
+                c = {'_state': directory, 'repo': 'owner/project',
+                     'coordinator': {'terminal': 'main', 'run': 'run'}}
+                identity = {'id': 'launch', 'slot': '/slot', 'ref': 'TASK-1',
+                            'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
+                state.write(c, 'launches', {'/slot': identity})
+                state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
+                    'launch': {'slot': '/slot', 'terminal': 'builder',
+                               'settled': True, 'result': 'Published'}}}})
+                event = {'key': 'lane_free:launch', 'subject': 'Lane free', 'body': 'Done',
+                         'lane_free': identity}
+                def native(_, group, verb, *args):
+                    self.assertEqual(group, 'orchestration')
+                    with state.lock(c, 'launcher'), state.lock(c, 'needs-next'):
+                        notice = state.read(c, 'needs-next')['launch']
+                        self.assertEqual(notice['status'], 'sending')
+                        if verb == 'send':
+                            self.assertNotIn('--retry-request', args)
+                            raise CommandError('lost reply', ambiguous_request_id='native-id')
+                        self.assertEqual((verb, args), ('request-show', ('--request', 'native-id')))
+                        self.assertEqual(notice['request_id'], 'native-id')
+                        if completed:
+                            return {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
+                                    'receipt': {'message': {'id': 'msg_notice'}}}
+                        return {'requestId': 'native-id', 'state': 'absent'}
+
+                with patch.object(supervisor, 'orca', side_effect=native) as transport:
+                    if completed:
+                        supervisor.enqueue(c, event, 'run:run')
+                        self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_notice')
+                        self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
+                    else:
+                        with self.assertRaisesRegex(CommandError, 'lost reply'):
+                            supervisor.enqueue(c, event, 'run:run')
+                        with self.assertRaisesRegex(ValueError, 'ambiguous lane-free send'):
+                            supervisor.enqueue(c, event, 'run:run')
+                    self.assertEqual([call.args[2] for call in transport.call_args_list],
+                                     ['send', 'request-show'])
+
     def test_known_lane_receipt_survives_launcher_or_report_contention(self):
         for held in ('launcher', 'needs-next'):
             with self.subTest(held=held), tempfile.TemporaryDirectory() as directory:
