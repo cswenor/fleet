@@ -130,10 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-411:** Direct [PR watches](main/github-watch.md#github-read-identity-and-budgets)
-report budget deferral when merge-group membership cannot be checked, without
-assigning an unproven failure to the watched PR.
-
 **TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 documents that a clean branch switch or commit during the evidence reads can
 invalidate the reported checkout. TASK-416 tracks the revalidation fix.
@@ -147,6 +143,10 @@ refuses inherited Git index or checkout overrides before recording a new park.
 **TASK-400:** Direct App-backed [PR watches](main/github-watch.md#github-read-identity-and-budgets)
 omit display-only review ancestry reads so they cannot delay required observations.
 Shared snapshots retain carrier display; a display-only change does not wake a watch.
+
+**TASK-411:** Direct [PR watches](main/github-watch.md#github-read-identity-and-budgets)
+report budget deferral when merge-group membership cannot be checked, without
+assigning an unproven failure to the watched PR.
 
 **TASK-407:** [Ordinary new task branches](../README.md#main-confirmed-ready-queue)
 start from the exact `refs/remotes/origin/main` ref in both lane modes.
