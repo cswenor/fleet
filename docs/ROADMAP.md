@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 remain the supported fallback. TASK-440 tracks stable stuck timers and
 notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
 
+**TASK-372:** Main can [repair a receiptless governor PARK](main/lane-cutover.md#repair-an-orphaned-governor-park)
+during quiescent legacy cutover when the pane is absent from a complete Orca
+roster. Reconcile behavior is unchanged; TASK-441 tracks automation.
+
 **TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
 Main rechecks the live owner and branch, failing check, and canonical session
 progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.

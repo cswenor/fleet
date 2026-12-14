@@ -299,6 +299,8 @@ for the same launch. Resolved requests move from `active` to `parked`: status
 `parked` means verified shell exit, `superseded` verified guarded replacement,
 and `reconciled` explicit Main evidence. This command neither stops a builder
 nor reconciles launch-slot admission; `fleet reconcile` remains separate.
+If neither command applies to a receiptless PARK whose pane vanished, use the
+[manual legacy cutover recovery](docs/main/lane-cutover.md#repair-an-orphaned-governor-park).
 
 Builder launch overlays and the stock `.omp/unadvised-review.yml` review overlay
 set every current Codex and Claude `autoRedeem*` switch to `'no'` and Codex

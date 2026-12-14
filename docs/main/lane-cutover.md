@@ -14,7 +14,9 @@ Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or r
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
    deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
    Resolve any active governor PARK and verify the legacy supervisor consumed
-   the reconciliation before stopping it. Keep the coordinator Run and Orca running.
+   the reconciliation before stopping it. Only a
+   [receiptless orphan PARK](#repair-an-orphaned-governor-park) uses the offline
+   repair below. Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
    state privately. Keep `lane_log: legacy` or its default throughout cleanup.
@@ -28,6 +30,33 @@ Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or r
    exact verified shell. Do not close unknown panes or treat absence as proof
    of exit. Fresh stock Orca worktree/terminal inventory must show one exact
    registration and no panes in every configured slot, even ready shells.
+
+### Repair an orphaned governor PARK
+
+Legacy cutover only. Main uses this exception when `supervisor.json` has an
+active governor PARK without a launch receipt and the pane is gone. Work only
+in the approved quiescent window with the legacy supervisor already inactive
+and other Fleet writers and lane actions still frozen. Never stop or kill a
+process or send terminal input to resolve the PARK. This does not resolve any
+launch, dispatch, or builder PARK receipt.
+
+1. Identify `governor.active` in the project's private `supervisor.json`.
+   Verify it has no `launch_record_id` and record its request key, `launch_id`,
+   slot path, terminal handle and incarnation. If any identity is missing or
+   the PARK is tied to a launch receipt, leave it unchanged.
+2. Run stock `orca terminal list --limit 1000 --json` against the project's
+   Orca runtime. Require a successful, complete, untruncated roster with no
+   omitted hosts and known pane identities. Compare both the recorded handle
+   and the incarnation across the entire roster, not just the slot. If either
+   matches (even disconnected), or liveness is unknown, leave the state intact.
+3. Back up `supervisor.json` privately before editing. Set only
+   `governor.active` to `null`; keep the governor history, pending deliveries
+   and other receipts unchanged. Verify the file parses as JSON and is
+   identical to the backup except for that field. If not, restore the backup
+   before resuming any writer.
+4. Record the exact request identity, the roster observation and the repair
+   outcome on the cutover Pad item without copying private state or logs.
+   Rerun legacy claim checks before attestation; do not skip other dispositions.
 
 ## Dispose of legacy claims
 
