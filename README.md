@@ -1186,10 +1186,11 @@ explicit park completion, or validated no-PR completion. It sends `NEEDS-NEXT-RE
 as one native question to Main, classified as `builder_decision_request`,
 without requiring a next-ref handoff or
 scheduling a launch. The receipt deduplicates per launch; a known-ID Pad failure
-can be retried without resending. In legacy mode, retry with the launch config:
-Fleet records the pending comment only if the workspace and item match the
-launch receipt. If the receipt predates Pad identity capture, ask Main to
-reconcile. An ambiguous native send also requires reconciliation. A launch
+can be retried without resending. In legacy mode, use the launch config:
+the first merge-backed report and any pending comment retry require the Pad
+workspace and item to match the launch receipt. If the receipt predates Pad
+identity capture, ask Main to reconcile manually. An ambiguous native send
+also requires reconciliation. A launch
 cannot send both ready and needs-next reports.
 
 On a durable PARK/reassign request, commit and push WIP and write a concrete

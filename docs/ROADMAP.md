@@ -134,9 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 matches the Pad workspace and item recorded at launch before suppressing idle.
 The separate lane-free notice path is unchanged.
 
-**TASK-424:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
-retries record a pending Pad comment only on the item captured at launch.
-Refused retries leave the receipt pending and never resend the native question.
+**TASK-424 / TASK-443:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
+checks the Pad item captured at launch before a first merge-backed report or a
+pending Pad comment retry. A refused first report sends nothing and creates no
+receipt; a refused retry leaves the receipt pending and never resends.
 
 **TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
 remain the supported fallback. TASK-440 tracks stable stuck timers and
