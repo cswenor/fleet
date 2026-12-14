@@ -86,7 +86,7 @@ class BudgetFlowTests(unittest.TestCase):
              'commit': {'message': 'Lead (#8)'}},
             {'sha': 'first', 'parents': [{'sha': base}, {'sha': 'head-7'}],
              'commit': {'message': 'Non-lead (#7)'}}]
-        for scenario in ('budget', 'complete', 'incomplete', 'closed'):
+        for scenario in ('budget', 'complete', 'incomplete', 'closed', 'dirty'):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 def transport(argv, cwd, **options):
                     if argv[2] == 'graphql':
@@ -96,13 +96,14 @@ class BudgetFlowTests(unittest.TestCase):
                     if endpoint == 'https://api.github.com/repos/owner/repo':
                         return response({'id': 1234})
                     if endpoint == 'repos/owner/repo/pulls/7':
-                        return response(pull if scenario != 'closed' else
-                                        pull | {'state': 'closed', 'closed_at': now.isoformat()})
+                        fields = {'closed': {'state': 'closed', 'closed_at': now.isoformat()},
+                                  'dirty': {'mergeable_state': 'dirty'}}
+                        return response(pull | fields.get(scenario, {}))
                     if '/check-runs?' in endpoint:
                         return response({'check_runs': []})
                     if '/actions/runs?' in endpoint:
                         return response({'workflow_runs': [run]}, headers=budget(
-                            remaining=499 if scenario in ('budget', 'closed') else 500, reset=reset))
+                            remaining=500 if scenario in ('complete', 'incomplete') else 499, reset=reset))
                     if '/compare/' in endpoint:
                         return (response({'commits': commits}) if scenario == 'complete' else
                                 response(status=404, code=1))
@@ -129,6 +130,10 @@ class BudgetFlowTests(unittest.TestCase):
                     self.assertEqual(code, 0)
                     self.assertEqual([(e['pr'], e['subject']) for e in result['events']],
                                      [(7, 'Merge group 5 failure')])
+                elif scenario == 'dirty':
+                    self.assertEqual(code, 0)
+                    self.assertEqual(len(result['events']), 1)
+                    self.assertIn('DIRTY', result['events'][0]['subject'])
                 else:
                     self.assertEqual((code, result['event']),
                                      (0, 'closed' if scenario == 'closed' else 'timeout'))

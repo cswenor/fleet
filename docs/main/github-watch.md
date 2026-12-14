@@ -155,8 +155,9 @@ Below 10% REST remaining, collection backs off; local health continues and one
 nonurgent budget report marks the reset window. Direct App-backed watches show
 stale approvals on their original heads; snapshots retain carrier display.
 Display-only differences do not wake a watch.
-If budget blocks merge-group membership lookup, direct watches of open PRs
-return `github_budget_deferred` without attributing an unproven failure.
+If budget blocks merge-group membership lookup, direct watches return
+`github_budget_deferred` when there are no observed events to report.
+No unproven failure is attributed to the PR.
 Optional Actions/queue permission failures retain check/group failures and report
 unknown data instead of terminating a watch. Required errors include sanitized
 endpoint paths and bounded diagnostics. Never transfer another project's token
