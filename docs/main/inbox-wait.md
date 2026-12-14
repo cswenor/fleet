@@ -84,6 +84,25 @@ speculative early consuming check is safe on auto-ack runtimes.
 Builder report rows now appear in summaries (ID/sender/subject), not just counts.
 The supervisor's separate idle-Main wake policy is unchanged.
 
+### Local PR notices in log mode
+
+Same-host `serve --no-deliver` records stuck and churn notices for Main only.
+`wait` includes urgent notices with `urgent` or `all`, and nonurgent notices
+with `status` or `all`. Local-enabled waits check for notices at `--interval`.
+Each `NOTICES` block (JSON: `localNotices`) is separate from native `DELIVERY`
+blocks. No reply is expected. `--auto-ack` remembers printed local IDs for the
+project, including after a Main rebind. `--ack-run` still accepts only Run
+delivery IDs.
+
+Churn reports once per PR head, even if a PR reopens at the same head.
+Stuck reports once per inactivity episode. If the journal is damaged,
+`wait --loop` warns on stderr and keeps waiting for native mail. Check the snapshot
+and GitHub directly while local notices are unavailable. To rebuild the journal,
+archive only `local-notices.json` in the project state directory. Keep
+`local-notice-progress.json` and `local-notice-acks.json`: the next successful
+collection rebuilds still-eligible notices with the same IDs. Ended notices
+aren't recovered. Native delivery receipts and Central snapshots are unaffected.
+
 ## Cutover and delivery custody
 
 Switch Main's wait only in the coordinated deployment window after proving
