@@ -422,6 +422,16 @@ def _require_pr_repo(pr, repo_id):
         raise CommandError('GitHub PR repository ID changed or is unavailable')
 
 
+def pr_lifecycle(c, number, repo_id):
+    """Read only the lifecycle evidence needed to confirm a missing PR."""
+    p = gh(c, 'api', f'repos/{c["repo"]}/pulls/{number}')
+    _require_pr_repo(p, repo_id)
+    if p.get('number') != number or p.get('state') not in ('open', 'closed'):
+        raise CommandError('GitHub PR identity or lifecycle state unavailable')
+    return {'state': p['state'], 'draft': p.get('draft', False),
+            'labels': [label['name'] for label in p.get('labels', [])]}
+
+
 def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_repo_id=None,
             include_carrier=True):
     repo = c['repo']

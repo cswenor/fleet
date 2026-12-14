@@ -130,6 +130,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-438:** The [log-mode producer](design/lane-event-log.md#local-pr-notice-journal)
+retains active stuck timers and stuck/churn IDs through journal-only repair.
+Missing PRs keep their stuck episode unless a direct read confirms why it ended.
+Main wait is unchanged; TASK-437 owns delivery, TASK-379 owns Actions-failure notices.
+
 **TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
 Main rechecks the live owner and branch, failing check, and canonical session
 progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.

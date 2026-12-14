@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from fleet import (
-    central, cli, critical_path, dispatcher, health, lane_import, lanelog, launcher,
+    central, cli, critical_path, dispatcher, github, github_api, health, lane_import, lanelog, launcher,
     mailbox, relays, snapshot, state, supervisor,
 )
 from fleet.commands import CommandError
@@ -533,11 +533,131 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(result['error'], 'caller_not_configured_main')
         self.assertEqual(result['batches'], [])
 
+    def notice_pr(self):
+        return {'number': 4, 'state': 'open', 'head': 'a' * 40, 'branch': 'scratch',
+                'url': 'https://github.com/owner/scratch/pull/4',
+                'churn': {'commits': 100, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 0}}
+
+    def test_producer_rebuild_retains_active_notice_ids(self):
+        review = {'id': 42, 'state': 'APPROVED', 'submitted_at': '2026-01-01T00:00:00Z',
+                  'commit_id': 'c' * 40, 'carrier': {'reviewed_head': 'c' * 40},
+                  'classification': 'carrier_of_reviewed_head'}
+        pr = {**self.notice_pr(), 'reviews': [review]}
+        self.c['urgent'] = {'pr_stuck_minutes': 1, 'events': ['pr_stuck']}
+
+        def produce(now, prs, *, repo_id=123):
+            self.github = {'repo_id': repo_id, 'prs': prs}
+            with patch.object(supervisor.time, 'time', return_value=now):
+                code, out, err = self.run_cli('serve', '--once', '--no-deliver')
+            self.assertEqual(code, 0, err)
+            self.assertNotIn('local_notice_error', json.loads(out))
+            return state.read(self.c, 'local-notices', {}).get('notices', [])
+
+        initial = produce(100, [pr])
+        self.assertEqual([row['kind'] for row in initial], ['pr_churn'])
+        no_carrier = {**pr, 'reviews': [{**review, 'carrier': None, 'classification': 'stale'}]}
+        original = produce(161, [no_carrier])
+        self.assertEqual([row['kind'] for row in original], ['pr_churn', 'pr_stuck'])
+        self.assertEqual(produce(220, [], repo_id=None), original)
+        journal = self.directory / 'local-notices.json'
+        journal.unlink()
+        checkpoint = state.read(self.c, 'local-notice-progress')
+        live = {'number': 4, 'state': 'open', 'base': {'repo': {'id': 123}}}
+        with patch.object(github, 'gh', return_value=live):
+            self.assertEqual(produce(221, []), [])
+        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
+        with patch.object(github, 'gh', side_effect=github_api.BudgetLow(300)):
+            self.assertEqual(produce(222, []), [])
+        with patch.object(github, 'gh', return_value={
+                **live, 'state': 'closed', 'base': {'repo': {'id': 456}}}):
+            self.assertEqual(produce(223, []), [])
+        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
+        rebuilt = produce(230, [pr])
+        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
+        self.assertEqual({row['kind']: row['id'] for row in rebuilt},
+                         {row['kind']: row['id'] for row in original})
+
+        # The manual publication hold label must not pause the episode.
+        self.assertEqual(produce(235, [{**pr, 'labels': ['hold']}]), rebuilt)
+        self.assertEqual(state.read(self.c, 'local-notice-progress'), checkpoint)
+        self.assertEqual(produce(240, [{**pr, 'draft': True}]), rebuilt)
+        self.assertEqual(produce(250, [pr]), rebuilt)
+        resumed = produce(311, [pr])
+        self.assertEqual([row['kind'] for row in resumed[len(rebuilt):]], ['pr_stuck'])
+        self.assertNotIn(resumed[-1]['id'], {row['id'] for row in rebuilt})
+
+        # The closure has aged out of discovery. A direct, repository-bound
+        # closed observation is enough to start a new episode on reopen.
+        after_close = 100_000
+        with patch.object(github, 'gh', return_value={**live, 'state': 'closed'}):
+            self.assertEqual(produce(after_close, []), resumed)
+        self.assertEqual(produce(after_close + 1, [pr]), resumed)
+        reopened = produce(after_close + 62, [pr])
+        self.assertEqual([row['kind'] for row in reopened[len(resumed):]], ['pr_stuck'])
+        self.assertNotIn(reopened[-1]['id'], {row['id'] for row in resumed})
+
+        changed = {**pr, 'head': 'b' * 40}
+        churn = produce(after_close + 70, [changed])
+        self.assertEqual(churn[len(reopened):][0]['kind'], 'pr_churn')
+        final = produce(after_close + 131, [changed])
+        self.assertEqual([row['kind'] for row in final[len(reopened):]], ['pr_churn', 'pr_stuck'])
+        self.assertEqual(len({row['id'] for row in final}), len(final))
+        fresh, = produce(after_close + 150, [changed], repo_id=456)
+        self.assertEqual(fresh['kind'], 'pr_churn')
+        self.assertNotIn(fresh['id'], {row['id'] for row in final})
+
+    def test_omitted_pr_with_verified_auto_merge_hold_ends_stuck_episode(self):
+        pr = self.notice_pr()
+        self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
+        self.c['urgent'] = {'pr_stuck_minutes': 1}
+        self.github['prs'] = [pr]
+        with (patch.object(supervisor.time, 'time', return_value=100),
+              patch.object(snapshot.publication, 'guard', return_value={})):
+            code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        self.github['prs'] = []
+        held = {'number': 4, 'state': 'open', 'labels': [{'name': 'hold'}],
+                'base': {'repo': {'id': 123}}}
+        with (patch.object(supervisor.time, 'time', return_value=161),
+              patch.object(snapshot.publication, 'guard', return_value={}),
+              patch.object(github, 'gh', return_value=held)):
+            code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        self.github['prs'] = [pr]
+        with (patch.object(supervisor.time, 'time', return_value=162),
+              patch.object(snapshot.publication, 'guard', return_value={})):
+            code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        self.assertEqual([row['kind'] for row in state.read(self.c, 'local-notices')['notices']],
+                         ['pr_churn'])
+
+    def test_notice_write_failure_does_not_restart_the_stuck_clock(self):
+        self.github['prs'] = [self.notice_pr()]
+        self.c['urgent'] = {'pr_stuck_minutes': 1}
+        write = state.write
+
+        def fail_journal(c, name, value):
+            if name == 'local-notices':
+                raise OSError('disk write interrupted')
+            write(c, name, value)
+
+        with (patch.object(supervisor.time, 'time', return_value=100),
+              patch.object(state, 'write', side_effect=fail_journal)):
+            code, out, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['local_notice_error'], 'local notice write unavailable')
+        self.assertFalse((self.directory / 'local-notices.json').exists())
+        with patch.object(supervisor.time, 'time', return_value=161):
+            code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        rows = state.read(self.c, 'local-notices')['notices']
+        self.assertCountEqual([row['kind'] for row in rows], ['pr_stuck', 'pr_churn'])
+
     def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
         self.dispatch(accepted=True)
         self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
                            'incarnationId': 'exact'}]
-        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder'}]
+        self.github['prs'] = [{'number': 4, 'state': 'open', 'branch': 'task-1-builder', 'draft': True}]
         self.c['status'].update(url='https://localhost/snapshots', token_env='FLEET_TEST_TOKEN')
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         args = ('serve', '--once', '--no-deliver', '--push-status')
@@ -561,6 +681,16 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual((row['task'], row['state']), ('TASK-1', 'DISPATCHED'))
             self.assertNotEqual(row.get('branch'), projected['github']['prs'][0]['branch'])
             self.assertEqual(payload['generated_at'], state.read(self.c, 'snapshot')['generated_at'])
+
+            journal = self.directory / 'local-notices.json'
+            journal.write_text('broken')
+            transport.reset_mock()
+            code, out, err = self.run_cli(*args)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(json.loads(out)['local_notice_error'], 'local-notices.json unavailable')
+            transport.assert_called_once()
+            self.assertEqual(journal.read_text(), 'broken')
+            journal.unlink()
 
             with lanelog.locked(self.c, self.a, existing=True):
                 code, out, err = self.run_cli(*args)

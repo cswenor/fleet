@@ -10,7 +10,8 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, snapshot, state, governor
+import uuid
+from . import critical_path, dispatcher, github, github_api, github_idle, health, local_notices, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt, terminal_send_with_receipt
@@ -387,33 +388,38 @@ def alerts(s, c, lane_free=None):
                 result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
         add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
-    settings = c.get('github', {}).get('pr_churn', {})
-    if settings.get('enabled', True):
-        for pr in (s.get('github') or {}).get('prs', []):
-            if pr['state'] != 'open' or _pr_paused(c, pr) or 'churn' not in pr:
-                continue
-            churn = pr['churn']
-            signals = [f'{field}>={limit}' for field, default in PR_CHURN_DEFAULTS.items()
-                       if (limit := settings.get(field, default)) and churn[field] >= limit]
-            marker = churn.get('divergence')
-            if marker is not None:
-                signals.append('divergence marker')
-            if not signals:
-                continue
-            number = pr['number']
-            body = (f'PR #{number}: {pr["url"]}; branch={pr.get("branch") or "unknown"}; '
-                    f'commits={churn["commits"]}; review_rounds={churn["review_rounds"]}; '
-                    f'max_finding=F{churn["max_finding"]}; diff_lines={churn["diff_lines"]}; '
-                    f'signals={", ".join(signals)}.\n'
-                    'Evaluate narrowing, redesigning, or closing-and-rewriting before continuing reviews.')
-            if marker is not None:
-                summary = json.dumps(marker, sort_keys=True)
-                if len(summary) > 1600:
-                    summary = summary[:1600] + '… (full marker in watch-pr)'
-                body += f'\nDivergence (untrusted PR telemetry): {summary}'
-            add(f'pr_churn:{number}', f'PR #{number} churn advisory', body)
-            result[-1]['pr'] = number
+    result.extend(_churn_alerts(c, (s.get('github') or {}).get('prs', [])))
     return result
+
+
+def _churn_alerts(c, prs):
+    settings = c.get('github', {}).get('pr_churn', {})
+    if not settings.get('enabled', True):
+        return
+    for pr in prs:
+        if pr['state'] != 'open' or _pr_paused(c, pr) or 'churn' not in pr:
+            continue
+        churn = pr['churn']
+        signals = [f'{field}>={limit}' for field, default in PR_CHURN_DEFAULTS.items()
+                   if (limit := settings.get(field, default)) and churn[field] >= limit]
+        marker = churn.get('divergence')
+        if marker is not None:
+            signals.append('divergence marker')
+        if not signals:
+            continue
+        number = pr['number']
+        body = (f'PR #{number}: {pr["url"]}; branch={pr.get("branch") or "unknown"}; '
+                f'commits={churn["commits"]}; review_rounds={churn["review_rounds"]}; '
+                f'max_finding=F{churn["max_finding"]}; diff_lines={churn["diff_lines"]}; '
+                f'signals={", ".join(signals)}.\n'
+                'Evaluate narrowing, redesigning, or closing-and-rewriting before continuing reviews.')
+        if marker is not None:
+            summary = json.dumps(marker, sort_keys=True)
+            if len(summary) > 1600:
+                summary = summary[:1600] + '… (full marker in watch-pr)'
+            body += f'\nDivergence (untrusted PR telemetry): {summary}'
+        yield {'key': f'pr_churn:{number}', 'subject': f'PR #{number} churn advisory',
+               'body': body, 'branch': None, 'pr': number}
 
 
 def main_alerts(c, s, ledger, now):
@@ -520,7 +526,7 @@ def _stuck_progress_unknown(current, number):
         for entry in _stuck_queue_entries(current, number))
 
 
-def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
+def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), review_fields=None):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
     repo_id = current.get('repo_id')
@@ -539,8 +545,11 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
                 active[key] = prior
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
-        for field in ('checks', 'reviews'):
-            progress[field] = sorted(p.get(field, []), key=lambda row: json.dumps(row, sort_keys=True))
+        reviews = p.get('reviews', [])
+        if review_fields is not None:
+            reviews = [{field: row.get(field) for field in review_fields} for row in reviews]
+        for field, rows in (('checks', p.get('checks', [])), ('reviews', reviews)):
+            progress[field] = sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
         queue = _stuck_queue_entries(current, p['number'])
         progress['queue'] = [
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
@@ -1017,6 +1026,78 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
+def _retain_missing_pr_episodes(c, prs, repo_id, previous, progress):
+    # A successful page walk can skip live rows when other PRs move between
+    # pages. Only a direct observation may retire a missing PR's episode.
+    missing = {key: row for key, row in previous.items()
+               if row['repo_id'] == repo_id and int(key) not in prs}
+    if not missing:
+        return
+    progress.update(missing)
+    with github_api.Session(c, persistent=True):
+        for key in missing:
+            try:
+                pr = github.pr_lifecycle(c, int(key), repo_id)
+            except github_api.BudgetLow:
+                break
+            except (CommandError, ValueError, KeyError, TypeError):
+                continue
+            if pr['state'] == 'closed' or _stuck_pr_paused(c, pr):
+                del progress[key]
+
+
+def _record_local_notices(c, current, now):
+    repo_id = current.get('repo_id')
+    if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current or current.get('repo_move_error'):
+        return
+    prs = {p['number']: p for p in current['prs']}
+    previous = local_notices.progress(c)
+    ledger = {'pr_progress': previous}
+    try:
+        critical_prs = critical_path.listed_prs(c, repo_id)
+    except (OSError, ValueError):
+        critical_prs = ()
+    # Optional carrier display and app attribution are not new GitHub reviews.
+    stuck = stuck_pr_alerts(c, ledger, current, now, critical_prs=critical_prs,
+                           review_fields=('id', 'state', 'submitted_at', 'commit_id'))
+    progress = ledger['pr_progress']
+    for row in progress.values():
+        if 'episode' not in row:
+            row['episode'] = uuid.uuid4().hex
+    _retain_missing_pr_episodes(c, prs, repo_id, previous, progress)
+    if progress != previous:
+        state.write(c, local_notices.PROGRESS, progress)
+
+    journal = local_notices.journal(c)
+    same_repo = journal.get('repo_id') == repo_id
+    rows = journal['notices'] if same_repo else []
+    seen = {row['id'] for row in rows}
+    previous_count = len(rows)
+
+    def append(event, kind, episode=None):
+        number = event['pr']
+        if not (head := prs[number].get('head')):
+            return
+        identity = [1, repo_id, number, kind, head]
+        if episode is not None:
+            identity.append(episode)
+        key = digest(identity)
+        if key in seen:
+            return
+        seen.add(key)
+        urgent = kind in c.get('urgent', {}).get('events', URGENT_EVENTS)
+        rows.append({'id': key, 'pr': number, 'head': head, 'kind': kind,
+                     'classification': local_notices.URGENT if urgent else local_notices.RELAY,
+                     'subject': event['subject'], 'body': event['body']})
+
+    for event in stuck:
+        append(event, 'pr_stuck', progress[str(event['pr'])]['episode'])
+    for event in _churn_alerts(c, prs.values()):
+        append(event, 'pr_churn')
+    if len(rows) != previous_count or (journal and not same_repo):
+        state.write(c, local_notices.JOURNAL, {'repo_id': repo_id, 'notices': rows})
+
+
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
@@ -1031,6 +1112,12 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
+        try:
+            _record_local_notices(c, s.get('github') or {}, s['generated_at'])
+        except local_notices.Unavailable as error:
+            report['local_notice_error'] = f'{error} unavailable'
+        except OSError:
+            report['local_notice_error'] = 'local notice write unavailable'
         if push_status:
             try:
                 _push_logged(c, s)
