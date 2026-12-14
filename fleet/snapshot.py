@@ -1,4 +1,5 @@
 """One snapshot contract for CLI, daemon, and central status."""
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -86,7 +87,7 @@ def shared(c, *, repo_id=None):
 
 
 def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
-            with_quota=True, quota_timestamps=False):
+            with_quota=True, quota_timestamps=False, enrich_churn=False):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -107,9 +108,10 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     def collect_github():
         if reuse:
             return saved['github']
+        collector = partial(_github, enrich_churn=True) if enrich_churn else _github
         if github_scheduler is not None:
-            return github_scheduler.collect(c, result, _github)
-        return _github(c, result)
+            return github_scheduler.collect(c, result, collector)
+        return collector(c, result)
 
     def collect_inventory():
         if lane_projection:

@@ -1030,8 +1030,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
+    s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=logged, enrich_churn=True)
     if logged:
-        s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
         # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
@@ -1047,8 +1047,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         if c.get('_github_debug'):
             report['github_requests'] = s.get('github_requests', {})
         return s, report
-    s = (snapshot.collect(c, github_scheduler=github_scheduler)
-         if github_scheduler is not None else snapshot.collect(c))
     ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
     from .threads import _record_next_report
     for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):

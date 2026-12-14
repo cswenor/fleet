@@ -226,9 +226,11 @@ ownership is tracked separately in TASK-409.
 [lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR
 completion. New merge and PARK receipts do not depend on Pad status.
 
-**TASK-387:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
-before escalating size-only advisories on reused branches. Counting is unchanged.
-TASK-399 tracks the code change without affecting admission or snapshot delivery.
+**TASK-387 / TASK-399:** [Main triages inherited churn](main/github-watch.md#churn-on-reused-branches)
+before escalating size-only advisories on reused branches. Both supervisor modes
+narrow snapshot churn for replacements of PRs closed unmerged in the last 24 hours.
+Older or unproven replacements retain full-PR counts. No extra history reads or
+changes to admission or direct watches.
 
 **TASK-395:** Both review recipes use the verified GitHub.com URL for the
 target fetch and keep it for the acceptance recheck, even if the local

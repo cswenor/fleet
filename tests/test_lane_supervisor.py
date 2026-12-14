@@ -48,7 +48,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
-        self.collect_github = lambda *_: self.github
+        self.collect_github = lambda *_, **__: self.github
         self.collect_quota = lambda *_, **__: self.quota
 
 

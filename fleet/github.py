@@ -4,13 +4,15 @@ from datetime import datetime, timezone, timedelta
 import json
 import math
 import re
+import time
 from urllib.parse import urlsplit
 from urllib.parse import quote
 from .commands import CommandError, gh
-from . import groups
+from . import github_api, groups
 
 _workflow_check_cache = {}
 _pr_group_cache = {}
+_pr_churn_compare_cache = {}
 
 
 def repo_move_error(c, repository=None):
@@ -403,6 +405,76 @@ def _pr_churn(p, reviews, comments):
             **({'divergence': divergence} if divergence is not None else {})}
 
 
+def _replacement_key(pr):
+    head = pr['head']
+    source = (head.get('repo') or {}).get('id')
+    target = pr['base'].get('ref')
+    if source and head.get('ref') and target:
+        return source, head['ref'], target
+    return None
+
+
+def _replacement_size(c, repo_id, prior, head):
+    if prior == head:
+        return 0, 0
+    key = (repo_id, prior, head)
+    if key not in _pr_churn_compare_cache:
+        size = None
+        try:
+            comparison = gh(c, 'api', f'repos/{c["repo"]}/compare/{prior}...{head}?per_page=1')
+            files = comparison.get('files')
+            commits = comparison.get('total_commits')
+            # GitHub truncates the first page's file list at 300.
+            if (comparison['merge_base_commit']['sha'] == prior
+                    and type(commits) is int and commits >= 0
+                    and isinstance(files, list) and len(files) < 300):
+                size = commits, sum(f['additions'] + f['deletions'] for f in files)
+        except (CommandError, github_api.CollectionDeadlineExpired, ValueError, KeyError, TypeError):
+            pass
+        # Keep attempted pairs for the process lifetime, including failures.
+        _pr_churn_compare_cache[key] = size
+    return _pr_churn_compare_cache[key]
+
+
+def _enrich_replacement_churn(c, repo_id, discovered, prs, cutoff):
+    session = github_api.active_session()
+    if not session or session.blocked_until > time.time():
+        return
+    closed = {}
+    for p in discovered.values():
+        if (p['state'] == 'closed' and 'merged_at' in p and p['merged_at'] is None
+                and p.get('closed_at') and _recent(p['closed_at'], cutoff)
+                and (key := _replacement_key(p)) is not None):
+            closed.setdefault(key, []).append(p)
+    if not closed:
+        return
+
+    # Required GitHub reads are complete. Bound the entire advisory pass,
+    # restore the original deadline, and let the next cycle honor any backoff.
+    previous_deadline = session.deadline
+    end = time.monotonic() + 5
+    session.deadline = end if previous_deadline is None else min(end, previous_deadline)
+    try:
+        for pr in prs:
+            if session.blocked_until > time.time() or time.monotonic() >= session.deadline:
+                break
+            if 'churn' not in pr:
+                continue
+            p = discovered[pr['number']]
+            prior = max((candidate for candidate in closed.get(_replacement_key(p), ())
+                         if candidate['number'] < pr['number']
+                         and candidate['closed_at'] <= pr['created_at']),
+                        key=lambda candidate: (candidate['closed_at'], candidate['number']),
+                        default=None)
+            if prior and (prior_head := prior['head'].get('sha')):
+                if (size := _replacement_size(c, repo_id, prior_head, pr['head'])) is not None:
+                    churn = pr['churn']
+                    churn['commits'] = min(churn['commits'], size[0])
+                    churn['diff_lines'] = min(churn['diff_lines'], size[1])
+    finally:
+        session.deadline = previous_deadline
+
+
 def github_com_repo_id(metadata):
     # Stock gh can also collect from an Enterprise host; its numeric IDs
     # are not comparable with github.com's.
@@ -423,7 +495,7 @@ def _require_pr_repo(pr, repo_id):
 
 
 def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_repo_id=None,
-            include_carrier=True):
+            include_carrier=True, enrich_churn=False):
     repo = c['repo']
     unavailable = []
     cutoff = datetime.now(timezone.utc) - timedelta(days=1)
@@ -520,6 +592,8 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
             if repo_id is not None:
                 _require_pr_repo(p, repo_id)
+            if enrich_churn:
+                by_number[number] = p
         if p['state'] == 'open':
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
@@ -623,6 +697,8 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
         if (entry.get('headCommit') or {}).get('oid')})
     commits = pages(c, f'repos/{repo}/commits?sha={default_branch}&since={query_since}&per_page=100')
     commits = [x for x in commits if _recent(x['commit']['committer']['date'], cutoff)]
+    if enrich_churn and repo_id is not None:
+        _enrich_replacement_churn(c, repo_id, by_number, result, cutoff)
     return {'prs': sorted(result, key=lambda x: x['number']), 'merge_queue': entries,
             'merge_queue_unknown': queue_unknown,
             'merge_group_runs': runs, 'merge_group_unknown': merge_group_unknown,

@@ -186,11 +186,11 @@ are unchanged. Merge does not authorize shared installation or service restart.
 
 ## Churn on reused branches
 
-Commit and diff-line counts cover the full PR against its target. A replacement
-PR can inherit changes reviewed in a closed PR. Before escalating a size-only
-advisory, compare against the earlier closed PR's head and ignore size signals
-caused solely by inherited changes. Still act on new churn or independent
-review signals.
+Supervisor snapshots can subtract churn inherited from a matching PR closed
+unmerged in the last 24 hours. Ancestry must be proven; counts cannot exceed
+full-PR totals. Older or unproven replacements and direct App watches retain
+full-PR counts. Check the prior head before escalating a size-only signal.
+Still act on new churn and independent review signals.
 
 ## Supervisor PR relays and critical paths
 
