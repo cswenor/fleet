@@ -1458,6 +1458,10 @@ but a result marker and handoff are not. Fleet records Main's evidence on Pad
 before input and in the ordinary retirement receipt.
 All idle/session/process, preflight and verified-shell guards remain unchanged.
 
+For an older legacy launch without a recorded Pad identity, the CLI can accept
+`done` from another workspace's same-ref item. Do not use either no-PR restart
+path in that case. Use [verified manual exit and reconcile](docs/main/retire-builders.md#unbound-legacy-investigation).
+
 Retirement requires one connected writable non-shell OMP terminal, bound to OLD
 by `launches.json`'s exact slot/handle/incarnation record. Extra terminals block
 except verified connected **Run-bound ready shells**, which launch already
