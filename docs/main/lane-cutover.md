@@ -14,7 +14,9 @@ Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or r
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
    deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
    Resolve any active governor PARK and verify the legacy supervisor consumed
-   the reconciliation before stopping it. Keep the coordinator Run and Orca running.
+   the reconciliation before stopping it. For a receiptless PARK whose pane
+   vanished, use [orphan PARK reconciliation](../../README.md#reconcile-an-orphaned-governor-park).
+   Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
    state privately. Keep `lane_log: legacy` or its default throughout cleanup.

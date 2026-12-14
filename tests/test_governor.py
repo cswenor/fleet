@@ -2,7 +2,7 @@ import copy
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import governor, state, supervisor, snapshot
+from fleet import dispatcher, governor, state, supervisor, snapshot
 from fleet.commands import CommandError
 
 
@@ -229,6 +229,67 @@ class GovernorTests(unittest.TestCase):
         self.assertEqual(g['reconciliations'][receipt['id']]['status'], 'consumed')
         self.assertIn(receipt['id'], state.read(self.c, 'park-reconciliations'))
         self.assertEqual(self.advance(2), [])
+
+    def test_orphan_reconcile_clears_only_the_exact_park(self):
+        self.advance()
+        active = self.ledger['governor']['active']
+        state.write(self.c, 'supervisor', self.ledger)
+        self.c['builder'] = {'slots': ['/a', '/b']}
+        roster = self.roster({'handle': 'a', 'incarnationId': 'inc-a'})
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'coordinator'}), \
+                patch.object(governor, 'orca', return_value=roster), \
+                patch.object(dispatcher.health, 'collect', return_value={'builders': [], 'errors': []}):
+            for slot, identity, evidence in (
+                    ('/a', active['launch_id'], 'checked roster'),
+                    ('/b', active['key'], 'checked roster'),
+                    ('/b', active['launch_id'], ' ')):
+                with self.subTest(slot=slot, identity=identity, evidence=evidence), \
+                        self.assertRaises(ValueError):
+                    dispatcher.reconcile(self.c, slot, identity, evidence)
+            self.assertFalse(state.read(self.c, 'park-reconciliations', {}))
+            receipt = dispatcher.reconcile(self.c, '/b', active['launch_id'], 'checked roster')
+            self.assertEqual(dispatcher.reconcile(self.c, '/b', active['launch_id'], 'retry'), receipt)
+
+        self.assertEqual(state.read(self.c, 'supervisor')['governor']['active'], active)
+        self.assertFalse(state.read(self.c, 'reconciliations', {}))
+        self.ledger['governor']['active'] = dict(active, key=active['key'] + ':later')
+        self.s['quota']['may_start'] = True
+        self.advance(1)
+        self.assertIsNotNone(self.ledger['governor']['active'])
+        self.ledger = state.read(self.c, 'supervisor')
+        self.advance(2)
+        g = self.ledger['governor']
+        self.assertIsNone(g['active'])
+        self.assertEqual(g['parked'][0]['resolution']['evidence'], 'checked roster')
+        self.assertEqual(g['reconciliations'][receipt['id']]['status'], 'consumed')
+
+    @staticmethod
+    def roster(*terminals):
+        return {'terminals': [{'handle': 'coordinator', 'incarnationId': 'inc-main'}, *terminals],
+                'truncated': False, 'totalCount': len(terminals) + 1,
+                'hostScope': {'omittedHostIds': []}}
+
+    def test_orphan_reconcile_refuses_live_or_unknown_pane(self):
+        self.advance()
+        active = self.ledger['governor']['active']
+        state.write(self.c, 'supervisor', self.ledger)
+        self.c['builder'] = {'slots': ['/b']}
+        for roster in (
+                self.roster({'handle': 'b', 'incarnationId': 'new-inc', 'connected': True}),
+                self.roster({'handle': 'new-handle', 'incarnationId': 'inc-b', 'connected': False}),
+                self.roster({'handle': 'another'}),
+                dict(self.roster(), truncated=True),
+                dict(self.roster(), totalCount=2),
+                dict(self.roster(), hostScope={'omittedHostIds': ['remote']}),
+                CommandError('runtime_unavailable')):
+            with self.subTest(roster=roster), \
+                    patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'coordinator'}), \
+                    patch.object(governor, 'orca', side_effect=roster if isinstance(roster, Exception) else None,
+                                 return_value=roster), \
+                    patch.object(dispatcher.health, 'collect', return_value={'builders': [], 'errors': []}), \
+                    self.assertRaisesRegex(ValueError, 'PARK pane is live or unknown'):
+                dispatcher.reconcile(self.c, '/b', active['launch_id'], 'checked roster')
+            self.assertFalse(state.read(self.c, 'park-reconciliations', {}))
 
     def test_stale_reconciliation_never_clears_later_park(self):
         self.history()

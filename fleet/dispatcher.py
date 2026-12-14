@@ -5,7 +5,7 @@ import time
 import re
 from contextlib import nullcontext
 from pathlib import Path
-from . import config, health, legacy_pad, quota, snapshot, state
+from . import config, governor, health, legacy_pad, quota, snapshot, state
 from .commands import CommandError, json_run, run
 
 PRIORITY = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
@@ -159,6 +159,9 @@ def reconcile(c, slot, launch_id, evidence, *, clear_fresh_plan=False):
     with state.lock(c, 'launcher', operation='reconcile'), (
         state.slot_lock(c, slot, wait_seconds=15, operation='reconcile') if clear_fresh_plan else nullcontext()
     ):
+        if not clear_fresh_plan:
+            if receipt := governor._orphan_reconcile(c, slot, launch_id, evidence, actor):
+                return receipt
         inventory = health.collect(c)
         if inventory.get('errors') or any(b['path'] == slot and health.active(b) for b in inventory['builders']):
             raise ValueError('reconcile withheld: slot health is live, unknown or incomplete')
@@ -167,7 +170,7 @@ def reconcile(c, slot, launch_id, evidence, *, clear_fresh_plan=False):
         pending = snapshot.pending_dispatches(c).get(slot)
         if (not any(r.get('id') == launch_id and r.get('worktree', {}).get('path') == slot for r in receipts)
                 and not (pending and snapshot.dispatch_id(slot, pending) == launch_id)):
-            raise ValueError('reconcile requires an exact recorded launch or unresolved dispatch ID and slot')
+            raise ValueError('reconcile requires an exact recorded launch, unresolved dispatch, or orphan PARK ID and slot')
         receipt = {'slot': slot, 'launch_id': launch_id, 'at': time.time(),
                    'actor': actor, 'evidence': evidence.strip()}
         reconciled = state.read(c, 'reconciliations', {})
