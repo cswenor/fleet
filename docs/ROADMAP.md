@@ -130,9 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-423:** Legacy [settled-builder idle suppression](main/supervisor-health.md#health-signals-and-wake-delivery)
-requires the Pad workspace and item recorded at launch; a foreign or unknown
-item cannot suppress the alert.
+**TASK-423:** The legacy [settled-completion check](main/supervisor-health.md#health-signals-and-wake-delivery)
+matches the Pad workspace and item recorded at launch before suppressing idle.
+The separate lane-free notice path is unchanged.
 
 **TASK-424:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
 retries record a pending Pad comment only on the item captured at launch.
