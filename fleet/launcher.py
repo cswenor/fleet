@@ -456,30 +456,31 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             owner = run(['git', 'for-each-ref', '--format=%(worktreepath)', local], slot).strip()
             if owner and Path(owner).resolve() != Path(slot).resolve():
                 raise ValueError('launch withheld: task branch is checked out in another worktree')
-        if target == remote:
+        destination = target or 'refs/remotes/origin/main'
+        if target != local:
             # Even a fully qualified name can match Git's fallback ref namespaces.
-            reason = f'launch withheld: remote task ref is missing or ambiguous: {remote}'
+            kind = 'main tracking ref' if target is None else 'remote task ref'
+            reason = f'launch withheld: {kind} is missing or ambiguous: {destination}'
             try:
                 resolved = run(['git', '-c', 'core.warnAmbiguousRefs=true', 'rev-parse',
-                                '--verify', '--symbolic-full-name', remote],
+                                '--verify', '--symbolic-full-name', destination],
                                slot, require_silent_stderr=True).strip()
             except CommandError as exc:
                 raise ValueError(reason) from exc
-            if resolved != remote:
+            if resolved != destination:
                 raise ValueError(reason)
         if target and run(['git', 'rev-list', target, '--not', '--remotes=origin'], slot).strip():
             raise ValueError('launch withheld: existing task branch has unpushed work')
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        destination = target or 'origin/main'
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
         if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, 'origin/main'], slot)
+            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
             break
         if local in refs:
             run(['git', 'switch', branch], slot)

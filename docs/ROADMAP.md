@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-407:** [Ordinary new task branches](../README.md#main-confirmed-ready-queue)
+start from the exact `refs/remotes/origin/main` ref in both lane modes.
+Short-name tags cannot shadow it; fetch mapping requirements are unchanged.
+
 **TASK-406:** The [portable](../.omp/skills/fleet/references/review-and-publication.md)
 and [Fleet](main/independent-review.md) review examples show the PR URL, base
 branch and object IDs explicitly. Fetch the target by its saved verified URL;

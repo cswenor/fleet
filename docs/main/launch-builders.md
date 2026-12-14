@@ -58,7 +58,7 @@ can leave `origin/main` stale and Fleet can create a task branch from it.
 Correct the lane's mapping before launch, when no Fleet command is running.
 These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
-`task-<n>-<title-slug>` from `origin/main` (or reuses
+`task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
 a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
