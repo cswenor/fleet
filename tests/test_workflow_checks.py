@@ -206,7 +206,7 @@ class WorkflowChecksTests(unittest.TestCase):
                                    workflow(2, conclusion='success')]}]) as gh:
             actual = github._workflow_checks(
                 {'repo': 'owner/repo'}, 'sha', [failed, replacement])
-        self.assertEqual(actual, [replacement])
+        self.assertEqual(actual, ([replacement], True))
         self.assertEqual([call.args[-1] for call in gh.call_args_list], [
             'repos/owner/repo/actions/runs?head_sha=sha&per_page=100&page=1',
             'repos/owner/repo/actions/runs?head_sha=sha&per_page=100&page=2'])
@@ -216,7 +216,7 @@ class WorkflowChecksTests(unittest.TestCase):
         rows = [workflow(n, workflow_id=n) for n in range(1000, 1100)]
         with patch.object(github, 'gh', return_value={'workflow_runs': rows}) as gh:
             actual = github._workflow_checks({'repo': 'owner/repo'}, 'sha', [check(11, 1)])
-        self.assertEqual(actual, [check(11, 1)])
+        self.assertEqual(actual, ([check(11, 1)], False))
         self.assertEqual(gh.call_count, 3)
         self.assertEqual([call.args[-1].rsplit('=', 1)[-1] for call in gh.call_args_list],
                          ['1', '2', '3'])
@@ -226,14 +226,14 @@ class WorkflowChecksTests(unittest.TestCase):
     def test_unavailable_workflow_history_retains_failed_checks(self):
         with patch.object(github, 'gh', side_effect=CommandError('unavailable')) as gh:
             actual = github._workflow_checks({'repo': 'owner/repo'}, 'sha', [check(11, 1)])
-        self.assertEqual(actual, [check(11, 1)])
+        self.assertEqual(actual, ([check(11, 1)], False))
         self.assertEqual(gh.call_count, 1)
 
     def test_healthy_and_pending_heads_need_no_workflow_reads(self):
         for checks in [[], [check(11, 1, conclusion='success')],
                        [check(11, 1, status='in_progress', conclusion=None)]]:
             with self.subTest(checks=checks), patch.object(github, 'gh') as gh:
-                self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), checks)
+                self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), (checks, True))
                 gh.assert_not_called()
 
     def test_unchanged_check_evidence_reuses_supersession_and_failure_invalidates(self):
@@ -241,14 +241,14 @@ class WorkflowChecksTests(unittest.TestCase):
         checks = [check(11, 1), check(12, 2, status='in_progress', conclusion=None)]
         runs = [workflow(1), workflow(2, status='in_progress', conclusion=None)]
         with patch.object(github, 'gh', return_value={'workflow_runs': runs}) as gh:
-            self.assertEqual(github._workflow_checks(c, 'sha', checks), [checks[1]])
+            self.assertEqual(github._workflow_checks(c, 'sha', checks), ([checks[1]], True))
             # Output keeps fresh non-identity fields rather than cached raw checks.
             refreshed = [checks[0], checks[1] | {'name': 'renamed CI'}]
-            self.assertEqual(github._workflow_checks(c, 'sha', refreshed), [refreshed[1]])
+            self.assertEqual(github._workflow_checks(c, 'sha', refreshed), ([refreshed[1]], True))
             self.assertEqual(gh.call_count, 1)
             failed = [checks[0], check(12, 2, conclusion='failure')]
             runs[1] = workflow(2, conclusion='failure')
-            self.assertEqual(github._workflow_checks(c, 'sha', failed), [failed[1]])
+            self.assertEqual(github._workflow_checks(c, 'sha', failed), ([failed[1]], True))
             self.assertEqual(gh.call_count, 2)
             github._workflow_checks({'repo': 'different/repo'}, 'sha', failed)
             self.assertEqual(gh.call_count, 3)
@@ -258,8 +258,8 @@ class WorkflowChecksTests(unittest.TestCase):
         with patch.object(github, 'gh', side_effect=[
                 CommandError('temporary outage'),
                 {'workflow_runs': [workflow(1), workflow(2)]}]) as gh:
-            self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), checks)
-            self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), [])
+            self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), (checks, False))
+            self.assertEqual(github._workflow_checks({'repo': 'owner/repo'}, 'sha', checks), ([], True))
             self.assertEqual(gh.call_count, 2)
 
     def test_foreign_url_or_conflicting_suite_cannot_hide_failure(self):

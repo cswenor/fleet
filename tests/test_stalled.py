@@ -110,6 +110,7 @@ class StalledTests(unittest.TestCase):
         self.assertEqual(self.pending_stalls(), [queued])
         self.omitted_hosts = ()
         self.assertEqual(self.serve(None), [])
+        self.assertEqual(self.serve({**pr, 'check_history_unknown': True}), [])
         self.ui = 'unavailable'
         self.assertEqual(self.serve(pr), [])
         self.ui = 'idle'
@@ -132,12 +133,19 @@ class StalledTests(unittest.TestCase):
 
     def test_serve_drops_obsolete_check_without_retiring_newer_signature(self):
         self.ui = 'idle'
-        first, second = failed_check(), {**failed_check(88), 'name': 'Lint'}
-        self.serve(open_pr(first), fail=True)
-        self.serve(open_pr(first, second), fail=True)
-        older, newer = self.pending_stalls()
+        first = failed_check()
+        second = {**failed_check(88), 'name': 'Lint', 'completed_at': '1970-01-01T00:03:10Z'}
+        pr = open_pr(first, second)
+        self.serve(pr, fail=True)
         self.ui = 'background'
-        sent, = self.serve(open_pr({**first, 'conclusion': 'success'}, second))
+        self.serve(pr, now=201, fail=True)
+        self.serve(pr, now=202, fail=True)
+        self.ui = 'idle'
+        self.serve(pr, now=220, fail=True)
+        older, newer = self.pending_stalls()
+        self.assertEqual(supervisor.event_signature(older), supervisor.event_signature(newer))
+        self.ui = 'background'
+        sent, = self.serve(open_pr({**first, 'conclusion': 'success'}, second), now=221)
         self.assertEqual(sent, newer)
         ledger = state.read(self.c, 'supervisor')
         key = older['key'].rsplit(':', 1)[0]
@@ -148,7 +156,10 @@ class StalledTests(unittest.TestCase):
         pr = open_pr(failed_check())
         self.serve(pr, fail=True)
         self.branch = 'task-62'
-        self.assertEqual(self.serve(pr), [])
+        self.terminal['incarnationId'] = 'replacement'
+        state.write(self.c, 'launches', {'/slot': {
+            **self.record, 'id': 'new-launch', 'terminal_incarnation_id': 'replacement'}})
+        self.assertEqual(self.serve({**pr, 'state': 'closed'}), [])
         self.assertEqual(self.pending_stalls(), [])
 
     def test_serve_drops_retry_when_another_launch_owns_branch(self):

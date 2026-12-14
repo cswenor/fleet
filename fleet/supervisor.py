@@ -370,7 +370,7 @@ def alerts(s, c, lane_free=None):
                     result[-1]['independent_stall'] = True
                 elif (repo_id := (s.get('github') or {}).get('repo_id')) is not None:
                     result[-1]['ci_stall_retry'] = {
-                        'repo_id': repo_id, 'branch': b['branch'],
+                        'repo_id': repo_id, 'branch': b['branch'], 'slot': b['path'],
                         'owner': result[-1]['occurrence'][:3], 'prs': b['ci_stall_prs']}
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         if path in s['inventory'].get('expected_worktrees', []):
@@ -1038,9 +1038,8 @@ def _ci_stall_retry_state(evidence, snapshot):
 
     owners = {b['terminal']: b for b in inventory['builders']
               if b['connected'] and b.get('progress') and b.get('ui_state') not in (None, 'unknown')}
-    original = owners.get(evidence['owner'][0])
-    if (original and identity(original) == evidence['owner']
-            and original.get('branch') and original['branch'] != branch):
+    if any(b['path'] == evidence['slot'] and b.get('branch') and b['branch'] != branch
+           for b in owners.values()):
         return 'obsolete'
 
     owner = owners.get(health.owner(inventory, branch))
@@ -1059,14 +1058,15 @@ def _ci_stall_retry_state(evidence, snapshot):
                                or (pr.get('branch') and health.branch(pr['branch']) != branch)):
             continue
         current = owned.get(old['number'])
-        if current is None or not old['head'] or not current.get('head'):
+        if (pr is None or pr.get('check_history_unknown') or current is None
+                or not old['head'] or not current.get('head')):
             unknown = True
         elif any(check in current['failure_events'] for check in old['failures']):
             return 'current'
     return 'unknown' if unknown else 'obsolete'
 
 
-def _revalidate_ci_stall_retries(c, s, ledger, active, prior):
+def _revalidate_ci_stall_retries(c, s, ledger, active, prior, next_active, ci_occurrences):
     independent = {a['key']: event_signature(a) for a in active if a.pop('independent_stall', False)}
     deferred = set()
     retained = []
@@ -1083,11 +1083,14 @@ def _revalidate_ci_stall_retries(c, s, ledger, active, prior):
             else:
                 status = _ci_stall_retry_state(evidence, s)
                 if status == 'obsolete':
-                    if prior.get(key) == signature:
-                        del prior[key]
+                    if ci_occurrences.get(key) == event['key']:
+                        ci_occurrences.pop(key)
+                        prior.pop(key, None)
                     continue
                 if status == 'unknown':
                     deferred.add(event['key'])
+                    if ci_occurrences.get(key) == event['key'] and key in prior:
+                        next_active[key] = prior[key]
         retained.append(event)
     pending[:] = retained
     return deferred
@@ -1233,13 +1236,10 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     missing = ledger.get('health_absent_cycles', {})
-    deferred_stalls = _revalidate_ci_stall_retries(c, s, ledger, active, prior)
     next_active = dict(active_stuck)
-    for event in pending:
-        if event['key'] in deferred_stalls:
-            key = event['key'].rsplit(':', 1)[0]
-            if prior.get(key) == event_signature(event):
-                next_active[key] = prior[key]
+    ci_occurrences = ledger.get('ci_stall_occurrences', {})
+    deferred_stalls = _revalidate_ci_stall_retries(c, s, ledger, active, prior,
+                                                 next_active, ci_occurrences)
     legacy_keys = set()
     churn_notified = {r['churn_pr'] for r in ledger['sent'].values() if 'churn_pr' in r}
     for a in active:
@@ -1276,7 +1276,12 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 previous = prior.get(legacy_key)
         if previous != signature:
             # Content changes and every recovery→recurrence receive a new identity.
-            pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns())})
+            queued = {**a, 'key': a['key'] + ':' + str(time.time_ns())}
+            pending.append(queued)
+            if 'ci_stall_retry' in queued:
+                ci_occurrences[a['key']] = queued['key']
+            else:
+                ci_occurrences.pop(a['key'], None)
         next_active[a['key']] = signature
     next_missing = {}
     recovery_cycles = c.get('builder', {}).get('alert_recovery_cycles', 2)
@@ -1287,6 +1292,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 next_active[key] = signature
                 next_missing[key] = absent
     ledger['active_alerts'] = next_active
+    ledger['ci_stall_occurrences'] = {key: event for key, event in ci_occurrences.items()
+                                      if key in next_active}
     ledger['health_absent_cycles'] = next_missing
     pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))

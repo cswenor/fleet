@@ -159,8 +159,8 @@ def _latest_checks(checks):
 def _workflow_checks(c, sha, checks, unavailable=None):
     if not any(r.get('conclusion') == 'cancelled' or
                (r.get('status') == 'completed' and
-                r.get('conclusion') not in (None, 'success')) for r in checks):
-        return checks
+                 r.get('conclusion') not in (None, 'success')) for r in checks):
+        return checks, True
     signature = json.dumps(sorted(
         ({k: r.get(k) for k in ('id', 'check_suite', 'workflow_run_id',
                                 'details_url', 'status', 'conclusion')}
@@ -169,7 +169,7 @@ def _workflow_checks(c, sha, checks, unavailable=None):
     cached = _workflow_check_cache.get(key)
     if cached and cached[0] == signature:
         removed = cached[1]
-        return [r for r in checks if r['id'] not in removed]
+        return [r for r in checks if r['id'] not in removed], True
     retained, complete = _uncached_workflow_checks(c, sha, checks, unavailable)
     removed = {r['id'] for r in checks} - {r['id'] for r in retained}
     # One signature per head, bounded across long-running supervisor lifetimes.
@@ -178,7 +178,7 @@ def _workflow_checks(c, sha, checks, unavailable=None):
         if len(_workflow_check_cache) >= 512:
             _workflow_check_cache.pop(next(iter(_workflow_check_cache)))
         _workflow_check_cache[key] = (signature, removed)
-    return retained
+    return retained, complete
 
 
 def _uncached_workflow_checks(c, sha, checks, unavailable=None):
@@ -515,6 +515,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
         reviews = []
         queue_entry = None
         queue_unknown = False
+        check_history_complete = True
         churn = {}
         if p['state'] == 'open' and 'mergeable_state' not in p:
             p = gh(c, 'api', f'repos/{repo}/pulls/{number}')
@@ -524,12 +525,13 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             sha = p['head']['sha']
             check_pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{repo}/commits/{sha}/check-runs?per_page=100')
             raw_checks = [r for page in check_pages for r in page['check_runs']]
+            effective, check_history_complete = _workflow_checks(c, sha, raw_checks, unavailable)
             checks = [{'id': r['id'], 'name': r['name'], 'status': r['status'],
                        'conclusion': r['conclusion'], 'completed_at': r.get('completed_at'),
                        'app_id': (r.get('app') or {}).get('id'),
                        'app_slug': (r.get('app') or {}).get('slug'),
                        'check_suite_id': (r.get('check_suite') or {}).get('id')}
-                      for r in _latest_checks(_workflow_checks(c, sha, raw_checks, unavailable))]
+                      for r in _latest_checks(effective)]
             statuses = pages(c, f'repos/{repo}/commits/{sha}/statuses?per_page=100')
             latest = {}
             for s in statuses:
@@ -551,6 +553,7 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
         head_repo = (p['head'].get('repo') or {}).get('full_name') or ''
         result.append({'number': number, 'title': p['title'], 'url': p['html_url'], 'branch': p['head']['ref'], 'head': p['head']['sha'],
                        'head_in_project': head_repo.lower() == repo.lower(),
+                       **({'check_history_unknown': True} if not check_history_complete else {}),
                        **churn,
                        'state': 'merged' if merged else p['state'], 'created_at': p['created_at'],
                        'draft': p.get('draft', False), 'labels': [label['name'] for label in p.get('labels', [])],
