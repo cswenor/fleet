@@ -133,36 +133,33 @@ def _lane_free_candidate(c, builder):
             return None
         cache = c.setdefault('_lane_free_completions', {})
         proof_key = (launch['id'], identity['attempt_id'], launch['terminal_incarnation_id'])
-        cached_key, _ = cache.get(slot, (None, False))
+        cached_key, requires_pad_done = cache.get(slot, (None, False))
         if cached_key != proof_key:
             cache.pop(slot, None)
             from . import restart
             proof = restart._finished_completion(c, launch['ref'], launch)
             if not proof:
                 return None
-            cache[slot] = (proof_key, proof.get('kind') == 'investigation')
-        return identity
+            requires_pad_done = proof.get('kind') == 'investigation'
+            if requires_pad_done:
+                legacy_pad.binding(c, launch)
+            cache[slot] = (proof_key, requires_pad_done)
+        return identity, launch if requires_pad_done else None
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return None
 
 
-def _lane_free_pad_skip(c, identity):
-    # The candidate was just revalidated. Only No-PR proof depends on Pad done.
-    slot = identity['slot']
-    cache = c['_lane_free_completions']
-    _, requires_pad_done = cache[slot]
-    if not requires_pad_done:
-        return None
+def _lane_free_pad_skip(c, launch):
     try:
         item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
-                         identity['ref'], '--format', 'json'], c['root'])
+                         launch['ref'], '--format', 'json'], c['root'])
+        legacy_pad.check_primary(c, launch, item)
         status = dispatcher.fields(item).get('status')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return 'pad_status_unavailable'
     if not status:
         return 'pad_status_unavailable'
     if status != 'done':
-        cache.pop(slot)
         return 'pad_not_done'
     return None
 
@@ -324,7 +321,7 @@ def _turn_limit_reports(c, s, ledger):
     return reports
 
 
-def alerts(s, c, lane_free=None):
+def alerts(s, c, lane_free=None, unconfirmed_lane_free=None):
     result = []
     def add(key, subject, body):
         result.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
@@ -338,7 +335,9 @@ def alerts(s, c, lane_free=None):
         for flag in b['flags']:
             if starting and flag in ('model_unknown', 'progress_unknown'):
                 continue
-            if flag == 'idle' and (b['path'] in (lane_free or {}) or _completed_idle(c, b)):
+            if flag == 'idle' and (b['path'] in (lane_free or {}) or
+                                   (b['path'] not in (unconfirmed_lane_free or {}) and
+                                    _completed_idle(c, b))):
                 continue
             body = f'{b["terminal"]} {b["path"]}; model={b["model"] or "unknown"}; flag={flag}'
             if flag in ('model_unknown', 'progress_unknown'):
@@ -1112,16 +1111,24 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     pending.extend(governor.advance(c, s, ledger))
     s['governor'] = ledger['governor']
     lane_free = {}
+    unconfirmed_lane_free = {}
     for builder in (s.get('inventory') or {}).get('builders', []):
         candidate = _lane_free_candidate(c, builder)
-        if candidate:
-            lane_free[builder['path']] = candidate
+        if not candidate:
+            continue
+        identity, investigation = candidate
+        # The same fresh Pad observation gates idle suppression and delivery.
+        if investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
+            unconfirmed_lane_free[builder['path']] = (identity, reason)
+        else:
+            lane_free[builder['path']] = identity
     failures = {error for error in s.get('errors', [])
                 if error.endswith(' collection unavailable')}
     previous_failures = ledger.get('collection_failure_streaks', {})
     streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in failures}
     ledger['collection_failure_streaks'] = streaks
-    active = alerts(s, c, lane_free) + pr_alerts + main_alerts(c, s, ledger, time.time())
+    active = (alerts(s, c, lane_free, unconfirmed_lane_free)
+              + pr_alerts + main_alerts(c, s, ledger, time.time()))
     active = [a for a in active if a['key'].removeprefix('error:') not in streaks
               or streaks[a['key'].removeprefix('error:')] >= 2]
     for alert in active:
@@ -1225,7 +1232,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     inventory = s.get('inventory')
     remaining = []
     failures = []
-    lane_free_skipped = []
     protected = set()
     reclassified_from = {}
     if current_g is not None:
@@ -1266,8 +1272,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             continue
         if event.get('lane_free'):
             identity = event['lane_free']
-            builder = next((b for b in (inventory or {}).get('builders', [])
-                            if b.get('path') == identity['slot']), {})
+            slot = identity['slot']
             candidate = _ready_candidate(c, identity)
             reported = _lane_free_reported(c, identity)
             if reported is True:
@@ -1277,15 +1282,15 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
                 # attempt, not the launch's right to a later completion request.
                 ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
                 continue
-            if reported is None or _lane_free_candidate(c, builder) != identity:
+            rejected, _ = unconfirmed_lane_free.get(slot, (None, None))
+            if rejected == identity:
+                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
+                continue
+            if reported is None or candidate is None or lane_free.get(slot) != identity:
                 # Unknown/busy observations defer, never authorize a decision alert.
                 remaining.append(event)
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
-                continue
-            if deliver and (reason := _lane_free_pad_skip(c, identity)):
-                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
-                lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})
                 continue
         if event.get('missing_ready') and event['missing_ready']['slot'] in lane_free:
             continue
@@ -1373,8 +1378,11 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
-    if lane_free_skipped:
-        report['lane_free_skipped'] = lane_free_skipped
+    if unconfirmed_lane_free:
+        report['lane_free_skipped'] = [
+            {'ref': identity['ref'], 'reason': reason}
+            for identity, reason in unconfirmed_lane_free.values()
+        ]
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report
