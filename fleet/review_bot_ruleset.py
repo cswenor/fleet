@@ -368,7 +368,8 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
                               _json(desired).splitlines(True), fromfile='live', tofile='proposed'))
     digest = hashlib.sha256(_json({'repo': c['repo'], 'repository_id': repository['id'], 'id': config.get('id'),
                                   'before': result['existing'], 'after': desired,
-                                  'source': bot.get('source'), 'apps': apps}).encode()).hexdigest()
+                                  'source': bot.get('source'), 'apps': apps,
+                                  'webhook_url': bot.get('webhook_url')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
         result['plan_id'] = save_plan(c, 'ruleset', digest, bootstrap_blockers=[],

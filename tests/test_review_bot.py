@@ -414,6 +414,17 @@ class ReviewBotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'current diff'):
                 ruleset(c, apply=True, plan_id=reviewed['plan_id'], github=self.client(c, live))
 
+    def test_ruleset_apply_requires_a_fresh_plan_after_webhook_migration(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        reviewed = ruleset(c, github=self.client(c, live))
+        self.raw['review_bot']['webhook_url'] = 'https://replacement.example/github'
+        c = self.load()
+        with patch('fleet.review_bot_ruleset.verify_pin', side_effect=AssertionError('stale plan reached apply')):
+            with self.assertRaisesRegex(ValueError, 'current diff'):
+                ruleset(c, apply=True, plan_id=reviewed['plan_id'], github=self.client(c, live))
+
     def test_changed_live_rules_invalidate_a_previously_reviewed_apply_plan(self):
         c = self.load()
         c['review_bot']['source'] = self.source()
