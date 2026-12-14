@@ -134,9 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 Main rechecks the live owner and branch, failing check, and canonical session
 progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.
 
-**TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
-how to restore Main delivery after a hook failure. Behavior is unchanged;
-TASK-428 tracks durable independent hook retries.
+**TASK-428:** Legacy [event hooks](../README.md#local-hooks) use durable jobs
+keyed by delivery receipt. Failed hooks retry independently of notice delivery,
+including after a restart reclassifies a receipted merge-group cancellation.
+Log mode is unchanged.
 
 **TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
