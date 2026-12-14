@@ -1,6 +1,6 @@
 # Fleet roadmap
 
-Single source of truth for fleet Main. Updated 2026-11-06. Owner direction:
+Single source of truth for fleet Main. Updated 2026-12-14. Owner direction:
 **fleet dogfoods its workflow; fleet Main coordinates all remaining phases and
 never implements. Project Alpha Main remains Project Alpha-only after handover.**
 
@@ -130,17 +130,20 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-458:** Main [checks former-slot pane identities manually](main/lane-cutover.md#verify-former-slots-before-attesting)
-and records positive exit evidence before cutover. This does not override
-legacy claims/import refusal; TASK-459 tracks automated disposition and blocks
-the Matters and Evermore cutovers.
+**TASK-449 / [Fleet #215](https://github.com/cswenor/fleet/pull/215):**
+[Legacy Fleet](main/installation.md#install-production-and-reporting) supports
+one active private config per repository. Findings requiring two configs against
+the same live legacy state are FOLLOW-UP under
+[Fleet's review scope](main/independent-review.md#threat-model); consuming
+projects retain their pinned scope. Existing safeguards are unchanged.
 
-**TASK-449:** [Legacy Fleet](main/installation.md#install-production-and-reporting)
-supports one active private config per repository. Findings that require
-different configs against the same live legacy state are non-blocking FOLLOW-UP
-in [Fleet's review scope](main/independent-review.md#threat-model); consuming
-projects retain their pinned scope. Runtime behavior and existing safeguards
-are unchanged.
+**TASK-454 / [Fleet #219](https://github.com/cswenor/fleet/pull/219):**
+Run-bound Main can [retire with `--attest-no-pr`](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+when the exact log-mode result is already settled without a `No-PR:` marker,
+the launch-bound Pad item is done, and no PR merged from the launch branch
+into the recorded repository at or after launch acceptance minus 60 seconds.
+Main records explicit evidence; ready, needs-next, idle and exit proofs are
+unchanged. Main used this path for TASK-440 after #217 closed unmerged (PLAN-9).
 
 **TASK-421:** For [unbound legacy investigations](main/retire-builders.md#unbound-legacy-investigation),
 Main uses verified manual exit and reconcile, not Pad status-only restart.
@@ -157,39 +160,19 @@ checks the Pad item captured at launch before a first merge-backed report or a
 pending Pad comment retry. A refused first report sends nothing and creates no
 receipt; a refused retry leaves the receipt pending and never resends.
 
-**TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
-remain the supported fallback. TASK-440 tracks stable stuck timers and
-notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
-
-**TASK-372:** Main can [repair a receiptless governor PARK](main/lane-cutover.md#repair-an-orphaned-governor-park)
-during quiescent legacy cutover when the pane is absent from a complete Orca
-roster. Reconcile behavior is unchanged; TASK-441 tracks automation.
-
-**TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
-Main rechecks the live owner and branch, failing check, and canonical session
-progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.
-
-**TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
-how to restore Main delivery after a hook failure. Behavior is unchanged;
-TASK-428 tracks durable independent hook retries.
-
 **TASK-408:** Legacy launch receipts bind [PARK and readiness handoffs](main/retire-builders.md#guarded-retirement)
 to the launched Pad workspace and item. Older receipts cannot use a Pad note as
 completion evidence. Disposable log mode is unchanged.
 
-**TASK-425 / TASK-430:** The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
-requires inspection of changed `.gitattributes` files and treats a binary
-summary for a text file as missing coverage. Both recipes require Git 2.41+
-with `--attr-source` and use the pinned target's committed attributes, except
-that changed `.gitattributes` always render as text. Ambient attributes are out
-of contract. TASK-429 requires reviewers to withhold on binary-summarized text
-deletions unless verified against the pinned base. TASK-434 tracks recipe
-support. Consumer re-sync is Main-owned.
-
-**TASK-433:** Both review recipes refuse a candidate `.gitattributes` with a
-leading UTF-8 BOM. They can review its removal from the target: the recipes
-warn and strip the BOM only from the diff's attribute source, keeping the
-original commits in the patch. Consumer re-sync is Main-owned.
+**TASK-425 / TASK-430 / TASK-433:** The
+[shared review policy](../.omp/skills/fleet/references/review-policy.md) requires
+coverage of attribute-affected text ([#200](https://github.com/cswenor/fleet/pull/200)).
+Both recipes require Git 2.41+ and use the pinned target's committed attributes;
+changed `.gitattributes` always render as text ([#202](https://github.com/cswenor/fleet/pull/202)).
+Ambient attributes are out of contract. The recipes refuse a candidate
+`.gitattributes` with a leading UTF-8 BOM; for target-side recovery they warn and
+strip the BOM only from the diff's attribute source
+([#205](https://github.com/cswenor/fleet/pull/205)). Consumer re-sync is Main-owned.
 
 **TASK-418:** Under the [shared review policy](../.omp/skills/fleet/references/review-policy.md),
 confirmed defects in byte-vendored Fleet files are filed with Fleet. The
@@ -322,10 +305,9 @@ checks out remote-only task branches from the exact origin tracking ref.
 Short-name tags do not shadow it; a missing or ambiguous discovered ref
 withholds launch in both lane modes.
 
-**TASK-244:** [Main checks live builder health](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
-before starting another lane when `status` flags `wrong_model`. TASK-384 adds
-the legacy admission snapshot check; exact provider revalidation at dispatch
-is tracked in TASK-388. Quota and PARK behavior are unchanged.
+**TASK-244 / TASK-384:** Guarded legacy restart checks the admission snapshot.
+The [Main pre-launch health check](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
+still applies when `status` flags `wrong_model`; quota and PARK behavior are unchanged.
 
 **TASK-331:** [Fleet manual publication](main/auto-merge.md#fleet-manual-publication)
 checks the live PR's base branch, base commit and head against the review receipt
@@ -396,6 +378,7 @@ Shared rollout is Main-owned.
 | 4 additional projects | Project Beta accepted; further rollout owner-gated | TASK-17 receipts below: merged project policy, real launch/thread/event/retirement and three-project the central host proof. Other candidates remain unapproved. |
 | Usage outcome | Before and after collected; retained local scope only | Fleet TASK-18; [results and coverage limits](metrics.md#after-result--nov-1320-utc). No measured savings. |
 | Guarded builder retirement | Implemented TASK-20; publication receipts retained on Pad/PR | One exit only after publication + exact idle/session proof; shell verified before normal fresh launch. Real scratch retirement/fresh Sol medium and refusal evidence below. |
+| Disposable lane log / legacy retirement | Fleet cut over on 2026-12-13; no other rehearsed project was ready on 2026-12-14 | PLAN-9 / TASK-334; TASK-456 readiness and TASK-457 removal inventory below. Owner decision pending. |
 
 **TASK-275:** Projects can opt into `BASELINE-ONLY` in generated builder
 instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
@@ -458,6 +441,65 @@ Review App behavior change or deployment.
 
 ## Remaining work and concrete acceptance
 
+### Documented outcomes and open remainders (2026-12-14)
+
+A documented outcome settles that task, not its implementation remainder.
+Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
+`cswenor/fleet-review-bot`; other PRs refer to `cswenor/fleet`.
+
+| Settled task(s) | Published behavior or operator guidance | Open remainder |
+|---|---|---|
+| TASK-405 | [#201](https://github.com/cswenor/fleet/pull/201): before acting on queued legacy [CI stall notices](main/supervisor-health.md#health-signals-and-wake-delivery), recheck live owner/branch, failing check and canonical session progress. | TASK-431: revalidate retries against the current occurrence and suppress stale retries. |
+| TASK-420 / TASK-428 | [#199](https://github.com/cswenor/fleet/pull/199): [restore delivery after a failing hook](../README.md#local-hooks). No retry fix; #206 closed unmerged. | TASK-436: durable independent hook jobs keyed by delivery receipt. |
+| TASK-429 | [#204](https://github.com/cswenor/fleet/pull/204): withhold on binary-summarized text deletions absent full pinned-base evidence. Recipe classification unchanged. | TASK-434: automate deleted-text classification. |
+| TASK-381 / TASK-438 / TASK-440 | [#208](https://github.com/cswenor/fleet/pull/208): [manual PR checks and Main-side deduplication](design/lane-event-log.md#manual-pr-notice-fallback); builders keep `watch-pr`. No producer shipped (#207 and #217 closed unmerged). | TASK-452: agree observation invariants with Main before coding stable stuck timers and IDs; blocks TASK-437 (Main wait delivery) and TASK-379 (Actions failures). |
+| TASK-388 | [#161](https://github.com/cswenor/fleet/pull/161): Main's pre-launch `wrong_model` check remains the control; #216 closed unmerged. | TASK-451: legacy dispatch-time provider revalidation. |
+| TASK-372 | [#209](https://github.com/cswenor/fleet/pull/209): [manual receiptless governor PARK repair](main/lane-cutover.md#repair-an-orphaned-governor-park) during quiescent legacy cutover, with the pane absent from a complete Orca roster. | TASK-441: automate safe reconciliation. |
+| TASK-417 | [#172](https://github.com/cswenor/fleet/pull/172): [manual moved-branch PARK workaround](main/launch-builders.md#brief-and-launch-builders); #190 and #218 did not ship. | TASK-453: protect untracked paths (including FIFOs) before explicit moved-branch resume; prove clean exact-SHA resume. |
+| TASK-458 | [#220](https://github.com/cswenor/fleet/pull/220): [inspect former-slot panes and record positive exit evidence](main/lane-cutover.md#verify-former-slots-before-attesting). No claims/import bypass. | TASK-459: accept evidenced former-slot dispositions in claims/attest and import; blocks Matters and Evermore. |
+| TASK-274 | [Bot #95](https://github.com/cswenor/fleet-review-bot/pull/95): GitHub's shared-head check ordering is documented; bot #94 closed unmerged. | TASK-422: prevent stale passing checks for open PRs sharing a head. |
+| TASK-359 / TASK-426 / TASK-427 | [Bot #97](https://github.com/cswenor/fleet-review-bot/pull/97): use `/rereview` before merging with pre-upgrade rollback history. No automatic backfill, durable review requirement or native fence shipped; TASK-426 was design-only and bot #103 closed unmerged. | TASK-460: durable full-review requirement; blocks TASK-455 and the deferred TASK-426 fence integration. |
+| TASK-329 | [Bot #74](https://github.com/cswenor/fleet-review-bot/pull/74) documents retained App greens after an exact-head blocker; use `/rereview` and require a passing result before merge. Bot #102 closed without a new grant fence. | TASK-455: repair cached greens and omitted-group receipts; also tracks deferred rollback-fence integration. |
+| TASK-338 | [Bot #80](https://github.com/cswenor/fleet-review-bot/pull/80): same-ID replacement settlement limitation; design validation did not ship a fix. | TASK-444: exact-origin settlement, with broader design and priority decision before code. |
+| TASK-397 | [Bot #84](https://github.com/cswenor/fleet-review-bot/pull/84): bare fix-citation list limitation; bot #101 closed unmerged. | TASK-442: agree citation grammar with Main before another parser change. |
+| TASK-362 | [Bot #100](https://github.com/cswenor/fleet-review-bot/pull/100): README-only rollback limitation; neither structural dependency tracking nor the line-less slice shipped. | TASK-439: original-blob absence and tree-aware source lookup; TASK-396: line-less original-file dependencies. |
+
+### PLAN-9 — Legacy retirement (owner decision pending)
+
+TASK-456 rehearsed imports on read-only copies. None of the five projects
+was ready; a successful import of blocking folds is not vacancy proof.
+
+| Proposed order (not approved) | Rehearsal blockers and owning Main's next step |
+|---|---|
+| 1. Email Sherpa | Both lanes `LEGACY_UNRESOLVED`: drain TASK-632's pending question and prove both exact exits before pane closure; disposition PARK history. |
+| 2. Muster | Both lanes `LEGACY_INPUT_PENDING`: drain pending decisions and steering, prove both exits and disposition two STOPs and PARK history. |
+| 3. mp-web-app | `LEGACY_INPUT_PENDING`: disposition the STOP and older decisions; verify lane 1's pane and prove TASK-290's exit. An empty lane is not exit evidence. |
+| 4. Matters | Import refuses former `matters-lane3` despite exact reconciliation in its history. Preserve receipts, resolve current lanes and STOP/PARK claims, and wait for TASK-459. |
+| 5. Evermore | Import refuses eight former unconfigured paths with unproven exits. Resolve those claims through TASK-459, drain the four configured lanes and historical decisions, and disposition the active launch-backed PARK and four STOPs. |
+
+If the owner approves rollout and sets the order, each owning Main follows the
+[cutover runbook](main/lane-cutover.md):
+quiesce legacy writes, drain native input and decisions, record exact exits
+and claim dispositions, prove configured lanes empty, attest the reviewed
+digest, and verify `import_free` folds and fresh inventory-checked capacity
+before switching.
+Verify the live journal authority, native inbox, supervisor snapshots and
+`watch-pr` after switching, plus Central where configured. Keep pinned
+rollback tooling and private backups; config-only rollback ends at the first
+log-mode lifecycle write. No rollout or restart approval follows from the rehearsal.
+
+TASK-457 inventories about **5,055 Python LOC** and **35 legacy-only Pad task
+closure candidates**, not approved deletions. Before removing legacy mode, prove
+clean-project slot bootstrap and observation-only service setup on Linux and
+macOS, retain a supported Review Bot provisioning/arming path where used, and
+agree replacements or manual controls for missing legacy behavior. After all
+cutovers and a retention decision, preserve the importer in pinned migration
+tooling and keep historical journal readers and claim provenance. Remove
+legacy wakes/delivery and governor first, then legacy steering, threads, PARK,
+retirement and launch paths; simplify config and docs last. Close legacy-only
+remainders as obsolete only when the relevant paths are removed. Preserve
+shared quota, `watch-pr`, Central and bound Run delivery.
+
 ### TASK-256 — One append-only event log per lane
 
 Owner decision (2026-12-12): replace scattered lifecycle records with a per-slot
@@ -488,11 +530,8 @@ TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#dispo
 for an exact settled attempt whose replacement PR merged after launch in the
 same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
 For work moved to a replacement branch, use the [manual PARK workaround](main/launch-builders.md#brief-and-launch-builders).
-Automatic resume-branch selection is tracked in fleet Pad TASK-398.
-TASK-454 adds retirement-only `--attest-no-pr` for Run-bound Main when the
-exact settled result lacks a `No-PR:` marker, the launch-bound Pad item is
-done, and no PR merged from the launch branch at or after the 60-second
-lookback before acceptance.
+The automatic moved-branch resume attempts under TASK-398 and TASK-417 did
+not ship; TASK-453 holds the remaining work.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.
@@ -531,8 +570,7 @@ TASK-364 enables the [Main commands](design/lane-event-log.md#disposable-supervi
 without consulting legacy lane state. TASK-365 enables the read-only
 [ready queue](../README.md#main-confirmed-ready-queue) for log-mode Main. It
 ranks tasks by Pad priority and requires fresh quota for the effective provider
-and an imported vacant lane. Main owns cutover and legacy retirement. The
-log-mode supervisor remains observation-only.
+and an imported vacant lane. The log-mode supervisor remains observation-only.
 TASK-370 rechecks quota report age after the last external observation and before
 the log-mode reservation and dispatch intent. If a report is stale at that check,
 Fleet leaves the lane journal unchanged. A passing check does not guarantee
@@ -542,7 +580,8 @@ including the launch after guarded restart. Legacy refusal records no dispatch
 intent and sends no builder input.
 TASK-367 adds a legacy Main attestation for the complete claim set after
 guarded retirement and verified vacant slots, and the
-[live cutover and rollback runbook](main/lane-cutover.md). No live flip yet.
+[live cutover and rollback runbook](main/lane-cutover.md). Fleet's later live
+cutover and the remaining project gates are recorded under PLAN-9 above.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
