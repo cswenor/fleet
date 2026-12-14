@@ -433,6 +433,13 @@ def _record_next_report(c, launch_id, report):
         state.write(c, 'needs-next', reports)
 
 
+def _check_launch_pad_item(c, launch):
+    legacy_pad.binding(c, launch)
+    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
+                     launch['ref'], '--format', 'json'], c['root'])
+    legacy_pad.check_primary(c, launch, item)
+
+
 def ready(c, next_ref, body=''):
     """Report a settled primary launch's next handoff, never resend an uncertain send."""
     _name(next_ref)
@@ -461,13 +468,11 @@ def ready(c, next_ref, body=''):
                     raise ValueError('ready already targets a different next ref')
                 if not report.get('message_id'):
                     raise ValueError('ambiguous ready send; reconcile native inbox before retrying; never resend')
-                # Returning a completed pre-upgrade receipt does not reuse its Pad note.
-                if 'pad_workspace' in launch or not report.get('recorded'):
-                    legacy_pad.binding(c, launch)
                 if not report.get('recorded'):
-                    item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
-                                     ref, '--format', 'json'], c['root'])
-                    legacy_pad.check_primary(c, launch, item)
+                    _check_launch_pad_item(c, launch)
+                elif 'pad_workspace' in launch:
+                    # Returning a completed pre-upgrade receipt does not reuse its Pad note.
+                    legacy_pad.binding(c, launch)
             else:
                 if state.read(c, 'needs-next', {}).get(key):
                     raise ValueError('launch already requested a next ref; use its native thread')
@@ -527,12 +532,16 @@ def needs_next(c, ref):
             reports = state.read(c, 'needs-next', {})
             report = reports.get(key)
             known = _launch_report(task, key, 'needs_next')
-            if known and known.get('message_id') and not (report or {}).get('message_id'):
-                _record_next_report(c, key, known)
+            repair_shared = known and known.get('message_id') and not (report or {}).get('message_id')
+            if repair_shared:
                 report = known
             if report:
                 if not report.get('message_id'):
                     raise ValueError('ambiguous needs-next send; reconcile native inbox; never resend')
+                if not report.get('recorded'):
+                    _check_launch_pad_item(c, launch)
+                if repair_shared:
+                    _record_next_report(c, key, report)
             else:
                 if _launch_report(task, key, 'ready'):
                     raise ValueError('launch already has a ready report; use its native thread')

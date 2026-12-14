@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-424:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
+retries record a pending Pad comment only on the item captured at launch.
+Refused retries leave the receipt pending and never resend the native question.
+
 **TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
 remain the supported fallback. TASK-440 tracks stable stuck timers and
 notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
