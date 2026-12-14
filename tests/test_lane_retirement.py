@@ -201,15 +201,37 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().phase, 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
 
-    def test_error_retirement_refuses_if_main_loses_run_binding_during_preflight(self):
+    def test_error_retirement_refuses_if_main_loses_run_binding_during_builder_proof(self):
         self.error_checkout()
         before = self.journal.read_bytes()
         bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
-        with patch.object(lane_retirement.steering, 'request', side_effect=[bound, {'run': None}]):
+
+        def prove(*_args, **_kwargs):
+            bound['run'] = None
+            return {'process': self.process, 'digest': 'session-digest'}
+
+        self.idle.side_effect = prove
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
             with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
                 self.retire_error()
         self.assertEqual(self.journal.read_bytes(), before)
         self.assertEqual(self.actions, [])
+
+    def test_error_retirement_requires_exact_ids_for_all_unacknowledged_steering(self):
+        _, _, _, note = self.error_checkout()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**attempt, 'steering': {
+            'first': {'status': 'sent', 'message_id': 'msg_first'},
+            'second': {'status': 'sent', 'message_id': 'msg_second'},
+            'ack': {'status': 'sent', 'message_id': 'msg_ack', 'acknowledged_at': 1},
+        }})
+        note['body'] += '\nSteering: msg_first\nSteering: msg_second_extra'
+        with self.assertRaisesRegex(ValueError, r'Pad note for: msg_second$'):
+            self.retire_error()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+        note['body'] += '\nSteering: msg_second'
+        self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
+        self.assertEqual(self.fold().evidence['error_ended']['outstanding_steering'], ['msg_first', 'msg_second'])
 
     def test_error_retirement_refuses_without_bound_main_backup_and_exact_pad_note(self):
         git, backup, _, note = self.error_checkout()
