@@ -60,13 +60,6 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     actual = str(Path(git('rev-parse', '--show-toplevel').strip()).resolve())
     if actual != str(Path(slot).resolve()):
         raise ValueError('park requires the actual launched git worktree')
-    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
-        raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
-    index = git('ls-files', '-v', '-z', text=False)
-    if re.search(rb'(?:^|\x00)[a-zS] ', index):
-        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    if git('status', '--porcelain', '--untracked-files=no').strip():
-        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     untracked = git('ls-files', '--others', '--exclude-standard', '-z', text=False)
     tolerated = []
     untracked_count = 0
@@ -98,6 +91,15 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     if (not item.get('id') or not item.get('workspace_id')
             or note.get('item_id') != item['id'] or note.get('workspace_id') != item['workspace_id']):
         raise ValueError('park requires the exact resume-note comment on the current Pad item')
+
+    # Check tracked files after the remote and Pad reads, just before journaling.
+    if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':
+        raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
+    index = git('ls-files', '-v', '-z', text=False)
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+    if git('status', '--porcelain', '--untracked-files=no').strip():
+        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
     return branch, head, tolerated, untracked_count
 
 

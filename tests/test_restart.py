@@ -638,11 +638,25 @@ class RetirementTests(unittest.TestCase):
             conditional.write_text('[remote "origin"]\n\tpushurl = git@github.com:someone/fork.git\n')
             git('config', '--local', 'includeIf.onbranch:task-1-piece-*.path', str(conditional))
 
+        rules = Path(self.slot) / 'RULES.md'
+        save_during = None
+
         def git_transport(argv, cwd, **kwargs):
             # Real Git checks the configured URLs; only network operations are local.
             if argv[:1] == ['git'] and argv[1] in ('fetch', 'ls-remote'):
                 argv = ['git', '-c', f'url.{origin}.insteadOf={fetch}', *argv[1:]]
+                if save_during == 'remote' and 'ls-remote' in argv:
+                    rules.write_text('saved during remote lookup\n')
             return commands.run(argv, cwd, **kwargs)
+
+        def pad_read(argv, cwd):
+            if argv[4] == 'comments':
+                return [{'id': 'resume', 'body': 'Resume on the pushed branch.',
+                         'created_at': '2099-01-01T00:00:00Z',
+                         'item_id': 'item', 'workspace_id': 'workspace'}]
+            if save_during == 'Pad':
+                rules.write_text('saved during Pad item lookup\n')
+            return {'id': 'item', 'workspace_id': 'workspace'}
 
         queried = []
 
@@ -786,11 +800,7 @@ class RetirementTests(unittest.TestCase):
                     patch.object(restart.threads, 'orca', side_effect=self.orca), \
                     patch.object(restart.threads, 'pad'), \
                     patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}) as park_send, \
-                    patch.object(parking, 'json_run', side_effect=lambda argv, cwd: [{
-                        'id': 'resume', 'body': 'Resume on the pushed branch.',
-                        'created_at': '2099-01-01T00:00:00Z',
-                        'item_id': 'item', 'workspace_id': 'workspace'}] if argv[4] == 'comments'
-                        else {'id': 'item', 'workspace_id': 'workspace'}):
+                    patch.object(parking, 'json_run', side_effect=pad_read):
                 opened = invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
                 for name, value in (('GIT_INDEX_FILE', str(Path(self.slot) / 'alternate-index')),
                                     ('GIT_DIR', ''), ('GIT_WORK_TREE', ''), ('GIT_COMMON_DIR', '')):
@@ -804,7 +814,6 @@ class RetirementTests(unittest.TestCase):
                     error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
                     self.assertIn('assume-unchanged or skip-worktree', error)
                     git('update-index', '--no-' + flag, 'RULES.md')
-                rules = Path(self.slot) / 'RULES.md'
                 original = rules.read_bytes()
                 git('sparse-checkout', 'set', '--no-cone', '/private-note')
                 self.assertFalse(rules.exists())
@@ -812,6 +821,14 @@ class RetirementTests(unittest.TestCase):
                 error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
                 self.assertIn('sparse checkout', error)
                 git('sparse-checkout', 'disable')
+                for save_during in ('remote', 'Pad'):
+                    with self.subTest(save_during=save_during):
+                        error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                        self.assertIn('clean tracked worktree', error)
+                        self.assertEqual(state.read(self.c, 'parks', {}), {})
+                        park_send.assert_not_called()
+                        rules.write_bytes(original)
+                save_during = None
                 parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
             self.assertEqual(opened['attempt'], launch['id'])
             self.assertEqual(parked['branch'], launch['branch'])
