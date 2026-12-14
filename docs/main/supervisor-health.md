@@ -56,14 +56,11 @@ event for `builder.stall_minutes` (60), or an owned open PR's terminal failed/
 cancelled CI older than `builder.stall_after_ci_minutes` (20) with no later event
 in working/idle/draft UI. CI counts only when the PR head is from the project
 repository; a matching fork branch or unknown head repository does not count.
-Before retrying a CI-only alert, the legacy supervisor requires the same
-builder and PR head to still meet that rule. It reports obsolete retries in
-`ci_stall_skipped` and defers retries when GitHub or builder evidence is
-unavailable and the known evidence does not rule out the stall. This makes
-no extra GitHub reads. Independent no-progress alerts
-retain normal retries. Older alerts that include failed PRs but do not
-record the trigger require either a current no-progress stall or matching
-CI stall evidence.
+The legacy supervisor drops a queued CI-only alert when the current snapshot
+shows its PR evidence is all from forks or superseded heads. It records the
+reason in `ci_stall_skipped`. Retrying when the evidence is unavailable or
+inconclusive is unchanged, and there are no extra GitHub reads. Independent
+no-progress alerts retain normal retries.
 Both thresholds are per-project config. Background UI
 (live async-job ⚙ indicator) counts as progress and never raises stalled under
 either rule. Spinner output alone is not progress. Unknown launch/log evidence

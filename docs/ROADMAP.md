@@ -131,8 +131,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-403:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
-drops queued CI-only stall alerts when the same builder and project PR head
-no longer meet the stall rule. Independent no-progress retries are unchanged.
+drops queued CI-only stall alerts when their PR evidence is confirmed to be
+from forks or superseded heads. Independent no-progress retries are unchanged.
 
 **TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
 uses the same project-repository head rule as Central. A same-named fork branch

@@ -84,7 +84,9 @@ class IdleCollectionTests(unittest.TestCase):
             pr['head']['repo'] = {'full_name': name} if name else None
             self.prs.append(pr)
         collected = self.collect({})
-        self.assertEqual([pr['number'] for pr in collected['prs'] if pr['head_in_project']], [1])
+        self.assertEqual([(pr['number'], pr['head_in_project'], pr['head_repo_known'])
+                          for pr in collected['prs']],
+                         [(1, True, True), (2, False, True), (3, False, True), (4, False, False)])
 
     def test_collection_refuses_pr_from_a_different_repository(self):
         self.prs = [self.pr('closed', merged=self.now)]

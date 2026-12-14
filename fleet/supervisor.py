@@ -21,11 +21,7 @@ def digest(value):
 
 def event_signature(event):
     if 'occurrence' in event:
-        content = [event['subject'], event['occurrence'], event.get('type', 'status')]
-        if event.get('ci_stall_prs') == []:
-            # A newly independent stall must not dedupe against a CI-only retry.
-            content.append('no-progress stall')
-        return digest(content)
+        return digest([event['subject'], event['occurrence'], event.get('type', 'status')])
     content = [event['subject'], event['body'], event.get('branch')]
     if event.get('type', 'status') != 'status':
         content.append(event['type'])
@@ -1009,7 +1005,7 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def _queued_ci_stall_prs(event):
+def _queued_ci_stall_prs(event, builders):
     if not (event['key'].startswith('health:') and ':stalled:' in event['key']):
         return ()
     if 'ci_stall_prs' in event:
@@ -1017,40 +1013,38 @@ def _queued_ci_stall_prs(event):
 
     # Legacy alerts recorded failed PR context but not the original cause.
     occurrence = event.get('occurrence')
-    return ([[pr['number'], pr.get('head')] for pr in occurrence[4] if pr['failed_checks']]
-            if occurrence else ())
+    if not occurrence or any(
+            b.get('no_progress_stall')
+            and [b['terminal'], b.get('incarnation_id'), b.get('launch_id')] == occurrence[:3]
+            for b in builders):
+        return ()
+    return [(pr['number'], pr.get('head')) for pr in occurrence[4] if pr['failed_checks']]
 
 
-def _ci_stall_current(inventory, current_g, event, prs):
-    """Distinguish obsolete evidence (False) from unavailable evidence (None)."""
-    terminal, incarnation, launch = event['occurrence'][:3]
-    if inventory is not None:
-        for b in inventory['builders']:
-            if b['terminal'] != terminal:
-                continue
-            if (b.get('shell_ready') or b.get('incarnation_id') not in (None, incarnation)
-                    or b.get('launch_id') not in (None, launch)):
-                return False
-            ui = b.get('ui_state')
-            if (not b['connected'] or not b.get('incarnation_id') or not b.get('launch_id')
-                    or ui in (None, 'unknown')
-                    or (ui in ('working', 'idle', 'draft') and not b.get('progress'))):
-                break
-            if 'ci_stall_prs' not in event and b.get('no_progress_stall'):
-                return True
-            if current_g is not None:
-                return any(pr in prs for pr in b.get('ci_stall_prs', ()))
-            break
+def _drop_obsolete_ci_stalls(ledger, current_g, inventory):
+    if not current_g or not ledger['pending']:
+        return []
+    prs = {pr['number']: pr for pr in current_g['prs']}
+    builders = (inventory or {}).get('builders', ())
+    prior = ledger['active_alerts']
+    skipped, remaining = [], []
+    for event in ledger['pending']:
+        evidence = _queued_ci_stall_prs(event, builders)
+        if evidence and all(
+                (pr := prs.get(number)) is not None and (
+                    (pr.get('head_repo_known') and pr.get('head_in_project') is False)
+                    or (head and pr.get('head') and head != pr['head']))
+                for number, head in evidence):
+            skipped.append({'key': event['key'], 'reason': 'queued CI evidence is from a fork or changed PR head'})
+            # Cancel this undelivered occurrence, not a newer active signature.
+            key = event['key'].rsplit(':', 1)[0]
+            if isinstance(prior, dict) and prior.get(key) == event_signature(event):
+                del prior[key]
         else:
-            if not inventory.get('partial'):
-                return False
-    # Incomplete builder evidence does not erase the retry. GitHub may still
-    # independently rule out every queued project PR/head.
-    if current_g is not None and not any(
-            health.open_project_pr(pr) and [pr['number'], pr.get('head')] in prs
-            for pr in current_g['prs']):
-        return False
-    return None
+            remaining.append(event)
+    if skipped:
+        ledger['pending'][:] = remaining
+    return skipped
 
 
 def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
@@ -1090,6 +1084,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     # Churn retries are projections of the current observation/config, not stale mail.
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
+    ci_stall_skipped = _drop_obsolete_ci_stalls(ledger, current_g, s.get('inventory'))
     repo_id = current_g.get('repo_id') if current_g is not None else None
     if repo_id is not None:
         # Persist these removals with the cycle's first ledger write, before delivery.
@@ -1260,7 +1255,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     remaining = []
     failures = []
     lane_free_skipped = []
-    ci_stall_skipped = []
     protected = set()
     if current_g is not None:
         reclassified = []
@@ -1277,17 +1271,6 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
             reclassified.append(updated)
         pending = reclassified
     for event in pending:
-        if prs := _queued_ci_stall_prs(event):
-            eligible = _ci_stall_current(inventory, current_g, event, prs)
-            if eligible is None:
-                remaining.append(event)
-                continue
-            if not eligible:
-                ci_stall_skipped.append({
-                    'key': event['key'],
-                    'reason': 'no matching project PR/head still stalls this builder',
-                })
-                continue
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
             launch = state.read(c, 'launches', {}).get(slot, {})

@@ -40,8 +40,6 @@ class StalledTests(unittest.TestCase):
         if args[:2] == ('worktree', 'list'):
             return {'worktrees': [{'id': 'tree', 'repoId': 'repo', 'path': '/slot', 'branch': 'task-61'}]}
         if args[:2] == ('terminal', 'list'):
-            if self.ui == 'omitted':
-                return {'terminals': [], 'hostScope': {'omittedHostIds': ['scratch-host']}}
             return {'terminals': [self.terminal]}
         if args[:2] == ('orchestration', 'run-current'):
             return {'run': None}
@@ -108,7 +106,8 @@ class StalledTests(unittest.TestCase):
         failed = {'id': 87, 'name': 'CI', 'conclusion': 'failure',
                   'completed_at': '1970-01-01T00:02:40Z'}
         pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'head': 'old',
-              'head_in_project': True, 'checks': [failed], 'url': 'https://example/pr/7',
+              'head_in_project': True, 'head_repo_known': True, 'checks': [failed],
+              'url': 'https://example/pr/7',
               'comments': [], 'reviews': []}
         c = {**self.c, 'repo': 'owner/scratch', 'hooks': {},
              'coordinator': {'terminal': 'main', 'run': 'run-scratch', 'wake': False,
@@ -144,15 +143,13 @@ class StalledTests(unittest.TestCase):
                 ('old independent', True, recovered, 'working', 1, fork, 'idle', 'send'),
                 ('project', False, pr, 'idle', 1, pr, 'idle', 'send'),
                 ('new failed head', False, pr, 'idle', 1, {**pr, 'head': 'new'}, 'idle', 'drop'),
-                ('recovered', False, pr, 'idle', 1, recovered, 'idle', 'drop'),
+                ('fork then project', False, pr, 'idle', 1, fork, 'idle', 'drop'),
+                ('recovered', False, pr, 'idle', 1, recovered, 'idle', 'send'),
+                ('closed at same head', False, pr, 'idle', 1, {**pr, 'state': 'closed'}, 'idle', 'send'),
                 ('no-progress', False, pr, 'working', 1, fork, 'idle', 'send'),
-                ('missing GitHub', False, pr, 'idle', 1, None, 'idle', 'defer'),
-                ('missing screen', False, pr, 'idle', 1, pr, 'unavailable', 'defer'),
-                ('omitted host', False, pr, 'idle', 1, pr, 'omitted', 'defer'),
-                ('omitted host with fork', False, pr, 'idle', 1, fork, 'omitted', 'drop'),
-                ('missing launch', False, pr, 'idle', 1, pr, 'idle', 'defer'),
-                ('replacement launch', False, pr, 'idle', 1, pr, 'idle', 'drop'),
-                ('CI replaced by independent', False, pr, 'working', 10, pr, 'working', 'drop')):
+                ('missing GitHub', False, pr, 'idle', 1, None, 'idle', 'send'),
+                ('unknown head repo', False, pr, 'idle', 1, {**fork, 'head_repo_known': False}, 'idle', 'send'),
+                ('missing screen', False, pr, 'idle', 1, pr, 'unavailable', 'send')):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
                 c['_state'] = directory
                 c['builder'] = {**self.c['builder'], 'stall_minutes': old_minutes}
@@ -172,12 +169,6 @@ class StalledTests(unittest.TestCase):
                     queued.pop('ci_stall_prs', None)
                     state.write(c, 'supervisor', ledger)
                 c['builder']['stall_minutes'] = 1
-                if label == 'missing launch':
-                    state.write(c, 'launches', {})
-                if label == 'replacement launch':
-                    state.write(c, 'launches', {'/slot': {**self.record, 'id': 'replacement'}})
-                if label == 'CI replaced by independent':
-                    c['builder']['stall_after_ci_minutes'] = 10
                 self.ui = new_ui
                 sent = []
 
@@ -190,17 +181,15 @@ class StalledTests(unittest.TestCase):
                 key = queued['key']
                 pending = state.read(c, 'supervisor')['pending']
                 self.assertEqual(key in sent, outcome == 'send')
-                self.assertEqual(key in [event['key'] for event in pending], outcome == 'defer')
+                self.assertNotIn(key, [event['key'] for event in pending])
                 if outcome == 'drop':
-                    self.assertIn({'key': key, 'reason': 'no matching project PR/head still stalls this builder'},
+                    self.assertIn({'key': key, 'reason': 'queued CI evidence is from a fork or changed PR head'},
                                   report['ci_stall_skipped'])
-                if label == 'CI replaced by independent':
-                    self.assertEqual(len(sent), 1)  # Only the new independent stall reaches Main.
-                if outcome == 'defer':
-                    state.write(c, 'launches', {'/slot': self.record})
-                    self.ui = 'idle'
+                if label == 'fork then project':
+                    self.assertEqual(sent, [])
                     serve(pr, send)
-                    self.assertIn(key, sent)
+                    self.assertEqual(len(sent), 1)
+                    self.assertNotIn(key, sent)
 
     def test_background_failed_pr_never_stalls(self):
         self.ui = 'background'
