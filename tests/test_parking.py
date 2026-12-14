@@ -127,7 +127,11 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
 
     def test_explicit_park_records_moved_branch_and_exact_head(self):
-        self.branch = 'wip/moved'
+        self.branch = 'task-456-wip'
+        self.tracking_head = self.head
+        with self.assertRaisesRegex(ValueError, 'must be task-1-<suffix>'):
+            parking.parked(self.c, 'TASK-1', 'resume', resume_branch=self.branch)
+        self.branch = 'task-1-moved'
         self.tracking_head = 'b' * 40
         with self.assertRaisesRegex(ValueError, 'match HEAD'):
             parking.parked(self.c, 'TASK-1', 'resume', resume_branch=self.branch)

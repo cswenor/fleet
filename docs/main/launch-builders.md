@@ -90,6 +90,8 @@ branch and full `HEAD` SHA. From the configured Main terminal, pass both explici
 fleet --config CONFIG launch TASK-N --slot SLOT --resume-branch NAME --resume-sha SHA
 ```
 
+Use a branch named `task-n-<suffix>` for the same task (e.g. `task-123-moved`).
+If WIP is on another name, push it under the same-task prefix before PARK.
 Fleet fetches origin and requires `refs/remotes/origin/NAME` to be exactly `SHA`.
 If the local branch already exists it must also be exactly `SHA`; Fleet does
 not reset it or require upstream tracking. Without the flags, there is no

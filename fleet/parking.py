@@ -109,6 +109,12 @@ def _evidence(c, ref, launch, slot, resume_note, attempt, resume_branch):
     return branch, head, tolerated, untracked_count
 
 
+def require_resume_branch(ref, branch):
+    prefix = ref.lower() + '-'
+    if not branch.startswith(prefix) or branch == prefix:
+        raise ValueError(f'--resume-branch must be {prefix}<suffix> for {ref}')
+
+
 def require_resume_tracking_ref(git, branch, head):
     ref = 'refs/remotes/origin/' + branch
     try:
@@ -123,6 +129,8 @@ def parked(c, ref, resume_note, *, resume_branch=None):
     name = threads._name(ref)
     if not isinstance(resume_note, str) or not resume_note.strip():
         raise ValueError('park requires a resume-note comment ID')
+    if resume_branch is not None:
+        require_resume_branch(ref, resume_branch)
     caller = threads.identity(c)
     with state.lock(c, 'launcher', operation='thread parked'):
         matches = [(slot, launch) for slot, launch in state.read(c, 'launches', {}).items()

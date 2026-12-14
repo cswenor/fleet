@@ -8,8 +8,9 @@ commit/push WIP, write a concrete Pad resume comment, then make
 action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.
 Without an override, PARK checks the canonical attempt branch in legacy mode
-or the journaled launch branch in log mode. If work moved, push the current
-branch, ensure `refs/remotes/origin/NAME` matches `HEAD`, and name both in the
+or the journaled launch branch in log mode. If work moved, use a branch named
+`task-n-<suffix>` for the same task (e.g. `task-123-moved`). Push it, ensure
+`refs/remotes/origin/NAME` matches `HEAD`, and name both in the
 Pad resume note. Add `--resume-branch NAME` to `thread parked`. Fleet checks
 both the tracking ref and the live pushed head and records the branch and
 exact SHA. A retry must use the same flag value. Main can pass the pair

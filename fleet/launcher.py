@@ -791,10 +791,12 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_branch=None, 
     if (resume_branch is None) != (resume_sha is None):
         raise ValueError('--resume-branch and --resume-sha must be supplied together')
     if resume_branch is not None:
+        from .parking import require_resume_branch
         from .steering import _main_terminal
         _main_terminal(c, operation='explicit resume')
         if not slot:
             raise ValueError('explicit resume requires --slot')
+        require_resume_branch(ref, resume_branch)
         if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', resume_sha):
             raise ValueError('--resume-sha must be a full lowercase commit SHA')
     if _keep_uncommitted and not _locked:
@@ -859,11 +861,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_branch=None, 
             if not existing:
                 raise ValueError('explicit resume requires an existing lane checkout')
             try:
-                checked = run(['git', 'check-ref-format', '--branch', resume_branch], chosen).strip()
+                run(['git', 'check-ref-format', '--branch', resume_branch], chosen)
             except CommandError as exc:
-                raise ValueError('--resume-branch must be a short Git branch name') from exc
-            if checked != resume_branch or resume_branch.startswith('refs/'):
-                raise ValueError('--resume-branch must be a short Git branch name')
+                raise ValueError('--resume-branch must be a valid Git branch name') from exc
         if logged:
             if not existing:
                 raise ValueError('log mode requires an existing Orca worktree in the configured slot')
@@ -1204,8 +1204,6 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                    'untracked_files': untracked_files, 'untracked_count': untracked_count,
                    'preserved_tracked_files': tracked_files,
                    'receipt': result, 'prompt': str(prompt_path), 'overlay': str(overlay)}
-        if resume_branch is not None:
-            receipt['resume_sha'] = resume_sha
         state.write(c, 'last-launch', receipt)
         # No native I/O in this commit section: acknowledgments serialize only
         # against publication, never against the slow launcher operation.

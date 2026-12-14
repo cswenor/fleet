@@ -404,8 +404,8 @@ TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#dispo
 for an exact settled attempt whose replacement PR merged after launch in the
 same repository. Ordinary `--pr` and readiness are unchanged.
 TASK-398 adds [explicit PARK and Main-attested resume](main/launch-builders.md#brief-and-launch-builders)
-on a moved branch at the exact pushed SHA, without changing ordinary launch,
-admission or retirement.
+on a moved branch under the same task's prefix at the exact pushed SHA, without
+changing ordinary launch, admission or retirement.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

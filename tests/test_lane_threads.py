@@ -404,17 +404,22 @@ class LaneThreadTests(unittest.TestCase):
 
     def test_disposable_cli_parks_moved_branch_only_with_matching_tracking_ref(self):
         git, _, _ = self.park_checkout()
-        branch = 'wip/moved'
-        git('switch', '-c', branch)
+        git('switch', '-c', 'task-456-wip')
         git('commit', '--allow-empty', '-m', 'WIP')
         head = git('rev-parse', 'HEAD')
+        git('update-ref', 'refs/remotes/origin/task-456-wip', head)
+        self.remote['ref'].update(name='task-456-wip', target={'oid': head})
+        with self.assertRaisesRegex(ValueError, 'must be task-1-<suffix>'):
+            self.park(resume_branch='task-456-wip')
+        branch = 'task-1-moved'
+        git('branch', '-m', branch)
         self.remote['ref'].update(name=branch, target={'oid': head})
         tracking = f'refs/remotes/origin/{branch}'
         git('tag', tracking, head)
         with self.assertRaisesRegex(ValueError, 'journaled task branch'):
             self.park()
         with self.assertRaisesRegex(ValueError, 'match the checked-out branch'):
-            self.park(resume_branch='task-1')
+            self.park(resume_branch='task-1-other')
         with self.assertRaisesRegex(ValueError, 'match HEAD'):
             self.park(resume_branch=branch)
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')

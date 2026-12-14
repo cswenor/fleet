@@ -613,8 +613,9 @@ class RestartTests(unittest.TestCase):
         git('switch', '-c', 'previous-lane')
         git('commit', '--allow-empty', '-m', 'Parked WIP')
         parked = git('rev-parse', 'HEAD')
-        branch = 'wip/moved'
-        git('push', 'origin', f'{base}:refs/heads/main', f'{parked}:refs/heads/{branch}')
+        branch = 'task-123-moved'
+        git('push', 'origin', f'{base}:refs/heads/main', f'{parked}:refs/heads/{branch}',
+            f'{parked}:refs/heads/task-456-wip')
         git('switch', 'task-123-original')
         git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
         git('tag', f'refs/remotes/origin/{branch}', base)
@@ -648,6 +649,8 @@ class RestartTests(unittest.TestCase):
             exact = ('--resume-branch', branch, '--resume-sha', parked)
             with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'):
                 refuses('requires the configured Main terminal', *exact)
+            for unsafe_branch in ('task-456-wip', 'wip/task-456', 'task-123-', 'task-1234-wip'):
+                refuses('must be task-123-<suffix>', '--resume-branch', unsafe_branch, '--resume-sha', parked)
             refuses(f'expected {base}', '--resume-branch', branch, '--resume-sha', base)
             # Delete on the bare remote without removing the lane's cached ref.
             git('--git-dir=' + remote, 'update-ref', '-d', f'refs/heads/{branch}')
@@ -2304,7 +2307,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
 
     def test_explicit_resume_reuses_matching_local_branch(self):
-        branch = 'wip/moved'
+        branch = 'task-123-moved'
         self.git('switch', '-c', branch)
         self.commit()
         self.git('push', 'origin', 'HEAD')
@@ -2313,6 +2316,11 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.prepare(resume_branch=branch, resume_sha=head), branch)
         self.assertEqual(self.git('branch', '--show-current').strip(), branch)
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), head)
+        successor, _, _ = launcher._prepare_branch(
+            dict(self.c, lane_log='log'), 'TASK-456', {'title': 'Successor'}, str(self.slot))
+        self.assertEqual(successor, 'task-456-successor')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('rev-parse', f'refs/heads/{branch}').strip(), head)
 
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')

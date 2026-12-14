@@ -352,6 +352,9 @@ def _park(c, lane, slot, log, attempt, save, resume_note, resume_branch):
         raise ValueError('park requires an unsettled canonical attempt with no result in progress')
     if not resume_note.strip():
         raise ValueError('park requires a resume-note comment ID')
+    if resume_branch is not None:
+        from .parking import require_resume_branch
+        require_resume_branch(lane.ref, resume_branch)
     report = attempt.get('park')
     if report is not None and report['resume_note'] != resume_note:
         raise ValueError('park already journaled with a different resume note')
