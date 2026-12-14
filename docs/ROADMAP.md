@@ -130,10 +130,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-421:** Legacy [no-PR restart](main/retire-builders.md#guarded-retirement)
-requires `done` on the Pad item recorded at launch. Older unbound launches
-can still use qualifying merged-PR evidence; otherwise Main uses verified
-manual exit and reconcile. Reporting is unchanged.
+**TASK-421:** For [unbound legacy investigations](main/retire-builders.md#unbound-legacy-investigation),
+Main uses verified manual exit and reconcile, not Pad status-only restart.
+This is operator guidance; CLI behavior is unchanged.
 
 **TASK-423:** The legacy [settled-completion check](main/supervisor-health.md#health-signals-and-wake-delivery)
 matches the Pad workspace and item recorded at launch before suppressing idle.

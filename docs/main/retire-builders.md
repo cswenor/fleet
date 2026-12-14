@@ -70,11 +70,8 @@ For an investigation finished without a PR, Main may instead run:
 fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-evidence 'Investigation closed below threshold; no code change'
 ```
 
-Both no-PR restart paths require `done` on OLD's launch-bound Pad item and
-OLD's exact launch/slot/terminal canonical settled result. For older unbound
-launches, ordinary restart can still use qualifying merged-PR evidence;
-otherwise use [manual exit and reconcile](../../README.md#main-confirmed-ready-queue).
-With the flag, no result marker or handoff is needed. Fleet records Main's
+With the flag, require Pad OLD `done` and OLD's exact launch/slot/terminal
+canonical settled result. No marker or handoff is needed. Fleet records Main's
 evidence (one nonempty printable line, at most 2000 characters) and the result
 on Pad before input and in the retirement receipt. Use the primary launch ref
 as OLD, even when NEXT was carried.
@@ -139,6 +136,12 @@ at `shell-verified-with-residue`: inspect the receipt and manually verify/clear
 the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-only.
 
 For disposable log mode, use [guarded retire and separate launch](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
+
+#### Unbound legacy investigation
+
+Without OLD's launch Pad identity, don't use either no-PR `restart` path.
+Independently confirm OLD's completion, then follow
+[manual exit and reconcile steps 1–3](#manual-recovery-after-agent_prompt_blocked).
 
 ### Disposable log-mode reconcile
 
