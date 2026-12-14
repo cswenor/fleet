@@ -484,6 +484,10 @@ for an exact settled attempt whose replacement PR merged after launch in the
 same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
 For work moved to a replacement branch, use the [manual PARK workaround](main/launch-builders.md#brief-and-launch-builders).
 Automatic resume-branch selection is tracked in fleet Pad TASK-398.
+TASK-454 adds retirement-only `--attest-no-pr` for Run-bound Main when the
+exact settled result lacks a `No-PR:` marker, the launch-bound Pad item is
+done, and no PR merged from the launch branch at or after the 60-second
+lookback before acceptance.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

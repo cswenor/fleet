@@ -357,7 +357,7 @@ fleet --config CONFIG launch NEXT --slot SLOT
 ```
 
 With `--pr`, the known merge must be attributable to this launch and its task
-thread must be settled without a `No-PR:` marker. Use neither PR flag for an
+thread must be settled without a `No-PR:` marker. Omit completion flags for an
 investigation with an exact settled `No-PR:` result and matching live Pad item
 marked done, a `PARKED` lane with its exact recorded `thread parked` receipt,
 or a historical startup probe. Pending PARK does not qualify. Under the slot
@@ -385,6 +385,27 @@ the retirement intent before input. It does not infer attribution from the
 PR title, branch name or result prose. Idle, exit and vacancy proofs are
 unchanged. This option is retirement-only; ready and needs-next still use
 ordinary merge attribution.
+
+If the exact primary result already settled without a `No-PR:` marker, the
+Run-bound Main can attest a closed-unmerged completion without editing the
+result. Verify the disposition and record non-secret evidence:
+
+```sh
+fleet --config CONFIG retire --slot SLOT --launch ID --attest-no-pr --evidence 'Verified exact settled result; PR #N closed without merge'
+```
+
+Do not combine this option with either PR flag. Fleet requires the live,
+launch-bound Pad item to be done and checks all closed PRs from the task
+branch into the recorded repository for a merge at or after launch acceptance
+minus 60 seconds. The lookback accounts for clock skew and conservatively
+refuses recent pre-launch merges.
+Before running the command, Main must resolve any outstanding merge GO and
+confirm there is no queued or in-flight merge from the branch. Keep publication
+quiescent until retirement finishes. Concurrent GitHub-side changes during
+Main-run retirement are out of contract; the history read does not lock GitHub.
+Missing evidence or a merge prevents retirement. The intent records Main's evidence, terminal,
+Run and the canonical result ID before input. This does not change `thread ready`,
+`thread needs-next`, or the idle, exit and vacancy proofs.
 
 `launch` is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different

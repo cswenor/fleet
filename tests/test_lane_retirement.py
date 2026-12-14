@@ -187,6 +187,82 @@ class LaneRetirementTests(unittest.TestCase):
                 self.attest()
         self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
 
+    def attest_no_pr(self):
+        return lane_retirement.retire(self.c, self.slot, 'launch', attest_no_pr=True,
+                                      evidence='PR #42 closed without merge.')
+
+    def test_no_pr_attestation_refuses_unbound_main_and_unsettled_result(self):
+        with patch.object(lane_retirement.steering, 'request', return_value={'run': None}) as binding:
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.attest_no_pr()
+            binding.return_value = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+            name, _ = lane_threads._read_attempt(self.c, self.fold())
+            state.write(self.c, name, {**self.attempt, 'result': {'status': 'sending'}})
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.attest_no_pr()
+        self.idle.assert_not_called()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def test_no_pr_attestation_requires_done_and_all_branch_pages_before_exit(self):
+        lane = self.fold()
+        stamp = datetime.fromtimestamp(lane.accepted_at + 1, timezone.utc).isoformat()
+        merged = {'number': 42, 'merged_at': stamp, 'base': {'repo': {'id': 9}},
+                  'head': {'ref': 'task', 'repo': {'id': 9}}}
+        recent = {**merged, 'merged_at': datetime.fromtimestamp(
+            lane.accepted_at - 59, timezone.utc).isoformat(timespec='seconds')}
+        historical = {**merged, 'merged_at': datetime.fromtimestamp(
+            lane.accepted_at - 61, timezone.utc).isoformat(timespec='seconds')}
+        closed = {**merged, 'merged_at': None}
+        fork = {**merged, 'head': {'ref': 'task', 'repo': {'id': 99}}}
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
+        repo = {'id': 9, 'full_name': 'test/project'}
+        expected = {'terminal': 'main', 'run': 'run_test', 'result_message_id': 'result',
+                    'evidence': 'PR #42 closed without merge.'}
+
+        def observe_intent(c, *args):
+            if args[1] == 'send':
+                self.assertEqual(self.fold().intent['completion']['attestation'], expected)
+            return self.native(c, *args)
+
+        with (patch.object(lane_retirement.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'},
+              }),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item),
+              patch.object(lane_completion, 'gh', side_effect=[
+                  {**repo, 'full_name': 'new-owner/project'},
+                  repo, [[closed], [merged]],
+                  repo, [[closed], [recent]],
+                  repo, CommandError('unavailable'),
+                  repo, [[closed, historical], [fork]],
+              ]) as github,
+              patch.object(lane_retirement, 'orca', side_effect=observe_intent)):
+            with self.assertRaisesRegex(ValueError, 'standalone No-PR marker'):
+                self.retire(pr=None)
+            with self.assertRaisesRegex(ValueError, 'finished Pad task to be done'):
+                self.attest_no_pr()
+            github.assert_not_called()
+            item['fields']['status'] = 'done'
+            with self.assertRaisesRegex(ValueError, 'GitHub repository identity changed'):
+                self.attest_no_pr()
+            github.assert_called_once_with(self.c, 'api', 'https://api.github.com/repos/test/project')
+            for case in ('post-launch merge', 'recent pre-launch merge'):
+                with self.subTest(case=case), self.assertRaisesRegex(ValueError, 'PR #42 merged from the launch branch'):
+                    self.attest_no_pr()
+            with self.assertRaisesRegex(ValueError, 'could not verify merged PR history'):
+                self.attest_no_pr()
+            self.idle.assert_not_called()
+            self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+            self.assertEqual(self.attest_no_pr()['phase'], 'FREE')
+            github.assert_called_with(
+                self.c, 'api', '--paginate', '--slurp',
+                'https://api.github.com/repos/test/project/pulls?state=closed&head=test%3Atask&per_page=100',
+            )
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.fold().released_completion['attestation'], expected)
+        self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assert_successor_rejects_other_slots()
+
     def test_refuses_non_main_unsettled_and_no_pr_with_pr_before_input(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             with self.assertRaisesRegex(ValueError, 'configured Main'):
