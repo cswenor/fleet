@@ -2,14 +2,10 @@
 
 ### Independent review
 
-This procedure applies to manual reviews for `cswenor/fleet`. For Review Bot
-PRs from a Fleet lane, use the [cross-repository procedure](cross-repo-bot.md).
-For other projects, see the
-[portable recipe and auto-merge rules](../../.omp/skills/fleet/references/review-and-publication.md).
-
-Apply Fleet's [shared independent review policy](../../.omp/skills/fleet/references/review-policy.md)
-from the pinned target. This runbook adds Fleet's threat model, receipt procedure
-and manual publication requirements.
+For manual `cswenor/fleet` reviews, apply the pinned target's
+[shared independent review policy](../../.omp/skills/fleet/references/review-policy.md)
+and this runbook. For Review Bot PRs use the [cross-repository procedure](cross-repo-bot.md);
+for other projects use the [portable recipe](../../.omp/skills/fleet/references/review-and-publication.md).
 
 #### Threat model
 
@@ -42,8 +38,9 @@ raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
 Review diffs require Git 2.41+ (`--attr-source`). Use the pinned target's
 committed attributes, except that changed `.gitattributes` always get a text
-diff. Ambient attributes (`.git/info/attributes`, `core.attributesFile`,
-system attributes) are out of contract.
+diff. Review refuses a UTF-8 BOM at the start of any target `.gitattributes`:
+Git can silently ignore its first rule. Ambient attributes (`.git/info/attributes`,
+`core.attributesFile`, system attributes) are out of contract.
 
 ```bash
 review_git() { command git --no-replace-objects "$@"; }
@@ -105,10 +102,22 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-REVIEW_DIFF=(--attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
+REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
+(
+  set -o pipefail
+  { LC_ALL=C review_git --no-literal-pathspecs grep --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
+    [ "$?" -eq 1 ]; } |
+    while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _; do
+      if [ "$line" = 1 ]; then
+        printf 'Review refused: remove the UTF-8 BOM from target attributes %q.\n' "$path" >&2
+        exit 1
+      fi
+    done
+) &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short) &&
 review_diff() {
   review_git "${REVIEW_DIFF[@]}" "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
-  review_git "${REVIEW_DIFF[@]}" --text "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob)**/.gitattributes'
+  review_git "${REVIEW_DIFF[@]}" --text "$@" "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
 } &&
 review_diff --stat --patch > "$REVIEW_DIR/diff.patch" &&
 REVIEW_FILE_COUNT=$(

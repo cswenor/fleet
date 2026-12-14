@@ -14,9 +14,9 @@ The target supplies the recipe, project policy, overlay and
 [shared Fleet review policy](review-policy.md). Review reads raw blobs
 (symlinks as text, no submodule traversal). Discovery is off; use readable,
 non-symlinked host skills at the listed paths or fall back to the prompt.
-Diffs require Git 2.41+ (`--attr-source`). Use the target's committed attributes;
-always render changed `.gitattributes` as text. Ambient attributes
-(`.git/info/attributes`, `core.attributesFile`, system attributes) are out of contract.
+Diffs require Git 2.41+ (`--attr-source`). Use target attributes but render changed
+`.gitattributes` as text. Refuse a UTF-8 BOM at the start of target `.gitattributes`:
+Git can ignore its first rule. Ambient attributes are out of contract.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
@@ -77,10 +77,22 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-REVIEW_DIFF=(--attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
+REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
+(
+  set -o pipefail
+  { LC_ALL=C review_git --no-literal-pathspecs grep --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
+    [ "$?" -eq 1 ]; } |
+    while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _; do
+      if [ "$line" = 1 ]; then
+        printf 'Review refused: remove the UTF-8 BOM from target attributes %q.\n' "$path" >&2
+        exit 1
+      fi
+    done
+) &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
 {
   review_git "${REVIEW_DIFF[@]}" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
-  review_git "${REVIEW_DIFF[@]}" --text "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob)**/.gitattributes'
+  review_git "${REVIEW_DIFF[@]}" --text "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
 } > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
@@ -133,12 +145,10 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    custom runner/bot or argv as evidence. Verify local session JSONL:
    `model_change=openai-codex/gpt-6.2-sol`, `thinking_level_change=medium`,
    no later model/effort change, fallback, advisor or delegation.
-   Match successful `read`/`grep`/`glob` results to calls. Require the full
-   pinned patch and policy (page truncated reads), relevant head content,
-   and each listed applicable `SKILL.md` (both for docs, policy, or contracts;
-   otherwise `code-review` only). Listings, failures and partial reads do
-   not prove coverage. Only unlisted skills fall back to the prompt.
-   Escalate unreachable evidence; the allowlist is not a sandbox.
+   Match successful `read`/`grep`/`glob` calls and results. Require complete
+   patch and policy reads, relevant head content and applicable `SKILL.md`
+   reads (both for docs, policy or contracts; otherwise `code-review` only).
+   Only unlisted skills fall back to the prompt. Escalate missing evidence.
    Default: `PASS`. `BASELINE-ONLY` requires pinned policy and
    `review.accepted_verdicts` approval and filed Pad refs in the PR body.
    Manual-only verdicts never authorize arming. `WITHHOLD` or missing
@@ -149,24 +159,21 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    completion (including timeout/error) until merged or closed. Exception:
    `superseded` means a newer watch owns the same repo/PR/terminal; do not
    re-arm the old job.
-   Stop on `merged` or `closed` (exit 0). On `github_budget_deferred` (exit 5),
-   wait until Unix `until` in bounded async segments with steering checkpoints.
-   The watch verifies the repository ID once. Matching supervisor snapshots
-   need no PR requests; freshness includes collection time, cycle period and
-   15s slack. `--debug` shows source, timing and polls.
-   Stock auth verifies IDs only without an App; invalid App auth never falls
-   back. On `snapshot_unavailable` (exit 6), diagnose identity, missed cycles
-   or timeout before re-arming. Only Main gets supervisor PR relays.
-   `gh run watch` cannot replace PR watches. Fix repeated failures; never merge red.
+   Stop on `merged`/`closed` (exit 0). For `github_budget_deferred` (exit 5),
+   wait until Unix `until` in bounded segments with steering checks.
+   The watch verifies repository ID once; matching fresh snapshots spare PR
+   requests (cycle plus collection time and 15s slack). `--debug` shows source,
+   timing and polls. Stock auth applies only without an App. For
+   `snapshot_unavailable` (exit 6), diagnose identity, missed cycles or timeout
+   before re-arming. Only Main gets relays. No CI-only watch or red merges; fix
+   named failures even if repeated.
 
 Follow the shared policy for findings, follow-ups and review rounds.
 
-Before accepting a verdict, match the intended repository, PR number and head
-to the artifact directory and its `review-input.json`. Run
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
-and match the live PR URL, target branch and head to that record. Set `REVIEW_DIR`
-to that artifact directory. Check the live target SHA via the saved URL, not
-the current `origin` or the potentially stale PR `baseRefOid`:
+Before accepting a verdict, match repository, PR and head to `REVIEW_DIR` and
+its `review-input.json`. Recheck live PR URL, target branch and head with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
+Check the live target SHA via the saved URL, not `origin` or `baseRefOid`:
 
 ```sh
 (
@@ -187,10 +194,9 @@ the current `origin` or the potentially stale PR `baseRefOid`:
 )
 ```
 
-If the target tip moved, merge or rebase onto it, rerun CI on the resulting
-head, and obtain a fresh review pinned to the new tip. A matching tip pins
-the overlay and policy blobs. Re-resolve the same policy path list.
-Do not accept if any recheck fails. Any changed PR head requires fresh CI.
+If the target moved, merge or rebase onto it and rerun CI and review. A matching
+tip pins the overlay and policy. Re-resolve the same policy paths. Withhold on
+failed rechecks; any head change requires fresh CI.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow

@@ -57,6 +57,12 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
                 self.check_fetch(Path(directory), recipe, language, narrow_attributes=True)
 
+    def test_review_refuses_target_attributes_starting_with_bom(self):
+        for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
+            for path in ('.gitattributes', 'nested/.gitattributes'):
+                with self.subTest(recipe=recipe, path=path), tempfile.TemporaryDirectory() as directory:
+                    self.check_fetch(Path(directory), recipe, language, target_bom=path)
+
     def test_fetch_refuses_second_url_rewrite(self):
         for recipe, language in ((PORTABLE_RECIPE, 'sh'), (MANUAL_RECIPE, 'bash')):
             with self.subTest(recipe=recipe), tempfile.TemporaryDirectory() as directory:
@@ -82,13 +88,14 @@ class ReviewOriginTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('Review diff requires Git 2.41+ with --attr-source', result.stderr)
 
-    def check_fetch(self, scratch, recipe, language, *, rewrite=False, narrow_attributes=False):
+    def check_fetch(self, scratch, recipe, language, *, rewrite=False,
+                    narrow_attributes=False, target_bom=None):
         consumer = scratch / 'consumer'
         consumer.mkdir()
         (scratch / 'reviews').mkdir()
         env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
                'TMPDIR': str(scratch / 'reviews'), 'REVIEW_REPO': 'owner/project',
-               'PR_NUMBER': '1'}
+               'PR_NUMBER': '1', 'GIT_LITERAL_PATHSPECS': '1'}
 
         def git(*args):
             return subprocess.run(['git', *args], cwd=consumer, env=env, check=True,
@@ -114,6 +121,12 @@ class ReviewOriginTests(unittest.TestCase):
             (consumer / 'change.txt').write_text('candidate change\n')
             (consumer / 'nested').mkdir()
             (consumer / 'nested/.gitattributes').write_text('*.txt -diff\n')
+        if target_bom:
+            path = consumer / target_bom
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('\ufeff' + target_rule)
+        (consumer / 'later').mkdir()
+        (consumer / 'later/.gitattributes').write_text('# comment\n\ufeff# later line\n')
         # Git's default binary sniff only checks the first 8,000 bytes.
         late_nul = b'payload\n' * 1024 + b'\0'
         (consumer / 'late.bin').write_bytes(late_nul + b'before\n')
@@ -125,8 +138,10 @@ class ReviewOriginTests(unittest.TestCase):
         (consumer / 'change.txt').write_text('candidate change\n')
         (consumer / '.gitattributes').write_text(candidate_rule)
         (consumer / 'late.bin').write_bytes(late_nul + b'after\n')
+        if target_bom and target_bom != '.gitattributes':
+            (consumer / target_bom).unlink()
         if narrow_attributes:
-            (consumer / 'nested/.gitattributes').write_text('*.txt diff\n')
+            (consumer / 'nested/.gitattributes').write_text('\ufeff*.txt diff\n')
         git('add', '-u')
         git('add', 'change.txt')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
@@ -173,6 +188,12 @@ class ReviewOriginTests(unittest.TestCase):
             self.assertIn('Git rewrites the verified review URL', result.stderr)
             self.assertNotIn('unexpected SSH destination', result.stderr)
             return
+        if target_bom:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('remove the UTF-8 BOM from target attributes', result.stderr)
+            self.assertIn(':' + target_bom, result.stderr)
+            self.assertFalse(any((scratch / 'reviews').glob('*/diff.patch')))
+            return
         self.assertEqual(result.returncode, 0, result.stderr)
         artifacts = Path(result.stdout.strip())
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
@@ -183,7 +204,7 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertIn('+' + candidate_rule, patch)
         if narrow_attributes:
             self.assertIn('diff --git a/nested/.gitattributes b/nested/.gitattributes\n', patch)
-            self.assertIn('-*.txt -diff\n+*.txt diff\n', patch)
+            self.assertIn('-*.txt -diff\n+\ufeff*.txt diff\n', patch)
         self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
