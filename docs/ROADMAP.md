@@ -197,6 +197,12 @@ requires the PR head to contain the pinned target tip so reviewers see callers
 added on the target. Both recipes verify ancestry at review and acceptance;
 manual merge rechecks it.
 
+**TASK-417:** Explicit PARK can record a pushed replacement branch under the
+same task prefix. After ordinary retirement, Main can use `launch
+--resume-branch NAME --resume-sha FULL_SHA --slot SLOT`; Fleet refuses if the
+checkout differs from the attested branch or commit after switching or before
+dispatch. Ordinary PARK and launch remain unchanged.
+
 **TASK-414:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
 documents that a clean branch switch or commit during the evidence reads can
 invalidate the reported checkout. TASK-416 tracks the revalidation fix.

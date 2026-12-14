@@ -384,8 +384,32 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
+def _require_resume_checkout(slot, branch, sha):
+    if (run(['git', 'branch', '--show-current'], slot).strip() != branch
+            or run(['git', 'rev-parse', 'HEAD'], slot).strip() != sha):
+        raise ValueError(f'launch withheld: resume checkout does not match {branch} at {sha}')
+
+
+def _switch_resume_branch(slot, branch, sha):
+    remote = 'refs/remotes/origin/' + branch
+    try:
+        fetched = run(['git', 'show-ref', '--verify', '--hash', remote], slot).strip()
+    except CommandError as exc:
+        raise ValueError(f'launch withheld: missing fetched resume branch {remote}') from exc
+    if fetched != sha:
+        raise ValueError(f'launch withheld: fetched resume branch {remote} is {fetched}, expected {sha}')
+    local = 'refs/heads/' + branch
+    rows = run(['git', 'for-each-ref', '--format=%(refname) %(objectname)', local], slot)
+    local_head = next((oid for name, oid in (row.split() for row in rows.splitlines()) if name == local), None)
+    if local_head is not None and local_head != sha:
+        raise ValueError(f'launch withheld: local resume branch {branch} is not at {sha}; reconcile without resetting it')
+    args = ['--no-track', '-c', branch, sha] if local_head is None else [branch]
+    run(['git', 'switch', '--no-guess', '--no-overwrite-ignore', *args], slot)
+    _require_resume_checkout(slot, branch, sha)
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_candidates=()):
+                    next_piece_branch=None, next_piece_candidates=(), resume_branch=None, resume_sha=None):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     current = run(['git', 'branch', '--show-current'], slot).strip()
     if not current:
@@ -410,6 +434,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
     if next_piece_branch:
+        if resume_branch is not None:
+            raise ValueError('launch withheld: reconcile the pending fresh-piece plan before explicit resume')
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         for proof in next_piece_candidates:
@@ -422,7 +448,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
     # Ordinary launches retain the inventory from before preparation can hide files.
     inventory = None if dry_run else _untracked(slot)
-    if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+    if resume_branch is None and (same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
                 if not (Path(slot) / c['builder']['rules_file']).is_file():
@@ -430,7 +456,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             else:
                 _rules_after_checkout(c, slot, 'HEAD')
         return current, inventory, None
-    run(['git', 'fetch', '--prune', 'origin'], slot)
+    if resume_branch is None:
+        run(['git', 'fetch', '--prune', 'origin'], slot)
+    else:
+        # Refresh the exact tracking namespace, even in a narrow clone. A
+        # deleted branch must not pass against an old tracking ref.
+        run(['git', 'fetch', '--prune', '--no-tags', '--refmap=', 'origin',
+             '+refs/heads/*:refs/remotes/origin/*'], slot)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
         # Squash/rebase publication may outlive the deleted origin task ref.
@@ -439,6 +471,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if not published or published[0].get('headRefOid') != head:
             raise ValueError('launch withheld: current branch has unpushed work')
+    if resume_branch is not None:
+        _switch_resume_branch(slot, resume_branch, resume_sha)
+        return resume_branch, inventory, None
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
     refs = set(run(['git', 'for-each-ref', '--format=%(refname)',
@@ -721,7 +756,7 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot):
+                     command, item, repo_id, *, quota_snapshot, resume_sha=None):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -736,6 +771,8 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log)
         _veto_unowned_panes(inventory, folds)
+        if resume_sha is not None:
+            _require_resume_checkout(path, w['branch'], resume_sha)
         # Recheck the already-admitted reports before the first journal write.
         # Nothing external runs between this check and the dispatch intent.
         _require_fresh_dispatch_quota(c, quota_snapshot)
@@ -761,10 +798,21 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     return observed
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
-           _replacement_omp=None):
+def launch(c, ref, slot=None, *, model=None, thinking=None, resume_branch=None, resume_sha=None,
+           _locked=False, _keep_uncommitted=False, _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
+    if (resume_branch is None) != (resume_sha is None):
+        raise ValueError('--resume-branch and --resume-sha must be supplied together')
+    if resume_branch is not None:
+        from .parking import require_resume_branch
+        from .steering import _main_terminal
+        _main_terminal(c, operation='explicit resume')
+        if not slot:
+            raise ValueError('explicit resume requires --slot')
+        require_resume_branch(ref, resume_branch)
+        if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', resume_sha):
+            raise ValueError('--resume-sha must be a full lowercase commit SHA')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
@@ -825,6 +873,13 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         if not logged:
             pad_identity = legacy_pad.capture(c, item)
         existing = chosen is not None and Path(chosen).is_dir()
+        if resume_branch is not None:
+            if not existing:
+                raise ValueError('explicit resume requires an existing lane checkout')
+            try:
+                run(['git', 'check-ref-format', '--branch', resume_branch], chosen)
+            except CommandError as exc:
+                raise ValueError('--resume-branch must be a valid Git branch name') from exc
         if logged:
             if not existing:
                 raise ValueError('log mode requires an existing Orca worktree in the configured slot')
@@ -889,7 +944,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
+            resume_branch=resume_branch, resume_sha=resume_sha)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1109,7 +1165,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh)
+                                       quota_snapshot=fresh, resume_sha=resume_sha)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):
@@ -1140,6 +1196,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             reason = 'ready_unbound_shell'
         elif skipped:
             reason = 'run_bound' if any(t['binding']['state'] == 'bound' for t in skipped) else 'binding_unknown'
+        if resume_sha is not None:
+            _require_resume_checkout(w['path'], branch, resume_sha)
         # All external observations are complete. Refuse before recording a
         # dispatch intent so an expired report cannot leave an ambiguous launch.
         _require_fresh_dispatch_quota(c, fresh)

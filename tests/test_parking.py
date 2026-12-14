@@ -79,6 +79,8 @@ class ParkingTests(unittest.TestCase):
             return self.branch
         if argv[1:] == ['rev-parse', 'HEAD']:
             return self.head
+        if argv[1:] == ['show-ref', '--verify', '--hash', f'refs/remotes/origin/{self.branch}']:
+            return self.tracking_head
         if argv[1:5] == ['ls-remote', '--exit-code', '--heads', 'origin']:
             return self.remote_head + '\trefs/heads/' + self.branch + '\n'
         self.fail('unexpected git command: ' + repr(argv))
@@ -124,6 +126,23 @@ class ParkingTests(unittest.TestCase):
         receipt = self.park()
         self.assertEqual(receipt['branch'], self.branch)
         self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
+
+    def test_explicit_park_records_moved_branch_and_exact_head(self):
+        self.branch = 'task-456-wip'
+        self.tracking_head = self.head
+        with self.assertRaisesRegex(ValueError, 'must be task-1-<suffix>'):
+            parking.parked(self.c, 'TASK-1', 'resume', resume_branch=self.branch)
+        self.branch = 'task-1-moved'
+        self.tracking_head = 'b' * 40
+        with self.assertRaisesRegex(ValueError, 'match HEAD'):
+            parking.parked(self.c, 'TASK-1', 'resume', resume_branch=self.branch)
+        self.assertEqual(self.sent, [])
+        self.tracking_head = self.head
+        receipt = parking.parked(self.c, 'TASK-1', 'resume', resume_branch=self.branch)
+        self.assertEqual((receipt['resume_branch'], receipt['head']), (self.branch, self.head))
+        self.assertEqual(parking.completion(self.c, 'TASK-1', self.launch)['park'], receipt)
+        with self.assertRaisesRegex(ValueError, 'different resume branch'):
+            self.park()
 
     def test_same_ref_in_other_workspace_cannot_park_or_replay(self):
         other = dict(self.c, pad_workspace='other')

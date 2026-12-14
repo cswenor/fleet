@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 from . import legacy_pad, state, threads
-from .commands import json_run, run
+from .commands import CommandError, json_run, run
 from .mailbox import request, send_with_receipt
 
 
@@ -41,7 +41,8 @@ def completion(c, ref, launch):
             or parked_at <= launched or not receipt.get('resume_note')
             or not receipt.get('message_id') or receipt.get('recorded') is not True
             or not re.fullmatch(r'[0-9a-fA-F]{40,64}', receipt.get('head', ''))
-            or not receipt.get('branch') or receipt.get('branch') != attempt.get('branch')
+            or not receipt.get('branch')
+            or receipt['branch'] != receipt.get('resume_branch', attempt.get('branch'))
             or attempt.get('attempt_id', launch['id']) != receipt.get('attempt')
             or attempt.get('terminal') != receipt.get('terminal') or attempt.get('slot') != slot
             or attempt.get('settled') is not True
@@ -57,7 +58,7 @@ def _check_item(c, ref, launch):
     legacy_pad.check_primary(c, launch, item)
 
 
-def _evidence(c, ref, launch, slot, resume_note, attempt):
+def _evidence(c, ref, launch, slot, resume_note, attempt, resume_branch):
     from .restart import _launch_time, _timestamp
     launched = _launch_time(launch)
     git_env = os.environ.copy()
@@ -81,9 +82,14 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
         if len(tolerated) < 50:
             tolerated.append(os.fsdecode(relative))
     branch = git('branch', '--show-current').strip()
-    if not branch or branch != attempt.get('branch'):
+    if resume_branch is not None:
+        if branch != resume_branch:
+            raise ValueError('park requires --resume-branch to match the checked-out branch')
+    elif not branch or branch != attempt.get('branch'):
         raise ValueError('park requires the local current task branch opened by this attempt')
     head = git('rev-parse', 'HEAD').strip()
+    if resume_branch is not None:
+        require_resume_tracking_ref(git, branch, head)
     remote_ref = 'refs/heads/' + branch
     remote = git('ls-remote', '--exit-code', '--heads', 'origin', remote_ref).splitlines()
     if (not re.fullmatch(r'[0-9a-fA-F]{40,64}', head) or len(remote) != 1
@@ -111,10 +117,29 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     return branch, head, tolerated, untracked_count
 
 
-def parked(c, ref, resume_note):
+def require_resume_branch(ref, branch):
+    prefix = ref.lower() + '-'
+    if not branch.startswith(prefix) or branch == prefix:
+        raise ValueError(f'--resume-branch must be {prefix}<suffix> for {ref}')
+
+
+def require_resume_tracking_ref(git, branch, head):
+    ref = 'refs/remotes/origin/' + branch
+    reason = f'park requires {ref} to match HEAD; fetch the pushed branch'
+    try:
+        tracked = git('show-ref', '--verify', '--hash', ref).strip()
+    except CommandError as exc:
+        raise ValueError(reason) from exc
+    if tracked != head:
+        raise ValueError(reason)
+
+
+def parked(c, ref, resume_note, *, resume_branch=None):
     name = threads._name(ref)
     if not isinstance(resume_note, str) or not resume_note.strip():
         raise ValueError('park requires a resume-note comment ID')
+    if resume_branch is not None:
+        require_resume_branch(ref, resume_branch)
     caller = threads.identity(c)
     with state.lock(c, 'launcher', operation='thread parked'):
         matches = [(slot, launch) for slot, launch in state.read(c, 'launches', {}).items()
@@ -140,6 +165,8 @@ def parked(c, ref, resume_note):
             if receipt:
                 if receipt.get('resume_note') != resume_note or receipt.get('attempt') != attempt_id:
                     raise ValueError('park already recorded for a different resume note or attempt')
+                if receipt.get('resume_branch') != resume_branch:
+                    raise ValueError('park already recorded with a different resume branch')
                 if not receipt.get('message_id'):
                     raise ValueError('ambiguous park send; reconcile native inbox before retrying; never resend')
                 if not receipt.get('recorded'):
@@ -148,10 +175,12 @@ def parked(c, ref, resume_note):
                 if attempt.get('settled') is not False:
                     raise ValueError('park requires an unsettled canonical attempt')
                 branch, head, tolerated, untracked_count = _evidence(
-                    c, ref, launch, slot, resume_note, attempt)
+                    c, ref, launch, slot, resume_note, attempt, resume_branch)
                 body = (f'Pad-Ref: {ref}\nPARKED\nLaunch: {launch["id"]}\nAttempt: {attempt_id}\n'
                         f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
                         'Committed WIP is pushed; fresh session required for resume.')
+                if resume_branch is not None:
+                    body += f'\nExplicit resume branch: {resume_branch}'
                 if untracked_count:
                     body += (f'\nUntracked files preserved ({untracked_count} total; '
                              f'listing {len(tolerated)}):\n' +
@@ -162,6 +191,8 @@ def parked(c, ref, resume_note):
                            'resume_note': resume_note, 'at': time.time(), 'body': body,
                            'untracked_files': tolerated, 'untracked_count': untracked_count,
                            'status': 'sending'}
+                if resume_branch is not None:
+                    receipt['resume_branch'] = resume_branch
                 parks[launch['id']] = receipt
                 state.write(c, 'parks', parks)
                 message = send_with_receipt(

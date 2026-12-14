@@ -250,8 +250,8 @@ def _next(c, lane, slot, attempt, save, next_ref, body, pr):
     return report
 
 
-def _require_pushed(c, launch, head):
-    repo, repo_id, branch = launch.get('repo'), launch.get('repo_id'), launch['branch']
+def _require_pushed(c, launch, branch, head):
+    repo, repo_id = launch.get('repo'), launch.get('repo_id')
     if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1):
         raise ValueError('park requires the GitHub repository and ID recorded at launch')
@@ -270,7 +270,7 @@ def _require_pushed(c, launch, head):
         raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
 
 
-def _park_evidence(c, lane, slot, resume_note):
+def _park_evidence(c, lane, slot, resume_note, resume_branch):
     launch = lane.request
     workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
     if not workspace_id or not item_id:
@@ -305,11 +305,17 @@ def _park_evidence(c, lane, slot, resume_note):
         raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
         raise ValueError('park requires the exact launched Git worktree')
-    branch = launch['branch']
-    if git('branch', '--show-current') != branch:
+    branch = git('branch', '--show-current')
+    if resume_branch is not None:
+        if not branch or branch != resume_branch:
+            raise ValueError('park requires --resume-branch to match the checked-out branch')
+    elif branch != launch['branch']:
         raise ValueError('park requires the journaled task branch')
     head = git('rev-parse', 'HEAD')
-    _require_pushed(c, launch, head)
+    if resume_branch is not None:
+        from .parking import require_resume_tracking_ref
+        require_resume_tracking_ref(git, branch, head)
+    _require_pushed(c, launch, branch, head)
     # The sole branch writer keeps the checkout quiescent through PARK. The
     # final inventory follows Pad I/O and the GitHub branch observation.
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
@@ -339,26 +345,33 @@ def _park_evidence(c, lane, slot, resume_note):
     return branch, head, paths
 
 
-def _park(c, lane, slot, log, attempt, save, resume_note):
+def _park(c, lane, slot, log, attempt, save, resume_note, resume_branch):
     if _pending_decision(attempt):
         raise ValueError('pending decision must be resolved and recorded before PARK')
     if 'result' in attempt:
         raise ValueError('park requires an unsettled canonical attempt with no result in progress')
     if not resume_note.strip():
         raise ValueError('park requires a resume-note comment ID')
+    if resume_branch is not None:
+        from .parking import require_resume_branch
+        require_resume_branch(lane.ref, resume_branch)
     report = attempt.get('park')
     if report is not None and report['resume_note'] != resume_note:
         raise ValueError('park already journaled with a different resume note')
+    if report is not None and report.get('resume_branch') != resume_branch:
+        raise ValueError('park already journaled with a different resume branch')
     if lane.phase == 'PARKED':
         if not report or not report.get('recorded') or lane.park['resume_note'] != resume_note:
             raise ValueError('park receipt does not match the journaled completion')
         _live(c, lane, slot)
         return report
     if report is None:
-        branch, head, paths = _park_evidence(c, lane, slot, resume_note)
+        branch, head, paths = _park_evidence(c, lane, slot, resume_note, resume_branch)
         body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
                 f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
                 'Committed WIP is pushed; fresh session required for resume.')
+        if resume_branch is not None:
+            body += f'\nExplicit resume branch: {resume_branch}'
         count = paths.count(b'\0')
         files, rendered = [], []
         # Native status and its Pad receipt pass the body as a single argv
@@ -379,6 +392,8 @@ def _park(c, lane, slot, log, attempt, save, resume_note):
                      + ''.join('\n' + line for line in rendered))
         report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
                   'untracked_files': files, 'untracked_count': count}
+        if resume_branch is not None:
+            report['resume_branch'] = resume_branch
     _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
              subject=f'{lane.ref}: PARKED', label='Park report')
     log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,
@@ -565,7 +580,7 @@ def execute(c, args):
     slot = _builder_slot(c, args, caller)
     with _attempt(c, args, slot, caller) as (log, lane, attempt, save):
         if command == 'parked':
-            report = _park(c, lane, slot, log, attempt, save, args.resume_note)
+            report = _park(c, lane, slot, log, attempt, save, args.resume_note, args.resume_branch)
         elif command == 'open':
             _live(c, lane, slot)
             _open(c, lane, slot, attempt, save)

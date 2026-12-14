@@ -1227,6 +1227,7 @@ unbound plan.
 Legacy PARK checks tracked cleanliness after verifying the remote head and
 Pad note. It does not recheck the branch or HEAD after those reads. Wait for
 PARK to finish before committing or switching branches in the lane.
+Legacy PARK relies on Git status; `core.fileMode=false` can hide executable-bit changes.
 It also refuses sparse checkouts and tracked paths marked assume-unchanged
 or skip-worktree. Unset `GIT_INDEX_FILE`, `GIT_DIR`,
 `GIT_WORK_TREE` and `GIT_COMMON_DIR` before running legacy PARK so it uses

@@ -31,6 +31,8 @@ def main():
     p.add_argument('--drill-usage-file', help='test-only additional launch withhold, never bypasses real quota')
     p.add_argument('--model', help='one-shot resolved provider/model; requires --thinking and an allowed pair')
     p.add_argument('--thinking', help='one-shot thinking level; requires --model')
+    p.add_argument('--resume-branch', help='Main-attested pushed branch; requires --slot and --resume-sha')
+    p.add_argument('--resume-sha', help='exact full pushed commit; requires --resume-branch')
     p = sub.add_parser('orca-restart', help='restart Orca from the initiating Main and verify preservation',
                        description='Journal one restart, preserve terminals/Run mail, and enqueue owner questions. '
                                    'Exit 0 only for verified completion or an unblocked read-only dry-run; otherwise 2.')
@@ -154,6 +156,7 @@ def main():
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
     t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
+    t.add_argument('--resume-branch', help='record this checked-out, pushed branch for an explicit Main resume')
     t = commands.add_parser('send', help='Main sends durable steering without terminal input')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
@@ -321,7 +324,7 @@ def main():
                 result = threads.needs_next(c, args.ref)
             elif args.thread_command == 'parked':
                 from . import parking
-                result = parking.parked(c, args.ref, args.resume_note)
+                result = parking.parked(c, args.ref, args.resume_note, resume_branch=args.resume_branch)
             else:
                 result = threads.result(c, args.ref, args.body)
             print(json.dumps(result))
@@ -369,7 +372,8 @@ def main():
             return 0
         if args.command == 'launch':
             from .launcher import launch
-            print(json.dumps(launch(c, args.ref, args.slot, model=args.model, thinking=args.thinking), indent=2))
+            print(json.dumps(launch(c, args.ref, args.slot, model=args.model, thinking=args.thinking,
+                                    resume_branch=args.resume_branch, resume_sha=args.resume_sha), indent=2))
             return 0
         if args.command == 'restart':
             from .restart import restart
