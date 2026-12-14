@@ -130,6 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
+Main rechecks the live owner and branch, failing check, and canonical session
+progress. Retry behavior is unchanged; TASK-431 tracks code revalidation.
+
 **TASK-420:** Legacy [event hook recovery](../README.md#local-hooks) explains
 how to restore Main delivery after a hook failure. Behavior is unchanged;
 TASK-428 tracks durable independent hook retries.
