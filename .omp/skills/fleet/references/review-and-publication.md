@@ -1,25 +1,27 @@
 # Publication: two independent gates
 
 Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Save `git remote get-url origin` as
-`REVIEW_ORIGIN` after verifying it points to that GitHub.com repository, not a
-fork. Identify the base branch with
+from Fleet config or the intended PR URL. Verify `git remote get-url origin`
+names that GitHub.com repository, not a fork. Find the base branch with
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Fetch that branch using `$REVIEW_ORIGIN`, and set `REVIEW_RECIPE_COMMIT` to the
-fetched SHA, not `baseRefOid`. Before fetching, require
-`git ls-remote --get-url "$REVIEW_ORIGIN"` to return that URL unchanged.
+Save the verified URL as `REVIEW_ORIGIN`. Before fetching the branch by that URL,
+require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return it unchanged.
 Keep Git configuration unchanged; URL redirection is out of contract.
-Extract this recipe with
-`git --no-replace-objects show`, set `PR_NUMBER`, and run asynchronously in
-Bash (including on macOS).
-The target supplies the recipe, project policy, overlay and the
-[shared Fleet review policy](review-policy.md).
-Review reads raw committed blobs; symlinks are link text and submodule trees
-are not traversed. Skill discovery is off. Only readable, non-symlinked host
-skills at the fixed paths below are listed; otherwise use the prompt.
+Set `REVIEW_RECIPE_COMMIT` to the fetched SHA (not `baseRefOid`), extract its
+recipe with `git --no-replace-objects show`, set `PR_NUMBER`, and run
+asynchronously in Bash on Linux or macOS.
+The target supplies the recipe, project policy, overlay and
+[shared Fleet review policy](review-policy.md). Review reads raw blobs
+(symlinks as text, no submodule traversal). Discovery is off; use readable,
+non-symlinked host skills at the listed paths or fall back to the prompt.
+Diffs require Git 2.41+ (`--attr-source`). Use target attributes but render changed
+`.gitattributes` as text. Refuse a UTF-8 BOM at the start of target `.gitattributes`:
+Git can ignore its first rule. Ambient attributes are out of contract.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
+{ review_git --attr-source=HEAD version >/dev/null 2>&1 ||
+  { printf '%s\n' 'Review diff requires Git 2.41+ with --attr-source support.' >&2; false; }; } &&
 REVIEW_ORIGIN=$(review_git remote get-url origin) &&
 { jq -en --arg origin "${REVIEW_ORIGIN%.git}" --arg repo "${REVIEW_REPO:?set to intended OWNER/REPO}" '
     $origin | capture("\\A(https://github\\.com/|git@github\\.com:|ssh://git@(github\\.com|ssh\\.github\\.com:443)/)(?<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\z")
@@ -75,8 +77,23 @@ REVIEW_POLICY_PATHS=("$REVIEW_SHARED_POLICY" AGENTS.md .omp/AGENTS.md .github/re
     fi
   done
 ) > "$REVIEW_DIR/target-policy.md" &&
-review_git diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch \
-  "$REVIEW_BASE..$REVIEW_HEAD" > "$REVIEW_DIR/diff.patch" &&
+REVIEW_ATTRS=':(top,glob)**/.gitattributes' &&
+(
+  set -o pipefail
+  { LC_ALL=C review_git --no-literal-pathspecs grep --basic-regexp --no-color --no-column -a -n -z -m1 -e $'^\xef\xbb\xbf' "$TARGET_COMMIT" -- "$REVIEW_ATTRS" ||
+    [ "$?" -eq 1 ]; } |
+    while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _; do
+      if [ "$line" = 1 ]; then
+        printf 'Review refused: remove the UTF-8 BOM from target attributes %q.\n' "$path" >&2
+        exit 1
+      fi
+    done
+) &&
+REVIEW_DIFF=(--no-literal-pathspecs --attr-source="$TARGET_COMMIT" diff --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --submodule=short --stat --patch) &&
+{
+  review_git "${REVIEW_DIFF[@]}" "$REVIEW_BASE..$REVIEW_HEAD" -- ':(top,glob,exclude)**/.gitattributes' &&
+  review_git "${REVIEW_DIFF[@]}" --text "$REVIEW_BASE..$REVIEW_HEAD" -- "$REVIEW_ATTRS"
+} > "$REVIEW_DIR/diff.patch" &&
 (
   set -o pipefail -o noclobber
   review_git ls-tree -r -z --full-tree "$REVIEW_HEAD" |
@@ -121,52 +138,42 @@ Apply the shared Fleet review policy in the bundle for coverage, findings and th
 )
 ```
 
-Set `REVIEW_POLICY_PATHS=(path ...)` for any additional project policy files.
-Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
-`.github/review-policy.md`, and both publication references.
+Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy,
+`AGENTS.md`, `.omp/AGENTS.md`, `.github/review-policy.md`, both publication references.
 
-1. Independent fresh read-only **unadvised Sol medium** review. Do not substitute
-   self-review, a custom runner/bot or requested argv for evidence. Inspect the
-   new session JSONL locally: actual `model_change=openai-codex/gpt-6.2-sol`,
-   `thinking_level_change=medium`, no later model/effort change, fallback,
-   advisor or delegation. Match successful `read`/`grep`/`glob` results to
-   their calls. Verify that the reviewer read the full pinned patch (follow
-   truncation), full target policy, and relevant pinned head content. Listings,
-   failed calls and partial patch or policy reads are not proof.
-   Require a successful read of each listed applicable `SKILL.md` (both when
-   docs, policy, or contracts change; otherwise `code-review` only). An
-   unlisted skill uses the prompt; a failed read of a listed one is not fallback.
-   The allowlist is policy, not an OS sandbox; escalate unreachable evidence.
-   Publication defaults to `PASS`. For any accepted `BASELINE-ONLY`, require
-   both pinned project policy and `review.accepted_verdicts` to permit it, and
-   list the filed Pad refs in the PR body. A manual-only verdict never authorizes
-   arming. `WITHHOLD` or missing evidence never passes.
+1. Fresh independent read-only **unadvised Sol medium** review. No self-review,
+   custom runner/bot or argv as evidence. Verify local session JSONL:
+   `model_change=openai-codex/gpt-6.2-sol`, `thinking_level_change=medium`,
+   no later model/effort change, fallback, advisor or delegation.
+   Match successful `read`/`grep`/`glob` calls and results. Require complete
+   patch and policy reads, relevant head content and applicable `SKILL.md`
+   reads (both for docs, policy or contracts; otherwise `code-review` only).
+   Only unlisted skills fall back to the prompt. Escalate missing evidence.
+   Default: `PASS`. `BASELINE-ONLY` requires pinned policy and
+   `review.accepted_verdicts` approval and filed Pad refs in the PR body.
+   Manual-only verdicts never authorize arming. `WITHHOLD` or missing
+   evidence never passes.
 2. Green GitHub CI on that **same final head**. While owning an open PR, builders
    **MUST** keep `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed
    as an async background command. Process each event and re-arm after every
    completion (including timeout/error) until merged or closed. Exception:
    `superseded` means a newer watch owns the same repo/PR/terminal; do not
    re-arm the old job.
-   Stop on `merged` or `closed` (exit 0). On `github_budget_deferred` (exit 5),
-   wait until Unix `until` in bounded async segments with steering checkpoints.
-   The watch verifies the repository ID once. Matching supervisor snapshots
-   need no PR requests; freshness includes collection time, cycle period and
-   15s slack. `--debug` shows source, timing and polls.
-   Stock auth verifies IDs only when no App is configured; invalid App auth
-   never falls back. On `snapshot_unavailable` (exit 6), diagnose App identity,
-   missed snapshot cycles or timeout before re-arming. Supervisor PR relays go
-   only to Main. `gh run watch` alone does not cover PR events. Fix named
-   failures even if repeated. Never hand-merge red.
+   Stop on `merged`/`closed` (exit 0). For `github_budget_deferred` (exit 5),
+   wait until Unix `until` in bounded segments with steering checks.
+   The watch verifies repository ID once; matching fresh snapshots spare PR
+   requests (cycle plus collection time and 15s slack). `--debug` shows source,
+   timing and polls. Stock auth applies only without an App. For
+   `snapshot_unavailable` (exit 6), diagnose identity, missed cycles or timeout
+   before re-arming. Only Main gets relays. No CI-only watch or red merges; fix
+   named failures even if repeated.
 
-Use the shared policy for triage, baseline follow-ups and the two-round cap.
-Resolve blocking findings and re-review the new head.
+Follow the shared policy for findings, follow-ups and review rounds.
 
-Before accepting a verdict, match the intended repository, PR number and head
-to the artifact directory and its `review-input.json`. Run
-`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`
-and match the live PR URL, target branch and head to that record. Set `REVIEW_DIR`
-to that artifact directory. Check the live target SHA via the saved URL, not
-the current `origin` or the potentially stale PR `baseRefOid`:
+Before accepting a verdict, match repository, PR and head to `REVIEW_DIR` and
+its `review-input.json`. Recheck live PR URL, target branch and head with
+`GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
+Check the live target SHA via the saved URL, not `origin` or `baseRefOid`:
 
 ```sh
 (
@@ -187,10 +194,9 @@ the current `origin` or the potentially stale PR `baseRefOid`:
 )
 ```
 
-If the target tip moved, merge or rebase onto it, rerun CI on the resulting
-head, and obtain a fresh review pinned to the new tip. A matching tip pins
-the overlay and policy blobs. Re-resolve the same policy path list.
-Do not accept if any recheck fails. Any changed PR head requires fresh CI.
+If the target moved, merge or rebase onto it and rerun CI and review. A matching
+tip pins the overlay and policy. Re-resolve the same policy paths. Withhold on
+failed rechecks; any head change requires fresh CI.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow
