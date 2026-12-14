@@ -172,6 +172,8 @@ def _validate_action(current, slot, kind, payload):
             raise LaneLogError('request requires argv, journal_dir and authority')
         if 'pad_workspace' in request and not _text(request['pad_workspace']):
             raise LaneLogError('request Pad workspace must be nonempty text')
+        if 'auto_merge' in request and type(request['auto_merge']) is not bool:
+            raise LaneLogError('request auto_merge must be a boolean')
         pad_ids = ('pad_workspace_id', 'pad_item_id')
         if any(key in request for key in pad_ids) and not all(_text(request.get(key)) for key in pad_ids):
             raise LaneLogError('request requires both Pad workspace and item IDs')

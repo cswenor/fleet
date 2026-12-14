@@ -1037,6 +1037,46 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(self.created, 0)
                 self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
 
+    def test_log_auto_merge_launch_checks_protection_before_preparation_and_dispatch(self):
+        journal = self._log_mode()
+        initial = journal.read_bytes()
+        self.c['publication'] = {'mode': 'auto_merge', 'release': 'main', 'review_app': 'example-review'}
+        self.s['publication'] = {'verified': True}
+        prepared = []
+
+        def observe_launch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                prompt, = Path(c['_state']).glob('prompt-*.txt')
+                text = prompt.read_text()
+                self.assertIn('--kind release_ready --pr N --head FULL_SHA', text)
+                self.assertIn("wait for Main's decision in that native thread", text)
+                self.assertIn('Only after that exact-head Main RELEASE', text)
+                self.assertIn('review-bot arm N --head FULL_SHA', text)
+            return self._native_logged_start(c, *args)
+
+        def prepare(*args):
+            prepared.append(args)
+            return 'task-123-test'
+
+        with (patch.object(launcher.publication_guard, 'verify_live_ruleset') as guard,
+              patch.object(self, 'orca', side_effect=observe_launch)):
+            guard.side_effect = ValueError('protection unavailable')
+            with self.assertRaisesRegex(ValueError, 'live ruleset is unverified'):
+                self.launch(preparation=prepare)
+            self.assertEqual(prepared, [])
+            self.assertEqual((self.calls, journal.read_bytes()), ([], initial))
+
+            guard.side_effect = None
+            guard.return_value = {'verified': True}
+            drifted = {**self.s, 'publication': {'verified': False, 'reason': 'protection changed'}}
+            with self.assertRaisesRegex(ValueError, 'launch withheld after preparation: protection changed'):
+                self.launch(snapshots=[self.s, drifted], preparation=prepare)
+            self.assertEqual((self.created, journal.read_bytes()), (0, initial))
+
+            result = self.launch(preparation=prepare)
+        self.assertEqual((result['phase'], self.created), ('STARTED', 1))
+        self.assertIs(lanelog.read_snapshot(self.c, self.slot).request['auto_merge'], True)
+
     def test_log_launch_assigns_the_task_without_promising_unavailable_lifecycle_commands(self):
         self._log_mode()
         self.c['review'] = {'accepted_verdicts': ['PASS', 'BASELINE-ONLY']}

@@ -7,6 +7,9 @@ legacy parity: `next` only proposes work and `restart` is unavailable; `serve --
 observation-only. [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
 require explicit opt-in.
 Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or relays.
+Main monitors [PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
+in the supervisor snapshot and live GitHub: log mode does not run legacy
+stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
 
 ## Quiesce and retire under legacy authority
 
@@ -179,7 +182,11 @@ taking another copy. Never edit receipts to manufacture vacancy.
    snapshot, and inventory-checked FREE at the live path before unfreezing.
 4. From bound Main, select an eligible fresh task manually. Run plain
    `may-start` for full preflight, then `fleet --config "$CONFIG" launch "$REF"
-   --slot "$SLOT"` once. Record the exact launch, native pane and OMP startup
+   --slot "$SLOT"` once. Auto-merge projects must pass the same live publication
+   protection guard as legacy and follow the existing release policy. Before
+   [retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch),
+   resolve native auto-merge and queue entries from the task branch.
+   Record the exact launch, native pane and OMP startup
    evidence; verify the other slot stays free. An uncertain launch is a log-mode
    reconcile case, not a retry or a reason to switch authorities.
 

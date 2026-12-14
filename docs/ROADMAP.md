@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-477:** Log-mode [auto-merge launches and retirement](design/lane-event-log.md#cutover-switch)
+retain the live publication guard and existing release policy. Retirement refuses
+armed, queued or unverified native state on the task branch. Main still monitors
+inactivity manually; rollout is separate.
+
 **TASK-474:** [Review Bot commands](main/review-bot.md) are available after
 `lane_log: log` cutover. Existing Review Bot prerequisites and rollout
 approvals still apply; legacy lane mutations remain unavailable.

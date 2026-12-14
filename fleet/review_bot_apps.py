@@ -250,7 +250,7 @@ def initialize(c, *, apply=False, plan_id=None, release='main', timeout=600, git
     from .review_bot_ruleset import RulesetMergeMethodUnavailable, verify_capability, verify_live_ruleset
     bootstrap_blockers = []
     log_mode = c.get('lane_log') == 'log'
-    publication_blockers = ['Log-mode builder launches require manual publication'] if log_mode else []
+    publication_blockers = ['Log-mode init does not activate publication'] if log_mode else []
     plan = {'operation': 'init', 'apply': apply, 'repository': c['repo'],
             'webhook_url': bot['webhook_url'],
             'create_url': (f'https://github.com/organizations/{bot["apps"]["owner"]}/settings/apps/new'

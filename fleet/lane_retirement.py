@@ -1,9 +1,10 @@
 """Retire a canonically finished disposable log-mode task without legacy state."""
 from pathlib import Path
 import sys
+from urllib.parse import urlencode
 
 from . import health, lane_threads, lanelog, steering
-from .commands import CommandError, orca
+from .commands import CommandError, gh, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
 from .restart import _idle, _process_exited
@@ -124,6 +125,65 @@ def _completion(c, lane, pr, *, attestation=None):
     return {**proof, 'launch_id': lane.launch_id, **{key: lane.request[key] for key in bindings}}
 
 
+def _require_publication_quiescent(c, lane):
+    """Verify native publication state for all open PRs from the launch branch."""
+    repo, repo_id, branch = (lane.request.get(key) for key in ('repo', 'repo_id', 'branch'))
+    if (not repo or repo.casefold() != c['repo'].casefold()
+            or type(repo_id) is not int or repo_id < 1 or not branch):
+        raise ValueError('auto-merge retirement requires the repository and branch recorded at launch')
+    owner, name = repo.split('/')
+    root = f'https://api.github.com/repos/{repo}'
+    unavailable = 'retirement withheld: native auto-merge or merge queue state unavailable for the launch branch'
+    publication_query = '''
+        query($owner: String!, $name: String!, $pr: Int!) {
+          repository(owner: $owner, name: $name) {
+            databaseId
+            pullRequest(number: $pr) {
+              state headRefOid headRefName headRepository { databaseId }
+              autoMergeRequest { enabledAt enabledBy { login } }
+              mergeQueueEntry { id }
+            }
+          }
+        }
+    '''
+    try:
+        live = gh(c, 'api', root)
+        if live['id'] != repo_id or live['full_name'].casefold() != repo.casefold():
+            raise ValueError('GitHub repository identity changed since launch')
+        query = urlencode({'state': 'open', 'head': f'{repo.split("/")[0]}:{branch}', 'per_page': 100})
+        pages = gh(c, 'api', '--paginate', '--slurp', f'{root}/pulls?{query}')
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) for page in pages):
+            raise ValueError(unavailable)
+        for page in pages:
+            for pull in page:
+                head = pull['head']
+                if head['ref'] != branch or head['repo']['id'] != repo_id:
+                    continue
+                number = pull['number']
+                if (type(number) is not int or number < 1 or pull['state'] != 'open'
+                        or pull['base']['repo']['id'] != repo_id):
+                    raise ValueError(unavailable)
+                data = gh(c, 'api', 'graphql', '--hostname', 'github.com',
+                          '-f', 'query=' + publication_query, '-f', f'owner={owner}',
+                          '-f', f'name={name}', '-F', f'pr={number}')
+                if data.get('errors'):
+                    raise ValueError(unavailable)
+                observed_repo = data['data']['repository']
+                observed = observed_repo['pullRequest']
+                if (observed_repo['databaseId'] != repo_id or observed['state'] != 'OPEN'
+                        or observed['headRepository']['databaseId'] != repo_id
+                        or observed['headRefName'] != branch or not observed['headRefOid']
+                        or observed['headRefOid'] != head['sha']):
+                    raise ValueError(unavailable)
+                armed, queued = observed['autoMergeRequest'], observed['mergeQueueEntry']
+                if armed is not None:
+                    raise ValueError(f'retirement withheld: PR #{number} has native auto-merge armed; disarm it first')
+                if queued is not None:
+                    raise ValueError(f'retirement withheld: PR #{number} is in the native merge queue; dequeue it first')
+    except (CommandError, OSError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(unavailable) from error
+
+
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, evidence=None):
     if c.get('lane_log') != 'log':
         raise ValueError('retire is only available in disposable lane_log: log mode')
@@ -157,6 +217,8 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
             raise ValueError('retire cannot target the coordinator terminal')
         # Resolve all completion evidence before proving the composer is idle.
         completion = _completion(c, lane, pr, attestation=attestation)
+        if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
+            _require_publication_quiescent(c, lane)
         inventory = health.collect(c)
         tree = _exact_tree(inventory, slot)
         expected = {'path': slot, 'terminal': lane.terminal, 'incarnation_id': lane.incarnation}

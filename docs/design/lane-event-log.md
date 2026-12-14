@@ -301,8 +301,10 @@ replacement during send.
 `lane_log: log` selects the journal as the only lane authority, with no writes to
 legacy lifecycle files. Use `log` **only** on a disposable project with a verified
 import and registered Orca worktrees at the configured, canonical slot paths.
-Launch requires Linux descriptor-based execution, manual publication policy,
-and the configured Main terminal, even for an initially free slot. Fleet checks
+Launch requires Linux descriptor-based execution and the configured Main
+terminal, even for an initially free slot. With `publication.mode: auto_merge`,
+it requires the same verified live protection and uses the same builder
+release and arming policy as legacy mode. Fleet checks
 `ORCA_TERMINAL_HANDLE` before branch preparation or dispatch. Run log-mode
 launch scripts from that terminal; detached scripts without its identity are
 refused. Legacy launch is unchanged.
@@ -373,6 +375,17 @@ incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. No remote completion read intervenes between that proof
 and the single `/exit` submission. Keep the pane quiescent during retirement.
 Main coordinates with task editors: do not change the Pad status while `retire` runs.
+If the launch recorded `auto_merge` or the current config selects it, Fleet also
+checks every open PR from the recorded task branch into the recorded repository
+before idle proof and intent, regardless of target branch. Switching to manual
+does not clear the launch's requirement. Older launch records without the
+setting use current config. The same live GitHub observation must show both
+native auto-merge and queue membership absent for each PR head. Armed, queued
+or unavailable evidence withholds retirement without input, including for PARK
+and both attestation paths. Disarm/dequeue or restore GitHub visibility before
+retrying. Main waits for any in-flight publication action to settle and
+serializes retirement with arming or queueing. Concurrent publication mutations
+during `retire` are out of contract: the GitHub reads do not lock publication.
 The intent carries completion through reconcile, release, and any canceled reservation. It no longer
 constrains the slot after an accepted successor dispatch.
 
@@ -639,8 +652,9 @@ for diagnosis only: the slots and Orca inventory are not one atomic observation.
 
 Plain `status` and the supervisor use the same inventory-checked projection.
 Plain `may-start` uses the same read-only preflight as disposable log launch:
-manual publication, descriptor-based execution support, positive Main liveness
-and exact Main Run binding, fresh GitHub repository identity, quota, disk,
+live protection for auto-merge projects, descriptor-based execution support,
+positive Main liveness and exact Main Run binding, fresh GitHub repository
+identity, quota, disk,
 committed lane imports, capacity, and complete native inventory with a vacant
 selected slot. Observed unjournaled or ambiguous panes and unresolved native
 input withhold admission. A missing pane in another occupied lane still counts
@@ -695,9 +709,10 @@ Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.
 `carry` has no log-mode equivalent; do not attach a second task to the lease.
 [Review Bot commands](../main/review-bot.md) are available without changing their
-verification or rollout requirements. `review-bot init` can bootstrap Apps and
-labels, but cannot activate auto-merge: log-mode builder launches require manual
-publication.
+verification or rollout requirements. Auto-merge projects use the
+[existing release and guarded arming policy](../main/auto-merge.md#opt-in-native-auto-merge-publication).
+This does not change `review-bot init`: in log mode it bootstraps Apps and
+labels without switching the project's publication policy.
 
 Normal service installation remains legacy-only. Main coordinates an
 owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)
@@ -709,8 +724,12 @@ receipts are separate protocols, not lane authority.
 
 Log-mode `serve --no-deliver` does not produce a local PR notice journal or
 deliver stuck or churn notices. Main checks the latest supervisor snapshot
-and GitHub directly for unattended PRs, inactivity, churn and failures.
-`watch-pr` reports PR transitions to builders; it does not track inactivity.
+and GitHub directly for unattended PRs, inactivity, churn, critical-path
+stalls and queue-ahead progress. Treat unknown queue evidence as unknown, not
+an exit. As in legacy mode, draft, parked and configured auto-merge hold
+labels pause inactivity triage, not failure triage. The configured Review App
+and GitHub still enforce publication gates. `watch-pr` reports hold/draft,
+auto-merge, queue and CI transitions to builders; it does not track inactivity.
 
 If a test build keeps its stuck timers only in a local notice journal,
 rebuilding that journal resets the timers and can change notice IDs. Main

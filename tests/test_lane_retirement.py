@@ -138,6 +138,51 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
+    @staticmethod
+    def publication(*, head='a' * 40, armed=None, queued=None, repo_id=9):
+        return {'data': {'repository': {'databaseId': repo_id, 'pullRequest': {
+            'state': 'OPEN', 'headRefOid': head, 'headRefName': 'task',
+            'headRepository': {'databaseId': repo_id}, 'autoMergeRequest': armed, 'mergeQueueEntry': queued,
+        }}}}
+
+    def test_auto_merge_retirement_requires_clear_publication_on_entire_launch_branch(self):
+        self.c['publication'] = {'mode': 'auto_merge'}
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        head = 'a' * 40
+        pull = {'number': 43, 'state': 'open', 'auto_merge': None,
+                'base': {'repo': repo, 'ref': 'release'},
+                'head': {'ref': 'task', 'repo': repo, 'sha': head}}
+        fork = {**pull, 'number': 44, 'auto_merge': {},
+                'head': {**pull['head'], 'repo': {'id': 10}}}
+        initial = self.journal.read_bytes()
+        partial = self.publication()
+        del partial['data']['repository']['pullRequest']['autoMergeRequest']
+        cases = [
+            # REST saw an unarmed PR; the same head is now armed but not queued.
+            (self.publication(armed={'enabledAt': 'now', 'enabledBy': {'login': 'builder'}}),
+             'native auto-merge armed'),
+            (self.publication(queued={'id': 'queued'}), 'native merge queue'),
+            (CommandError('queue denied'), 'state unavailable'),
+            ({**self.publication(), 'errors': [{'message': 'partial observation'}]}, 'state unavailable'),
+            (self.publication(head='b' * 40), 'state unavailable'),
+            (self.publication(repo_id=10), 'state unavailable'),
+            (partial, 'state unavailable'),
+        ]
+        for observation, reason in cases:
+            with (self.subTest(reason=reason, observation=observation),
+                  patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]], observation])):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.retire()
+                self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+        self.idle.assert_not_called()
+
+        with patch.object(lane_retirement, 'gh', side_effect=[repo, [[fork], [pull]], self.publication()]) as gh:
+            self.assertEqual(self.retire()['phase'], 'FREE')
+            gh.assert_any_call(self.c, 'api', '--paginate', '--slurp',
+                               'https://api.github.com/repos/test/project/pulls?state=open&head=test%3Atask&per_page=100')
+            self.assertEqual(gh.call_args.args[-1], 'pr=43')
+        self.assertEqual(self.fold().released_completion['pr'], 42)
+
     def attest(self, evidence='Verified #42 against the exact launch and result.'):
         return lane_retirement.retire(self.c, self.slot, 'launch', attest_pr=42, evidence=evidence)
 
@@ -390,6 +435,34 @@ class LaneRetirementTests(unittest.TestCase):
         with lanelog.locked(self.c, self.slot, existing=True) as log:
             log.append('parked', {**lanelog._launch_observation(lane), 'resume_note': 'note'},
                        expected_seq=lane.seq)
+
+    def test_park_retire_still_checks_recorded_auto_merge_after_switch_to_manual(self):
+        bindings = {**self.fold().request, 'auto_merge': True}
+        self.journal.unlink()
+        self.start(bindings)
+        self.record_park()
+        self.c['publication'] = {'mode': 'manual'}
+        initial = self.journal.read_bytes()
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        head = 'a' * 40
+        pull = {'number': 42, 'state': 'open', 'base': {'repo': repo},
+                'head': {'ref': 'task', 'repo': repo, 'sha': head}}
+        reads = [repo, [[pull]]]
+        with patch.object(lane_retirement, 'gh', side_effect=[
+            *reads, self.publication(armed={}),
+            *reads, self.publication(queued={'id': 'queued'}),
+            *reads, self.publication(),
+        ]):
+            with self.assertRaisesRegex(ValueError, 'native auto-merge armed'):
+                self.retire(pr=None)
+            self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+
+            with self.assertRaisesRegex(ValueError, 'native merge queue'):
+                self.retire(pr=None)
+            self.assertEqual((self.journal.read_bytes(), self.actions), (initial, []))
+
+            self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['kind'], 'park')
 
     def test_park_retire_refuses_mismatched_receipt(self):
         self.record_park(note='different-note')
