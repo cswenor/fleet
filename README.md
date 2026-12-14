@@ -1528,8 +1528,9 @@ Treat fleet.yml and hooks as trusted local code.
 The legacy supervisor runs `hooks.event` after the delivery pass. Failures
 are listed per event in `fleet status` and the supervisor log. Fleet retries
 the hook, not the notice, after 60 seconds, doubling to a 15-minute cap on
-continued failure. Removing the hook clears outstanding retries on the next
-supervisor cycle with that configuration.
+continued failure. A slow hook defers further hook work to later cycles.
+Removing the hook clears outstanding retries on the next cycle with that
+configuration.
 
 Snapshot push is optional. `status.url` must be HTTPS and `token_env` names an
 environment variable, never a token in YAML. Unset URL/token silently skips it;

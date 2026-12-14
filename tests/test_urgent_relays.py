@@ -304,21 +304,71 @@ class UrgentRelayTests(unittest.TestCase):
             self.assertEqual(hook.call_count, 8)
             self.assertEqual(len(self.calls), 2)
 
+    def test_churn_hook_survives_interruption_after_delivery_receipt(self):
+        pr = self.s['github']['prs'][0]
+        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
+        self.c.update(root='.', hooks={'event': ['optional-hook']})
+        later = {'key': 'main:after-churn', 'subject': 'Later', 'body': 'Later', 'branch': None}
+
+        def interrupt_after_churn(c, event, recipient):
+            if not event['key'].startswith('pr_churn:'):
+                raise KeyboardInterrupt
+            return self.enqueue(c, event, recipient)
+
+        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')), \
+                patch.object(supervisor, 'wake_main', return_value=[later]), \
+                patch.object(supervisor, 'enqueue', side_effect=interrupt_after_churn):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cycle(100)
+        event, _ = self.calls[0]
+        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
+            _, report = self.cycle(101)
+        self.assertIn(event['key'], report['event_hook_failures'])
+        self.assertEqual(len([e for e, _ in self.calls if e['key'].startswith('pr_churn:')]), 1)
+
+    def test_slow_hook_yields_to_next_delivery_pass(self):
+        self.s['github']['prs'].clear()
+        notices = [{'key': key, 'subject': key, 'body': key, 'branch': None}
+                   for key in ('main:first', 'main:second')]
+        state.write(self.c, 'supervisor', {'github': {}, 'pending': notices,
+                                          'sent': {}, 'active_alerts': {}})
+        self.c.update(root='.', hooks={'event': ['optional-hook']})
+        elapsed = 0
+
+        def slow_hook(*args, **kwargs):
+            nonlocal elapsed
+            elapsed += 60
+            raise CommandError('timed out')
+
+        with patch.object(supervisor.time, 'monotonic', side_effect=lambda: elapsed), \
+                patch.object(supervisor, 'run', side_effect=slow_hook) as hook:
+            _, first = self.cycle(100)
+            self.assertEqual(list(first['event_hook_failures']), ['main:first'])
+            self.assertEqual(hook.call_count, 1)
+            _, later = self.cycle(160)
+            self.assertEqual(later['event_hook_failures']['main:second']['attempts'], 1)
+            self.assertEqual(later['event_hook_failures']['main:first']['attempts'], 1)
+            self.assertEqual(hook.call_count, 2)
+        self.assertEqual([(e['key'], r) for e, r in self.calls],
+                         [('main:first', 'run:r'), ('main:second', 'run:r')])
+
     def test_observed_close_resets_churn_even_if_event_hook_fails(self):
         pr = self.s['github']['prs'][0]
         pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        self.c.update(root='.', github={'relay_status_events': True})
-        self.cycle(0)
-        self.assertEqual(len(self.urgent_calls()), 1)
-        self.c['hooks']['event'] = ['optional-hook']
-        pr['state'] = 'closed'
+        self.c.update(root='.', github={'relay_status_events': True},
+                      hooks={'event': ['optional-hook']})
         with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
-            _, report = self.cycle(1)
-        self.assertTrue(report['event_hook_failures'])
-        self.c['hooks'].clear()
-        pr['state'] = 'open'
-        self.cycle(2)
-        self.assertEqual(len(self.urgent_calls()), 2)
+            _, initial = self.cycle(0)
+            old, = initial['event_hook_failures']
+            pr['state'] = 'closed'
+            self.cycle(1)
+            pr['state'] = 'open'
+            _, reopened = self.cycle(2)
+        closed_then_reopened, new = (event['key'] for event, _ in self.urgent_calls())
+        self.assertEqual(closed_then_reopened, old)
+        self.assertNotEqual(old, new)
+        self.assertEqual(reopened['event_hook_failures'][old]['retry_at'], 60)
+        self.assertEqual(reopened['event_hook_failures'][new]['retry_at'], 62)
 
     def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):
         self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
