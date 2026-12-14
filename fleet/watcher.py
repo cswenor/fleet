@@ -295,6 +295,11 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
                         print(json.dumps({'pr': number, 'github_unknown': unknown}),
                               file=sys.stderr, flush=True)
                 pr = next((p for p in after['prs'] if p['number'] == number), {})
+                if direct and pr.get('state') == 'open':
+                    reset = next((r['membership_budget_reset'] for r in after['merge_group_runs']
+                                  if 'membership_budget_reset' in r), None)
+                    if reset is not None:
+                        return {'pr': number, 'event': 'github_budget_deferred', 'until': reset}
                 churn = {'churn': pr['churn']} if 'churn' in pr else {}
                 baseline = _check_baseline(pr_state, caller, number, pr)
                 if pr.get('state') in ('merged', 'closed'):

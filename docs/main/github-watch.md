@@ -149,14 +149,14 @@ not by a wall-clock deadline. Total runtime can exceed `--timeout` (for
 example, during DNS resolution). Fleet cannot revoke a token if no response
 supplied it.
 
-TASK-65 adds conditional REST reads and private supervisor caches. Use
-`watch-pr N --debug` / `serve --once --no-deliver --debug` for request/304 evidence.
-Compare budgets only within the same token pool; builder App tokens need the
-README's read permissions. Below 10% REST remaining, GitHub collection backs off
-without stopping local health; one nonurgent budget report marks the reset window.
-Direct App-backed watches skip display-only review ancestry reads. They report
-a stale approval on its original head. Supervisor snapshots retain carrier
-display, but switching sources does not wake a watch for display changes alone.
+Use `watch-pr N --debug` or `serve --once --no-deliver --debug` for conditional
+REST request/304 evidence. Compare budgets only within the same token pool.
+Below 10% REST remaining, collection backs off; local health continues and one
+nonurgent budget report marks the reset window. Direct App-backed watches show
+stale approvals on their original heads; snapshots retain carrier display.
+Display-only differences do not wake a watch.
+If budget blocks merge-group membership lookup, direct watches of open PRs
+return `github_budget_deferred` without attributing an unproven failure.
 Optional Actions/queue permission failures retain check/group failures and report
 unknown data instead of terminating a watch. Required errors include sanitized
 endpoint paths and bounded diagnostics. Never transfer another project's token
