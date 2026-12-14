@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import github_api, snapshot, state, watcher
+from fleet import cli, github_api, snapshot, state, watcher
 from fleet.commands import CommandError, gh
 from test_initial_events import history, pull
 
@@ -178,6 +178,78 @@ class SharedSnapshotTests(unittest.TestCase):
                     self.assertEqual(result, {'pr': 7, 'event': 'timeout', 'seconds': 2})
                 else:
                     self.assertIn('draft', result['events'][0]['subject'])
+
+    def test_direct_cli_prioritizes_required_history_over_review_carrier(self):
+        for remaining_at_reviews, expected_optional in (
+                (9, []), (10, []), (12, []), (13, ['commit']), (30, ['commit', 'compare'])):
+            with self.subTest(remaining_at_reviews=remaining_at_reviews), \
+                    tempfile.TemporaryDirectory() as directory:
+                # A different verified repo ID makes every direct collection cold.
+                repo_id = 1234 + remaining_at_reviews
+                c = dict(self.c, root=directory, _state=directory,
+                         github={'read_auth': {'configured': True}})
+                pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
+                      'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
+                      'base': {'sha': 'base', 'repo': {'id': repo_id}},
+                      'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
+                      'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None, 'draft': True}
+                remaining = remaining_at_reviews + 8
+                tail = []
+
+                def run(argv, **kwargs):
+                    nonlocal remaining
+                    endpoint = argv[5] if argv[2] == '-i' else argv[2]
+                    if endpoint == 'graphql':
+                        data = {'data': {'repository': {'pullRequest': {
+                            'headRefOid': 'sha', 'mergeQueueEntry': None}}}}
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(data), '')
+                    remaining -= 1
+                    if endpoint == 'https://api.github.com/repos/owner/repo':
+                        data = {'id': repo_id}
+                    elif endpoint.endswith('/pulls/7'):
+                        data = pr
+                    elif 'check-runs?' in endpoint:
+                        data = {'check_runs': []}
+                    elif '/reviews?' in endpoint:
+                        remaining = remaining_at_reviews
+                        data = [{'id': 1, 'state': 'APPROVED', 'commit_id': 'reviewed'}]
+                    elif 'actions/runs?' in endpoint:
+                        tail.append('history')
+                        data = {'workflow_runs': []}
+                    elif '/git/commits/' in endpoint:
+                        tail.append('commit')
+                        data = {'parents': [{'sha': 'reviewed'}, {'sha': 'older-base'}]}
+                    elif '/compare/' in endpoint:
+                        tail.append('compare')
+                        data = {'status': 'ahead', 'merge_base_commit': {'sha': 'older-base'}}
+                    else:
+                        data = []
+                    headers = (f'X-RateLimit-Limit: 100\nX-RateLimit-Remaining: {remaining}\n'
+                               'X-RateLimit-Reset: 5000')
+                    return subprocess.CompletedProcess(
+                        argv, 0, f'HTTP/2 200\n{headers}\n\n{json.dumps(data)}', '')
+
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(cli, 'load', return_value=c), \
+                        patch.object(watcher, 'gh', gh), \
+                        patch('fleet.github_auth.resolve', return_value=(
+                            {'GH_TOKEN': 'stub'}, {'kind': 'app_installation', 'installation_id': 42})), \
+                        patch('fleet.commands.subprocess.run', side_effect=run), \
+                        patch.object(watcher.time, 'time', return_value=1000), \
+                        patch('sys.argv', ['fleet', 'watch-pr', '7', '--timeout', '2', '--debug']), \
+                        patch('sys.stdout', stdout), patch('sys.stderr', stderr):
+                    code = cli.main()
+                result = json.loads(stdout.getvalue())
+                if remaining_at_reviews == 9:
+                    self.assertEqual(code, 5)
+                    self.assertEqual(result['event'], 'github_budget_deferred')
+                    self.assertEqual(tail, [])
+                else:
+                    self.assertEqual(code, 0)
+                    self.assertIn('draft', result['events'][0]['subject'])
+                    self.assertEqual(tail, ['history', *expected_optional])
+                    self.assertEqual(json.loads(stderr.getvalue())['github_poll'].get(
+                        'optional_skipped_budget', 0), int(remaining_at_reviews != 30))
 
     def test_low_metadata_budget_does_not_delay_local_snapshot_polling(self):
         clock = [1000]

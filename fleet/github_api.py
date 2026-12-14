@@ -213,6 +213,17 @@ class Session:
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
 
+    def allows_optional_rest(self):
+        """Spend one REST request only with room above the reserve afterwards."""
+        now = time.time()
+        budget = self.budget
+        if (self.blocked_until <= now and budget and budget['limit'] > 0
+                and budget['reset'] > now
+                and (budget['remaining'] - 1) * 10 > budget['limit']):
+            return True
+        self.stats['optional_skipped_budget'] = self.stats.get('optional_skipped_budget', 0) + 1
+        return False
+
     def check_deadline(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise CollectionDeadlineExpired()

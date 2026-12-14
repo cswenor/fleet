@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 from urllib.parse import quote
 from .commands import CommandError, gh
-from . import groups
+from . import github_api, groups
 
 _workflow_check_cache = {}
 _pr_group_cache = {}
@@ -97,13 +97,15 @@ def _review_snapshot(c, reviews, head, carrier=None):
     return result
 
 
-def _review_carrier(c, p, reviews, unavailable):
+def _review_carrier(c, p, reviews, unavailable, budget_session=None):
     """Recognize ancestry for display only; never claim a clean remerge or approval."""
     approved = {r.get('commit_id') for r in reviews
                 if r['state'] == 'APPROVED' and r.get('commit_id')
                 and r['commit_id'] != p['head']['sha']}
     base = (p.get('base') or {}).get('sha')
     if not approved or not base:
+        return None
+    if budget_session is not None and not budget_session.allows_optional_rest():
         return None
     try:
         commit = gh(c, 'api', f'repos/{c["repo"]}/git/commits/{p["head"]["sha"]}')
@@ -112,6 +114,8 @@ def _review_carrier(c, p, reviews, unavailable):
             return None
         second = parents[1]['sha']
         if second != base:
+            if budget_session is not None and not budget_session.allows_optional_rest():
+                return None
             comparison = gh(c, 'api', f'repos/{c["repo"]}/compare/{second}...{base}?per_page=1')
             if (comparison.get('status') != 'ahead' or
                     (comparison.get('merge_base_commit') or {}).get('sha') != second):
@@ -432,6 +436,8 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
     query_since = cutoff.replace(minute=0, second=0, microsecond=0).isoformat().replace('+00:00', 'Z')
     metadata = None
     repo_id = expected_repo_id
+    session = github_api.active_session() if pr_number is not None else None
+    carrier_budget = session if session is not None and session.require_app else None
     if pr_number is not None:
         p = gh(c, 'api', f'repos/{repo}/pulls/{pr_number}')
         by_number = {pr_number: p}
@@ -561,9 +567,10 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
                        'closed_at': p['closed_at'], 'merged_at': merged,
                        'time_to_merge_seconds': int((datetime.fromisoformat(merged.replace('Z', '+00:00')) - datetime.fromisoformat(p['created_at'].replace('Z', '+00:00'))).total_seconds()) if merged else None,
                        'checks': sorted(checks, key=lambda x: (x['name'], x['id'])),
-                       'comments': sorted([{'id': x['id'], 'updated_at': x.get('updated_at', x.get('submitted_at')), 'url': x.get('html_url')} for x in comments], key=lambda x: (x['id'], x['url'] or '')),
-                       'reviews': _review_snapshot(
-                           c, reviews, p['head']['sha'], _review_carrier(c, p, reviews, unavailable))})
+                       'comments': sorted([{'id': x['id'], 'updated_at': x.get('updated_at', x.get('submitted_at')), 'url': x.get('html_url')} for x in comments], key=lambda x: (x['id'], x['url'] or ''))})
+        if carrier_budget is None:
+            result[-1]['reviews'] = _review_snapshot(
+                c, reviews, p['head']['sha'], _review_carrier(c, p, reviews, unavailable))
     cached = None
     signature = None
     merge_group_unknown = False
@@ -605,6 +612,11 @@ def collect(c, pr_number=None, *, idle_previous=None, idle_full=False, expected_
             merge_group_unknown = True
     else:
         runs = [r for r in cached[1] if _recent(r.get('created_at'), cutoff)]
+    if carrier_budget is not None:
+        # Required history and membership reads get the budget first.
+        result[0]['reviews'] = _review_snapshot(
+            c, reviews, p['head']['sha'],
+            _review_carrier(c, p, reviews, unavailable, carrier_budget))
     if pr_number is not None and not unavailable:
         _pr_group_cache.pop(cache_key, None)
         if len(_pr_group_cache) >= 512:
