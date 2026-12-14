@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from urllib.parse import urlencode
 
-from . import health, lane_threads, lanelog, steering
+from . import health, lane_threads, lanelog, steering, threads
 from .commands import CommandError, gh, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
@@ -270,6 +270,8 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
                 [pane for pane in inventory['panes'] if pane['path'] == slot] != [expected]):
             raise ValueError('retire requires exactly the journaled pane in the recorded worktree')
         terminal = _terminal(c, lane, tree, active=True)
+        if error_ended:
+            threads._require_unbound(c, lane.terminal)
         kwargs = {'error_ended': True} if error_ended else {}
         proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
         process = proof['process']

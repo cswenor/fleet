@@ -134,8 +134,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-479:** Run-bound Main can [retire a verified error-ended log-mode builder](main/retire-builders.md#disposable-builder-stopped-with-an-error)
-after preserving local work and recording a Pad resume note. `ERROR-ENDED` is
+**TASK-480:** Run-bound Main can [retire a verified error-ended log-mode builder](main/retire-builders.md#disposable-builder-stopped-with-an-error)
+after proving the exact pane is Run-unbound, preserving local work and recording
+a Pad resume note. `ERROR-ENDED` is
 not completion or PARK; once the lane is free, ordinary admission governs a
 fresh same-task launch. Rollout and the Matters incident recovery are separate.
 

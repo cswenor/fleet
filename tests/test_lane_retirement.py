@@ -152,9 +152,10 @@ class LaneRetirementTests(unittest.TestCase):
         lane = self.fold()
         name, attempt = lane_threads._read_attempt(self.c, lane)
         state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True})
-        self.enterContext(patch.object(lane_retirement.steering, 'request', return_value={
-            'run': {'id': 'run_test', 'coordinator_handle': 'main'},
-        }))
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}},
+                             'pane': {'run': None}}
+        self.enterContext(patch.object(lane_retirement.steering, 'request', side_effect=self.run_current))
+        self.enterContext(patch.object(lane_retirement.threads, 'request', side_effect=self.run_current))
         self.enterContext(patch.object(lane_completion, '_require_clock'))
         note = {'id': 'note', 'workspace_id': 'workspace', 'item_id': 'item',
                 'created_at': datetime.fromtimestamp(lane.accepted_at + 70, timezone.utc).isoformat(),
@@ -162,6 +163,10 @@ class LaneRetirementTests(unittest.TestCase):
         self.enterContext(patch.object(lane_threads, 'json_run', return_value=[note]))
         self.idle.return_value = {'process': self.process, 'digest': 'session-digest'}
         return git, backup, head, note
+
+    def run_current(self, c, command, option, terminal):
+        self.assertEqual((command, option), ('run-current', '--from'))
+        return self.run_bindings[terminal]
 
     def retire_error(self, **kwargs):
         return lane_retirement.retire(self.c, self.slot, 'launch', **{
@@ -200,6 +205,26 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.reconcile(7)['outcome'], 'ERROR-ENDED')
         self.assertEqual(self.fold().phase, 'FREE')
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
+    def test_error_retirement_refuses_bound_or_unverified_target_before_exit_intent(self):
+        self.error_checkout()
+        before = self.journal.read_bytes()
+        for binding, reason in (
+            ({'run': {'id': 'run_other', 'coordinator_handle': 'pane'}}, 'must not be Run-bound'),
+            ({}, 'Run binding is unknown'),
+        ):
+            with self.subTest(binding=binding):
+                self.run_bindings['pane'] = binding
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        self.run_bindings['pane'] = {'run': None}
+        self.terminal['incarnationId'] = 'replacement'
+        with self.assertRaisesRegex(ValueError, 'exact retirement pane disconnected, changed or unknown'):
+            self.retire_error()
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
 
     def test_error_retirement_refuses_if_main_loses_run_binding_during_builder_proof(self):
         self.error_checkout()

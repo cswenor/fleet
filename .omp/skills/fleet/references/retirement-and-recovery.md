@@ -162,10 +162,10 @@ backup against clean tracked `HEAD`, exact Pad handoff, launch/pane/incarnation,
 live OMP session and foreground process, final assistant `stopReason=error`,
 native `programStatus=error`, and an empty idle composer without running tools
 or background jobs. Existing native auto-merge and queue guards still apply.
-No working, interrupted or unknown pane qualifies. Main keeps the lane
-quiescent, does not steer the attempt, and does not change the Run binding
-while retirement runs. Fleet rechecks the Run binding before journaling;
-the terminal send does not lock the binding.
+The exact target pane must be positively Run-unbound. Bound, unknown or changed
+targets are refused before intent or input. Main keeps the lane quiescent and
+does not steer the attempt or change either Run binding during retirement.
+Fleet rechecks Main's binding before journaling; the send locks neither binding.
 
 Fleet journals intent before one `/exit`. If the result is uncertain, use
 `reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current
