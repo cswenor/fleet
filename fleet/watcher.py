@@ -318,6 +318,12 @@ def _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
                     if changes:
                         _receipt(pr_state, caller, number, _initial_events(after, number), record_only=True)
                         return {'pr': number, 'events': changes, **churn}
+                # Report observed PR events before deferring the incomplete group lookup.
+                if direct:
+                    reset = next((r['membership_budget_reset'] for r in after['merge_group_runs']
+                                  if 'membership_budget_reset' in r), None)
+                    if reset is not None:
+                        return {'pr': number, 'event': 'github_budget_deferred', 'until': reset}
                 # Ignore rolling collection windows and unrelated repository
                 # activity; retain all selected-PR progress, even non-waking updates.
                 progress = (pr, [r for r in after['merge_group_runs'] if number in r.get('prs', [])],

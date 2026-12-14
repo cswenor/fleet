@@ -3,6 +3,7 @@ from datetime import datetime
 from functools import cmp_to_key
 import re
 from .commands import gh, CommandError
+from .github_api import BudgetLow
 from . import state
 
 
@@ -60,12 +61,16 @@ def resolve(c, runs, pr_number=None, *, queued_heads=()):
         match = re.search(r'/pr-(\d+)-([0-9a-f]{40})$', r.get('branch') or '')
         associated = set(r.get('associated_prs', []))
         heads = {}
+        budget_reset = None
         if match:
             associated.add(int(match[1]))
             try:
                 pages = gh(c, 'api', '--paginate', '--slurp', f'repos/{c["repo"]}/compare/{match[2]}...{sha}?per_page=100')
                 found, complete, heads = members([row for page in pages for row in page['commits']], match[2], sha)
                 associated = set(found) if complete else associated.union(found)
+            except BudgetLow as error:
+                complete = False
+                budget_reset = error.reset
             except (CommandError, KeyError, ValueError):
                 complete = False
         else:
@@ -74,6 +79,8 @@ def resolve(c, runs, pr_number=None, *, queued_heads=()):
         r['membership_complete'] = complete
         r['member_heads'] = heads
         memo[sha] = {'prs': r['prs'], 'membership_complete': complete, 'member_heads': heads}
+        if pr_number is not None and budget_reset is not None:
+            memo[sha]['membership_budget_reset'] = budget_reset
         if complete:
             cache[sha] = memo[sha]
     queued_heads = set(queued_heads)

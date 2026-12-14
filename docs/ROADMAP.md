@@ -151,6 +151,10 @@ refuses inherited Git index or checkout overrides before recording a new park.
 omit display-only review ancestry reads so they cannot delay required observations.
 Shared snapshots retain carrier display; a display-only change does not wake a watch.
 
+**TASK-411:** Direct [PR watches](main/github-watch.md#github-read-identity-and-budgets)
+report budget deferral when merge-group membership cannot be checked, without
+assigning an unproven failure to the watched PR.
+
 **TASK-407:** [Ordinary new task branches](../README.md#main-confirmed-ready-queue)
 start from the exact `refs/remotes/origin/main` ref in both lane modes.
 Short-name tags cannot shadow it; fetch mapping requirements are unchanged.

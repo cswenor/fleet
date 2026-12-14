@@ -1,9 +1,15 @@
 """Budget deferral must not disable local health or repeatedly notify Main."""
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+import io
+import json
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from fleet import github_api, snapshot, supervisor, watcher
+from fleet import cli, commands, github, github_api, snapshot, supervisor, watcher
+from test_github_api import budget, response
 from test_supervisor import sample, pr
 
 
@@ -63,6 +69,74 @@ class BudgetFlowTests(unittest.TestCase):
         self.assertEqual(result, {'pr': 1, 'event': 'github_budget_deferred', 'until': 1000})
         collect.assert_called_once()
         sleep.assert_not_called()
+
+    def test_watch_pr_cli_when_actions_history_leaves_no_budget_for_membership(self):
+        now = datetime.now(timezone.utc)
+        reset = int(now.timestamp()) + 600
+        base = 'a' * 40
+        pull = {'number': 7, 'title': 'Non-lead', 'html_url': 'https://example/pr/7',
+                'head': {'sha': 'head-7', 'ref': 'feature-7'}, 'base': {'repo': {'id': 1234}},
+                'state': 'open', 'mergeable_state': 'clean', 'closed_at': None,
+                'created_at': now.isoformat(), 'updated_at': now.isoformat()}
+        run = {'id': 5, 'head_sha': 'group', 'conclusion': 'failure', 'status': 'completed',
+               'head_branch': f'gh-readonly-queue/main/pr-8-{base}', 'created_at': now.isoformat(),
+               'html_url': 'https://example/run/5', 'pull_requests': [{'number': 8}]}
+        commits = [
+            {'sha': 'group', 'parents': [{'sha': 'first'}, {'sha': 'head-8'}],
+             'commit': {'message': 'Lead (#8)'}},
+            {'sha': 'first', 'parents': [{'sha': base}, {'sha': 'head-7'}],
+             'commit': {'message': 'Non-lead (#7)'}}]
+        for scenario in ('budget', 'complete', 'incomplete', 'closed', 'dirty'):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                def transport(argv, cwd, **options):
+                    if argv[2] == 'graphql':
+                        data = {'data': {'repository': {'pullRequest': {'mergeQueueEntry': None}}}}
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(data), '')
+                    endpoint = argv[5]
+                    if endpoint == 'https://api.github.com/repos/owner/repo':
+                        return response({'id': 1234})
+                    if endpoint == 'repos/owner/repo/pulls/7':
+                        fields = {'closed': {'state': 'closed', 'closed_at': now.isoformat()},
+                                  'dirty': {'mergeable_state': 'dirty'}}
+                        return response(pull | fields.get(scenario, {}))
+                    if '/check-runs?' in endpoint:
+                        return response({'check_runs': []})
+                    if '/actions/runs?' in endpoint:
+                        return response({'workflow_runs': [run]}, headers=budget(
+                            remaining=500 if scenario in ('complete', 'incomplete') else 499, reset=reset))
+                    if '/compare/' in endpoint:
+                        return (response({'commits': commits}) if scenario == 'complete' else
+                                response(status=404, code=1))
+                    if any(part in endpoint for part in ('/statuses?', '/comments?', '/reviews?')):
+                        return response([])
+                    raise AssertionError(endpoint)
+
+                c = {'repo': 'owner/repo', 'root': directory, '_state': directory}
+                with patch.object(cli, 'load', return_value=c), \
+                        patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
+                        patch('sys.argv', ['fleet', 'watch-pr', '7', '--timeout', '1']), \
+                        patch.dict(github._pr_group_cache, clear=True), \
+                        patch.object(commands, '_execute', side_effect=transport) as execute, \
+                        redirect_stdout(io.StringIO()) as stdout:
+                    code = cli.main()
+                result = json.loads(stdout.getvalue())
+                compare_calls = sum('/compare/' in call.args[0][5] for call in execute.call_args_list
+                                    if call.args[0][2] == '-i')
+                self.assertEqual(compare_calls, int(scenario in ('complete', 'incomplete')))
+                if scenario == 'budget':
+                    self.assertEqual((code, result), (5, {
+                        'pr': 7, 'event': 'github_budget_deferred', 'until': reset}))
+                elif scenario == 'complete':
+                    self.assertEqual(code, 0)
+                    self.assertEqual([(e['pr'], e['subject']) for e in result['events']],
+                                     [(7, 'Merge group 5 failure')])
+                elif scenario == 'dirty':
+                    self.assertEqual(code, 0)
+                    self.assertEqual(len(result['events']), 1)
+                    self.assertIn('DIRTY', result['events'][0]['subject'])
+                else:
+                    self.assertEqual((code, result['event']),
+                                     (0, 'closed' if scenario == 'closed' else 'timeout'))
 
     def test_supervisor_retains_group_failures_across_optional_history_outage(self):
         import copy
