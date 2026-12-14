@@ -399,8 +399,40 @@ class LaneThreadTests(unittest.TestCase):
         self.thread('open')
         return git, tracked, note
 
-    def park(self, note='resume'):
-        return self.thread('parked', resume_note=note)
+    def park(self, note='resume', resume_branch=None):
+        return self.thread('parked', resume_note=note, resume_branch=resume_branch)
+
+    def test_disposable_cli_parks_moved_branch_only_with_matching_tracking_ref(self):
+        git, _, _ = self.park_checkout()
+        branch = 'wip/moved'
+        git('switch', '-c', branch)
+        git('commit', '--allow-empty', '-m', 'WIP')
+        head = git('rev-parse', 'HEAD')
+        self.remote['ref'].update(name=branch, target={'oid': head})
+        tracking = f'refs/remotes/origin/{branch}'
+        git('tag', tracking, head)
+        with self.assertRaisesRegex(ValueError, 'journaled task branch'):
+            self.park()
+        with self.assertRaisesRegex(ValueError, 'match the checked-out branch'):
+            self.park(resume_branch='task-1')
+        with self.assertRaisesRegex(ValueError, 'match HEAD'):
+            self.park(resume_branch=branch)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+        git('update-ref', tracking, head)
+
+        args = ['fleet', 'thread', 'parked', 'TASK-1', '--resume-note', 'resume', '--resume-branch', branch]
+        with (patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(cli.main(), 0)
+        receipt = json.loads(out.getvalue())
+        self.assertEqual((receipt['resume_branch'], receipt['head']), (branch, head))
+        self.assertIn(f'ref=refs/heads/{branch}', self.github.call_args.args)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'PARKED')
+        self.assertEqual(self.park(resume_branch=branch), receipt)
+        with self.assertRaisesRegex(ValueError, 'different resume branch'):
+            self.park()
+        self.assertEqual(len(self.delivered), 1)
 
     def test_park_records_once_and_finishes_after_append_failure(self):
         git, _, _ = self.park_checkout()

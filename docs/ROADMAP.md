@@ -402,9 +402,10 @@ branch against a known GitHub PR, and requires both the merge and final head
 committer timestamps to be at least 60 seconds after accepted dispatch.
 TASK-386 adds [Main-attested log-mode retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 for an exact settled attempt whose replacement PR merged after launch in the
-same repository. Ordinary `--pr`, readiness, PARK and resume are unchanged.
-For work moved to a replacement branch, use the [manual PARK workaround](main/launch-builders.md#brief-and-launch-builders).
-Automatic resume-branch selection is tracked in fleet Pad TASK-398.
+same repository. Ordinary `--pr` and readiness are unchanged.
+TASK-398 adds [explicit PARK and Main-attested resume](main/launch-builders.md#brief-and-launch-builders)
+on a moved branch at the exact pushed SHA, without changing ordinary launch,
+admission or retirement.
 Disposable log-mode task threads record open, result and one next-ref report
 under the exact slot lease. Ready and needs-next accept a known merged PR
 (`--pr`) or a settled Pad-done investigation. Ambiguous native sends stay fenced.

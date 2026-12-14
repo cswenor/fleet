@@ -1208,6 +1208,10 @@ restart to reassign the slot, or same-ref restart to confirm a fresh resume on
 the parked branch without a merge. PARKED attempts cannot send FRESH-READY.
 All exact retirement and admission proofs remain.
 
+If WIP moved branches, use [`thread parked --resume-branch` and Main's explicit
+`launch --resume-branch --resume-sha`](docs/main/launch-builders.md#brief-and-launch-builders).
+These flags do not change retirement or task eligibility.
+
 The supervisor requests a next task once per launch for a positively idle OMP
 or supported shell with canonical settlement and a verified new merge, explicit
 park or validated no-PR completion. For legacy no-PR completion, the supervisor

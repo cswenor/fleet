@@ -82,12 +82,20 @@ Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
-If a task moved branches before PARK, use the [launch-branch workaround](../../.omp/skills/fleet/references/quota-and-park.md).
-Name the intended resume branch and its verified pushed commit in the Pad
-handoff. This does not override `fleet launch`. The next builder opens the task
-thread on the prepared branch before any manual checkout, then verifies the
-branch and commit named in the handoff. Carry the WIP onto the prepared branch
-for ordinary PR completion. In disposable log mode, the final PR head's
+If work moved branches, the builder can [PARK with `--resume-branch`](../../.omp/skills/fleet/references/quota-and-park.md).
+After retirement, verify that the receipt or Pad note names this task's pushed
+branch and full `HEAD` SHA. From the configured Main terminal, pass both explicitly:
+
+```sh
+fleet --config CONFIG launch TASK-N --slot SLOT --resume-branch NAME --resume-sha SHA
+```
+
+Fleet fetches origin and requires `refs/remotes/origin/NAME` to be exactly `SHA`.
+If the local branch already exists it must also be exactly `SHA`; Fleet does
+not reset it or require upstream tracking. Without the flags, there is no
+override and Fleet never infers one from a receipt or Pad note.
+Ordinary admission still applies, including log mode's different-ref turnover.
+In disposable log mode, the final PR head's
 committer timestamp and the merge timestamp must each be at least 60 seconds
 after accepted dispatch; waiting to merge an inherited head is not enough.
 If a disposable log-mode PR must merge from a different branch, plan

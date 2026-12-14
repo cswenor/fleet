@@ -60,9 +60,9 @@ in the new launch. Fleet lists the non-ignored untracked files from the
 prepared branch, including files its ignore rules have made visible.
 Local commits stay on the old branch. A retry accepts an
 existing piece branch only at the pinned base; extra commits are preserved and
-require Main reconciliation. PARK uses the branch opened by that attempt. A
-valid park receipt qualifies for either restart without a merge; a same-ref
-PARK resume keeps its existing branch.
+require Main reconciliation. A valid PARK receipt qualifies for either restart
+without a merge. Same-ref restart keeps the existing checkout; for exact-SHA
+verification use the [explicit launch after retirement](launch-builders.md#brief-and-launch-builders).
 
 For an investigation finished without a PR, Main may instead run:
 

@@ -7,14 +7,14 @@ commit/push WIP, write a concrete Pad resume comment, then make
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
 action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.
-If you moved branches, preserve the pushed WIP, then put it on the branch Fleet
-checks for PARK: the current canonical attempt branch in legacy mode (an
-authorized reopen can change it), or the journaled original launch branch in
-log mode. Push that branch before PARK. If you cannot do this without losing or
-overwriting work, ask Main through the task thread before parking. Name the
-intended resume branch and its full pushed SHA in the Pad note. The note does
-not select Fleet's checkout; Main confirms the intended checkout and completion
-path in the [next handoff](https://github.com/cswenor/fleet/blob/main/docs/main/launch-builders.md#brief-and-launch-builders).
+Without an override, PARK checks the canonical attempt branch in legacy mode
+or the journaled launch branch in log mode. If work moved, push the current
+branch, ensure `refs/remotes/origin/NAME` matches `HEAD`, and name both in the
+Pad resume note. Add `--resume-branch NAME` to `thread parked`. Fleet checks
+both the tracking ref and the live pushed head and records the branch and
+exact SHA. A retry must use the same flag value. Main can pass the pair
+explicitly to [`launch`](https://github.com/cswenor/fleet/blob/main/docs/main/launch-builders.md#brief-and-launch-builders)
+once the task and lane are eligible; a note alone does not select a checkout.
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
@@ -31,8 +31,8 @@ Use the same `thread parked` command with the exact Pad comment ID. The first
 line must be `TASK-123 resume: Next-Action: rerun the focused checks`, using the
 current ref and a concrete action. Write it at least 60 seconds after accepted
 dispatch. Do not edit the note, change the checkout, or let another writer push
-the task branch during PARK. Log mode verifies HEAD against the exact task
-branch in the recorded GitHub.com repository, not a local remote. Untracked
+the branch during PARK. Log mode verifies HEAD against the exact pushed branch
+in the recorded GitHub.com repository, even with `--resume-branch`. Untracked
 files stay in place. The receipt gives the total and lists up to 50 paths,
 with fewer when long or escaped names exceed the report budget. Submodules,
 sparse checkouts and index flags that hide tracked edits are refused.
@@ -43,8 +43,9 @@ Main checks the fold; the native status alone is not proof of completion.
 A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
 After `FREE`, Main can separately launch a different eligible ref into that
-slot. Once it is accepted, the former ref returns to ordinary admission, not
-special PARK resume. Do not use legacy restart or reconcile, log-mode ready,
+slot. Once it is accepted, the former ref returns to ordinary admission. An
+explicit branch and SHA select a checkout, not a vacant lane or an eligible task.
+Do not use legacy restart or reconcile, log-mode ready,
 or log-mode needs-next to release it.
 
 ## Reserve and reset approvals

@@ -390,8 +390,9 @@ ordinary merge attribution.
 Do not launch until retirement or reconcile reports `FREE`. Choose a different
 eligible task: a released completion blocks a same-ref continuation across
 configured slots until a different ref is accepted into the released slot.
-The parked ref then returns to ordinary eligibility and branch preparation;
-there is no special PARK resume or guarantee of the recorded WIP head.
+The parked ref then returns to ordinary eligibility. Main may
+[attest the exact branch and SHA](../main/launch-builders.md#brief-and-launch-builders)
+to resume at that commit; an ordinary launch does not select it automatically.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.
@@ -558,8 +559,10 @@ proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
 repository's stable ID and exact task branch head, without following renames.
 The ID must match the launch, and the returned head must match local HEAD.
-PARK never consults local Git remotes. It then verifies the local branch,
-head, index and tracked status. Git inspection diagnostics on stderr withhold
+With `--resume-branch NAME`, PARK checks the named current branch instead of
+the launch branch and additionally requires `refs/remotes/origin/NAME` at HEAD.
+It then verifies the local branch, head, index and tracked status.
+Git inspection diagnostics on stderr withhold
 PARK even when Git exits successfully.
 Sparse checkouts and gitlinks are refused without entering any submodule.
 So are assume-unchanged or skip-worktree entries and

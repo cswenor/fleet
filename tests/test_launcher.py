@@ -16,7 +16,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import cli, config, dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -593,6 +593,77 @@ class RestartTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), seed)
                 self.assertEqual(self.created, 0)
                 self.assertEqual(self.sent, [])
+
+    def test_disposable_cli_launch_checks_attested_branch_before_dispatch(self):
+        self._log_mode()
+        remote = str(Path(self.directory.name) / 'remote.git')
+        subprocess.run(['git', 'init', '--bare', remote], check=True, capture_output=True)
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.slot, text=True,
+                                           stderr=subprocess.PIPE).strip()
+
+        git('config', 'user.name', 'Fleet test')
+        git('config', 'user.email', 'fleet-test@example.invalid')
+        git('switch', '-c', 'task-123-original')
+        git('add', 'RULES.md')
+        git('commit', '-m', 'Launch base')
+        base = git('rev-parse', 'HEAD')
+        git('remote', 'add', 'origin', remote)
+        git('switch', '-c', 'previous-lane')
+        git('commit', '--allow-empty', '-m', 'Parked WIP')
+        parked = git('rev-parse', 'HEAD')
+        branch = 'wip/moved'
+        git('push', 'origin', f'{base}:refs/heads/main', f'{parked}:refs/heads/{branch}')
+        git('switch', 'task-123-original')
+        git('config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main')
+        git('tag', f'refs/remotes/origin/{branch}', base)
+
+        def invoke(*options):
+            args = ['fleet', 'launch', 'TASK-123', '--slot', self.slot, *options]
+            with (patch.object(sys, 'argv', args), redirect_stdout(io.StringIO()) as out,
+                  redirect_stderr(io.StringIO()) as err):
+                result = cli.main()
+            return result, out.getvalue(), err.getvalue()
+
+        with (patch.object(cli, 'load', return_value=self.c),
+              patch.object(service_env, 'run', side_effect=self.reset_probe),
+              patch.object(launcher.snapshot, 'collect', return_value=self.s),
+              patch.object(launcher, 'orca', side_effect=self._native_logged_start),
+              patch.object(health, 'orca', side_effect=self._native_logged_start),
+              patch.object(health, 'collect', side_effect=self.collect_native),
+              patch.object(health, 'coordinator', return_value=self.main_liveness),
+              patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
+              patch.object(dispatcher, 'pad', side_effect=self.pad_item)):
+            def refuses(reason, *flags):
+                status, _, error = invoke(*flags)
+                self.assertEqual(status, 2, error)
+                self.assertIn(reason, error)
+                self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'FREE')
+                self.assertEqual(git('branch', '--show-current'), 'task-123-original')
+                self.assertEqual(git('rev-parse', 'HEAD'), base)
+                self.assertEqual(self.created, 0)
+
+            refuses('must be supplied together', '--resume-branch', branch)
+            exact = ('--resume-branch', branch, '--resume-sha', parked)
+            with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder'):
+                refuses('requires the configured Main terminal', *exact)
+            refuses(f'expected {base}', '--resume-branch', branch, '--resume-sha', base)
+            # Delete on the bare remote without removing the lane's cached ref.
+            git('--git-dir=' + remote, 'update-ref', '-d', f'refs/heads/{branch}')
+            refuses('missing fetched resume branch', *exact)
+            git('push', 'origin', f'{parked}:refs/heads/{branch}')
+            git('branch', branch, base)
+            refuses('local resume branch', *exact)
+            git('branch', '-d', branch)
+            status, out, error = invoke(*exact)
+
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(out)['phase'], 'STARTED')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).request['branch'], branch)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(git('rev-parse', 'HEAD'), parked)
+        self.assertEqual(git('for-each-ref', '--format=%(upstream)', f'refs/heads/{branch}'), '')
 
     def test_log_launch_correlates_create_to_the_worktree(self):
         self._log_mode()
@@ -2231,6 +2302,17 @@ class BranchPreparationTests(unittest.TestCase):
             self.assertEqual(self.prepare(), piece)
         self.assertNotEqual(self.git('rev-parse', 'FETCH_HEAD'), expected)
         self.assertEqual(self.git('rev-parse', 'HEAD'), expected)
+
+    def test_explicit_resume_reuses_matching_local_branch(self):
+        branch = 'wip/moved'
+        self.git('switch', '-c', branch)
+        self.commit()
+        self.git('push', 'origin', 'HEAD')
+        head = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'main')
+        self.assertEqual(self.prepare(resume_branch=branch, resume_sha=head), branch)
+        self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), head)
 
     def test_retry_reuses_unused_prepared_branch(self):
         self.git('branch', 'task-123-fix-branch')
