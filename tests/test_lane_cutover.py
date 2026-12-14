@@ -124,9 +124,34 @@ class LaneCutoverTests(unittest.TestCase):
                 self.assertIsNone(state.read(self.c, 'lane-cutover'))
                 state.write(self.c, name, previous)
 
+    def test_former_dispatch_uses_exact_legacy_settlement(self):
+        former, launch = self.former_launch()
+        options = {'former_slots': [(former, launch['id'], 'EXITED-ATTESTED', 'Exact process exit')]}
+        for session_id in (launch['session_id'], 'abandoned-dispatch'):
+            with self.subTest(session_id=session_id):
+                prep = {'stage': 'launch-attempted', 'session_id': session_id}
+                state.write(self.c, 'launch-preparations', {former: prep})
+                if session_id != launch['session_id']:
+                    with self.assertRaisesRegex(ValueError, 'native input'):
+                        self.claims(**options)
+                    state.write(self.c, 'reconciliations', {
+                        'current': self.reconciliation,
+                        session_id: {'slot': former, 'launch_id': session_id},
+                    })
+                reviewed = self.claims(**options)
+                self.attest(digest=reviewed['claim_digest'], **options)
+                self.assertEqual(state.read(self.c, 'launch-preparations'), {former: prep})
+
     def test_former_pane_withholds_even_when_reparented(self):
         former, launch = self.former_launch()
         options = {'former_slots': [(former, launch['id'], 'EXITED-ATTESTED', 'Exact process exit')]}
+        state.write(self.c, 'parks', {'older': {'slot': former, 'launch_id': 'older',
+                                               'terminal': 'park-pane',
+                                               'terminal_incarnation_id': 'park-incarnation'}})
+        state.write(self.c, 'supervisor', {'governor': {'parked': [
+            {'key': 'prior-request', 'path': former, 'launch_id': 'older',
+             'terminal': 'governor-pane', 'incarnation_id': 'governor-incarnation'},
+        ]}})
         reviewed = self.claims(**options)
         trees = [{'path': slot, 'id': slot, 'repoId': self.c['orca_repo_id']}
                  for slot in [*self.slots, former]]
@@ -134,13 +159,16 @@ class LaneCutoverTests(unittest.TestCase):
                 {'handle': 'new-pane', 'worktreeId': former, 'worktreePath': former},
                 {'handle': launch['terminal'], 'worktreeId': None, 'worktreePath': None},
                 {'handle': 'restored-pane', 'worktreeId': None, 'worktreePath': None,
-                 'incarnationId': launch['terminal_incarnation_id']}):
+                 'incarnationId': launch['terminal_incarnation_id']},
+                {'handle': 'park-pane', 'worktreeId': None, 'worktreePath': None},
+                {'handle': 'restored-park-pane', 'worktreeId': None, 'worktreePath': None,
+                 'incarnationId': 'governor-incarnation'}):
             with (self.subTest(pane=pane),
                   patch.object(lane_cutover.steering, '_main', return_value='main'),
                   patch.object(lane_cutover.health, 'orca', side_effect=[
                       {'worktrees': trees}, {'terminals': [pane]}])):
                 with self.assertRaisesRegex(ValueError, 'former lane inventory'):
-                    lane_cutover.attest(self.c, reviewed['claim_digest'], 'STOP old PARK older disposed',
+                    lane_cutover.attest(self.c, reviewed['claim_digest'], 'STOP old PARK older prior-request disposed',
                                        pad_ref='TASK-9', **options)
         self.assertIsNone(state.read(self.c, 'lane-cutover'))
 

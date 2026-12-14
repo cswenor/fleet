@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from . import lanelog, state
+from . import lanelog, snapshot, state
 
 
 _SLOT_FILES = ('launches', 'launch-preparations', 'retirements', 'supervisor')
@@ -162,15 +162,28 @@ def _check_former_slots(sources, slots, retired):
         raise ValueError(f'not a former slot with legacy claims: {", ".join(sorted(extra))}')
 
     handles, incarnations = set(), set()
+    if not retired:
+        return handles, incarnations
+
+    def add_pane(row, incarnation_key='terminal_incarnation_id'):
+        if _text(row.get('terminal')):
+            handles.add(row['terminal'])
+        if _text(row.get(incarnation_key)):
+            incarnations.add(row[incarnation_key])
+
     pointer = sources['last-launch']
+    pointer_slot = _declared_slot(pointer)
     reconciliations = sources['reconciliations']
     for slot, dispositions in retired.items():
         launch = sources['launches'].get(slot, {})
-        launches = [row for row in (launch, pointer if _declared_slot(pointer) == slot else {}) if row]
+        launches = [row for row in (launch, pointer if pointer_slot == slot else {}) if row]
         prep = sources['launch-preparations'].get(slot, {})
         retirement = sources['retirements'].get(slot, {})
         cleanup = retirement.get('residue_cleanup')
-        if ((prep and prep.get('stage') not in ('prepared', 'launched'))
+        prep_stage = prep.get('stage')
+        if ((prep and prep_stage not in ('prepared', 'launched', 'launch-attempted'))
+                or (prep_stage == 'launch-attempted'
+                    and not snapshot.dispatch_settled(slot, prep, launch, reconciliations))
                 or (retirement and retirement.get('stage') not in ('shell-verified', 'launched'))
                 or (cleanup is not None and (not isinstance(cleanup, dict)
                                              or cleanup.get('stage') != 'clean-prompt-verified'))):
@@ -186,7 +199,7 @@ def _check_former_slots(sources, slots, retired):
                     or not _text(row.get('terminal'))):
                 raise ValueError(f'cutover withheld: unknown launch ownership for former slot {slot}')
             ids.add(row['id'])
-        if prep.get('stage') == 'launched' and (
+        if prep_stage == 'launched' and (
                 not launches or prep.get('session_id')
                 and not any(prep['session_id'] == row.get('session_id') for row in launches)):
             raise ValueError(f'cutover withheld: unmatched launched preparation for former slot {slot}')
@@ -210,10 +223,13 @@ def _check_former_slots(sources, slots, retired):
             if method == 'RECONCILED' and not reconciled(launch_id):
                 raise ValueError(f'cutover withheld: no exact reconciliation for {slot} launch {launch_id}')
         for row in (*launches, prep, retirement):
-            if _text(row.get('terminal')):
-                handles.add(row['terminal'])
-            if _text(row.get('terminal_incarnation_id')):
-                incarnations.add(row['terminal_incarnation_id'])
+            add_pane(row)
+    for row in sources['parks'].values():
+        if _declared_slot(row) in retired:
+            add_pane(row)
+    for row in sources[_GOVERNOR_HISTORY].values():
+        if row['path'] in retired:
+            add_pane(row, 'incarnation_id')
     return handles, incarnations
 
 

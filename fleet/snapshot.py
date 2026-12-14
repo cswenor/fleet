@@ -185,6 +185,17 @@ def dispatch_id(slot, row):
         json.dumps([slot, row], sort_keys=True).encode()).hexdigest()
 
 
+def dispatch_settled(slot, preparation, launch, reconciliations):
+    session_id = preparation.get('session_id')
+    # The per-slot record is durable; the global last-launch pointer can be
+    # overwritten by a launch in a different slot.
+    if session_id and launch.get('session_id') == session_id:
+        return True
+    token = dispatch_id(slot, preparation)
+    resolution = reconciliations.get(token, {})
+    return resolution.get('slot') == slot and resolution.get('launch_id') == token
+
+
 def pending_dispatches(c):
     """Legacy dispatch intents not settled by exact acceptance or Main reconciliation."""
     if c.get('lane_log') == 'log':
@@ -195,18 +206,8 @@ def pending_dispatches(c):
         return pending
     launches = state.read(c, 'launches', {})
     reconciled = state.read(c, 'reconciliations', {})
-    for slot in c['builder']['slots']:
-        if not (row := pending.get(slot)):
-            continue
-        session_id = row.get('session_id')
-        token = dispatch_id(slot, row)
-        resolution = reconciled.get(token, {})
-        # The per-slot record is durable; the global last-launch pointer can
-        # be overwritten by a launch in a different slot.
-        if ((session_id and launches.get(slot, {}).get('session_id') == session_id) or
-                (resolution.get('slot') == slot and resolution.get('launch_id') == token)):
-            del pending[slot]
-    return pending
+    return {slot: row for slot, row in pending.items()
+            if not dispatch_settled(slot, row, launches.get(slot, {}), reconciled)}
 
 
 def dispatch_reason(slot, row):
