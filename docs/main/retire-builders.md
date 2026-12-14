@@ -72,7 +72,8 @@ fleet --config CONFIG restart NEXT --slot SLOT --finished-ref OLD --no-pr-eviden
 
 Both no-PR restart paths require `done` on OLD's launch-bound Pad item and
 OLD's exact launch/slot/terminal canonical settled result. For older unbound
-launches, use [manual exit and reconcile](../../README.md#main-confirmed-ready-queue).
+launches, ordinary restart can still use qualifying merged-PR evidence;
+otherwise use [manual exit and reconcile](../../README.md#main-confirmed-ready-queue).
 With the flag, no result marker or handoff is needed. Fleet records Main's
 evidence (one nonempty printable line, at most 2000 characters) and the result
 on Pad before input and in the retirement receipt. Use the primary launch ref

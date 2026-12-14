@@ -271,13 +271,36 @@ class RetirementTests(unittest.TestCase):
             with self.subTest(options=options), patch.object(cli, 'load', return_value=self.c), \
                     patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2', '--slot', self.slot,
                                                   '--finished-ref', 'TASK-1', *options]), \
-                    patch.object(restart.threads, 'pad'), redirect_stdout(io.StringIO()), \
-                    redirect_stderr(io.StringIO()) as errors:
+                    patch.object(restart.threads, 'pad') as record_authorization, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(cli.main(), 2)
                 self.assertIn('fleet reconcile --evidence', errors.getvalue())
+                record_authorization.assert_not_called()
         self.assertEqual(self.sent, [])
         self.assertFalse(state.read(self.c, 'retirements', {}))
         self.launch.assert_not_called()
+
+    def test_unbound_no_pr_result_preserves_historical_merge_restart(self):
+        older_pr = self.prs[0]
+        self.investigation()
+        ledger = state.read(self.c, 'threads-TASK-1')
+        self.record['at'] = 1794010000
+        ledger['TASK-1']['attempts']['old'].update(
+            result='No-PR: Finished another piece', settled_at=self.record['at'] + 1)
+        state.write(self.c, 'threads-TASK-1', ledger)
+        for key in ('pad_workspace', 'pad_workspace_id', 'pad_item_id'):
+            del self.record[key]
+        state.write(self.c, 'launches', {self.slot: self.record})
+        with self.assertRaisesRegex(ValueError, 'fleet reconcile --evidence'):
+            self.no_pr_restart()
+        self.assertEqual(self.sent, [])
+        with patch.object(restart, 'gh', side_effect=[
+                self.search_page([]), self.search_page([older_pr])]), \
+                patch.object(restart.threads, 'pad') as record_authorization:
+            result = self.run_restart()
+        self.assertEqual(result['retirement']['completion']['pr'], older_pr['url'])
+        record_authorization.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
 
     def test_ordinary_investigation_restart_checks_bound_item_then_proceeds(self):
         self.investigation()
