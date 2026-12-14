@@ -81,6 +81,38 @@ launch, dispatch, or builder PARK receipt.
   record exact replacement of launch `1794439792117685847` by
   `1794439948980524528`. Verify that chain in the source being migrated.
 
+### Verify former slots before attesting
+
+In the quiescent window, make a private inventory of every unconfigured path
+named in legacy launch, preparation, retirement, reconciliation, or PARK
+receipts (including archived governor PARKs). Include any separate `last-launch`.
+For each former path, collect its recorded launch and PARK IDs, worktree IDs,
+terminal handles and pane incarnations. Keep the original receipts unchanged.
+
+Use stock `orca worktree list --repo id:REPO_ID --json` and
+`orca terminal list --limit 1000 --json` in the same Orca runtime. Require
+successful, complete rosters with no truncation, omitted hosts, or unknown
+pane identities or membership. Across the entire roster, check both membership
+fields against the former paths and worktree IDs; also search independently for
+every recorded terminal handle and incarnation, including disconnected or
+unscoped panes. A match or unknown result stops cutover; do not close a pane or
+send input to make the check pass.
+
+Record the roster observation and per-slot dispositions on the cutover Pad item:
+exact launch IDs and matching reconciliation receipts or positive exit evidence,
+plus PARK launch/request IDs and how each claim was resolved. Absence from the
+roster is a separate check, not exit proof. Unknown ownership, unresolved native
+input, and active PARK all still block. Run fresh `claims` and `attest` only
+after these checks; a saved attestation alone does not prove that the former-pane
+check ran.
+
+If `claims` or the scratch importer refuses an unconfigured path, retain the
+evidence and stay on legacy authority. The manual check does not override the
+refusal. Do not edit or omit receipts, add the former slot to the config, or
+copy logs from a different source to work around it.
+
+### Record the reviewed dispositions
+
 From bound Main, with all writers frozen and all configured slots empty,
 run `fleet --config "$CONFIG" lane-cutover claims --pad-ref "$PAD_TASK"`.
 Review the complete summary against the private source receipts. First post the
