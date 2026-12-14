@@ -180,6 +180,25 @@ class LaneCutoverTests(unittest.TestCase):
             self.attest_former(extra='governor-launch former-request')
         self.assertFalse((self.c['_state'] / 'lane-cutover.json').exists())
 
+    def test_former_builder_park_requires_a_recorded_native_send_outcome(self):
+        former = self.former_lane()
+        parks = state.read(self.c, 'parks')
+        pending = {'slot': former, 'launch_id': 'former-last', 'status': 'sending',
+                   'resume_note': 'former-note'}
+        state.write(self.c, 'parks', {**parks, 'former-last': pending})
+        with self.assertRaisesRegex(ValueError, 'unresolved former builder PARK'):
+            self.attest_former(extra='former-last')
+        resolved = {**pending, 'status': 'sent', 'message_id': 'msg-former'}
+        state.write(self.c, 'parks', {**parks, 'former-last': resolved})
+        reviewed = self.attest_former(extra='former-last')
+        claim = next(row for row in reviewed['former_slots'][former] if row['source'] == 'parks')
+        self.assertEqual((claim['stage'], claim['message_id']), ('sent', 'msg-former'))
+        scratch = self.scratch('park-resolved')
+        resolver, roster = self.native_roster()
+        with resolver, roster:
+            self.assertEqual([row['phase'] for row in lane_import.import_legacy(self.c, scratch).values()],
+                             ['FREE', 'FREE'])
+
     def test_exact_disposition_imports_free_without_rewriting_history(self):
         stops = state.read(self.c, 'stops')
         parks = state.read(self.c, 'parks')

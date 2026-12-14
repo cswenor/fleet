@@ -47,6 +47,10 @@ def _require_resolved_former(sources, former):
                       and row.get('safe_state') == 'no-builder-input-sent'):
                     continue
                 raise ValueError(f'cutover withheld: unresolved former preparation on {slot}')
+            if name == 'parks' and (row.get('launch_id') != key
+                                    or row.get('status') != 'sent'
+                                    or not lane_import._text(row.get('message_id'))):
+                raise ValueError(f'cutover withheld: unresolved former builder PARK {key} on {slot}')
             if name == lane_import._GOVERNOR_HISTORY:
                 _require_resolved_archive(slot, key, row)
 

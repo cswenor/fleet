@@ -209,6 +209,8 @@ def _governor_summary(row, summary):
 
 def _former_summary(name, row):
     summary = _summary(row)
+    if name == 'parks' and _text(row.get('status')):
+        summary['stage'] = row['status']
     if name == _GOVERNOR_HISTORY:
         _governor_summary(row, summary)
         if isinstance(resolution := row.get('resolution'), dict):
