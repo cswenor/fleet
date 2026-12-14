@@ -660,8 +660,8 @@ uses the [manual PR checks](#manual-pr-notice-fallback).
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
 and Run preservation; it does not use either lane authority. `critical-path`
-can manage the local list against a fresh GitHub snapshot, but designations do
-not trigger alerts in log mode.
+can manage the local list against a fresh GitHub snapshot. In log mode,
+designations change the stuck threshold for local notices, not delivery.
 
 Legacy `restart`/`relaunch` and `park-reconcile` are refused: use exact log
 retirement or reconciliation as applicable, and a separate eligible `launch`.
@@ -676,17 +676,23 @@ receipts are separate protocols, not lane authority.
 
 ### Manual PR notice fallback
 
-Log-mode `serve --no-deliver` does not produce a local PR notice journal or
-deliver stuck or churn notices. Main checks the latest supervisor snapshot
-and GitHub directly for unattended PRs, inactivity, churn and failures.
-`watch-pr` reports PR transitions to builders; it does not track inactivity.
+Log-mode `serve --no-deliver` records stuck and churn notices in the private
+`local-notices.json`. It does not notify Main or builders. Until TASK-437
+connects the journal to Main's wait, Main checks the supervisor snapshot and
+GitHub for unattended PRs, inactivity, churn and failures. `watch-pr` reports
+PR transitions to builders; it does not track inactivity.
 
-If a test build keeps its stuck timers only in a local notice journal,
-rebuilding that journal resets the timers and can change notice IDs. Main
-deduplicates manually: compare the repository, PR, head and underlying
-condition against the notice already handled. A different ID alone is not
-evidence of a new occurrence. Stable journal recovery is tracked in TASK-440;
-Main wait integration is tracked separately in TASK-437.
+The stuck timer starts when a successful GitHub collection sees an active PR or
+new progress. An unchanged queued or running predecessor does not advance it.
+Unverified queue progress or an omitted PR retains its timer without emitting
+a stuck notice; a verified pause or terminal state clears it. No extra GitHub
+requests are made. Churn is recorded once per PR head while the journal is intact.
+
+Keep `local-notice-progress.json` when recovering the journal. If only the
+journal is deleted, the next qualifying observation regenerates the same IDs
+for active stuck episodes and current churn. It does not recover old rows for
+conditions no longer observed. A journal read or write failure is reported by
+`serve` without stopping snapshots or changing delivery.
 
 ## Regression acceptance by piece
 

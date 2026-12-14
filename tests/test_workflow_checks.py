@@ -26,7 +26,8 @@ class WorkflowChecksTests(unittest.TestCase):
         github._pr_group_cache.clear()
         self.addCleanup(github._pr_group_cache.clear)
 
-    def collect(self, checks, runs, statuses=(), *, check_pages=None, clear_cache=True):
+    def collect(self, checks, runs, statuses=(), *, check_pages=None, clear_cache=True, notice_checks=None):
+        project = notice_checks is not None
         # Each fixture represents independent remote history unless polling again.
         if clear_cache:
             github._workflow_check_cache.clear()
@@ -34,7 +35,8 @@ class WorkflowChecksTests(unittest.TestCase):
         pr = {'number': 7, 'title': 'Feature', 'html_url': 'https://example/pr/7',
               'head': {'sha': 'sha', 'ref': 'feature'}, 'state': 'open',
               'mergeable_state': 'clean', 'created_at': '2026-11-06T00:00:00Z',
-              'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None}
+              'updated_at': '2026-11-06T00:00:00Z', 'closed_at': None,
+              'base': {'repo': {'id': 123}}}
 
         def response(c, *args):
             endpoint = args[-1]
@@ -42,10 +44,21 @@ class WorkflowChecksTests(unittest.TestCase):
                 return {'data': {'repository': {'pullRequest': {'mergeQueueEntry': None}}}}
             if endpoint == 'repos/owner/repo/pulls/7':
                 return pr
+            if project and endpoint == 'repos/owner/repo':
+                return {'id': 123, 'url': 'https://api.github.com/repos/owner/repo',
+                        'full_name': 'owner/repo', 'default_branch': 'main'}
+            if project and '/pulls?state=all' in endpoint:
+                return [pr]
+            if project and '/pulls?state=open' in endpoint:
+                return [[pr]]
+            if project and '/commits?sha=main' in endpoint:
+                return [[]]
             if '/check-runs?' in endpoint:
                 return check_pages if check_pages is not None else [{'check_runs': checks}]
             if '/actions/runs?head_sha=' in endpoint:
                 self.assertIn('head_sha=sha&per_page=100&page=1', endpoint)
+                if isinstance(runs, CommandError):
+                    raise runs
                 return {'workflow_runs': runs}
             if '/statuses?' in endpoint:
                 return [list(statuses)]
@@ -57,8 +70,22 @@ class WorkflowChecksTests(unittest.TestCase):
 
         with patch.object(github, 'gh', side_effect=response), \
                 patch.object(github.groups, 'resolve', return_value=[]):
+            if project:
+                return github.collect({'repo': 'owner/repo', 'lane_log': 'log'}, notice_checks=notice_checks)
             result = github.collect({'repo': 'owner/repo'}, 7)
         return result['prs'][0]
+
+    def test_stuck_check_progress_survives_cold_workflow_history_failure(self):
+        checks = [check(11, 1), check(12, 2, status='in_progress', conclusion=None)]
+        observed_checks, fallback_checks, completed_checks = {}, {}, {}
+        observed = self.collect(checks, [workflow(1), workflow(2)], notice_checks=observed_checks)
+        fallback = self.collect(checks, CommandError('workflow history timed out'), notice_checks=fallback_checks)
+        self.assertEqual([row['id'] for row in observed['prs'][0]['checks']], [12])
+        self.assertEqual([row['id'] for row in fallback['prs'][0]['checks']], [11, 12])
+        self.assertEqual(observed_checks[7], fallback_checks[7])
+        checks[1] = check(12, 2, status='completed', conclusion='success')
+        self.collect(checks, [workflow(1), workflow(2)], notice_checks=completed_checks)
+        self.assertNotEqual(observed_checks[7], completed_checks[7])
 
     def test_cancelled_replacement_pending_success_and_failure(self):
         for status, conclusion in [('in_progress', None), ('completed', 'success'),

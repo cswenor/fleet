@@ -152,9 +152,10 @@ checks the Pad item captured at launch before a first merge-backed report or a
 pending Pad comment retry. A refused first report sends nothing and creates no
 receipt; a refused retry leaves the receipt pending and never resends.
 
-**TASK-438:** The [log-mode manual PR checks](design/lane-event-log.md#manual-pr-notice-fallback)
-remain the supported fallback. TASK-440 tracks stable stuck timers and
-notice IDs; TASK-437 tracks Main wait delivery. Neither ships here.
+**TASK-440:** Log-mode `serve --no-deliver` records [local PR notices](design/lane-event-log.md#manual-pr-notice-fallback).
+Stuck timers use GitHub observation completion and do not reset for unchanged
+queue predecessors. Active IDs survive journal-only recovery. Main continues
+manual PR checks until TASK-437 adds a consumer. Legacy and Central are unchanged.
 
 **TASK-372:** Main can [repair a receiptless governor PARK](main/lane-cutover.md#repair-an-orphaned-governor-park)
 during quiescent legacy cutover when the pane is absent from a complete Orca

@@ -86,7 +86,7 @@ def shared(c, *, repo_id=None):
 
 
 def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
-            with_quota=True, quota_timestamps=False):
+            with_quota=True, quota_timestamps=False, notice_observation=None):
     """Collect local health; only serve-owned schedulers may defer GitHub reads."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
@@ -107,9 +107,17 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     def collect_github():
         if reuse:
             return saved['github']
+        collector = _github
+        if notice_observation is not None:
+            def collector(c, result, **kwargs):
+                checks = {}
+                data = _github(c, result, notice_checks=checks, **kwargs)
+                # Record the successful GitHub observation before other collectors or pushes.
+                notice_observation.update(checks=checks, observed_at=time.time())
+                return data
         if github_scheduler is not None:
-            return github_scheduler.collect(c, result, _github)
-        return _github(c, result)
+            return github_scheduler.collect(c, result, collector)
+        return collector(c, result)
 
     def collect_inventory():
         if lane_projection:
