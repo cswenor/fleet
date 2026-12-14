@@ -1,5 +1,6 @@
 """Atomic, private installer writes; never overwrite an existing credential file."""
 import os
+import re
 import secrets
 import stat
 import tempfile
@@ -10,27 +11,23 @@ import yaml
 from . import state
 
 
-def save_plan(c, operation, digest, blockers, **details):
+def save_plan(c, operation, digest, *, bootstrap_blockers, publication_blockers, **details):
     plan_id = secrets.token_hex(16)
-    state.write(c, f'review-bot-{operation}-plan',
-                {**details, 'plan_id': plan_id, 'config_path': c['_path'],
-                 'digest': None if blockers else digest})
+    state.write(c, f'review-bot-{operation}-plan-{plan_id}',
+                {**details, 'plan_id': plan_id, 'config_path': c['_path'], 'digest': digest,
+                 'bootstrap_blockers': bootstrap_blockers, 'publication_blockers': publication_blockers})
     return plan_id
 
 
 def reviewed_plan(c, operation, plan_id):
-    receipt = state.read(c, f'review-bot-{operation}-plan', {})
-    latest = receipt.get('plan_id')
-    if not latest:
-        raise ValueError(f'no latest plan ID for {operation}; run {operation} --dry-run before --apply')
-    if plan_id != latest:
-        raise ValueError(f'{operation} --apply requires --plan PLAN_ID matching the latest plan ({latest}); '
-                         f'review that plan or run {operation} --dry-run again')
+    if not plan_id or not re.fullmatch(r'[0-9a-f]{32}', plan_id):
+        raise ValueError(f'{operation} --apply requires --plan PLAN_ID from the reviewed {operation} --dry-run')
+    receipt = state.read(c, f'review-bot-{operation}-plan-{plan_id}', {})
+    if receipt.get('plan_id') != plan_id:
+        raise ValueError(f'unknown {operation} plan ID; run {operation} --dry-run before --apply')
     if receipt.get('config_path') != c['_path']:
-        raise ValueError(f'latest {operation} plan ({latest}) was created for a different config; '
+        raise ValueError(f'{operation} plan was created for a different config; '
                          f'run {operation} --dry-run with this config before --apply')
-    if receipt.get('digest') is None:
-        raise ValueError('plan recorded blockers; re-run --dry-run after fixing them')
     return receipt
 
 

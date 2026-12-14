@@ -582,9 +582,11 @@ TASK-201: Review Bot status reports the hold label as observed at lookup time; m
 
 ### TASK-198 — Bind Review Bot apply to the reviewed dry-run
 
-`review-bot init` and `ruleset` apply require `--plan` with the latest dry-run's
-`plan_id` for that operation. If another dry-run replaces it before apply
-admission, review a fresh plan. Existing live protection checks remain in force.
+[Review Bot apply](main/review-bot.md#review-bot-apps-pins-and-live-protection)
+requires the exact reviewed dry-run's `plan_id`; overlapping plans remain
+separate. Init can set up Apps and labels with publication-only blockers,
+but activating publication requires a plan without them. Bootstrap blockers
+stop init, and any recorded blocker stops ruleset apply. Live checks still apply.
 
 ### TASK-189 — Advisory builder-session rotation
 

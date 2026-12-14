@@ -181,7 +181,7 @@ def main():
         action.add_argument('--apply', action='store_true', help='explicitly perform the reviewed owner-authorized mutation')
         action.add_argument('--dry-run', action='store_true', help='show the read-only plan/diff (default)')
         if name in ('init', 'ruleset'):
-            p.add_argument('--plan', metavar='PLAN_ID', help='required with --apply; copy plan_id from the latest reviewed dry-run')
+            p.add_argument('--plan', metavar='PLAN_ID', help='required with --apply; use the ID of the exact dry-run you reviewed')
         if name == 'init':
             p.add_argument('--release', choices=('main', 'none'), default='main')
             p.add_argument('--timeout', type=int, default=600, help='owner-step timeout in seconds, 1–600')

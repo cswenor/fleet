@@ -93,7 +93,7 @@ not validate OMP settings or guarantee runner compatibility.
 Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
 `UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
-Enable repository auto-merge before planning init. Use the private config:
+Use the private config. Enable repository auto-merge before planning publication:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
@@ -104,10 +104,13 @@ fleet review-bot init --config CONFIG --dry-run
 fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 ```
 
-Apply requires the latest reviewed `plan_id` for that operation and the same
-config path. Another dry-run supersedes it even if the output is otherwise
-identical. For init, keep `--release` unchanged and replan if the hold-label
-action changes. Neither command can apply a plan that recorded blockers.
+Apply requires the exact reviewed `plan_id` for that operation and config path.
+Other dry-runs do not replace it; live and config checks still apply. For init,
+keep `--release` unchanged and replan if the hold-label action changes.
+Bootstrap blockers stop init before any writes. With only publication blockers,
+init can set up Apps and labels but exits with blockers and leaves publication
+unchanged. Review a fresh plan after fixing them, even if they cleared before
+apply. Ruleset apply refuses any recorded blockers before changing protection.
 
 Init checks ruleset capability before creating Apps. Open the nonce-bound
 loopback URL (forward the port if remote); select **only the target repository**.

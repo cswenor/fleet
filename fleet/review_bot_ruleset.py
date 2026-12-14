@@ -369,10 +369,14 @@ def ruleset(c, *, apply=False, plan_id=None, github=None):
                                   'source': bot.get('source')}).encode()).hexdigest()
     result['plan_digest'] = digest
     if not apply:
-        result['plan_id'] = save_plan(c, 'ruleset', digest, result['blockers'])
+        result['plan_id'] = save_plan(c, 'ruleset', digest, bootstrap_blockers=[],
+                                      publication_blockers=result['blockers'])
         return result
     with state.lock(c, 'review-bot-install', operation='Review Bot ruleset application'):
         receipt = reviewed_plan(c, 'ruleset', plan_id)
+        if receipt['publication_blockers']:
+            raise ValueError('plan recorded publication blockers; re-run --dry-run after fixing them: '
+                             + '; '.join(receipt['publication_blockers']))
         if result['blockers']:
             raise ValueError('; '.join(result['blockers']))
         if repository.get('permissions', {}).get('admin') is not True:
