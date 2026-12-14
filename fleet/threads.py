@@ -240,24 +240,13 @@ def current(c, ref, caller):
 def question(c, ref, body, subject=None, *, payload=None):
     name = _name(ref)
     caller = identity(c)
-    typed_report = (payload or {}).get('fleet_report')
-    # A report waiting for the lock must not attach to a later continuation,
-    # even when the new attempt uses the same slot and HEAD.
-    intended_attempt = current(c, ref, caller)[2] if typed_report else None
     with state.lock(c, name, operation='thread question/report'):
         ledger, task, key, attempt = current(c, ref, caller)
-        if intended_attempt is not None and key != intended_attempt:
-            raise ValueError('task attempt changed before report; verify the current attempt before retrying')
         for pending in attempt['questions'].values():
             if not pending.get('reply_recorded'):
                 ident = pending.get('message_id', 'unknown (ambiguous send)')
                 raise ValueError(f"pending question {ident}; native subthread {pending['thread_id']}; "
                                  'resume thread wait, never resend or send a separate direct question')
-        if typed_report:
-            actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
-            if typed_report['head'].lower() != actual_head.lower():
-                raise ValueError('report head differs from current task slot HEAD')
-            _require_unbound(c, caller)
         # Unique native subthread prevents a late answer to an old question/attempt
         # from being interpreted as the next decision. Pad is the canonical task thread.
         token = task['id'] + '/' + key + '/' + str(uuid.uuid4())
@@ -300,6 +289,10 @@ def _report_payload(ref, kind, pr, head, body):
 def report(c, ref, kind, pr, head, body):
     """Typed action requests share question ownership, ambiguity and reply guards."""
     payload = _report_payload(ref, kind, pr, head, body)
+    _, _, _, attempt = current(c, ref, identity(c))
+    actual_head = run(['git', 'rev-parse', 'HEAD'], attempt['slot']).strip()
+    if head.lower() != actual_head.lower():
+        raise ValueError('report head differs from current task slot HEAD')
     return question(c, ref, body, f'{ref}: {kind}', payload=payload)
 
 

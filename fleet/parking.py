@@ -52,6 +52,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     actual = str(Path(run(['git', 'rev-parse', '--show-toplevel'], slot).strip()).resolve())
     if actual != str(Path(slot).resolve()):
         raise ValueError('park requires the actual launched git worktree')
+    if run(['git', 'config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout'], slot).strip() == 'true':
+        raise ValueError('park cannot prove tracked cleanliness in a sparse checkout')
     index = run(['git', 'ls-files', '-v', '-z'], slot, text=False)
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')

@@ -797,6 +797,14 @@ class RetirementTests(unittest.TestCase):
                     error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
                     self.assertIn('assume-unchanged or skip-worktree', error)
                     git('update-index', '--no-' + flag, 'RULES.md')
+                rules = Path(self.slot) / 'RULES.md'
+                original = rules.read_bytes()
+                git('sparse-checkout', 'set', '--no-cone', '/private-note')
+                self.assertFalse(rules.exists())
+                rules.write_bytes(original)  # Backup restore, without writing the index.
+                error = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume', expected=2)
+                self.assertIn('sparse checkout', error)
+                git('sparse-checkout', 'disable')
                 parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
             self.assertEqual(opened['attempt'], launch['id'])
             self.assertEqual(parked['branch'], launch['branch'])

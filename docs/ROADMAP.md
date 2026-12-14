@@ -130,11 +130,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-368:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
-checks the supplied resume-note ID against the current Pad item and rejects
-assume-unchanged or skip-worktree paths. Legacy typed reports refuse to cross
-a reopened attempt, even at the same HEAD.
-
 **TASK-406:** The [portable](../.omp/skills/fleet/references/review-and-publication.md)
 and [Fleet](main/independent-review.md) review examples show the PR URL, base
 branch and object IDs explicitly. Fetch the target by its saved verified URL;
@@ -144,6 +139,11 @@ Main-owned.
 **TASK-402:** Legacy [builder health](main/supervisor-health.md#health-signals-and-wake-delivery)
 uses the same project-repository head rule as Central. A same-named fork branch
 does not contribute to a builder's failed-CI stall or its alert. No added GitHub reads.
+
+**TASK-368:** Legacy [PARK](../README.md#finished-without-a-next-ref-explicit-park-completion)
+checks the supplied resume-note ID against the current Pad item and rejects
+sparse checkouts and assume-unchanged or skip-worktree paths. Typed-report
+ownership is tracked separately in TASK-409.
 
 **TASK-389:** The legacy supervisor rechecks Pad done before sending a
 [lane-free question](../README.md#finished-without-a-next-ref-explicit-park-completion) for no-PR

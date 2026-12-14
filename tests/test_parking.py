@@ -68,6 +68,8 @@ class ParkingTests(unittest.TestCase):
             return self.slot
         if argv[1:3] == ['status', '--porcelain']:
             return self.dirty
+        if argv[1:] == ['config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout']:
+            return 'false'
         if argv[1:] == ['ls-files', '-v', '-z']:
             return b'H tracked file\0'
         if argv[1:] == ['ls-files', '--others', '--exclude-standard', '-z']:
