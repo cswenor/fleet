@@ -458,8 +458,8 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 | TASK-417 | [#172](https://github.com/cswenor/fleet/pull/172): [manual moved-branch PARK workaround](main/launch-builders.md#brief-and-launch-builders); #190 and #218 did not ship. | TASK-453: protect untracked paths (including FIFOs) before explicit moved-branch resume; prove clean exact-SHA resume. |
 | TASK-458 | [#220](https://github.com/cswenor/fleet/pull/220): [inspect former-slot panes and record positive exit evidence](main/lane-cutover.md#verify-former-slots-before-attesting). No claims/import bypass. | TASK-459: accept evidenced former-slot dispositions in claims/attest and import; blocks Matters and Evermore. |
 | TASK-274 | [Bot #95](https://github.com/cswenor/fleet-review-bot/pull/95): GitHub's shared-head check ordering is documented; bot #94 closed unmerged. | TASK-422: prevent stale passing checks for open PRs sharing a head. |
-| TASK-359 / TASK-426 / TASK-427 | [Bot #97](https://github.com/cswenor/fleet-review-bot/pull/97): use `/rereview` before merging with pre-upgrade rollback history. No automatic backfill, durable review requirement or native fence shipped; TASK-426 was design-only and bot #103 closed unmerged. | TASK-460: durable full-review requirement; blocks TASK-455 and the deferred TASK-426 fence integration. |
-| TASK-329 | [Bot #74](https://github.com/cswenor/fleet-review-bot/pull/74) documents retained App greens after an exact-head blocker; use `/rereview` and require a passing result before merge. Bot #102 closed without a new grant fence. | TASK-455: repair cached greens and omitted-group receipts; also tracks deferred rollback-fence integration. |
+| TASK-359 / TASK-426 / TASK-427 | [Bot #97](https://github.com/cswenor/fleet-review-bot/pull/97): for pre-upgrade rollback history, use `/rereview` and wait for a fresh pass on the current head even if prior App approval or queue checks are green. No automatic backfill, durable review requirement or native fence shipped; TASK-426 was design-only and bot #103 closed unmerged. | TASK-460: durable full-review requirement; blocks TASK-455 and the deferred TASK-426 fence integration. |
+| TASK-329 | [Bot #74](https://github.com/cswenor/fleet-review-bot/pull/74) documents retained App greens after an exact-head blocker; use `/rereview` and wait for a fresh pass on the current head before merging. Bot #102 closed without a new grant fence. | TASK-455: repair cached greens and omitted-group receipts; also tracks deferred rollback-fence integration. |
 | TASK-338 | [Bot #80](https://github.com/cswenor/fleet-review-bot/pull/80): same-ID replacement settlement limitation; design validation did not ship a fix. | TASK-444: exact-origin settlement, with broader design and priority decision before code. |
 | TASK-397 | [Bot #84](https://github.com/cswenor/fleet-review-bot/pull/84): bare fix-citation list limitation; bot #101 closed unmerged. | TASK-442: agree citation grammar with Main before another parser change. |
 | TASK-362 | [Bot #100](https://github.com/cswenor/fleet-review-bot/pull/100): README-only rollback limitation; neither structural dependency tracking nor the line-less slice shipped. | TASK-439: original-blob absence and tree-aware source lookup; TASK-396: line-less original-file dependencies. |
@@ -484,9 +484,11 @@ and claim dispositions, prove configured lanes empty, attest the reviewed
 digest, and verify `import_free` folds and fresh inventory-checked capacity
 before switching.
 Verify the live journal authority, native inbox, supervisor snapshots and
-`watch-pr` after switching, plus Central where configured. Keep pinned
-rollback tooling and private backups; config-only rollback ends at the first
-log-mode lifecycle write. No rollout or restart approval follows from the rehearsal.
+`watch-pr` after switching, plus Central where configured. Keep pinned rollback
+tooling and private backups. Config-only rollback is available only before any
+log-mode lifecycle write or native, Pad or delivery effect. If either boundary
+was crossed or is uncertain, keep both modes quiescent and reconcile first.
+No rollout or restart approval follows from the rehearsal.
 
 TASK-457 inventories about **5,055 Python LOC** and **35 legacy-only Pad task
 closure candidates**, not approved deletions. Before removing legacy mode, prove
