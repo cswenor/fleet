@@ -1540,6 +1540,45 @@ class RetirementTests(unittest.TestCase):
                     self.assertEqual(proof['id'], 'session')
                     self.assertEqual(self.sent, [])
 
+    def test_terminal_error_requires_both_error_signals_and_a_quiescent_composer(self):
+        def prove():
+            return restart._idle(self.c, self.record, self.tree, 'target', error_ended=True)
+
+        self.agent['programStatus'] = {'state': 'error'}
+        with self.assertRaisesRegex(ValueError, 'no final assistant error'):
+            prove()
+        message = self.events[-1]['message']
+        message.update(stopReason='error')
+        self.write_log()
+        self.assertEqual(prove()['id'], 'session')
+        with self.assertRaisesRegex(ValueError, 'running, interrupted, or unknown'):
+            restart._idle(self.c, self.record, self.tree, 'target')
+        for status in (None, {}, {'state': 'done'}, {'state': 'running'}):
+            with self.subTest(status=status), patch.dict(self.agent, programStatus=status):
+                with self.assertRaisesRegex(ValueError, 'programStatus error'):
+                    prove()
+        with patch.dict(self.agent, state='working'):
+            with self.assertRaisesRegex(ValueError, 'running, interrupted, or unknown'):
+                prove()
+        message['content'] = [{'type': 'toolCall', 'id': 'unfinished'}]
+        self.write_log()
+        with self.assertRaisesRegex(ValueError, 'no final assistant error'):
+            prove()
+        message['content'] = []
+        self.events.append({'type': 'message', 'message': {'role': 'user', 'content': 'new work'}})
+        self.write_log()
+        with self.assertRaisesRegex(ValueError, 'no final assistant error'):
+            prove()
+        self.events.pop()
+        self.write_log()
+        for footer, line, expected in ((' π > ◑ GPT >', '╰─ draft', 'draft'),
+                                       (' π > ◑ GPT > ⚙ 1', '╰─', 'background job')):
+            with self.subTest(screen=line):
+                self.screen = [footer, line]
+                with self.assertRaisesRegex(ValueError, expected):
+                    prove()
+        self.assertEqual(self.sent, [])
+
     def test_running_unknown_and_interrupted_exact_panes_refuse(self):
         for agent in ({}, {**self.agent, 'state': 'working', 'programStatus': None},
                       {**self.agent, 'programStatus': {}},

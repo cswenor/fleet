@@ -270,72 +270,84 @@ def _require_pushed(c, launch, head):
         raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
 
 
-def _park_evidence(c, lane, slot, resume_note):
+def _resume_note(c, lane, resume_note, *, operation):
     launch = lane.request
     workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
-    if not workspace_id or not item_id:
-        raise ValueError('park requires the Pad workspace and item IDs recorded at launch')
+    if not workspace_id or not item_id or launch.get('pad_workspace') != c['pad_workspace']:
+        raise ValueError(f'{operation} requires the Pad workspace and item IDs recorded at launch')
     lane_completion._require_clock(c)
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          lane.ref, '--format', 'json'], c['root'])
     notes = [row for row in comments if row.get('id') == resume_note]
     if (len(notes) != 1 or notes[0].get('workspace_id') != workspace_id
             or notes[0].get('item_id') != item_id):
-        raise ValueError('park requires the exact resume-note comment on the recorded Pad item')
+        raise ValueError(f'{operation} requires the exact resume-note comment on the recorded Pad item')
     note = notes[0]
     prefix = f'{lane.ref} resume: Next-Action:'
     first, _, _ = note['body'].partition('\n')
     action = first[len(prefix):].strip() if first.startswith(prefix) else ''
     if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
             or re.fullmatch(r'<[^<>]+>', action)):
-        raise ValueError(f'park resume note must start with "{prefix} <next step>"')
+        raise ValueError(f'{operation} resume note must start with "{prefix} <next step>"')
     if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
-        raise ValueError('park resume note must be written at least 60 seconds after launch')
+        raise ValueError(f'{operation} resume note must be written at least 60 seconds after launch')
+    return note['body']
 
-    git_cmd = ['git', '--no-replace-objects']
 
-    def inspect(argv, *, text=True):
-        return run(argv, slot, text=text, require_silent_stderr=True)
+_GIT = ('git', '--no-replace-objects')
+
+
+def _inspect_git(slot, args, *, text=True):
+    return run([*_GIT, *args], slot, text=text, require_silent_stderr=True)
+
+
+def _clean_checkout(lane, slot, verify_head, *, operation, dirty_error):
+    launch = lane.request
 
     def git(*args):
-        return inspect([*git_cmd, *args]).strip()
+        return _inspect_git(slot, args).strip()
 
     overrides = sorted(os.environ.keys() & set(git('rev-parse', '--local-env-vars').splitlines()))
     if overrides:
-        raise ValueError(f'park requires the lane Git context; unset {", ".join(overrides)}')
+        raise ValueError(f'{operation} requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
-        raise ValueError('park requires the exact launched Git worktree')
+        raise ValueError(f'{operation} requires the exact launched Git worktree')
     branch = launch['branch']
     if git('branch', '--show-current') != branch:
-        raise ValueError('park requires the journaled task branch')
+        raise ValueError(f'{operation} requires the journaled task branch')
     head = git('rev-parse', 'HEAD')
-    _require_pushed(c, launch, head)
-    # The sole branch writer keeps the checkout quiescent through PARK. The
-    # final inventory follows Pad I/O and the GitHub branch observation.
+    verify_head(head)
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
-        raise ValueError('park branch or HEAD changed during verification; retry with pushed WIP')
+        raise ValueError(f'{operation} branch or HEAD changed during verification')
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
-        raise ValueError('log-mode PARK does not support sparse checkouts; leave this lane unparked')
-    index = inspect([*git_cmd, 'ls-files', '-v', '--stage', '-z'], text=False)
+        raise ValueError(f'{operation} does not support sparse checkouts')
+    index = _inspect_git(slot, ('ls-files', '-v', '--stage', '-z'), text=False)
     if re.search(rb'(?:^|\x00)[A-Za-z] 160000 ', index):
-        raise ValueError('log-mode PARK does not support Git submodules; leave this lane unparked')
+        raise ValueError(f'{operation} does not support Git submodules')
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
-        raise ValueError('park cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+        raise ValueError(f'{operation} cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
     status = ('--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.ignoreStat=false',
               '-c', 'core.fileMode=true', '-c', 'core.symlinks=true',
               'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty')
     if git(*status):
-        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    # A same-size edit with restored timestamps can match even default Git's
-    # cached stat fields. Verify against HEAD with no cached stat data.
-    with TemporaryDirectory(prefix='fleet-park-index-') as scratch:
-        fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *git_cmd, '-c', 'core.splitIndex=false']
-        inspect([*fresh_git, 'read-tree', '--no-sparse-checkout', head])
-        dirty = inspect([*fresh_git, *status]).strip()
-    if dirty:
-        raise ValueError('park requires a clean tracked worktree; commit and push WIP first')
-    paths = inspect([*git_cmd, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-                     'ls-files', '--others', '--exclude-standard', '-z'], text=False)
+        raise ValueError(dirty_error)
+    # A same-size edit with restored timestamps can match default Git's cached
+    # stat fields. Verify against HEAD with no cached stat data.
+    with TemporaryDirectory(prefix='fleet-checkout-index-') as scratch:
+        fresh_git = ['env', f'GIT_INDEX_FILE={scratch}/index', *_GIT, '-c', 'core.splitIndex=false']
+        run([*fresh_git, 'read-tree', '--no-sparse-checkout', head], slot, require_silent_stderr=True)
+        if run([*fresh_git, *status], slot, require_silent_stderr=True).strip():
+            raise ValueError(dirty_error)
+    return branch, head
+
+
+def _park_evidence(c, lane, slot, resume_note):
+    _resume_note(c, lane, resume_note, operation='park')
+    branch, head = _clean_checkout(lane, slot, lambda head: _require_pushed(c, lane.request, head),
+                                   operation='park',
+                                   dirty_error='park requires a clean tracked worktree; commit and push WIP first')
+    paths = _inspect_git(slot, ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                               'ls-files', '--others', '--exclude-standard', '-z'), text=False)
     return branch, head, paths
 
 

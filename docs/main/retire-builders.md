@@ -134,6 +134,10 @@ the line, never retry Ctrl-U, `/exit` or restart. Normal launch remains prompt-o
 
 In log mode, use [`retire` (including `--attest-no-pr`) then `launch`](../design/lane-event-log.md#disposable-log-mode-retire-and-launch), not `restart`.
 
+#### Disposable builder stopped with an error
+
+Run-bound Main uses the [error-ended procedure](../../.omp/skills/fleet/references/retirement-and-recovery.md#disposable-builder-stopped-with-an-error).
+
 #### Unbound legacy investigation
 
 Without OLD's launch Pad identity, don't use either no-PR `restart` path.
