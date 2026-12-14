@@ -13,7 +13,7 @@ The guard does not substitute for review or CI.
 
 ```bash
 check_manual_pr() {
-  local live base
+  local live
   live=$(GH_HOST=github.com gh api graphql --hostname github.com -F pr="${PR_NUMBER:?}" -f query='
     query($pr: Int!) {
       repository(owner: "cswenor", name: "fleet") {
@@ -27,12 +27,11 @@ check_manual_pr() {
       ($r.target_repo | strings | ascii_downcase) == "cswenor/fleet" and
       ($r.pr_number | tostring) == $pr and $r.session_id == $session and
       $r.target_branch == "main" and .baseRef.name == $r.target_branch and
-      $r.target_sha == $base and .baseRef.target.oid == $base and
+      $r.target_sha == $base and $r.base_sha == $base and .baseRef.target.oid == $base and
       .headRefOid == $head and $r.head_sha == $head
     ' <<< "$live" >/dev/null &&
-  base=$(command git --no-replace-objects merge-base "$GATED_BASE" "$GATED_HEAD") &&
-  jq -e --arg base "$base" '.base_sha == $base' "$REVIEW_RECEIPT" >/dev/null || {
-      printf '%s\n' 'Withhold publication: live PR base/head, merge base or review receipt did not match.' >&2
+  command git --no-replace-objects merge-base --is-ancestor "$GATED_BASE" "$GATED_HEAD" || {
+      printf '%s\n' 'Withhold publication: live PR base/head, target ancestry or review receipt did not match.' >&2
       return 1
     }
 }
@@ -54,9 +53,10 @@ check_manual_pr &&
 ```
 
 Refuse on a failed lookup or any mismatch. If the branch was retargeted, restore
-`main` and recheck. If the reviewed base SHA or head changed, obtain a fresh
-review and Main GO; CI must still be green for the exact head. GitHub enforces
-the head match at merge time; the base check is a preflight, not an atomic lock.
+`main` and recheck. If the target tip moved, merge or rebase onto it. A changed
+target or head requires fresh review, green exact-head CI and new Main GO.
+GitHub enforces the head match at merge time; the base check is a preflight,
+not an atomic lock.
 
 ### Opt-in native auto-merge publication
 

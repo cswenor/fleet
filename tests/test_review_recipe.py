@@ -13,6 +13,7 @@ import unittest
 PORTABLE_RECIPE = Path('.omp/skills/fleet/references/review-and-publication.md')
 MANUAL_RECIPE = Path('docs/main/independent-review.md')
 MANUAL_MERGE = PORTABLE_RECIPE.with_name('manual-publication.md')
+FLEET_MERGE = Path('docs/main/auto-merge.md')
 FLEET_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -121,8 +122,12 @@ class ReviewOriginTests(unittest.TestCase):
         env.update(GH_HOST='elsewhere.invalid', LIVE_PR=json.dumps(pr))
         block = self.recipe_block(consumer / recipe, language)
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
-        result = subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
-                                cwd=consumer, env=env, capture_output=True, text=True)
+ 
+        def prepare_review():
+            return subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
+                                  cwd=consumer, env=env, capture_output=True, text=True)
+
+        result = prepare_review()
         if rewrite:
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('Git rewrites the verified review URL', result.stderr)
@@ -169,8 +174,66 @@ class ReviewOriginTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('Withhold review acceptance', result.stderr)
 
+        # A fresh attempt sees the actual advanced tip, despite the stale PR baseRefOid.
+        git('remote', 'set-url', 'origin', verified)
+        with self.subTest(target='diverged at review start'):
+            stale = prepare_review()
+            self.assertEqual(stale.returncode, 1, stale.stderr)
+            self.assertIn('Review head must contain the pinned target tip', stale.stderr)
+
+        # Older recipes could issue this record. The live tip matches, but the
+        # reviewed tree is missing the target-only caller.
+        legacy = review_input | {'target_sha': newer}
+        record = artifacts / 'review-input.json'
+        record.write_text(json.dumps(legacy))
+        for shell in shells:
+            if shell == 'zsh' and not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell, target='legacy divergent review'):
+                result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Withhold review acceptance', result.stderr)
+        record.write_text(json.dumps(review_input))
+
         if recipe == PORTABLE_RECIPE:
             self.check_publication(consumer, env, artifacts, review_input, newer)
+        else:
+            self.check_fleet_publication(consumer, env, artifacts, review_input, newer)
+
+        git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
+            'merge', '--no-edit', 'main')
+        env['LIVE_PR'] = json.dumps(pr | {'headRefOid': git('rev-parse', 'HEAD')})
+        git('remote', 'set-url', 'origin', verified)
+        updated = prepare_review()
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        updated_artifacts = Path(updated.stdout.strip())
+        self.assertEqual((updated_artifacts / 'tree/target-only.txt').read_text(), 'target advanced\n')
+        self.assertNotIn('target-only.txt', (updated_artifacts / 'diff.patch').read_text())
+        result = subprocess.run(['bash', '-c', acceptance], cwd=consumer,
+                                env=env | {'REVIEW_DIR': str(updated_artifacts)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def check_fleet_publication(self, consumer, env, artifacts, review_input, newer):
+        guard = self.recipe_block(FLEET_ROOT / FLEET_MERGE, 'bash')
+        receipt = artifacts / 'review-receipt.json'
+        for tip, expected in ((review_input['target_sha'], 0), (newer, 1)):
+            with self.subTest(fleet_publication_tip=tip):
+                receipt.write_text(json.dumps(review_input | {
+                    'target_repo': 'cswenor/fleet', 'target_sha': tip, 'session_id': 'accepted-review',
+                }))
+                live = {'headRefOid': review_input['head_sha'],
+                        'baseRef': {'name': 'main', 'target': {'oid': tip}}}
+                result = subprocess.run(
+                    ['bash', '-c', 'gh() { printf "%s\\n" "$LIVE_PR"; }\n' + guard + '\ncheck_manual_pr'],
+                    cwd=consumer, env=env | {'GATED_HEAD': review_input['head_sha'], 'GATED_BASE': tip,
+                                             'GATED_SESSION': 'accepted-review', 'LIVE_PR': json.dumps(live),
+                                             'REVIEW_RECEIPT': str(receipt)},
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn('Withhold publication', result.stderr)
 
     def check_publication(self, consumer, env, artifacts, review_input, newer):
         guard = self.recipe_block(consumer / MANUAL_MERGE, 'bash')
@@ -213,6 +276,9 @@ class ReviewOriginTests(unittest.TestCase):
             ('wrong merge base', {}, {'base_sha': head}, {}, False),
             ('target advanced with unchanged policy and merge base',
              {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, False),
+            ('legacy divergent review matching current target',
+             {'baseRef': {'name': 'main', 'target': {'oid': newer}}},
+             {'target_sha': newer}, {'GATED_BASE': newer}, False),
         )
         for name, live_changes, receipt_changes, go_changes, merges in cases:
             with self.subTest(case=name):

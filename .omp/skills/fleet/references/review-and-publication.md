@@ -49,7 +49,9 @@ REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set 
 REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
-REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+{ review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
+  { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
+REVIEW_BASE=$TARGET_COMMIT &&
 jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
   --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
   '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
@@ -145,21 +147,16 @@ Defaults include the shared policy, `AGENTS.md`, `.omp/AGENTS.md`,
    completion (including timeout/error) until merged or closed. Exception:
    `superseded` means a newer watch owns the same repo/PR/terminal; do not
    re-arm the old job.
-   Stop looping on `event: merged` or `closed` (exit 0), including already-terminal
-   PRs. `github_budget_deferred` (exit 5) carries Unix `until`: wait until reset
-   in bounded async segments, processing steering between segments, before
-   re-arming. Watches look up the GitHub.com repository ID once; matching, fresh
-   supervisor snapshots need no PR requests. Freshness includes collection time
-   and observed cycle period, plus 15s. `--debug` shows source, timing and polls.
-   Without an App, stock credentials are used for the ID lookup, not PR polling.
-   `snapshot_unavailable` (exit 6): diagnose unverified App identity, three
-   missed cycles plus slack, or timeout without evidence before re-arming.
-   Invalid App credentials never permit stock fallback. `status` reuses fresh
-   snapshots while refreshing local health/quota. Supervisor PR relays go only
-   to Main. Neither retired `pr-wait.sh` scripts nor `gh run watch` alone cover
-   builder PR events. Initial failing/DIRTY/merged/closed states also surface;
-   fix named failures even if repeated. Never hand-merge red. Enqueue alone
-   cannot wake a builder.
+   Stop on `merged` or `closed` (exit 0). On `github_budget_deferred` (exit 5),
+   wait until Unix `until` in bounded async segments with steering checkpoints.
+   The watch verifies the repository ID once. Matching supervisor snapshots
+   need no PR requests; freshness includes collection time, cycle period and
+   15s slack. `--debug` shows source, timing and polls.
+   Stock auth verifies IDs only when no App is configured; invalid App auth
+   never falls back. On `snapshot_unavailable` (exit 6), diagnose App identity,
+   missed snapshot cycles or timeout before re-arming. Supervisor PR relays go
+   only to Main. `gh run watch` alone does not cover PR events. Fix named
+   failures even if repeated. Never hand-merge red.
 
 Use the shared policy for triage, baseline follow-ups and the two-round cap.
 Resolve blocking findings and re-review the new head.
@@ -179,19 +176,21 @@ the current `origin` or the potentially stale PR `baseRefOid`:
   test "$resolved" = "$url" &&
   branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
   tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  head=$(jq -er .head_sha "$REVIEW_DIR/review-input.json") &&
   live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
-  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" || {
-    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip.' >&2
+  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" &&
+  review_git merge-base --is-ancestor "$tip" "$head" &&
+  jq -e --arg tip "$tip" '.base_sha == $tip' "$REVIEW_DIR/review-input.json" >/dev/null || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip and ancestry.' >&2
     exit 1
   }
 )
 ```
 
-A moved target tip requires a fresh review pinned to the new SHA even when
-the merge base and policy blobs are unchanged: the merged result can differ.
-A matching tip pins the overlay and policy blobs. Verify the recorded merge
-base and re-resolve the same policy path list. Do not accept if any recheck
-fails. A changed PR head also requires fresh CI.
+If the target tip moved, merge or rebase onto it, rerun CI on the resulting
+head, and obtain a fresh review pinned to the new tip. A matching tip pins
+the overlay and policy blobs. Re-resolve the same policy path list.
+Do not accept if any recheck fails. Any changed PR head requires fresh CI.
 
 Record session ID, PR, target branch/commit, review base/head, findings and CI
 run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow

@@ -73,7 +73,9 @@ REVIEW_RECIPE_BLOB=$(review_git rev-parse --verify "${REVIEW_RECIPE_COMMIT:?set 
 REVIEW_TARGET_BLOB=$(review_git rev-parse --verify "$TARGET_COMMIT:$REVIEW_RUNBOOK") &&
 { test "$REVIEW_RECIPE_BLOB" = "$REVIEW_TARGET_BLOB" ||
   { printf '%s\n' "Target review recipe changed; fetch and use its current copy" >&2; false; }; } &&
-REVIEW_BASE=$(review_git merge-base "$TARGET_COMMIT" "$REVIEW_HEAD") &&
+{ review_git merge-base --is-ancestor "$TARGET_COMMIT" "$REVIEW_HEAD" ||
+  { printf '%s\n' "Review head must contain the pinned target tip; update the branch and rerun CI and review" >&2; false; }; } &&
+REVIEW_BASE=$TARGET_COMMIT &&
 jq -n --arg repo "$REVIEW_REPO" --argjson pr "$PR_NUMBER" --arg head "$REVIEW_HEAD" \
   --arg branch "$REVIEW_TARGET" --arg target "$TARGET_COMMIT" --arg base "$REVIEW_BASE" \
   '{target_repo:$repo,pr_number:$pr,head_sha:$head,target_branch:$branch,target_sha:$target,base_sha:$base}' \
@@ -230,19 +232,21 @@ stale PR `baseRefOid`:
   test "$resolved" = "$url" &&
   branch=$(jq -er .target_branch "$REVIEW_DIR/review-input.json") &&
   tip=$(jq -er .target_sha "$REVIEW_DIR/review-input.json") &&
+  head=$(jq -er .head_sha "$REVIEW_DIR/review-input.json") &&
   live=$(review_git ls-remote --exit-code --refs "$url" "refs/heads/$branch") &&
-  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" || {
-    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip.' >&2
+  test "$live" = "$(printf '%s\trefs/heads/%s' "$tip" "$branch")" &&
+  review_git merge-base --is-ancestor "$tip" "$head" &&
+  jq -e --arg tip "$tip" '.base_sha == $tip' "$REVIEW_DIR/review-input.json" >/dev/null || {
+    printf '%s\n' 'Withhold review acceptance: could not verify the pinned target tip and ancestry.' >&2
     exit 1
   }
 )
 ```
 
-A moved target tip requires a fresh review pinned to the new SHA even when
-the merge base and policy blobs are unchanged: the merged result can differ.
-A matching tip pins the overlay and policy blobs. Verify the receipt's merge
-base and re-resolve the applicable policy paths against its list. Do not
-accept if any recheck fails. A changed PR head also requires fresh CI.
+If the target tip moved, merge or rebase onto it, rerun CI on the resulting
+head, and obtain a fresh review pinned to the new tip. A matching tip pins
+the overlay and policy blobs. Re-resolve the receipt's applicable policy paths.
+Do not accept if any recheck fails. Any changed PR head requires fresh CI.
 For Fleet's manual GO, finish with the [live base and head guard](auto-merge.md#fleet-manual-publication).
 It matches the live `main` tip, the PR's target branch and its head to the receipt.
 Record session ID, target branch and commit, review base and head,
