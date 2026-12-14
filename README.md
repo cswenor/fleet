@@ -1204,6 +1204,11 @@ the receipt or resend a submitted report. Preserve pushed WIP, ask Main to
 reconcile the original Pad and native evidence, then use positive manual exit
 and `fleet reconcile` if no independent completion proof qualifies. Unknown
 liveness never permits input; Main confirms any fresh resume.
+If a saved same-task restart plan has no Pad identity, Main verifies exact exit
+and a clean shell, confirms the branch to resume, and records the evidence with
+`fleet reconcile --slot PATH --launch EXACT_ID --clear-fresh-plan --evidence TEXT`.
+Then use ordinary `launch`; Fleet preserves the history without replaying the
+unbound plan.
 Legacy PARK checks tracked cleanliness after verifying the remote head and
 Pad note. It does not recheck the branch or HEAD after those reads. Wait for
 PARK to finish before committing or switching branches in the lane.

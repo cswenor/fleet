@@ -327,6 +327,10 @@ def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structure
     pattern = re.compile(r'(?<![\w-])' + re.escape(finished) + r'(?![\w-])')
     handoff = re.compile(r'\bhandoff\b', re.I)
     prefix = f'{finished} handoff: Next-Action:'
+    # Fresh-piece plans survive exit and are replayed by launch. Keep the
+    # verified item with the candidate, not just the comment ID.
+    plan_identity = (dict(pad_workspace=c['pad_workspace'], pad_workspace_id=ids[0], pad_item_id=ids[1])
+                     if structured else {})
     comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                          ref, '--format', 'json'], c['root'])
     for comment in comments:
@@ -350,7 +354,7 @@ def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structure
         remaining = []
         for boundary, proof in boundaries:
             if created > boundary:
-                yield boundary, {**proof, 'handoff': comment['id']}
+                yield boundary, {**proof, **plan_identity, 'handoff': comment['id']}
             else:
                 remaining.append((boundary, proof))
         if not remaining:

@@ -1667,7 +1667,8 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('commit', '-m', 'base')
         self.git('push', '-u', 'origin', 'main')
         self.base = self.git('rev-parse', 'HEAD').strip()
-        self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state')}
+        self.c = {'repo': 'owner/repo', '_state': str(self.root / 'state'), 'pad_workspace': 'workspace'}
+        self.pad_item = {'title': 'Fix branch!', 'workspace_id': 'workspace-id', 'id': 'item-id'}
         self.github = patch.object(launcher, 'gh', side_effect=self.github_response)
         self.github.start()
         self.addCleanup(self.github.stop)
@@ -1684,7 +1685,7 @@ class BranchPreparationTests(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def prepare(self, **kwargs):
-        branch, _, _ = launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'}, str(self.slot), **kwargs)
+        branch, _, _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot), **kwargs)
         return branch
 
     def commit(self):
@@ -1923,6 +1924,10 @@ class BranchPreparationTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-122-old')
 
+    def piece_proof(self):
+        return {'main_merge': self.base, 'main_repo_id': 123, 'pad_workspace': 'workspace',
+                'pad_workspace_id': 'workspace-id', 'pad_item_id': 'item-id'}
+
     def plan_piece(self, *, retired=False):
         # These branch/pin tests use a local transport; restart tests exercise URL validation.
         self.enterContext(patch.object(launcher, '_check_next_piece_origin'))
@@ -1931,9 +1936,44 @@ class BranchPreparationTests(unittest.TestCase):
         piece = 'task-123-piece-100'
         state.write(self.c, 'retirements', {str(self.slot): {
             'launch_id': '100', 'next_ref': 'TASK-123', 'next_piece_branch': piece,
-            'completion': {'main_merge': self.base, 'main_repo_id': 123},
+            'completion': self.piece_proof(),
             'stage': 'shell-verified' if retired else 'exit-attempted', 'retired': retired}})
         return piece
+
+    def test_recovered_piece_plan_requires_its_workspace_and_exact_current_item(self):
+        piece = self.plan_piece(retired=True)
+        for config_change, item_change, error in (
+                ({'pad_workspace': 'other'}, {'workspace_id': 'other-id', 'id': 'other-item'},
+                 'configured Pad workspace does not match'),
+                ({}, {'id': 'replaced-item'}, 'current Pad item does not match')):
+            with self.subTest(error=error), patch.dict(self.c, config_change), patch.dict(self.pad_item, item_change):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.prepare()
+                self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+                self.assertEqual(self.git('branch', '--list', piece), '')
+        self.assertEqual(self.prepare(), piece)
+
+    def test_pre_upgrade_piece_plan_needs_main_reconciliation_not_replay(self):
+        from fleet import dispatcher
+
+        piece = self.plan_piece(retired=True)
+        slot = str(self.slot)
+        launches = state.read(self.c, 'launches')
+        launches[slot]['worktree'] = {'path': slot}
+        state.write(self.c, 'launches', launches)
+        retirements = state.read(self.c, 'retirements')
+        retirements[slot]['completion'] = {'main_merge': self.base, 'main_repo_id': 123}
+        state.write(self.c, 'retirements', retirements)
+        self.c.update(builder={'slots': [slot]}, coordinator={'terminal': 'main'})
+        with self.assertRaisesRegex(ValueError, 'fresh-piece plan has no Pad identity'):
+            self.prepare()
+        with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
+                patch.object(dispatcher.health, 'collect', return_value={'builders': []}):
+            receipt = dispatcher.reconcile(self.c, slot, '100', 'Verified exit, keeping the previous branch',
+                                           clear_fresh_plan=True)
+        self.assertEqual(receipt['abandoned_fresh_plan']['branch'], piece)
+        self.assertEqual(self.prepare(), 'task-123-previous')
+        self.assertEqual(self.git('branch', '--list', piece), '')
 
     def test_recovered_piece_plan_refuses_complete_and_incomplete_parks(self):
         from fleet import cli, dispatcher, parking
@@ -2054,7 +2094,7 @@ class BranchPreparationTests(unittest.TestCase):
         cache.mkdir()
         fifo = cache / 'local-pipe'
         os.mkfifo(fifo)
-        pinned = ({'main_merge': self.base, 'main_repo_id': 123},)
+        pinned = (self.piece_proof(),)
         self.assertEqual(self.prepare(
             dry_run=True, next_piece_branch=piece, next_piece_candidates=pinned), piece)
 
@@ -2176,7 +2216,7 @@ class BranchPreparationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     if dry_run:
                         self.prepare(dry_run=True, next_piece_branch=piece,
-                                     next_piece_candidates=({'main_merge': self.base, 'main_repo_id': 123},))
+                                     next_piece_candidates=(self.piece_proof(),))
                     else:
                         self.prepare()
         self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')

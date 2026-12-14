@@ -871,7 +871,8 @@ class RetirementTests(unittest.TestCase):
             result = self.run_restart()
         self.assertEqual(result['retirement']['completion'], {
             'finished_ref': 'TASK-1', 'pr': 'https://example/pr/3', 'main_merge': selected_merge,
-            'main_repo_id': 123, 'handoff': 'next-piece'})
+            'main_repo_id': 123, 'handoff': 'next-piece', 'pad_workspace': 'project',
+            'pad_workspace_id': 'workspace', 'pad_item_id': 'TASK-1'})
         github_main.assert_called_once()
         self.assertTrue(self.exited)
 

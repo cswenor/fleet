@@ -411,6 +411,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     if next_piece_branch:
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
+        for proof in next_piece_candidates:
+            if 'pad_workspace' not in proof:
+                raise ValueError('fresh-piece plan has no Pad identity; Main must reconcile --clear-fresh-plan')
+            legacy_pad.check_primary(c, proof, item)
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
