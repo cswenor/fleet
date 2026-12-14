@@ -5,21 +5,28 @@ REVIEW_RANGE="$REVIEW_BASE..$REVIEW_HEAD"
 REVIEW_TEXT_DELETIONS=() REVIEW_OTHER_DELETIONS=()
 
 review_classify_deletions() {
-  local row path nul_count
+  local row path mime nul_count blob="$REVIEW_DIR/deleted-blob"
   while IFS= LC_ALL=C read -r -d '' row; do
     path=${row#*$'\t'}
     path=${path#*$'\t'}
     if [[ $row == $'-\t-\t'* ]]; then
-      # The pinned head cannot supply a deleted blob. Inspect the entire target
-      # blob, not Git's initial binary-sniff window, before forcing a text hunk.
-      nul_count=$(set -o pipefail; review_git cat-file blob "$REVIEW_BASE:$path" | LC_ALL=C tr -cd '\000' | wc -c) || return 1
-      if (( nul_count == 0 )); then
-        REVIEW_TEXT_DELETIONS+=(":(top,literal)$path")
-        continue
-      fi
+      # Require positive text identification: binary assets can be NUL-free.
+      review_git cat-file blob "$REVIEW_BASE:$path" > "$blob" || return 1
+      mime=$(LC_ALL=C file -b --mime-type "$blob") || return 1
+      case "$mime" in
+        text/*|application/json|application/xml|image/svg+xml)
+          # file can classify a prefix as text even if a later byte is NUL.
+          nul_count=$(set -o pipefail; LC_ALL=C tr -cd '\000' < "$blob" | wc -c) || return 1
+          if (( nul_count == 0 )); then
+            REVIEW_TEXT_DELETIONS+=(":(top,literal)$path")
+            continue
+          fi
+          ;;
+      esac
     fi
     REVIEW_OTHER_DELETIONS+=(":(top,literal)$path")
   done
+  rm -f -- "$blob"
 }
 
 review_prepare_diff() {

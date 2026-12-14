@@ -36,9 +36,9 @@ runbook. It cannot verify pasted shell text. The pinned target also supplies the
 overlay and review policy. The pinned head tree uses
 raw committed blobs, bypassing checkout and export attributes. Symlinks are
 plain files containing their link text; submodule trees are not traversed.
-Review diffs require Git 2.41+ (`--attr-source`). The [diff helper](../../.omp/skills/fleet/references/review-diff.bash)
-and attributes come from the pinned target. Changed `.gitattributes` always get a text diff, as do
-otherwise binary-summarized deletions whose target blobs contain no NUL bytes.
+Diffs require Git 2.41+ (`--attr-source`) and `file`. The pinned target supplies
+[the diff helper](../../.omp/skills/fleet/references/review-diff.bash) and attributes.
+Changed `.gitattributes` and NUL-free deletions identified as text get text diffs.
 Review refuses a UTF-8 BOM at the start of any target `.gitattributes`:
 Git can silently ignore its first rule. Ambient attributes (`.git/info/attributes`,
 `core.attributesFile`, system attributes) are out of contract.

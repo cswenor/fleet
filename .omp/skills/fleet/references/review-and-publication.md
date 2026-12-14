@@ -14,9 +14,9 @@ The target supplies the recipe, project policy, overlay and
 [shared Fleet review policy](review-policy.md). Review reads raw blobs
 (symlinks as text, no submodule traversal). Discovery is off; use readable,
 non-symlinked host skills at the listed paths or fall back to the prompt.
-Diffs require Git 2.41+ (`--attr-source`). Use the pinned target's
-[diff helper](review-diff.bash) and attributes, but render changed
-`.gitattributes` and otherwise binary-summarized deletions without NUL bytes as text.
+Diffs require Git 2.41+ (`--attr-source`) and `file`. The pinned target supplies
+[the diff helper](review-diff.bash) and attributes. Changed `.gitattributes`
+and NUL-free deletions identified as text get text diffs.
 Refuse a UTF-8 BOM at the start of target `.gitattributes`:
 Git can ignore its first rule. Ambient attributes are out of contract.
 

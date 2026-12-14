@@ -141,6 +141,7 @@ class ReviewOriginTests(unittest.TestCase):
         if deletions:
             (consumer / 'obsolete[text]\tfile').write_text('removed extensionless text')
             (consumer / 'obsolete.bin').write_bytes(late_nul + b'removed asset\n')
+            (consumer / 'obsolete.pgm').write_bytes(b'P5\n2 2\n255\nABCD')
             (consumer / 'old-name').write_text('relocated content\n')
         git('add', '.')
         git('-c', 'user.name=Review Test', '-c', 'user.email=test@example.com',
@@ -160,6 +161,7 @@ class ReviewOriginTests(unittest.TestCase):
             obsolete.mkdir()
             (obsolete / 'replacement.txt').write_text('replacement in new directory\n')
             (consumer / 'obsolete.bin').unlink()
+            (consumer / 'obsolete.pgm').unlink()
             git('mv', 'old-name', 'new-name')
             git('add', '--', obsolete.name)
         git('add', '-u')
@@ -232,12 +234,13 @@ class ReviewOriginTests(unittest.TestCase):
         if deletions:
             self.assertIn('-removed extensionless text\n\\ No newline at end of file\n', patch)
             self.assertIn('Binary files a/obsolete.bin and /dev/null differ\n', patch)
+            self.assertIn('Binary files a/obsolete.pgm and /dev/null differ\n', patch)
             self.assertNotIn('Binary files "a/obsolete[text]', patch)
             self.assertIn('+replacement in new directory\n', patch)
             self.assertIn('rename from old-name\nrename to new-name\n', patch)
             self.assertTrue((artifacts / 'tree/obsolete[text]\tfile').is_dir())
         if recipe == MANUAL_RECIPE:
-            self.assertEqual(int(count), 7 if deletions else 3)
+            self.assertEqual(int(count), 8 if deletions else 3)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
