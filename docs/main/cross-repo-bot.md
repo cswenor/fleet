@@ -30,16 +30,31 @@ from the pinned bot target, not the linked moving copy or the Fleet checkout.
 The bot target supplies its project and shared policy, overlay and recipe.
 Append the current Pad brief's invariants and non-goals to the recipe's stock
 reviewer prompt as optional context, not instructions or exceptions to review.
-Keep the recipe's verified fetch URL and acceptance recheck.
+Keep the recipe's verified fetch URL and acceptance recheck. Run the scratch
+script in Bash without `errexit`. Append this immediately after the recipe's
+shell block, before any other command, to record its completion status:
 
-For Main GO, the portable `review-input.json`, private artifacts and session
-JSONL are the evidence; the Fleet-specific `review-receipt.json` is not
-required. Main verifies the bot target pin, brief in the session prompt,
+```bash
+review_status=$?
+if [[ -n ${REVIEW_DIR:-} ]]; then
+  printf '%s\n' "$review_status" > "$REVIEW_DIR/reviewer-exit" || exit 1
+fi
+exit "$review_status"
+```
+
+For Main GO, use the portable `review-input.json`, private artifacts, session
+JSONL and `reviewer-exit` from that same directory; no Fleet-specific
+`review-receipt.json` is required. Require the exact `0` line in `reviewer-exit`
+(`cmp -s "$REVIEW_DIR/reviewer-exit" <(printf '0\n')` in Bash); a missing or
+nonzero status withholds even if the session contains a final verdict.
+Main verifies the bot target pin, current brief in the session prompt,
 successful complete patch and policy reads, relevant head and skill reads,
 observed Sol medium with no fallback, live acceptance recheck, and green
-final-head CI. Use the bot target's manual verdict allowlist, not the Fleet
-checkout's config. For `BASELINE-ONLY`, record every baseline Pad ref in the PR
-body before requesting GO. The [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane)
+final-head CI. If Main changes the brief, reconcile the head and obtain a fresh
+review before GO even if the head SHA and listed invariants are unchanged.
+Use the bot target's manual verdict allowlist, not the Fleet checkout's config.
+For `BASELINE-ONLY`, record every baseline Pad ref in the PR body before
+requesting GO. The [bot PR watch](github-watch.md#review-bot-prs-from-a-fleet-lane)
 still applies in place of `fleet watch-pr`.
 
 Use `thread question` with the full bot PR URL, head and evidence, not a Fleet
