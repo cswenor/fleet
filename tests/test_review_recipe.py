@@ -180,7 +180,8 @@ class ReviewOriginTests(unittest.TestCase):
         prepare = block.split('\n(\n  cd "$REVIEW_DIR"', 1)[0]
  
         def prepare_review():
-            return subprocess.run(['bash', '-c', lookup + prepare + '\nprintf "%s\\n" "$REVIEW_DIR"'],
+            report = '\nprintf "%s\\n" "$REVIEW_DIR" "${REVIEW_FILE_COUNT:-}"'
+            return subprocess.run(['bash', '-c', lookup + prepare + report],
                                   cwd=consumer, env=env, capture_output=True, text=True)
 
         result = prepare_review()
@@ -196,7 +197,8 @@ class ReviewOriginTests(unittest.TestCase):
             self.assertFalse(any((scratch / 'reviews').glob('*/diff.patch')))
             return
         self.assertEqual(result.returncode, 0, result.stderr)
-        artifacts = Path(result.stdout.strip())
+        directory, count = result.stdout.splitlines()
+        artifacts = Path(directory)
         self.assertEqual((artifacts / 'origin-url').read_text().strip(), verified)
         patch = (artifacts / 'diff.patch').read_text()
         if not narrow_attributes:
@@ -207,6 +209,8 @@ class ReviewOriginTests(unittest.TestCase):
             self.assertIn('diff --git a/nested/.gitattributes b/nested/.gitattributes\n', patch)
             self.assertIn('-*.txt -diff\n+\ufeff*.txt diff\n', patch)
         self.assertIn('Binary files a/late.bin and b/late.bin differ\n', patch)
+        if recipe == MANUAL_RECIPE:
+            self.assertEqual(int(count), 3)
         self.assertEqual((artifacts / 'tree/change.txt').read_text(), 'candidate change\n')
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
@@ -277,7 +281,7 @@ class ReviewOriginTests(unittest.TestCase):
         git('remote', 'set-url', 'origin', verified)
         updated = prepare_review()
         self.assertEqual(updated.returncode, 0, updated.stderr)
-        updated_artifacts = Path(updated.stdout.strip())
+        updated_artifacts = Path(updated.stdout.splitlines()[0])
         self.assertEqual((updated_artifacts / 'tree/target-only.txt').read_text(), 'target advanced\n')
         self.assertNotIn('target-only.txt', (updated_artifacts / 'diff.patch').read_text())
         result = subprocess.run(['bash', '-c', acceptance], cwd=consumer,
