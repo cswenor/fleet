@@ -35,6 +35,11 @@ def active_session():
     return _ACTIVE.get()
 
 
+def _below_rest_reserve(budget, now, spend=0):
+    return bool(budget and budget['limit'] > 0 and budget['reset'] > now
+                and budget['remaining'] - spend < budget['limit'] * 0.1)
+
+
 def _arguments(args):
     """Only intercept untransformed REST GETs; other gh contracts stay untouched."""
     if not args or args[0] != 'api':
@@ -213,6 +218,9 @@ class Session:
             if any(urlsplit(a).path.rstrip('/').endswith('graphql') for a in args[1:]):
                 self.stats['graphql'] = self.stats.get('graphql', 0) + 1
 
+    def has_rest_headroom(self):
+        return not _below_rest_reserve(self.budget, time.time(), spend=1)
+
     def check_deadline(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise CollectionDeadlineExpired()
@@ -297,9 +305,7 @@ class Session:
                 self.budget = budget
         except (KeyError, ValueError):
             pass
-        low = (self.budget is not None and self.budget['limit'] > 0 and
-               self.budget['remaining'] < self.budget['limit'] * 0.1 and
-               self.budget['reset'] > now)
+        low = _below_rest_reserve(self.budget, now)
         limited = (status == 429 or (status == 403 and
                    ('retry-after' in headers or
                     headers.get('x-ratelimit-remaining') == '0' or

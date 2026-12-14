@@ -451,9 +451,10 @@ plus deletions; a finding threshold compares numeric finding IDs, not the
 number of unresolved findings. Fleet reads markers from PR reviews and comments,
 not shared-head check output. Use `0` or `null` to disable a threshold and
 `enabled: false` to disable churn alerts (watch telemetry stays available).
-Draft and parked PRs do not alert. The default urgent advisory is independent of
-routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
-its GitHub state or alters any publication gate. On a reused branch, follow
+Draft and parked PRs do not alert. The advisory is independent of routine PR relays.
+Supervisors reuse PR discovery and may make a cached comparison to narrow
+replacement churn. The advisory never freezes a PR, changes its GitHub state
+or alters any publication gate. On a reused branch, follow
 [Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches).
 Alerts dedupe unchanged content until recovery; content changes and recurrence
 alert again. Consecutive identical GitHub relay content dedupes per transition

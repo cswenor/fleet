@@ -27,6 +27,7 @@ class ReplacementChurnTests(unittest.TestCase):
         self.entry = None
         self.compare = (2, 10, 'prior', 1)
         self.compare_headers = None
+        self.required_headers = None
         self.enterContext(patch.dict(getattr(github, '_pr_churn_compare_cache', {}), clear=True))
         fixtures = {snapshot.health: {'collect': {'builders': [], 'worktrees': [], 'errors': []},
                                       'coordinator': {'terminal': 'main', 'state': 'up'}},
@@ -87,7 +88,9 @@ class ReplacementChurnTests(unittest.TestCase):
             return response({'check_runs': []})
         if '/actions/runs?' in endpoint:
             return response({'workflow_runs': []})
-        if any(part in endpoint for part in ('/statuses?', '/comments?', '/reviews?', '/commits?')):
+        if '/commits?' in endpoint:
+            return response([], headers=self.required_headers)
+        if any(part in endpoint for part in ('/statuses?', '/comments?', '/reviews?')):
             return response([])
         raise AssertionError(endpoint)
 
@@ -146,6 +149,19 @@ class ReplacementChurnTests(unittest.TestCase):
                     self.assertIn('commits>=10, diff_lines>=50', supervisor.alerts(
                         {'github': data, 'quota': {'may_start': True}}, self.c)[0]['body'])
 
+    def test_cold_comparison_does_not_spend_into_known_reserve(self):
+        reset = int(self.now.timestamp()) + 600
+        for remaining, expected in ((500, (23, 392)), (501, (2, 10)), (500, (2, 10))):
+            with self.subTest(remaining=remaining, expected=expected):
+                self.required_headers = budget(remaining=remaining, reset=reset)
+                self.compare_headers = budget(remaining=remaining - 1, reset=reset)
+                self.paths.clear()
+                saved = self.run_serve()
+                self.assertEqual(self.size(saved['github']), expected)
+                self.assertEqual(saved['github_budget']['remaining'], 500)
+                self.assertFalse(saved['github_budget'].get('blocked'))
+                self.assertEqual(any('/compare/' in path for path in self.paths), remaining == 501)
+
     def test_optional_timeout_and_budget_crossing_preserve_queue_exit_and_snapshot(self):
         self.entry = {'id': 'entry'}
         self.compare = 'timeout'
@@ -156,6 +172,7 @@ class ReplacementChurnTests(unittest.TestCase):
         self.rows.append(self.pr(8, 'second-current'))
         self.compare = (2, 10, 'prior', 1)
         reset = int(self.now.timestamp()) + 600
+        self.required_headers = budget(remaining=501, reset=reset)
         self.compare_headers = budget(remaining=499, reset=reset)
         self.paths.clear()
         after = self.run_serve()

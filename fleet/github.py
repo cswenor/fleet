@@ -414,11 +414,13 @@ def _replacement_key(pr):
     return None
 
 
-def _replacement_size(c, repo_id, prior, head):
+def _replacement_size(c, session, repo_id, prior, head):
     if prior == head:
         return 0, 0
     key = (repo_id, prior, head)
     if key not in _pr_churn_compare_cache:
+        if not session.has_rest_headroom():
+            return None
         size = None
         try:
             comparison = gh(c, 'api', f'repos/{c["repo"]}/compare/{prior}...{head}?per_page=1')
@@ -467,7 +469,7 @@ def _enrich_replacement_churn(c, repo_id, discovered, prs, cutoff):
                         key=lambda candidate: (candidate['closed_at'], candidate['number']),
                         default=None)
             if prior and (prior_head := prior['head'].get('sha')):
-                if (size := _replacement_size(c, repo_id, prior_head, pr['head'])) is not None:
+                if (size := _replacement_size(c, session, repo_id, prior_head, pr['head'])) is not None:
                     churn = pr['churn']
                     churn['commits'] = min(churn['commits'], size[0])
                     churn['diff_lines'] = min(churn['diff_lines'], size[1])
