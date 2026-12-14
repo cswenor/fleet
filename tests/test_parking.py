@@ -66,8 +66,9 @@ class ParkingTests(unittest.TestCase):
         self.commands.append(argv)
         if argv[1:] == ['rev-parse', '--show-toplevel']:
             return self.slot
-        if argv[1:3] == ['status', '--porcelain']:
-            return self.dirty
+        if argv[1:3] == ['status', '--porcelain=v2']:
+            entries = f'1 {self.dirty} N... 100644 100644 100644 {self.head} {self.head} file\n' if self.dirty else ''
+            return f'# branch.oid {self.head}\n# branch.head {self.branch}\n{entries}'
         if argv[1:] == ['config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout']:
             return 'false'
         if argv[1:] == ['ls-files', '-v', '-z']:
@@ -101,8 +102,8 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(restart._finished_completion(self.c, 'TASK-1', self.launch)['park'], receipt)
 
     def test_dirty_and_unpushed_refuse_before_reporting(self):
-        for dirty, remote, error in [(' M file', self.head, 'clean tracked worktree'),
-                                     ('M  file', self.head, 'clean tracked worktree'),
+        for dirty, remote, error in [('.M', self.head, 'clean tracked worktree'),
+                                     ('M.', self.head, 'clean tracked worktree'),
                                      ('', 'b' * 40, 'actual origin branch')]:
             self.dirty, self.remote_head = dirty, remote
             with self.assertRaisesRegex(ValueError, error):
