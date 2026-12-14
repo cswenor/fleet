@@ -54,7 +54,9 @@ This does not permit builders to create extra worktrees or remove any worktree.
 `stalled` is urgent by default: working UI without a new canonical session JSONL
 event for `builder.stall_minutes` (60), or an owned open PR's terminal failed/
 cancelled CI older than `builder.stall_after_ci_minutes` (20) with no later event
-in working/idle/draft UI. Both thresholds are per-project config. Background UI
+in working/idle/draft UI. CI counts only when the PR head is from the project
+repository; a matching fork branch or unknown head repository does not count.
+Both thresholds are per-project config. Background UI
 (live async-job ⚙ indicator) counts as progress and never raises stalled under
 either rule. Spinner output alone is not progress. Unknown launch/log evidence
 reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
