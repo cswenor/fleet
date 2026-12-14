@@ -384,6 +384,29 @@ class LaneCutoverTests(unittest.TestCase):
         self.attest(former_slots=evidence, native=[trees, {'terminals': [pane]}])
         self.assertEqual(self.import_copy('skipped-shell-copy'), dict.fromkeys(self.slots, {'phase': 'FREE', 'seq': 1}))
 
+    def test_mixed_cutover_vetoes_reparented_skipped_shell_from_configured_lane(self):
+        former = str(self.root / 'former')
+        launch = {**self.launch, 'terminal_selection': {
+            'action': 'create', 'reason': 'run_bound',
+            'skipped_terminals': [{'terminal': 'skipped-configured', 'binding': {'state': 'bound'}}],
+        }}
+        state.write(self.c, 'last-launch', launch)
+        state.write(self.c, 'launches', {self.left: launch})
+        trees = {'worktrees': [{'id': slot, 'path': slot, 'repoId': self.c['orca_repo_id']} for slot in self.slots]}
+        reparented = {'handle': 'skipped-configured', 'incarnationId': 'original',
+                      'worktreePath': str(self.root / 'elsewhere'), 'worktreeId': 'elsewhere', 'connected': True}
+        native = [trees, {'terminals': [reparented]}]
+        self.assertEqual(self.attest(native=native)['version'], 2)
+        state.write(self.c, 'reconciliations', {
+            'current': self.reconciliation,
+            'historical': {'slot': former, 'launch_id': 'historical'},
+        })
+        only_former = self.claims()['former_slots']
+        self.assertEqual(set(only_former), {former})
+        with self.assertRaisesRegex(ValueError, 'matching Orca pane'):
+            self.attest(native=native)
+        self.assertEqual(self.attest(native=[trees, {'terminals': []}])['version'], 3)
+
     def test_governor_park_uses_request_identity_not_absent_or_stale_receipt(self):
         for slot_receipt in (None, 'stale-receipt'):
             with self.subTest(slot_receipt=slot_receipt), tempfile.TemporaryDirectory(dir=self.root) as dest:

@@ -7,7 +7,9 @@ from . import dispatcher, health, lane_import, snapshot, state, steering
 
 def _review(c, pad_ref, former_slots, *, complete):
     sources = lane_import._read_sources(Path(c['_state']))
-    former = lane_import._former_claims(sources, c['builder']['slots'])
+    claims = lane_import._slot_claims(sources)
+    configured = set(c['builder']['slots'])
+    former = {slot: rows for slot, rows in claims.items() if slot not in configured}
     required = {slot: lane_import._former_launch_ids(sources, slot, rows) for slot, rows in former.items()}
     dispositions = {}
     for slot, launch_id, method, evidence in former_slots:
@@ -17,12 +19,12 @@ def _review(c, pad_ref, former_slots, *, complete):
         rows[launch_id] = {'method': method, 'evidence': evidence.strip()}
     lane_import._check_dispositions(sources, required, dispositions, complete=complete)
     digest = lane_import._claim_digest(c, sources, pad_ref, former, dispositions)
-    return sources, former, required, dispositions, digest
+    return sources, claims, former, required, dispositions, digest
 
 
-def _former_pane_scope(former):
+def _pane_scope(slot_claims):
     trees, handles, incarnations = set(), set(), set()
-    for claims in former.values():
+    for claims in slot_claims.values():
         for name, row in claims:
             governor = name in ('supervisor', lane_import._GOVERNOR_HISTORY)
             tree = row.get('worktree')
@@ -76,7 +78,7 @@ def _require_pad_ref(action, pad_ref):
 def claims(c, *, pad_ref, former_slots=()):
     _authorize(c, 'claims')
     _require_pad_ref('claims', pad_ref)
-    sources, former, required, dispositions, digest = _review(c, pad_ref, former_slots, complete=False)
+    sources, _, former, required, dispositions, digest = _review(c, pad_ref, former_slots, complete=False)
 
     def summary(slot):
         return lane_import._event(lane_import._collect(sources, slot))[1].get('claims', {})
@@ -102,14 +104,14 @@ def attest(c, digest, evidence, *, pad_ref, former_slots=()):
     # The supervisor holds its lock for the life of serve. Main quiesces the
     # other writers and freezes any direct Orca actions through the cutover.
     with state.lock(c, 'supervisor'), state.lock(c, 'launcher', operation='lane-cutover attest'):
-        sources, former, _, dispositions, claim_digest = _review(c, pad_ref, former_slots, complete=True)
+        sources, slot_claims, former, _, dispositions, claim_digest = _review(c, pad_ref, former_slots, complete=True)
         if digest != claim_digest:
             raise ValueError('cutover withheld: claim digest changed; check the Pad workspace and --pad-ref, '
                              'then rerun lane-cutover claims and review if needed')
         if sources['supervisor']:
             raise ValueError('cutover withheld: active legacy PARK request')
         inventory = health.collect({**c, 'lane_log': 'log'}, former_paths=former,
-                                   former_identities=_former_pane_scope(former) if former else None)
+                                   former_identities=_pane_scope(slot_claims) if former else None)
         if inventory['errors'] or inventory['panes']:
             raise ValueError('cutover withheld: configured or former lane inventory is not complete and empty')
         for slot in c['builder']['slots']:

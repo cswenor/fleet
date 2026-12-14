@@ -470,10 +470,10 @@ def collect(c, now=None, *, isolate_lane_conflicts=False, former_paths=(), forme
     slots = set(c['builder']['slots'])
     if former_paths:
         slots.update(former_paths)
-        former_trees, former_handles, former_incarnations = former_identities
+        cutover_trees, cutover_handles, cutover_incarnations = former_identities
         # A disconnected pane can retain the ID of an archived registration.
-        former_trees = former_trees | {w['id'] for w in trees['worktrees']
-                                      if w.get('repoId') == c['orca_repo_id'] and w['path'] in former_paths}
+        cutover_trees = cutover_trees | {w['id'] for w in trees['worktrees']
+                                          if w.get('repoId') == c['orca_repo_id'] and w['path'] in slots}
     trees = [w for w in trees['worktrees'] if w.get('repoId') == c['orca_repo_id'] and not w.get('isArchived')]
     by_id = {w['id']: w for w in trees}
     builders = []
@@ -497,9 +497,9 @@ def collect(c, now=None, *, isolate_lane_conflicts=False, former_paths=(), forme
                 if not all(key in t and (t[key] is None or isinstance(t[key], str) and t[key])
                            for key in ('worktreeId', 'worktreePath')):
                     raise ValueError('Orca pane membership is unknown; refusing former slot inventory')
-                if (t['worktreeId'] in former_trees or t['handle'] in former_handles
-                        or t['incarnationId'] in former_incarnations):
-                    raise ValueError('cutover withheld: former lane has a matching Orca pane')
+                if (t['worktreeId'] in cutover_trees or t['handle'] in cutover_handles
+                        or t['incarnationId'] in cutover_incarnations):
+                    raise ValueError('cutover withheld: a configured or former lane has a matching Orca pane')
             if pane := _log_pane(t, by_id, slots, lane_errors):
                 panes.append(pane)
             continue

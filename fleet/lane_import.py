@@ -139,13 +139,13 @@ def _declared_slot(row, *, worktree_is_id=False):
     return slot if slot is not None else path
 
 
-def _former_claims(sources, configured):
-    """Project every former path once, retaining its exact source rows."""
-    former = {}
+def _slot_claims(sources):
+    """Project all claimed paths, retaining their exact source rows."""
+    claims = {}
 
     def add(slot, name, row):
-        if row and slot is not None and slot not in configured:
-            former.setdefault(slot, []).append((name, row))
+        if row and slot is not None:
+            claims.setdefault(slot, []).append((name, row))
 
     for name in _SLOT_FILES:
         for slot, row in sources[name].items():
@@ -158,7 +158,7 @@ def _former_claims(sources, configured):
         for row in sources[name].values():
             slot = row['path'] if name == _GOVERNOR_HISTORY else _declared_slot(row)
             add(slot, name, row)
-    return former
+    return claims
 
 
 def _former_launch_ids(sources, slot, claims):
@@ -338,7 +338,7 @@ def import_legacy(c, scratch_dir):
         sources = _read_sources(scratch)
     except (OSError, ValueError, RecursionError) as exc:
         return {slot: {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__} for slot in slots}
-    former = _former_claims(sources, slots)
+    former = {slot: rows for slot, rows in _slot_claims(sources).items() if slot not in slots}
     attestation = _read_attestation(scratch)
     dispositions = attestation.get('former_dispositions', {})
     version = FORMER_SLOT_ATTESTATION_VERSION if former else ATTESTATION_VERSION
