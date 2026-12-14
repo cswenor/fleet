@@ -21,7 +21,7 @@ class HealthRecoveryTests(unittest.TestCase):
         self.s = {'errors': [], 'inventory': {'errors': [], 'builders': [self.builder]},
                   'quota': {'known': True, 'may_start': True}, 'disk': {'low': False}}
         self.calls = []
-        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s))
+        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda *_a, **_kw: copy.deepcopy(self.s))
         collect.start()
         self.addCleanup(collect.stop)
         self.native_enqueue = supervisor.enqueue

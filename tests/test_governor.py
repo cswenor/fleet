@@ -253,7 +253,7 @@ class GovernorTests(unittest.TestCase):
                 if fail and r != 'b':
                     raise CommandError('offline')
                 received.append(r)
-        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s)), \
+        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda *_a, **_kw: copy.deepcopy(self.s)), \
                 patch.object(supervisor, 'enqueue', side_effect=enqueue):
             supervisor.cycle(self.c)
             self.assertEqual(received, ['b'])
@@ -299,7 +299,7 @@ class GovernorTests(unittest.TestCase):
                     delivered.append(r)
                     raise CommandError('offline')
                 delivered.append(r)
-        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s)), \
+        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda *_a, **_kw: copy.deepcopy(self.s)), \
                 patch.object(supervisor, 'enqueue', side_effect=enqueue):
             supervisor.cycle(self.c)
             supervisor.cycle(self.c)
@@ -315,7 +315,7 @@ class GovernorTests(unittest.TestCase):
                 if recipient.startswith('pad:') and not pad_available:
                     raise CommandError('long Pad outage')
                 delivered.append(recipient)
-        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: copy.deepcopy(self.s)), \
+        with patch.object(supervisor.snapshot, 'collect', side_effect=lambda *_a, **_kw: copy.deepcopy(self.s)), \
                 patch.object(supervisor, 'enqueue', side_effect=enqueue), \
                 patch.object(supervisor.time, 'time', return_value=100) as clock:
             supervisor.cycle(self.c)

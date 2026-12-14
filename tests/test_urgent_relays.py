@@ -35,7 +35,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.s = snapshot()
         self.now = 0
         self.calls = []
-        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: {
+        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c, **_kw: {
             **copy.deepcopy(self.s), 'repo': c['repo'], 'generated_at': self.now})
         collect.start()
         self.addCleanup(collect.stop)
