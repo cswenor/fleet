@@ -14,8 +14,8 @@ from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
 review. Reconfirm its applicable policy paths. The live target must still be
 the exact commit whose policy and overlay were accepted.
 
-Run the guard and merge together, with no intervening work. Use the project's
-configured merge method in place of `--squash` if different.
+Run the guard and synchronous merge together, with no intervening work. Use the
+project's configured `merge_method` in place of `squash` if different.
 
 ```bash
 check_manual_pr() {
@@ -49,13 +49,19 @@ check_manual_pr() {
 }
 
 check_manual_pr &&
-  GH_HOST=github.com gh pr merge "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" \
-    --squash --match-head-commit "$GATED_HEAD"
+  merged=$(GH_HOST=github.com gh api --hostname github.com --method PUT \
+    "repos/$REVIEW_REPO/pulls/$PR_NUMBER/merge" -f sha="$GATED_HEAD" -f merge_method=squash) &&
+  jq -e 'if .merged == true then . else error(.message // "GitHub did not confirm a merge") end' <<< "$merged"
 ```
 
-`gh api` uses `--hostname` and the explicit repository in the query, not
-`--repo`. One query observes the PR target branch, that branch's current tip
-(not `baseRefOid`), and the head together.
+`gh api` uses `--hostname` and an explicit repository in the query or API path,
+not `--repo`. One query observes the PR target branch, its current tip (not
+`baseRefOid`), and the head together. The
+[synchronous API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+cannot enqueue a merge. Require `merged: true`; on refusal or unknown outcome,
+reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
+`--auto` or `--admin`.
+
 If a lookup fails, do not merge. On a retarget, restore the authorized branch
 and recheck. For a changed target commit or head, obtain a fresh review and
 any required GO, with CI green for the exact head. GitHub enforces the head

@@ -136,7 +136,11 @@ class ReviewOriginTests(unittest.TestCase):
         # Observe the final command without sending a GitHub mutation.
         cli = r'''gh() {
   case "$1 $2" in
-    'pr merge') printf '%s\n' "$GH_HOST/$*" ;;
+    'api --hostname')
+      test "$GH_HOST/$*" = "github.com/api --hostname github.com --method PUT repos/owner/project/pulls/1/merge -f sha=$GATED_HEAD -f merge_method=squash" ||
+        return 99
+      printf '%s\n' "$MERGE_RESPONSE"
+      return "$MERGE_EXIT" ;;
     'api graphql')
       test "$GH_HOST/$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10}" = \
         'github.com/api graphql --hostname github.com -f owner=owner -f name=project -F pr=1' ||
@@ -169,17 +173,27 @@ class ReviewOriginTests(unittest.TestCase):
             with self.subTest(case=name):
                 (artifacts / 'review-input.json').write_text(json.dumps(review_input | receipt_changes))
                 result = subprocess.run(['bash', '-c', block], cwd=consumer,
-                                        env={**env, **go_changes, 'LIVE_PR': json.dumps(pr | live_changes)},
+                                        env={**env, **go_changes, 'LIVE_PR': json.dumps(pr | live_changes),
+                                             'MERGE_RESPONSE': '{"merged":true}', 'MERGE_EXIT': '0'},
                                         capture_output=True, text=True)
                 if merges:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(),
-                                     'github.com/pr merge 1 --repo github.com/owner/project '
-                                     f'--squash --match-head-commit {head}')
+                    self.assertEqual(json.loads(result.stdout), {'merged': True})
                 else:
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn('Withhold publication', result.stderr)
                     self.assertEqual(result.stdout, '')
+
+        (artifacts / 'review-input.json').write_text(json.dumps(review_input))
+        for response, api_exit in (('{"merged":false,"message":"Refused by GitHub"}', '0'),
+                                   ('{"merged":true}', '1')):
+            with self.subTest(response=response, api_exit=api_exit):
+                result = subprocess.run(['bash', '-c', block], cwd=consumer,
+                                        env={**env, 'LIVE_PR': json.dumps(pr),
+                                             'MERGE_RESPONSE': response, 'MERGE_EXIT': api_exit},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
 
     @staticmethod
     def recipe_block(path, language):
