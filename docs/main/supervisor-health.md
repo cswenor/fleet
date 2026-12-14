@@ -30,6 +30,10 @@ handoff on a different next item. The settled-completion check keeps the alert
 if it cannot match the launch's Pad identity. Positive completion is cached
 only in supervisor memory for the launch, attempt and Pad binding.
 Raw health flags and other urgent kinds remain unchanged.
+For a legacy No-PR lane-free notice, a fresh Pad read must match that launch
+identity and confirm the item is done. If it cannot, Fleet keeps the idle
+alert and withholds the lane-free notice. Merge and PARK proofs need no Pad
+status refresh.
 Outside TASK-83's verified idle lane-free case, a settled attempt with
 a verified next-ref handoff but no ready message retains nonurgent
 `settled, no ready report` once per

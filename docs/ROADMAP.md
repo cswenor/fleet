@@ -136,7 +136,9 @@ This is operator guidance; CLI behavior is unchanged.
 
 **TASK-423:** The legacy [settled-completion check](main/supervisor-health.md#health-signals-and-wake-delivery)
 matches the Pad workspace and item recorded at launch before suppressing idle.
-The separate lane-free notice path is unchanged.
+**TASK-445:** The legacy No-PR lane-free notice uses the same launch identity
+and retains the idle alert if the Pad refresh cannot confirm the exact item is
+done. Merge, PARK and disposable log mode are unchanged.
 
 **TASK-424 / TASK-443:** Legacy [`thread needs-next`](../README.md#finished-without-a-next-ref-explicit-park-completion)
 checks the Pad item captured at launch before a first merge-backed report or a

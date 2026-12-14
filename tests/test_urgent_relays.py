@@ -1558,29 +1558,97 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(len(self.lane_calls()), 1)
 
-    def test_no_pr_lane_free_checks_pad_again_after_completion(self):
+    def settle_investigation(self):
         self.launch['worktree'] = {'path': '/slot'}
         state.write(self.c, 'launches', {'/slot': self.launch})
         self.attempt.update(settled_at=self.launch['at'] + 1, result='No-PR: Investigation complete')
         self.save_attempt()
+        self.proof.side_effect = self.finished_completion
 
-        def complete_then_reopen(*args):
-            proof = self.finished_completion(*args)
+    def test_unbound_no_pr_launch_does_not_accept_same_ref_done(self):
+        for key in ('pad_workspace', 'pad_workspace_id', 'pad_item_id'):
+            del self.launch[key]
+        self.item['workspace_id'] = 'foreign-workspace'
+        self.settle_investigation()
+        self.cycle(100)
+        self.assertEqual(self.lane_calls(), [])
+        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                         ['[urgent] Builder idle: TASK-37'])
+
+    def test_no_pr_lane_free_checks_pad_again_after_completion(self):
+        self.settle_investigation()
+
+        def reopen_during_wakes(*args):
             self.item['fields']['status'] = 'in-progress'
-            return proof
+            return []
 
-        self.proof.side_effect = complete_then_reopen
-        _, report = self.cycle(100)
+        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
+            _, report = self.cycle(100)
         self.assertEqual(self.lane_calls(), [])
         self.assertEqual(report['lane_free_skipped'],
                          [{'ref': 'TASK-37', 'reason': 'pad_not_done'}])
+        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                         ['[urgent] Builder idle: TASK-37'])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
         self.assertEqual(state.read(self.c, 'needs-next', {}), {})
 
         self.item['fields']['status'] = 'done'
-        self.proof.side_effect = self.finished_completion
         self.cycle(101)
         self.assertEqual(len(self.lane_calls()), 1)
+
+    def test_no_pr_refresh_failure_keeps_idle_and_blocks_pending_delivery(self):
+        self.settle_investigation()
+        # Seed the generic settled-idle memo as well as a queued lane-free notice.
+        self.assertEqual(supervisor.alerts(self.s, self.c), [])
+        for change in (None, {'workspace_id': 'foreign-workspace'}, {'id': 'replacement-item'}):
+            with self.subTest(change=change):
+                self.calls.clear()
+                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                                  'active_alerts': []})
+                self.queue()
+                with patch.object(supervisor, 'json_run',
+                                  side_effect=CommandError('offline') if change is None else None,
+                                  return_value={**self.item, **(change or {})}):
+                    _, report = self.cycle(101)
+                self.assertEqual(self.lane_calls(), [])
+                self.assertEqual(report['lane_free_skipped'],
+                                 [{'ref': 'TASK-37', 'reason': 'pad_status_unavailable'}])
+                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
+                                 ['[urgent] Builder idle: TASK-37'])
+                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+                self.assertEqual(state.read(self.c, 'needs-next', {}), {})
+
+        self.calls.clear()
+        self.cycle(102)
+        self.assertEqual(self.calls, self.lane_calls())
+        self.assertEqual(len(self.lane_calls()), 1)
+
+    def test_reopened_pad_restores_cached_missing_ready_handoff(self):
+        from fleet import restart
+        self.settle_investigation()
+        self.attempt['result'] += '\nNext TASK-38.'
+        self.save_attempt()
+        settled = self.attempt['settled_at']
+        self.builder.update(ui_state='working', flags=[])
+        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
+            self.cycle(settled + 1)
+
+        self.builder.update(ui_state='idle', flags=['idle'])
+
+        def reopen_during_wakes(*args):
+            self.item['fields']['status'] = 'in-progress'
+            return []
+
+        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
+            self.cycle(settled + 899)
+        self.assertEqual([e['subject'] for e, _ in self.calls],
+                         ['[urgent] Builder idle: TASK-37'])
+
+        self.calls.clear()
+        self.cycle(settled + 900)
+        self.assertEqual([e['subject'] for e, _ in self.calls],
+                         ['Builder settled, no ready report: TASK-37'])
+        self.assertIn('handoff to TASK-38', self.calls[0][0]['body'])
 
     def test_merge_completion_does_not_require_pad_done(self):
         self.item['fields']['status'] = 'in-progress'
