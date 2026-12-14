@@ -145,9 +145,8 @@ into the recorded repository at or after launch acceptance minus 60 seconds.
 Main records explicit evidence; ready, needs-next, idle and exit proofs are
 unchanged. Main used this path for TASK-440 after #217 closed unmerged (PLAN-9).
 
-**TASK-464:** Main can [retire a legacy builder after an error](main/retire-builders.md#legacy-builder-stopped-with-an-error)
-by preserving work and steering, then verifying a manual exit and reconciling.
-No CLI behavior changes.
+**TASK-464:** [Interim guidance for an error-ended legacy builder](main/retire-builders.md#legacy-builder-stopped-with-an-error).
+TASK-467 tracks steering custody during retirement. No CLI behavior changes.
 
 **TASK-421:** For [unbound legacy investigations](main/retire-builders.md#unbound-legacy-investigation),
 Main uses verified manual exit and reconcile, not Pad status-only restart.

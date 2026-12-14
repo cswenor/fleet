@@ -211,20 +211,9 @@ Upstream geometry/resize API changes require an owner decision. See
 
 ### Legacy builder stopped with an error
 
-`restart` rejects `stopReason=error` (e.g. provider refusal). Don't retry the
-turn or use `thread stop`, which submits an emergency turn.
-
-Main follows one [quiescent window](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error):
-1. Exclude competing input through verified exit and resolve wakes. Prove
-   identity and positive idle per [manual step 1](#manual-recovery-after-agent_prompt_blocked),
-   without requiring settled completion.
-2. Commit task-owned tracked WIP on its branch; preserve unrelated files.
-   Verify clean tracked state and matching remote HEAD. Record it, outstanding
-   steering and the resume point on Pad. Don't mark unfinished work done.
-3. Recheck quiescence, launch, idle and clean checkout at that HEAD. Use manual
-   steps 2–3 for local `/exit`, positive exit proof and reconcile. Error and Pad note are
-   context, not exit proof. If interrupted before input, invalidate the handoff
-   and start over; never retry ambiguous input.
+Guarded `restart` rejects `stopReason=error`. See Main's
+[interim recovery note](../../.omp/skills/fleet/references/retirement-and-recovery.md#legacy-builder-stopped-with-an-error).
+The final error is context, not an idle or completion receipt.
 
 ### Manual recovery after agent_prompt_blocked
 

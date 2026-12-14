@@ -131,38 +131,13 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 
 ### Legacy builder stopped with an error
 
-`stopReason=error` (including a provider refusal) is not a normal stop for
-`restart`, proof of idle, or task completion. Main handles this manually;
-never retry the turn or use `thread stop` to retire it. That emergency command
-submits a model turn.
+Fleet Main's interim guidance below refers to the
+[Fleet runbook](https://github.com/cswenor/fleet/blob/main/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
+not a file required in a consumer checkout. This records incident guidance,
+not a retirement authorization. An error is not completion. Leave the lane
+occupied and escalate to Main if any input, work, or steering is in flight,
+unaccounted for, or could change before exit. Do not retry ambiguous input.
 
-Main uses one uninterrupted window:
-
-1. Exclude all other pane input through verified exit. Coordinate with other
-   operators and verify the project supervisor is inactive or running with
-   delivery or builder wake disabled. Resolve in-flight or unknown wakes;
-   withhold input if quiescence is unproven. Arrange an approved window if
-   needed; this procedure does not authorize service changes.
-2. Inspect any retirement receipt. Verify exact launch, terminal incarnation,
-   foreground OMP PID/starttime and live session lease. Require a non-interrupted
-   done/idle pane and, if reported, done/idle program status. Verify the current
-   idle footer and empty composer; no background job, menu or dialog. Stop on
-   missing proof or ambiguous prior input. If exact exit is already proven,
-   verify the clean same-incarnation shell instead and send no input.
-3. Verify the branch and inspect staged and unstaged changes. Commit task-owned
-   tracked WIP, push it and verify the remote branch head equals local HEAD.
-   Leave unrelated files untouched; stop if tracked changes remain or preservation
-   is unproven. Record the pushed head, outstanding steering and concrete resume
-   point on Pad. Do not mark unfinished work done or acknowledge unapplied steering.
-4. Before typing, recheck quiescence, launch identity, idle/empty composer and
-   clean tracked checkout at the recorded HEAD. If interrupted before input,
-   invalidate the handoff and repeat the proof from step 1. Type `/exit` without
-   Enter, confirm exactly `/exit` in the composer with `exit` highlighted in the
-   slash menu, and recheck pane identity and idle status. Only then press Enter
-   once. This local command starts no model turn. Never retry ambiguous input.
-5. Positively verify exact OMP PID/starttime exit and a clean same-incarnation
-   foreground shell, then use `reconcile --evidence` as above. Record the final
-   error and Pad note as context, not exit proof. Any fresh work uses normal
-   Main-approved `launch`, not `restart`.
+> Fleet Main: yes, there's a supported manual path, and it doesn't send the refusing model any turn. (1) Preserve work first: in each lane, push the unpublished commits to the task branch (ordinary git push from the worktree; no rewrite), and record the outstanding steering verbatim plus the resume point (branch, head, next step) as a Pad comment on that task, so nothing is lost when the session ends. (2) Then follow docs/main/retire-builders.md 'Manual recovery after agent_prompt_blocked' steps 1-3 (Main-only). /exit is a local OMP slash command, not a model turn: verify the exact launch, pane, incarnation and OMP PID; idle and empty composer; type /exit as text, confirm the menu highlights exit, then Enter once; verify the exact PID exited and a clean shell. (3) Record 'fleet --config CONFIG reconcile --slot PATH --launch EXACT_ID --evidence "final stopReason=error (cyber_policy); work pushed at SHA; steering recorded on Pad <comment>; positive exit and clean shell"'. Never use thread stop or restart for these. The successor launch resumes from the Pad note. The docs gap is tracked as Fleet TASK-464.
 
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
