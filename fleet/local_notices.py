@@ -19,7 +19,7 @@ class Unavailable(ValueError):
 def _read(c, name, default):
     try:
         return state.read(c, name, default)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise Unavailable(name) from error
 
 
@@ -73,6 +73,6 @@ def pending(c, classes):
 
 
 def acknowledge(c, rows):
-    with state.lock(c, ACKS, wait_seconds=5, track_holder=False):
-        acknowledged = _acknowledged(c)
-        state.write(c, ACKS, sorted(acknowledged.union(row['id'] for row in rows)))
+    """Update acknowledgments while holding the project-local notice delivery lock."""
+    acknowledged = _acknowledged(c)
+    state.write(c, ACKS, sorted(acknowledged.union(row['id'] for row in rows)))

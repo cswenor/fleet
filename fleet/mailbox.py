@@ -1,6 +1,6 @@
 """One native Run wait; preserve native acknowledgment and recovery semantics."""
 import errno
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -13,7 +13,7 @@ import unicodedata
 import tempfile
 import subprocess
 import time
-from . import local_notices
+from . import local_notices, state
 from .commands import CommandError, orchestration_args, send_request_id
 
 
@@ -481,13 +481,7 @@ def wait(c, timeout=900, ack_run=None, terminal=None, wake_on='all', interval=3,
         if read_local and notices is None:
             read_notices()
         if notices:
-            # Local rows have no Run delivery ID and belong only to the still-bound Main.
-            try:
-                _binding(recovery.read('run-current', '--from', caller).get('run'), run, caller)
-            except MailboxError as error:
-                result['localNoticeError'] = str(error)
-            else:
-                result['localNotices'] = notices
+            result['localNotices'] = notices
         result.update(event='messages' if result['batches'] or result.get('localNotices') else 'timeout',
                       acknowledged=received.get('acknowledged', result.get('acknowledged')))
         if recovery.recovered:
@@ -597,6 +591,30 @@ class _AckReceipt:
                 save_result(self.path, {'deliveryId': batch['deliveryId']})
 
 
+def _authorize_local_notices(c, result, custody, notice_health):
+    rows = result.pop('localNotices')
+    caller, run = result['terminal'], result['runId']
+    try:
+        # The Run/caller lock cannot exclude a replacement Main. Hold the
+        # project lock from this final binding/ACK read through save and flush.
+        custody.enter_context(state.lock(c, local_notices.ACKS, wait_seconds=1, track_holder=False))
+        bound = request(c, 'run-current', '--from', caller, timeout=5).get('run')
+        _binding(bound, run, caller)
+        ids = {row['id'] for row in rows}
+        classes = {row['classification'] for row in rows}
+        authorized = [row for row in local_notices.pending(c, classes) if row['id'] in ids]
+        if authorized:
+            result['localNotices'] = authorized
+            return
+    except local_notices.Unavailable as error:
+        result['localNoticeError'] = str(error)
+        notice_health(str(error))
+    except (MailboxError, OSError, state.LauncherBusy) as error:
+        result['localNoticeError'] = str(error) if isinstance(error, MailboxError) else 'local_notice_lock_unavailable'
+    if result['event'] == 'messages' and not result['batches']:
+        result['event'] = 'timeout'
+
+
 def run_wait(c, args):
     """CLI lifecycle: lock -> save -> fully flush output -> arm the next ack."""
     if args.save:
@@ -604,7 +622,7 @@ def run_wait(c, args):
     bodies = args.bodies if args.bodies is not None else args.summary
     if args.auto_ack and args.summary and not bodies:
         raise ValueError('--auto-ack requires full output; remove --no-bodies')
-    with consumer(c, args.terminal) as receipt:
+    with consumer(c, args.terminal) as receipt, ExitStack() as custody:
         ack_run = receipt.pending(args.ack_run, args.auto_ack)
         recoveries = []
         retry_deadline = None
@@ -619,9 +637,12 @@ def run_wait(c, args):
             last_notice_error = error
 
         while True:
+            custody.close()
             result = wait(c, args.timeout, ack_run, args.terminal, args.wake_on, args.interval,
                           before_check=receipt.consume, retry_deadline=retry_deadline,
                           notice_health=notice_health)
+            if result.get('localNotices'):
+                _authorize_local_notices(c, result, custody, notice_health)
             if recoveries:
                 result['rearmEvents'] = list(recoveries)
             if args.save:

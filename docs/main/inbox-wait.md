@@ -98,10 +98,12 @@ Churn reports once per PR head, even if a PR reopens at the same head.
 Stuck reports once per inactivity episode. If the journal is damaged,
 `wait --loop` warns on stderr and keeps waiting for native mail. Check the snapshot
 and GitHub directly while local notices are unavailable. To rebuild the journal,
-archive only `local-notices.json` in the project state directory. Keep
-`local-notice-progress.json` and `local-notice-acks.json`: the next successful
-collection rebuilds still-eligible notices with the same IDs. Ended notices
-aren't recovered. Native delivery receipts and Central snapshots are unaffected.
+coordinate an approved stop of the project's supervisor so no in-flight writer
+can restore old rows. Archive only `local-notices.json` in the project state
+directory. Keep `local-notice-progress.json` and `local-notice-acks.json`.
+After restarting the project's supervisor, the next successful collection
+rebuilds still-eligible notices with the same IDs, not ended notices. Native
+delivery receipts and Central snapshot contents are unaffected.
 
 ## Cutover and delivery custody
 

@@ -526,7 +526,7 @@ def _stuck_progress_unknown(current, number):
         for entry in _stuck_queue_entries(current, number))
 
 
-def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
+def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=(), review_fields=None):
     """Persist observed semantic progress, ignoring comments and updated_at."""
     timers = ledger.setdefault('pr_progress', {})
     repo_id = current.get('repo_id')
@@ -545,8 +545,11 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
                 active[key] = prior
             continue
         progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
-        for field in ('checks', 'reviews'):
-            progress[field] = sorted(p.get(field, []), key=lambda row: json.dumps(row, sort_keys=True))
+        reviews = p.get('reviews', [])
+        if review_fields is not None:
+            reviews = [{field: row.get(field) for field in review_fields} for row in reviews]
+        for field, rows in (('checks', p.get('checks', [])), ('reviews', reviews)):
+            progress[field] = sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
         queue = _stuck_queue_entries(current, p['number'])
         progress['queue'] = [
             {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
@@ -1034,7 +1037,9 @@ def _record_local_notices(c, current, now):
         critical_prs = critical_path.listed_prs(c, repo_id)
     except (OSError, ValueError):
         critical_prs = ()
-    stuck = stuck_pr_alerts(c, ledger, current, now, critical_prs=critical_prs)
+    # Optional carrier display and app attribution are not new GitHub reviews.
+    stuck = stuck_pr_alerts(c, ledger, current, now, critical_prs=critical_prs,
+                           review_fields=('id', 'state', 'submitted_at', 'commit_id'))
     progress = ledger['pr_progress']
     for row in progress.values():
         if 'episode' not in row:
