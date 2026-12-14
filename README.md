@@ -1311,8 +1311,10 @@ moving or deleting them. A target checkout that conflicts with them refuses.
 For different-ref launches the launcher fetches origin and refuses
 detached or unpushed current work before switching. It creates
 `task-<n>-<title-slug>` from `origin/main`, or reuses that exact
-unmerged, pushed task branch. A remote-only task branch is checked out locally;
-behind/diverged local task branches refuse for manual reconciliation.
+unmerged, pushed task branch. A remote-only task branch tracks the exact
+`refs/remotes/origin/<branch>` ref, not a short name that a tag can shadow.
+If the discovered ref is missing or ambiguous at checkout preparation, launch refuses.
+Behind/diverged local task branches refuse for manual reconciliation.
 Merged names (including GitHub squash/rebase merges) are preserved and skipped
 with numeric suffixes (`-2`, `-3`, …). No stash, reset or clean is used.
 The prepared branch is recorded in the launch receipt and builder prompt;

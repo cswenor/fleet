@@ -214,6 +214,11 @@ launcher enforcement.
 ordinary branch preparation can use stale `origin/main` if the configured
 fetch omits or excludes `main`. Launcher behavior is unchanged.
 
+**TASK-377:** [Different-ref launch](../README.md#main-confirmed-ready-queue)
+checks out remote-only task branches from the exact origin tracking ref.
+Short-name tags do not shadow it; a missing or ambiguous discovered ref
+withholds launch in both lane modes.
+
 **TASK-244:** [Main checks live builder health](main/launch-builders.md#check-live-builder-health-before-starting-another-lane)
 before starting another lane when `status` flags `wrong_model`. TASK-384 adds
 the legacy admission snapshot check; exact provider revalidation at dispatch
