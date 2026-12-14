@@ -1094,6 +1094,29 @@ class CompletedIdleTests(unittest.TestCase):
                          ['[urgent] Builder wrong_model: TASK-37',
                           '[urgent] Builder provider_stalled: TASK-37'])
 
+    def test_unproven_pad_identity_keeps_idle_alert(self):
+        for workspace, launch_change, item_change in (
+                ('elsewhere', {}, {}),
+                ('workspace', {}, {'workspace_id': 'foreign-workspace'}),
+                ('workspace', {}, {'id': 'replacement-item'}),
+                ('workspace', {}, {'id': None}),
+                ('workspace', {}, {'workspace_id': None}),
+                ('workspace', {'pad_item_id': None}, {}),
+        ):
+            with self.subTest(workspace=workspace, launch=launch_change, item=item_change):
+                self.c['pad_workspace'] = workspace
+                state.write(self.c, 'launches', {'/slot': {**self.launch, **launch_change}})
+                with patch.object(supervisor, 'json_run', return_value={**self.item, **item_change}):
+                    subjects = [e['subject'] for e in supervisor.alerts(self.s, self.c)]
+                self.assertIn('Builder idle: TASK-37', subjects)
+
+    def test_cached_completion_does_not_cross_pad_binding(self):
+        self.assertNotIn('Builder idle: TASK-37',
+                         [e['subject'] for e in supervisor.alerts(self.s, self.c)])
+        self.c['pad_workspace'] = 'elsewhere'
+        self.assertIn('Builder idle: TASK-37',
+                      [e['subject'] for e in supervisor.alerts(self.s, self.c)])
+
     def test_unsettled_or_resultless_attempt_keeps_idle_urgent(self):
         for change in ({'settled': False}, {'result': ''}):
             with self.subTest(change=change):
