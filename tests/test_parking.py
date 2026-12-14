@@ -61,7 +61,7 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(argv[5:], ['TASK-1', '--format', 'json'])
         return {'comments': self.comments, 'show': self.item}[argv[4]]
 
-    def git(self, argv, cwd, *, text=True):
+    def git(self, argv, cwd, *, text=True, env=None):
         self.assertEqual(cwd, self.slot)
         self.commands.append(argv)
         if argv[1:] == ['rev-parse', '--show-toplevel']:

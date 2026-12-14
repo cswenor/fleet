@@ -104,8 +104,8 @@ def _git_diagnostic(text):
     return _gh_reason(text)
 
 
-def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False):
-    p = _execute(argv, cwd, timeout, text=text)
+def run(argv, cwd=None, timeout=60, *, text=True, require_silent_stderr=False, env=None):
+    p = _execute(argv, cwd, timeout, text=text, env=env)
     if p.returncode:
         error = CommandError(f'{argv[0].split("/")[-1]} exited {p.returncode}')
         if argv[0].split('/')[-1] == 'git':
