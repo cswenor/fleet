@@ -653,9 +653,8 @@ inherit the live Central URL and token. The builder table shows lane tasks and
 states, including unreadable lanes. It does not link log-mode builder rows to
 PRs because the lane projection omits branch details.
 A push failure does not stop local snapshots. No legacy automation, hooks or
-native PR relays run. [Main's local PR notices](../main/inbox-wait.md#local-pr-notices-in-log-mode)
-cover stuck and churn; Main checks the snapshot and GitHub directly for other
-PR activity and failures. Builders keep
+native PR relays run. Main checks the snapshot and GitHub directly for PR
+activity and failures. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed.
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
@@ -674,6 +673,25 @@ owner-approved project flip using the [live cutover runbook](../main/lane-cutove
 after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.
+
+### Local PR notice journal
+
+Log-mode `serve --no-deliver` records PR inactivity and churn in
+`local-notices.json` in the project state directory. It does not deliver these
+records to Main or change native Run mail. TASK-437 owns Main wait integration;
+until then, Main checks the snapshot and GitHub directly.
+
+Churn is recorded once per verified repository, PR, and head, including
+same-head reopens. Stuck is recorded once per inactivity episode. Verified
+progress, draft or hold, and a confirmed close end the episode; a failed
+discovery does not. The separate `local-notice-progress.json` checkpoint
+preserves the episode and its start time through restarts and journal repair.
+
+If `serve` reports `local_notice_error`, snapshots and configured Central pushes
+continue. To rebuild the journal, coordinate an approved stop of the project's
+supervisor before archiving only `local-notices.json`; keep the progress file.
+After restarting, the next successful collection reconstructs still-eligible
+rows with their original IDs. It does not recover ended history.
 
 ## Regression acceptance by piece
 

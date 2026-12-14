@@ -538,68 +538,32 @@ class LaneSupervisorTests(unittest.TestCase):
                 'url': 'https://github.com/owner/scratch/pull/4',
                 'churn': {'commits': 100, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 0}}
 
-    def test_main_does_not_replay_active_notices_after_producer_rebuild(self):
+    def test_producer_rebuild_retains_active_notice_ids(self):
         review = {'id': 42, 'state': 'APPROVED', 'submitted_at': '2026-01-01T00:00:00Z',
                   'commit_id': 'c' * 40, 'carrier': {'reviewed_head': 'c' * 40},
                   'classification': 'carrier_of_reviewed_head'}
         pr = {**self.notice_pr(), 'reviews': [review]}
         self.c['urgent'] = {'pr_stuck_minutes': 1, 'events': ['pr_stuck']}
 
-        def produce(now, prs, *, repo_id=123, **evidence):
-            self.github = {'repo_id': repo_id, 'prs': prs, **evidence}
+        def produce(now, prs, *, repo_id=123):
+            self.github = {'repo_id': repo_id, 'prs': prs}
             with patch.object(supervisor.time, 'time', return_value=now):
                 code, out, err = self.run_cli('serve', '--once', '--no-deliver')
             self.assertEqual(code, 0, err)
             self.assertNotIn('local_notice_error', json.loads(out))
             return state.read(self.c, 'local-notices', {}).get('notices', [])
 
-        clock = 0
-
-        def native(_, verb, *args, **kwargs):
-            nonlocal clock
-            if verb == 'run-current':
-                return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
-            if verb == 'check':
-                self.assertNotIn('--ack', args)  # Local IDs are never submitted to Orca.
-                clock += int(args[args.index('--timeout-ms') + 1]) / 1000
-                return {'runId': self.run_id, 'messages': [], 'count': 0,
-                        'deliveryId': None, 'timedOut': True}
-            self.assertEqual(verb, 'inbox')
-            return {'messages': [], 'count': 0}
-
-        def wait(*selection):
-            with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE=self.run_owner,
-                             XDG_STATE_HOME=str(self.directory)),
-                  patch.object(mailbox, 'request', side_effect=native),
-                  patch.object(mailbox.time, 'monotonic', side_effect=lambda: clock)):
-                code, out, err = self.run_cli('wait', '--timeout', '1', '--auto-ack', *selection)
-            self.assertFalse(err)
-            return code, json.loads(out)
-
         initial = produce(100, [pr])
         self.assertEqual([row['kind'] for row in initial], ['pr_churn'])
-        first, = initial
         no_carrier = {**pr, 'reviews': [{**review, 'carrier': None, 'classification': 'stale'}]}
         original = produce(161, [no_carrier])
         self.assertEqual([row['kind'] for row in original], ['pr_churn', 'pr_stuck'])
-        code, result = wait('--wake-on', 'urgent')
-        self.assertEqual(code, 0)
-        self.assertEqual(result['batches'], [])
-        self.assertEqual(result['localNotices'], [original[1]])
-        code, result = wait('--wake-on', 'status')
-        self.assertEqual(code, 0)
-        self.assertEqual(result['localNotices'], [first])
-
-        self.assertEqual(produce(220, [], merge_queue_unknown=True), original)
+        self.assertEqual(produce(220, [], repo_id=None), original)
         journal = self.directory / 'local-notices.json'
         journal.rename(journal.with_name('archived-notices.json'))
         rebuilt = produce(230, [pr])
         self.assertEqual({row['kind']: row['id'] for row in rebuilt},
                          {row['kind']: row['id'] for row in original})
-        self.run_owner = self.c['coordinator']['terminal'] = 'replacement'
-        code, result = wait()
-        self.assertEqual(code, 3)
-        self.assertNotIn('localNotices', result)
 
         self.assertEqual(produce(240, [{**pr, 'draft': True}]), rebuilt)
         self.assertEqual(produce(250, [pr]), rebuilt)
@@ -607,13 +571,21 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual([row['kind'] for row in resumed[len(rebuilt):]], ['pr_stuck'])
         self.assertNotIn(resumed[-1]['id'], {row['id'] for row in rebuilt})
 
+        # The closed row has aged out, but verified open discovery is complete.
+        after_close = 100_000
+        self.assertEqual(produce(after_close, []), resumed)
+        self.assertEqual(produce(after_close + 1, [pr]), resumed)
+        reopened = produce(after_close + 62, [pr])
+        self.assertEqual([row['kind'] for row in reopened[len(resumed):]], ['pr_stuck'])
+        self.assertNotIn(reopened[-1]['id'], {row['id'] for row in resumed})
+
         changed = {**pr, 'head': 'b' * 40}
-        churn = produce(320, [changed])
-        self.assertEqual(churn[len(resumed):][0]['kind'], 'pr_churn')
-        final = produce(381, [changed])
-        self.assertEqual([row['kind'] for row in final[len(resumed):]], ['pr_churn', 'pr_stuck'])
+        churn = produce(after_close + 70, [changed])
+        self.assertEqual(churn[len(reopened):][0]['kind'], 'pr_churn')
+        final = produce(after_close + 131, [changed])
+        self.assertEqual([row['kind'] for row in final[len(reopened):]], ['pr_churn', 'pr_stuck'])
         self.assertEqual(len({row['id'] for row in final}), len(final))
-        fresh, = produce(400, [changed], repo_id=456)
+        fresh, = produce(after_close + 150, [changed], repo_id=456)
         self.assertEqual(fresh['kind'], 'pr_churn')
         self.assertNotIn(fresh['id'], {row['id'] for row in final})
 
@@ -638,115 +610,6 @@ class LaneSupervisorTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         rows = state.read(self.c, 'local-notices')['notices']
         self.assertCountEqual([row['kind'] for row in rows], ['pr_stuck', 'pr_churn'])
-
-    def test_quiet_loop_warns_about_corrupt_local_state_before_native_mail(self):
-        journal = self.directory / 'local-notices.json'
-        ack_file = self.directory / 'local-notice-acks.json'
-        mail = [{'id': 'decision', 'type': 'question', 'from_handle': 'builder'},
-                {'id': 'report', 'type': 'status', 'from_handle': 'builder'}]
-        nested = '[' * 12000 + ']' * 12000
-        for path, broken in ((journal, '{"repo_id":123,"notices":[null]}'), (ack_file, 'not JSON'),
-                             (journal, nested), (ack_file, nested)):
-            with self.subTest(path=path):
-                path.write_text(broken)
-                now = 0
-                checks = []
-                errors = StringIO()
-
-                class VisibleErrors:
-                    def write(self, text):
-                        return errors.write(text)
-
-                    def flush(self):
-                        warnings.append(errors.getvalue())
-
-                warnings = []
-                def native(_, verb, *args, **kwargs):
-                    nonlocal now
-                    if verb == 'run-current':
-                        return {'run': {'id': self.run_id, 'coordinator_handle': 'main'}}
-                    if verb == 'inbox':
-                        return {'messages': [], 'count': 0}
-                    self.assertEqual(verb, 'check')
-                    checks.append(args)
-                    self.assertTrue(warnings, 'quiet wait did not flush a notice warning')
-                    self.assertIn(f'NOTICE ERROR {path.name} unavailable', warnings[-1])
-                    if len(checks) < 3:
-                        now += 1
-                        return {'runId': self.run_id, 'messages': [], 'count': 0,
-                                'deliveryId': None, 'timedOut': True}
-                    return {'runId': self.run_id, 'messages': mail, 'count': len(mail),
-                            'deliveryId': 'delivery_native', 'timedOut': False}
-
-                with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main',
-                                 XDG_STATE_HOME=str(self.directory)),
-                      patch.object(mailbox, 'request', side_effect=native),
-                      patch.object(mailbox.time, 'monotonic', side_effect=lambda: now),
-                      redirect_stderr(VisibleErrors()),
-                      patch.object(cli, 'load', return_value=self.c),
-                      patch('sys.argv', ['fleet', 'wait', '--timeout', '1', '--loop',
-                                         '--auto-ack', '--ack-run', 'prior']),
-                      redirect_stdout(output := StringIO())):
-                    code = cli.main()
-                self.assertEqual(code, 0)
-                self.assertEqual(len(checks), 3)
-                self.assertEqual(checks[0][-2:], ('--ack', 'prior'))
-                self.assertTrue(all('--ack' not in args for args in checks[1:]))
-                self.assertEqual(len(warnings), 1)
-                result = json.loads(output.getvalue())
-                self.assertEqual(result['localNoticeError'], path.name)
-                batch, = result['batches']
-                self.assertEqual(batch['deliveryId'], 'delivery_native')
-                self.assertEqual([row['id'] for row in batch['messages']], ['decision', 'report'])
-                self.assertNotIn('localNotices', result)
-                self.assertEqual(path.read_text(), broken)
-                if path == journal:
-                    self.assertFalse(ack_file.exists())
-                path.unlink()
-
-    def test_replacement_main_can_ack_local_notice_during_old_main_diagnostics(self):
-        self.github['prs'] = [self.notice_pr()]
-        self.assertEqual(self.run_cli('serve', '--once', '--no-deliver')[0], 0)
-        old_config = self.c
-        new_config = {**old_config, 'coordinator': {'terminal': 'replacement', 'run': self.run_id}}
-        old_mail = [{'id': 'decision', 'type': 'question', 'from_handle': 'builder'}]
-        new_result = None
-
-        def native(_, verb, *args, **kwargs):
-            nonlocal new_result
-            if verb == 'run-current':
-                return {'run': {'id': self.run_id, 'coordinator_handle': self.run_owner}}
-            if verb == 'check':
-                self.assertNotIn('--ack', args)
-                if self.run_owner == 'main':
-                    return {'runId': self.run_id, 'messages': old_mail, 'count': 1,
-                            'deliveryId': 'delivery_native', 'timedOut': False}
-                return {'runId': self.run_id, 'messages': [], 'count': 0,
-                        'deliveryId': None, 'timedOut': True}
-            self.assertEqual(verb, 'inbox')
-            if self.run_owner == 'main':
-                self.run_owner = 'replacement'
-                self.c = new_config
-                try:
-                    with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='replacement'):
-                        code, out, err = self.run_cli('wait', '--timeout', '1', '--auto-ack')
-                    self.assertEqual(code, 0, err)
-                    new_result = json.loads(out)
-                finally:
-                    self.c = old_config
-            return {'messages': [], 'count': 0}
-
-        with (patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main',
-                         XDG_STATE_HOME=str(self.directory)),
-              patch.object(mailbox, 'request', side_effect=native)):
-            code, out, err = self.run_cli('wait', '--timeout', '1', '--auto-ack')
-        self.assertEqual(code, 0, err)
-        result = json.loads(out)
-        self.assertNotIn('localNotices', result)
-        self.assertEqual(result['batches'][0]['deliveryId'], 'delivery_native')
-        self.assertEqual([row['id'] for row in result['batches'][0]['messages']], ['decision'])
-        notice, = new_result['localNotices']
-        self.assertEqual(state.read(self.c, 'local-notice-acks'), [notice['id']])
 
     def test_log_push_restores_central_builder_rows_without_mutating_lanes(self):
         self.dispatch(accepted=True)

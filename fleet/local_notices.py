@@ -1,4 +1,4 @@
-"""Project-local PR notice rows, producer checkpoint and Main acknowledgments."""
+"""Project-local PR notice journal and producer checkpoint."""
 import sys
 
 from . import state
@@ -6,7 +6,6 @@ from . import state
 
 JOURNAL = 'local-notices'
 PROGRESS = 'local-notice-progress'
-ACKS = 'local-notice-acks'
 URGENT = 'supervisor_urgent'
 RELAY = 'supervisor_relay'
 
@@ -57,22 +56,3 @@ def journal(c):
             or not all(_valid_notice(row) for row in data['notices'])):
         raise Unavailable(JOURNAL)
     return data
-
-
-def _acknowledged(c):
-    ids = _read(c, ACKS, [])
-    if not isinstance(ids, list) or not all(isinstance(key, str) and key for key in ids):
-        raise Unavailable(ACKS)
-    return set(ids)
-
-
-def pending(c, classes):
-    rows = journal(c).get('notices', [])
-    acknowledged = _acknowledged(c)
-    return [row for row in rows if row['classification'] in classes and row['id'] not in acknowledged]
-
-
-def acknowledge(c, rows):
-    """Update acknowledgments while holding the project-local notice delivery lock."""
-    acknowledged = _acknowledged(c)
-    state.write(c, ACKS, sorted(acknowledged.union(row['id'] for row in rows)))

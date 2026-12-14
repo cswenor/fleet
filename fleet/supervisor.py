@@ -1028,7 +1028,7 @@ def _push_logged(c, s):
 
 def _record_local_notices(c, current, now):
     repo_id = current.get('repo_id')
-    if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current:
+    if type(repo_id) is not int or repo_id <= 0 or 'prs' not in current or current.get('repo_move_error'):
         return
     prs = {p['number']: p for p in current['prs']}
     previous = local_notices.progress(c)
@@ -1044,10 +1044,8 @@ def _record_local_notices(c, current, now):
     for row in progress.values():
         if 'episode' not in row:
             row['episode'] = uuid.uuid4().hex
-    # A missing row is not a verified close, pause, or change in progress.
-    observed = {str(number) for number in prs}
-    progress.update((number, row) for number, row in previous.items()
-                    if number not in observed and row['repo_id'] == repo_id)
+    # Successful project collections include the entire open inventory.
+    # Failed discovery yields no verified inventory and returns above.
     if progress != previous:
         state.write(c, local_notices.PROGRESS, progress)
 

@@ -130,10 +130,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-381:** [Log-mode Main wait](main/inbox-wait.md#local-pr-notices-in-log-mode)
-shows same-host stuck and churn notices without native sends. Journal-only
-repair retains active occurrence IDs and Main acknowledgments. Native custody,
-Central and legacy delivery are unchanged; Actions failures remain TASK-379.
+**TASK-381:** The [log-mode producer](design/lane-event-log.md#local-pr-notice-journal)
+records stuck and churn occurrences on the supervisor host. Journal-only repair
+retains active occurrence IDs. Main wait is unchanged; TASK-437 owns delivery,
+and TASK-379 owns Actions-failure notices.
 
 **TASK-405:** Before acting on a queued legacy [CI stall notice](main/supervisor-health.md#health-signals-and-wake-delivery),
 Main rechecks the live owner and branch, failing check, and canonical session
