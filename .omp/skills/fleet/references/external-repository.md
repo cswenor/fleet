@@ -30,14 +30,15 @@ the brief's `OWNER/REPO` and `PR_NUMBER` to the external PR number:
 ```sh
 GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" --watch --fail-fast
 GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" \
-  --json url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
+  --json url,state,headRefOid,baseRefName,baseRefOid,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
 ```
 
 Run the checks watch asynchronously with an outer timeout of at most 600
 seconds. It watches CI, not PR state. Run `view` at each completion, including
 timeout or error; match the URL, act on checks and changes to head, target,
 conflicts or review state, and check Fleet steering and native inbox before
-re-arming. Wait 60 seconds inside the next bounded async segment before
+re-arming. `baseRefOid` is diagnostic, not proof of the live target tip or the
+integration base. Wait 60 seconds inside the next bounded async segment before
 re-arming to avoid repeated wakes on unchanged checks. Stop on observed
 `MERGED` or `CLOSED`; closure is not publication. Keep coverage until Main
 explicitly takes over if work must pause. A green watch alone proves neither
