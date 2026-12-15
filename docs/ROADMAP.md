@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-485:** Both review recipes give Git-less reviewers the runner's verified
+ancestry result for the pinned target and head. Acceptance and publication
+still recheck ancestry. Consumer re-sync is Main-owned.
+
 **TASK-482:** The [portable manual merge guide](../.omp/skills/fleet/references/manual-publication.md)
 distinguishes what Main GO records from what GitHub enforces. The target branch
 and commit are checked before merge, not pinned at merge time. Publication

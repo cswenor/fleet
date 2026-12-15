@@ -264,7 +264,8 @@ class ReviewOriginTests(unittest.TestCase):
         self.assertTrue(artifacts.name.startswith(f'fleet-review-owner+project-pr1-{head}.'))
         target = env['REVIEW_RECIPE_COMMIT']
         review_input = {'target_repo': 'owner/project', 'pr_number': 1, 'head_sha': head,
-                        'target_branch': 'main', 'target_sha': target, 'base_sha': target}
+                        'target_branch': 'main', 'target_sha': target, 'base_sha': target,
+                        'target_is_ancestor_of_head': True}
         self.assertEqual(json.loads((artifacts / 'review-input.json').read_text()), review_input)
 
         acceptance = self.recipe_block(consumer / recipe, language, index=2)
@@ -300,19 +301,20 @@ class ReviewOriginTests(unittest.TestCase):
         # A fresh attempt sees the actual advanced tip, despite the stale PR baseRefOid.
         git('remote', 'set-url', 'origin', verified)
         with self.subTest(target='diverged at review start'):
+            inputs = set((scratch / 'reviews').glob('*/review-input.json'))
             stale = prepare_review()
             self.assertEqual(stale.returncode, 1, stale.stderr)
             self.assertIn('Review head must contain the pinned target tip', stale.stderr)
+            self.assertEqual(set((scratch / 'reviews').glob('*/review-input.json')), inputs)
 
-        # Older recipes could issue this record. The live tip matches, but the
-        # reviewed tree is missing the target-only caller.
-        legacy = review_input | {'target_sha': newer}
+        # Even with a recorded true result and matching live tip, acceptance
+        # must independently detect that the tree lacks the target-only caller.
         record = artifacts / 'review-input.json'
-        record.write_text(json.dumps(legacy))
+        record.write_text(json.dumps(review_input | {'target_sha': newer, 'base_sha': newer}))
         for shell in shells:
             if shell == 'zsh' and not shutil.which(shell):
                 continue
-            with self.subTest(shell=shell, target='legacy divergent review'):
+            with self.subTest(shell=shell, target='divergent review input'):
                 result = subprocess.run([shell, '-c', acceptance], cwd=consumer, env=env,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1, result.stderr)
@@ -343,9 +345,12 @@ class ReviewOriginTests(unittest.TestCase):
         receipt = artifacts / 'review-receipt.json'
         for tip, expected in ((review_input['target_sha'], 0), (newer, 1)):
             with self.subTest(fleet_publication_tip=tip):
-                receipt.write_text(json.dumps(review_input | {
-                    'target_repo': 'cswenor/fleet', 'target_sha': tip, 'session_id': 'accepted-review',
-                }))
+                receipt_fields = review_input | {
+                    'target_repo': 'cswenor/fleet', 'target_sha': tip, 'base_sha': tip,
+                    'session_id': 'accepted-review',
+                }
+                del receipt_fields['target_is_ancestor_of_head']
+                receipt.write_text(json.dumps(receipt_fields))
                 live = {'headRefOid': review_input['head_sha'],
                         'baseRef': {'name': 'main', 'target': {'oid': tip}}}
                 result = subprocess.run(
@@ -399,9 +404,9 @@ class ReviewOriginTests(unittest.TestCase):
             ('wrong merge base', {}, {'base_sha': head}, {}, False),
             ('target advanced with unchanged policy and merge base',
              {'baseRef': {'name': 'main', 'target': {'oid': newer}}}, {}, {}, False),
-            ('legacy divergent review matching current target',
+            ('divergent review matching current target',
              {'baseRef': {'name': 'main', 'target': {'oid': newer}}},
-             {'target_sha': newer}, {'GATED_BASE': newer}, False),
+             {'target_sha': newer, 'base_sha': newer}, {'GATED_BASE': newer}, False),
         )
         for name, live_changes, receipt_changes, go_changes, merges in cases:
             with self.subTest(case=name):
