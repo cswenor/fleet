@@ -134,10 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
- **TASK-483:** The vendored skill has a [Main-briefed external repository route](../.omp/skills/fleet/references/external-repository.md)
-for log-mode tasks. It uses repo-explicit `gh` observation, pinned target policy
-and exact-head publication gates, and an external merge receipt on the existing
-no-configured-repo-PR completion path. No CLI or launch prompt changes;
+**TASK-483:** The vendored skill has a [Main-briefed external repository route](../.omp/skills/fleet/references/external-repository.md)
+for manual log-mode lanes. It uses repo-explicit `gh` and pinned target review
+policy, delegates publication to the external repo, and records the merge
+on the existing no-configured-repo-PR path. No CLI or launch prompt changes;
 consumer re-sync is Main-owned.
 
 **TASK-482:** The [portable manual merge guide](../.omp/skills/fleet/references/manual-publication.md)

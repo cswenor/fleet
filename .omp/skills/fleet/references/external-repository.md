@@ -1,16 +1,19 @@
 # Publish a task in another repository
 
-Use this log-mode route only when a task's GitHub.com PR targets a repository
-other than the lane's `config.repo` and Main names the exception in the Pad
-brief **before launch**. Main records the external `OWNER/REPO`, authorized
-target branch, publication policy and completion evidence, including how the
-allowed merge method will prove the actual integration base and reviewed tree.
-Main verifies that the builder can read the external PR and its checks with
-authorized `gh` credentials. The brief links this route to replace the generated prompt's
-configured-repo publication, watch, PR report, completion and PARK steps for
-that external PR only. It does not change launch admission, task ownership, or
-publication policy for the lane repo. Without a verified route, withhold
-external publication and ask Main in the canonical task thread.
+Use this route only from a log-mode lane configured for **manual publication**
+when a task's GitHub.com PR targets a repository other than `config.repo` and
+Main names the exception in the Pad brief **before launch**. An auto-merge
+launch's generated policy overrides conflicting briefs; do not use this route
+from that launch. Main records the external `OWNER/REPO`, authorized
+target branch, the external repo's authorized publication procedure, and
+completion evidence. Main verifies `gh` access to the external repo and its
+checks. Link this route in the brief: it replaces the generated prompt's
+configured-repo watch, PR reporting, completion and PARK steps for that PR
+only. Publish only under the external repo's own procedure. Launch admission,
+task ownership and the lane repo's publication policy are unchanged.
+
+Fleet's [Review Bot runbook](https://github.com/cswenor/fleet/blob/main/docs/main/cross-repo-bot.md)
+is a project-specific example, not publication authority for other repos.
 
 ## Open and watch
 
@@ -44,7 +47,7 @@ re-arming to avoid repeated wakes on unchanged checks. Stop on observed
 explicitly takes over if work must pause. A green watch alone proves neither
 exact-head CI nor merge.
 
-## Review and publish
+## Review under the target's policy
 
 Use the [portable independent review recipe](review-and-publication.md) from
 the pinned external target with `REVIEW_REPO` set to the external repo and
@@ -55,38 +58,37 @@ independent eligible verdict and green required CI on the exact final head,
 plus any stricter target rules. If the target does not have an applicable
 pinned recipe and policy, resolve that with Main before relying on review.
 
-Manual publication with exact-head Main GO is the default, only if the target
-allows it. Ask via `fleet --config CONFIG thread question REF` with the full
-external PR URL, head, target branch and commit, review session/receipt and
-CI evidence. Do not use a typed Fleet PR report with the external number. Main
-rechecks those inputs and replies to that launch's question with the exact
-GO. Use the target's [guarded manual merge](manual-publication.md) or its
-stricter equivalent, with inputs from GO. If the head or target changes,
-withhold and re-establish review, CI and GO against the live pair. A target
-requiring a queue or another publication mode needs its own authorized
-procedure in the brief, including how Main binds release and verified completion
-to the launch instead of manual GO. This route does not authorize direct merge
-or arming against that policy. Withhold publication if the brief does not
-specify how to prove the actual integration base and reviewed tree.
+Publication belongs to the external repo's authorized procedure. This skill
+does not supply a merge or arming command for it. A head-only merge guard
+does not pin the target branch or commit. Withhold and ask the project's Main
+if the external procedure cannot protect against intervening target changes
+(for example, with strict up-to-date rules for target advances) and the target
+policy does not expressly permit the residual risk. Strict checks do not pin
+a target branch or commit. On an observed head or target change, withhold and
+re-establish the applicable review, CI and approval for the live pair.
+
+Default to exact-head Main GO through `fleet --config CONFIG thread question
+REF`. Include the external PR URL, head, authorized target branch and commit,
+review receipt, and CI evidence. Use the [canonical task thread](builder-threads.md),
+not a typed Fleet PR report with the external number. Main replies to the
+original question; read the decision via `thread wait`. If the external repo's
+authorized procedure specifies a different approval, record that instead.
 
 ## Settle and retire
 
 Before closing the task, verify the external PR's `MERGED` state, URL, target,
-head, merge SHA and timestamp against this launch and its recorded GO. Require
-`launch < GO < mergedAt` for manual publication (otherwise use the launch-bound
-release evidence specified in the brief). Inspect the actual Git objects in
-the external repo. Prove that the integration used the authorized target
-commit as its base and that the resulting tree matches the reviewed head
-tree. For squash, require the merge commit's sole parent to be the authorized
-target SHA; for a merge commit, require its first parent to be that SHA and
-its second parent to be the approved head. For other methods, use the
-method-specific evidence in the brief. The PR's branch name, unchanged head,
-or pre-merge target check cannot prove the actual integration base.
-Record the PR URL, merge SHA and tree, GO message ID, exact head/target,
-independent review and CI evidence on Pad. If any check fails or the base
-or tree cannot be proven, reconcile with Main before marking Pad done or settling.
- For a brief-approved nonmanual route, record its release receipt in place
- of the GO message ID in the evidence and result.
+head, merge SHA and timestamp. Confirm that the merge follows the launch and
+the recorded GO or other approval required by the external repo's procedure.
+Inspect the actual integration base and tree in the external Git objects.
+For squash, the sole parent must be the reviewed target commit; for a merge
+commit, the first parent must be that target and the second the reviewed head.
+For another method, use the evidence defined by the target procedure. The
+resulting tree must match the reviewed head tree. These are post-merge
+detection checks, not authorization or protection against a merge-time race.
+Record the PR URL, merge SHA, base and tree findings, approval receipt, exact
+head/target, independent review and CI evidence on Pad. On a mismatch or
+missing proof, report to the project's Main; do not mark Pad done or settle
+as clean.
 
 If the brief also requires a PR in `config.repo`, keep the thread open until
 that PR finishes under the normal Fleet publication and completion path. For
@@ -98,10 +100,11 @@ line (replace the example placeholders):
 No-PR: published in OWNER/REPO#N merge MERGE_SHA GO MSG_ID
 ```
 
-`No-PR` means no PR in `config.repo`, not no publication. Use the
+For a repo with another approval mechanism, replace `GO MSG_ID` with its
+approval receipt. `No-PR` means no PR in `config.repo`, not no publication. Use the
 [no-PR handoff boundary](retirement-and-recovery.md) for `thread ready` or
 `thread needs-next`, without `--pr`. Main independently verifies the external
-merge and this launch's GO against the Pad evidence before accepting completion.
+merge and the launch's approval evidence on Pad before accepting completion.
 From the configured Run-bound Main terminal, use ordinary log-mode
 `fleet --config CONFIG retire --slot SLOT --launch ID` without a PR flag.
 If the exact result already settled without the marker, Main can use the

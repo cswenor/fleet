@@ -200,9 +200,10 @@ If the target moved, merge or rebase onto it and rerun CI and review. A matching
 tip pins the overlay and policy. Re-resolve the same policy paths. Withhold on
 failed rechecks; any head change requires fresh CI.
 
-Record session ID, PR, target branch/commit, review base/head, findings and CI
-run URL on Pad/PR. Keep raw logs private. In `publication.mode: manual`, follow
-the [guarded manual merge](manual-publication.md) after both gates and any Main GO.
+On Pad/PR, record session, target branch/commit, base/head, findings and CI URL.
+Keep raw logs private. In `config.repo`, [manual publication](manual-publication.md)
+follows both gates and any Main GO. [External PRs](external-repository.md)
+use the target's authorized publication procedure.
 
 ### Opt-in bot/native auto-merge mode
 

@@ -62,10 +62,27 @@ cover and why Fleet keeps the whole-PR watcher.
 
 ### Review Bot PRs from a Fleet lane
 
- For the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane),
-use the [external repository watch](../../.omp/skills/fleet/references/external-repository.md#open-and-watch)
-with `EXTERNAL_REPO=cswenor/fleet-review-bot`. Do not use Fleet's App, snapshot,
-relays or `watch-pr` for the bot PR.
+Only the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane)
+uses stock `gh` in place of `fleet watch-pr`. A Fleet snapshot, App or matching PR
+number does not identify a bot PR. Use explicit GitHub.com and repository:
+
+```sh
+GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot --watch --fail-fast
+GH_HOST=github.com gh pr view "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot \
+  --json url,state,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
+```
+
+Run the checks watch asynchronously with an outer timeout of at most 600
+seconds. It watches CI, not PR state. Inspect the PR with `view` at each
+watch completion (including timeout/error), act on failures or changed
+head/review/conflict state, and check Fleet steering and native inbox before
+re-arming. Stop on observed `MERGED` or `CLOSED`; `CLOSED` is not publication.
+Keep the watch armed until Main takes coverage if the work must pause.
+Before every re-arm, wait 60 seconds inside the next bounded async segment
+to avoid repeated wakes on unchanged failed, pending or settled checks.
+Never infer a merge or
+exact-head CI from a green watcher exit alone. No Fleet PR relay or shared
+snapshot coverage is implied.
 
 ## Watch events and baselines
 
