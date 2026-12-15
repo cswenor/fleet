@@ -2,8 +2,10 @@
 
 Only for Main-briefed manual log-mode tasks in `github.com/cswenor/fleet-review-bot`
 (TASK-382). Main verifies `gh` repo/check access and links this exception in the
-Pad brief. For that task, this procedure overrides generic launch-prompt
-instructions for branch publication, watching, PR reports, completion and PARK.
+ Pad brief. Follow the [portable external repository route](../../.omp/skills/fleet/references/external-repository.md)
+with the Fleet Review Bot-specific requirements below. For that task, this
+procedure overrides generic launch-prompt instructions for branch
+publication, watching, PR reports, completion and PARK.
 
 Open the normal Fleet task thread from the prepared Fleet lane. Leave its
 branch, files and remotes intact; keep its private Fleet config for task-thread
@@ -69,11 +71,11 @@ head-conditioned squash merge together. The base preflight is not atomic
 Before marking Pad done or settling, the builder verifies `MERGED`, URL, `main`,
 head, merge SHA, and `launch < GO < mergedAt` against this launch's recorded
 question and GO. Read the merge commit from the bot repository: it must have
-exactly one parent, equal to the GO base SHA. On mismatch, reconcile with Main,
-never settle.
-Record the evidence, review and CI on Pad. If the brief includes a dependent
-Fleet PR, keep the thread open until that PR finishes under Fleet's normal
-publication and completion rules. For bot-only work, settle `thread result`
+exactly one parent, equal to the GO base SHA, and its tree must match the
+reviewed head tree. On mismatch, reconcile with Main, never settle.
+Record the merge tree with the evidence, review and CI on Pad. If the brief
+includes a dependent Fleet PR, keep the thread open until it finishes under
+Fleet's normal publication and completion rules. For bot-only work, settle `thread result`
 with this standalone line:
 
 ```text

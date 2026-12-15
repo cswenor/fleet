@@ -159,15 +159,16 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    `review.accepted_verdicts` approval and filed Pad refs in the PR body.
    Manual-only verdicts never authorize arming. `WITHHOLD` or missing
    evidence never passes.
-2. Green GitHub CI on the **same final head**. Keep
-   `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously;
-   process events and re-arm on every completion, including errors and timeouts.
+2. Green GitHub CI on the **same final head**. In `config.repo`, keep
+   `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously.
+   Process events and re-arm after every completion (including errors/timeouts).
    Stop on `merged`, `closed`, or `superseded` (a newer watch owns it).
    On `github_budget_deferred`, wait until `until` in bounded steering-aware
    segments. On `snapshot_unavailable`, use `--debug` to diagnose identity or
    freshness before re-arming. Stock auth applies only without an App.
    No CI-only substitute or red merge; fix named failures even if repeated.
-   See the [PR watch runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#waiting-and-inboxes).
+   See [PR watching](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#waiting-and-inboxes).
+   Use the [external watch](external-repository.md#open-and-watch) only when Main briefed it.
 
 Follow the shared policy for findings, follow-ups and review rounds.
 

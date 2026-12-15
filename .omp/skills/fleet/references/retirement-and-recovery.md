@@ -18,6 +18,8 @@ state before acting on the note.
 Investigation-only exception: Pad done plus an exact-launch settled result with
 a standalone `No-PR: reason` line qualifies without a PR, with the concrete
 handoff strictly after settlement instead of merge (including same-ref).
+ For Main-briefed publication outside `config.repo`, use the
+[external repository evidence and no-PR route](external-repository.md#settle-and-retire).
 After the primary thread result settles, make this the last lane action, then stop:
 
 ```sh
