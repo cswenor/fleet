@@ -3,9 +3,10 @@
 Use this log-mode route only when a task's GitHub.com PR targets a repository
 other than the lane's `config.repo` and Main names the exception in the Pad
 brief **before launch**. Main records the external `OWNER/REPO`, authorized
-target branch, publication policy and completion evidence, and verifies that
-the builder can read the external PR and its checks with authorized `gh`
-credentials. The brief links this route to replace the generated prompt's
+target branch, publication policy and completion evidence, including how the
+allowed merge method will prove the actual integration base and reviewed tree.
+Main verifies that the builder can read the external PR and its checks with
+authorized `gh` credentials. The brief links this route to replace the generated prompt's
 configured-repo publication, watch, PR report, completion and PARK steps for
 that external PR only. It does not change launch admission, task ownership, or
 publication policy for the lane repo. Without a verified route, withhold
@@ -62,22 +63,27 @@ GO. Use the target's [guarded manual merge](manual-publication.md) or its
 stricter equivalent, with inputs from GO. If the head or target changes,
 withhold and re-establish review, CI and GO against the live pair. A target
 requiring a queue or another publication mode needs its own authorized
- procedure in the brief, including how Main binds release and verified completion
- to the launch instead of manual GO. This route does not authorize direct merge
- or arming against that policy.
+procedure in the brief, including how Main binds release and verified completion
+to the launch instead of manual GO. This route does not authorize direct merge
+or arming against that policy. Withhold publication if the brief does not
+specify how to prove the actual integration base and reviewed tree.
 
 ## Settle and retire
 
 Before closing the task, verify the external PR's `MERGED` state, URL, target,
 head, merge SHA and timestamp against this launch and its recorded GO. Require
 `launch < GO < mergedAt` for manual publication (otherwise use the launch-bound
-release evidence specified in the brief). Read the actual merge commit
-from the external repo and verify it against the target's publication rules
-(for the guarded squash route, the single parent is the GO target SHA and the
-merge tree matches the reviewed head tree). Record the PR URL, merge SHA and
-tree, GO message ID, exact head/target, independent review and CI evidence on
-Pad. If evidence is missing or differs, reconcile with Main before marking
-Pad done or settling.
+release evidence specified in the brief). Inspect the actual Git objects in
+the external repo. Prove that the integration used the authorized target
+commit as its base and that the resulting tree matches the reviewed head
+tree. For squash, require the merge commit's sole parent to be the authorized
+target SHA; for a merge commit, require its first parent to be that SHA and
+its second parent to be the approved head. For other methods, use the
+method-specific evidence in the brief. The PR's branch name, unchanged head,
+or pre-merge target check cannot prove the actual integration base.
+Record the PR URL, merge SHA and tree, GO message ID, exact head/target,
+independent review and CI evidence on Pad. If any check fails or the base
+or tree cannot be proven, reconcile with Main before marking Pad done or settling.
  For a brief-approved nonmanual route, record its release receipt in place
  of the GO message ID in the evidence and result.
 
