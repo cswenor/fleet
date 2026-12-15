@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-482:** The [portable manual merge guide](../.omp/skills/fleet/references/manual-publication.md)
+distinguishes what Main GO records from what GitHub enforces. The target branch
+and commit are checked before merge, not pinned at merge time. Publication
+behavior is unchanged; consumer re-sync is Main-owned.
+
 **TASK-481 (following TASK-479 / TASK-480):** Run-bound Main can
 [retire a verified error-ended log-mode builder](main/retire-builders.md#disposable-builder-stopped-with-an-error)
 after proving the exact pane is Run-unbound, preserving local work and recording
