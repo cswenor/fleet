@@ -207,10 +207,9 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     return _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts, operation=operation)
 
 
-def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts, *, operation):
+def _resume_note_lines(c, lane, resume_note, outstanding, *, operation):
     note = lane_threads._resume_note(c, lane, resume_note, operation=operation, require_concrete_action=True)
     note_lines = set(note.splitlines())
-    outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
     if outstanding:
         disposition_ids = set()
         for line in note_lines:
@@ -221,6 +220,12 @@ def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts,
         if missing:
             raise ValueError(f'{operation} requires a dedicated "MESSAGE_ID: disposition" line in the Pad note for: '
                              + ', '.join(missing))
+    return note_lines
+
+
+def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts, *, operation):
+    outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))
+    note_lines = _resume_note_lines(c, lane, resume_note, outstanding, operation=operation)
     backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
     branch, head = _resume_checkout(lane, slot, backup, operation=operation, note_lines=note_lines)
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
@@ -228,12 +233,12 @@ def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts,
             'attestation': attestation}
 
 
-def _resume_checkout(lane, slot, backup, *, operation, note_lines=None, recorded_head=None):
+def _resume_checkout(lane, slot, backup, *, operation, note_lines, recorded_head=None):
     def verify_backup(head):
         line = f'{backup} {head}'
         refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
         if (line + ' ' not in refs.splitlines()
-                or (note_lines is not None and line not in note_lines)
+                or line not in note_lines
                 or (recorded_head is not None and head != recorded_head)):
             raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
 

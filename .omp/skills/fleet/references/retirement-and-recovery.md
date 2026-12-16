@@ -131,10 +131,9 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 
 ### Disposable builder exited outside Fleet
 
-Do not open panes in the slot while Main reconciles it.
-
 **Never type `/exit` into a log-mode pane.** Use `fleet retire` for normal
-retirement. If the builder already exited outside Fleet, Run-bound Main may run:
+retirement. If the builder already exited outside Fleet, configured Main
+bound to the Run recorded at launch may run:
 
 ```sh
 fleet --config CONFIG reconcile --slot SLOT --launch LAUNCH_ID --seq N \
@@ -150,8 +149,16 @@ unconfirmed startup requires the unfinished-work path.
 A complete local Orca roster must show the exact pane gone from the slot and
 the slot empty; a held or unknown session lease or local process witness blocks
 recovery. If interrupted after `SETTLED`, repeat without `--evidence`, `--pr` or
-`--resume-note` using the current sequence to recheck vacancy and release.
-This recovery never submits input, closes a pane or launches a builder.
+`--resume-note` using the current sequence. Release rechecks Main's binding to
+the recorded Run and, for unfinished work, the exact Pad comment and local
+backup. It then rechecks session and journal ownership and slot vacancy.
+Missing or invalid evidence leaves the slot occupied.
+
+Main keeps the slot, Run binding, Pad custody and recorded session and journal
+unchanged for the command. Do not open panes in the slot while reconciling it
+or resume the session elsewhere. Native changes after the corresponding final
+check are outside this procedure. Reconcile never opens or closes a pane,
+submits input, or launches a builder.
 
 ### Disposable builder stopped with an error
 

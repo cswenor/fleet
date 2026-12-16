@@ -178,14 +178,19 @@ def _settle_outside(c, log, lane, slot, actor, evidence, pr, resume_note):
 
 
 def _release_outside(c, log, lane, slot):
-    proof = _outside_proof(c, lane, slot)
+    operation = 'outside exit release'
+    if lane.request.get('run') != c['coordinator']['run']:
+        raise ValueError(f'{operation} requires the configured Run recorded at launch')
     resume = lane.evidence.get('resume')
     if resume is not None:
-        lane_retirement._resume_checkout(lane, slot, resume['backup_ref'],
-                                         operation='outside exit release', recorded_head=resume['head'])
-    steering._main(c, operation='outside exit reconcile')
-    proof['pane'] = _vacant(c, lane, slot)
-    return lane_retirement._record_release(log, lane, proof)
+        note_lines = lane_retirement._resume_note_lines(
+            c, lane, resume['resume_note'], resume['outstanding_steering'], operation=operation)
+        lane_retirement._resume_checkout(lane, slot, resume['backup_ref'], operation=operation,
+                                         note_lines=note_lines, recorded_head=resume['head'])
+    steering._main(c, operation=operation)
+    _session_gone(c, lane)
+    pane = _vacant(c, lane, slot)
+    return lane_retirement._record_release(log, lane, {**lane.evidence['proof'], 'pane': pane})
 
 
 def reconcile(c, slot, launch_id, seq, *, evidence=None, pr=None, resume_note=None):

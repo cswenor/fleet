@@ -134,11 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-486:** Run-bound Main can [reconcile a log-mode builder that exited
-outside Fleet](main/retire-builders.md#disposable-builder-exited-outside-fleet)
+**TASK-486 / TASK-487:** Main bound to the launch's Run can [reconcile a
+log-mode builder that exited outside Fleet](main/retire-builders.md#disposable-builder-exited-outside-fleet)
 without sending input. Completion proof is unchanged. For unfinished work,
 `EXITED-OUTSIDE` records a Pad resume note and local backup, not completion.
-Rollout and the Email Sherpa incident recovery are separate.
+Release revalidates the Run, unfinished-work custody, session ownership and
+slot vacancy even after interruption. Rollout and incident recovery are separate.
 
 **TASK-485:** Both review recipes give Git-less reviewers the runner's verified
 ancestry result for the pinned target and head. Acceptance and publication

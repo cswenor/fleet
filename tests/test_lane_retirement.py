@@ -871,6 +871,90 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.reconcile(6)['phase'], 'FREE')
         self.assertEqual(self.actions, [])
 
+    def test_outside_exit_resume_refuses_main_bound_to_another_configured_run(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        clear = self.lease.return_value
+        self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}, clear]
+
+        with patch.object(lane_retirement.steering, 'request', return_value=bound) as native:
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            native.return_value = {'run': {'id': 'run_other', 'coordinator_handle': 'main'}}
+            with patch.dict(self.c['coordinator'], run='run_other'):
+                with self.assertRaisesRegex(ValueError, 'configured Run recorded at launch'):
+                    self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+            native.return_value = bound
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_resume_rechecks_ownership_after_main_lookup(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        clear = self.lease.return_value
+        held = {'held': ['uuid'], 'unknown': []}
+        self.lease.side_effect = [clear, held]
+        with patch.object(lane_retirement.steering, 'request', return_value=bound) as native:
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            self.lease.side_effect = None
+
+            def late_owner(*args):
+                # The resumed owner does not appear in the slot roster.
+                self.lease.return_value = held
+                return bound
+
+            native.side_effect = late_owner
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+
+            native.side_effect = None
+            self.lease.return_value = clear
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_resume_revalidates_exact_pad_note_and_its_custody(self):
+        _, backup, head, note = self.error_checkout()
+        self.outside_exit()
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        state.write(self.c, name, {**attempt, 'steering': {
+            'first': {'status': 'sent', 'message_id': 'msg_first'},
+        }})
+        next_action = 'TASK-1 resume: Next-Action: Finish the test'
+        backup_line = f'{backup} {head}'
+        steer_line = 'msg_first: Carry the scope into the fresh brief'
+        note['body'] = '\n'.join((next_action, backup_line, steer_line))
+        clear = self.lease.return_value
+        self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}]
+
+        with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+            self.reconcile(5, evidence=self.evidence, resume_note='note')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        before = self.journal.read_bytes()
+        self.lease.side_effect = None
+
+        for comments, reason in (
+            ([], 'exact resume-note comment'),
+            ([note | {'id': 'replacement'}], 'exact resume-note comment'),
+            ([note | {'body': note['body'].replace('Finish the test', 'TBD')}], 'Next-Action'),
+            ([note | {'body': note['body'].replace(head, '0' * len(head))}], 'matching Pad line'),
+            ([note | {'body': note['body'].replace(steer_line, 'msg_first:')}], 'msg_first'),
+        ):
+            with self.subTest(reason=reason), patch.object(lane_threads, 'json_run', return_value=comments):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.reconcile(6)
+                self.assertEqual(self.journal.read_bytes(), before)
+
+        self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertIsNone(self.fold().released_completion)
+        self.assertEqual(self.actions, [])
+
     def test_outside_exit_unfinished_requires_local_backup_and_is_not_completion(self):
         git, backup, head, _ = self.error_checkout()
         self.outside_exit()
