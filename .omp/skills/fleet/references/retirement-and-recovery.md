@@ -133,7 +133,8 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 
 **Never type `/exit` into a log-mode pane.** Use `fleet retire` for normal
 retirement. If the builder already exited outside Fleet, configured Main
-bound to the Run recorded at launch may run:
+bound to the Run recorded at launch may run the command below. Fleet checks
+the configured terminal's live Run binding, not whether an agent runs in it:
 
 ```sh
 fleet --config CONFIG reconcile --slot SLOT --launch LAUNCH_ID --seq N \
@@ -147,8 +148,9 @@ below. This records `EXITED-OUTSIDE`, not completion or PARK. An accepted but
 unconfirmed startup requires the unfinished-work path.
 
 A complete local Orca roster must show the exact pane gone from the slot and
-the slot empty; a held or unknown session lease or local process witness blocks
-recovery. If interrupted after `SETTLED`, repeat without `--evidence`, `--pr` or
+the slot empty. Unknown pane identity or membership, a held or unknown session
+lease, or a local process witness blocks recovery. If interrupted after
+`SETTLED`, repeat without `--evidence`, `--pr` or
 `--resume-note` using the current sequence. Release rechecks Main's binding to
 the recorded Run and, for unfinished work, the exact Pad comment and local
 backup. It then rechecks session and journal ownership and slot vacancy.

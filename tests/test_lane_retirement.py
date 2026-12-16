@@ -847,6 +847,36 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.fold().phase, 'SETTLED')
         self.assertEqual(self.actions, [])
 
+    def test_outside_exit_refuses_unscoped_pane_with_incomplete_identity(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        roster = self.rosters['terminals']
+        row = {'handle': 'different-pane', 'executionHostId': 'local',
+               'worktreeId': None, 'worktreePath': None}
+        clear = self.lease.return_value
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            before = self.journal.read_bytes()
+            for row_change in ({}, {'incarnationId': None}, {'incarnationId': ''}):
+                with self.subTest(row_change=row_change), patch.dict(
+                        roster, terminals=[row | row_change], totalCount=1):
+                    with self.assertRaisesRegex(ValueError, 'known local pane identities'):
+                        self.reconcile(5, pr=42, evidence=self.evidence)
+                    self.assertEqual(self.journal.read_bytes(), before)
+
+            self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}, clear, clear]
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            with patch.dict(roster, terminals=[row | {'incarnationId': None}], totalCount=1):
+                with self.assertRaisesRegex(ValueError, 'known local pane identities'):
+                    self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+
+            with patch.dict(roster, terminals=[row | {'incarnationId': 'other-inc'}], totalCount=1):
+                self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
     def test_outside_exit_rechecks_run_authority_at_both_writes(self):
         self.outside_exit()
         bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}

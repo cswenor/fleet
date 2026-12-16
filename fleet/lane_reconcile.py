@@ -61,15 +61,18 @@ def _vacant(c, lane, slot):
     state = 'absent'
     for row in _local_roster(c, 'terminals', 'terminal', 'list'):
         handle, incarnation = row.get('handle'), row.get('incarnationId')
-        if not handle or row.get('executionHostId') != 'local':
-            raise ValueError('outside exit requires known local pane identities')
+        if (row.get('executionHostId') != 'local'
+                or not all(isinstance(value, str) and value.strip() for value in (handle, incarnation))
+                or not all(key in row and (row[key] is None or isinstance(row[key], str) and row[key].strip())
+                           for key in ('worktreeId', 'worktreePath'))
+                or (row['worktreePath'] is not None and not Path(row['worktreePath']).is_absolute())):
+            raise ValueError('outside exit requires known local pane identities and membership')
         # Unlike the lane-only projection, inspect the recorded identity even
         # when it is reported outside the configured slots.
         if handle == lane.terminal or incarnation == lane.incarnation:
             if (state != 'absent' or handle != lane.terminal or incarnation != lane.incarnation
                     or row.get('connected') is not False or row.get('writable') is not False
-                    or 'worktreeId' not in row or row['worktreeId'] is not None
-                    or 'worktreePath' not in row or row['worktreePath'] is not None):
+                    or row['worktreeId'] is not None or row['worktreePath'] is not None):
                 raise ValueError('outside exit requires the exact pane gone from the slot and not live')
             state = 'disconnected'
         elif health._log_pane(row, {tree['id']: tree}, {slot}, None):
