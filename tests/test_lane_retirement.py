@@ -826,10 +826,36 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.fold().released_completion['pr'], 42)
         self.assertEqual(self.actions, [])
 
+    def test_outside_exit_refuses_pane_opened_after_release_process_proof(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        self.enterContext(patch.object(lane_retirement.steering, 'request', return_value=bound))
+        lease = self.lease.return_value
+        shell = self.terminal | {'handle': 'new-shell', 'incarnationId': 'new-incarnation',
+                                 'executionHostId': 'local'}
+
+        def session_lease(*args):
+            if self.lease.call_count == 2:
+                terminals = self.rosters['terminals']
+                terminals['terminals'].append(shell)
+                terminals['totalCount'] = 1
+            return lease
+
+        self.lease.side_effect = session_lease
+        with self.assertRaisesRegex(ValueError, 'vacant slot'):
+            self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        self.assertEqual(self.actions, [])
+
     def test_outside_exit_rechecks_run_authority_at_both_writes(self):
         self.outside_exit()
         bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
         rebound = {'run': {'id': 'run_test', 'coordinator_handle': 'different-main'}}
+
+        with patch.object(lane_retirement.steering, 'request') as native:
+            with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
+                self.reconcile(4, pr=42, evidence=self.evidence)
+            native.assert_not_called()
 
         with patch.object(lane_retirement.steering, 'request', side_effect=[bound, rebound]):
             with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):

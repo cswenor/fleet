@@ -131,6 +131,8 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 
 ### Disposable builder exited outside Fleet
 
+Do not open panes in the slot while Main reconciles it.
+
 **Never type `/exit` into a log-mode pane.** Use `fleet retire` for normal
 retirement. If the builder already exited outside Fleet, Run-bound Main may run:
 

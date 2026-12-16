@@ -184,6 +184,7 @@ def _release_outside(c, log, lane, slot):
         lane_retirement._resume_checkout(lane, slot, resume['backup_ref'],
                                          operation='outside exit release', recorded_head=resume['head'])
     steering._main(c, operation='outside exit reconcile')
+    proof['pane'] = _vacant(c, lane, slot)
     return lane_retirement._record_release(log, lane, proof)
 
 
@@ -196,7 +197,6 @@ def reconcile(c, slot, launch_id, seq, *, evidence=None, pr=None, resume_note=No
             raise ValueError('outside exit requires one non-empty printable line of evidence (at most 2000 characters)')
         if pr is not None and (pr < 1 or resume_note is not None):
             raise ValueError('outside exit requires a positive --pr and does not combine it with --resume-note')
-        steering._main(c, operation='outside exit reconcile')
     elif pr is not None or resume_note is not None:
         raise ValueError('log-mode reconcile --pr or --resume-note requires outside exit --evidence')
     if not sys.platform.startswith('linux'):
@@ -219,6 +219,7 @@ def reconcile(c, slot, launch_id, seq, *, evidence=None, pr=None, resume_note=No
         if lane.phase == 'STARTED':
             lane_threads.require_no_pending_park(c, lane)
         if evidence is not None:
+            steering._main(c, operation='outside exit reconcile')
             settled = _settle_outside(c, log, lane, slot, actor, evidence, pr, resume_note)
             updated = _release_outside(c, log, settled, slot)
         elif lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == _OUTSIDE_EXIT:
