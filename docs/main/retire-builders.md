@@ -148,27 +148,23 @@ Independently confirm OLD's completion, then follow
 
 ### Disposable log-mode reconcile
 
-From the configured Main terminal, inspect the disposable lane log and use the
-exact launch ID and current sequence:
+**Never type `/exit` into a log-mode pane.** Use `fleet retire` for a live builder.
 
-```sh
-fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
-```
+From Main, run `fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N`
+with the current sequence. Settlement and vacancy are separate observations.
+Unknown evidence keeps the lane occupied; retain its log. Do not replay `launch`
+or `retire`. Resolve a known-ID PARK receipt with the same `thread parked`
+command; an unknown PARK send stays fenced. Owner-approved rollback still
+requires the [quiescence barrier](installation.md#rehearse-lane-log-migration-and-rollback).
+Legacy reconcile requires `--evidence`.
 
-Normal recovery never types into or closes a pane. Use the sequence in the
-result for any next step; exit settlement and vacancy are separate
-observations. Missing or conflicting evidence keeps the lane occupied.
-Do not retry `launch` or `retire` to obtain another native receipt.
+#### Disposable builder exited outside Fleet
 
-There is no override for an inconclusive native outcome. If the lane is stuck,
-retain its log and escalate to Main. Any **owner-approved per-project rollback**
-must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
-before legacy admission resumes. The switch alone does not settle a pending
-action or make legacy files current.
-Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
-`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
-
-Legacy reconcile still requires `--evidence`.
+Configured Run-bound Main uses the
+[outside-exit procedure](../../.omp/skills/fleet/references/retirement-and-recovery.md#disposable-builder-exited-outside-fleet):
+add `--evidence TEXT` with the ordinary completion proof. Unfinished and
+`UNCONFIRMED` work stays held. Reconcile never sends input, opens or closes a
+pane, or starts a builder.
 
 ### Post-restart clipped screen
 

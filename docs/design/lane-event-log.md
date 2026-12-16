@@ -152,7 +152,8 @@ one of these `state` values:
 - `RESIDUE`: the exact shell has input or reply residue; do not record raw lines.
 - `CLEAN`: the exact shell is positively clean.
 - `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
-  absent from inventory.
+  absent from inventory. For an [outside exit](../main/retire-builders.md#disposable-builder-exited-outside-fleet),
+  a complete local roster and independent session/process proof are required.
 
 `SETTLED` remains occupied whether the invocation exited or never started.
 Commit it before obtaining shell proof, even if a recent shell observation
@@ -466,7 +467,7 @@ not another retire.
 
 ### Disposable reconcile
 
-Main can reconcile one event at a time with `fleet reconcile --slot SLOT
+Main can reconcile with `fleet reconcile --slot SLOT
 --launch ID --seq N`. Use the committed launch ID and sequence; a stale value
 refuses before inspecting Orca. Reconcile never sends input or reruns launch
 hooks. It uses only imported, create-only exec-OMP launches:
@@ -488,8 +489,11 @@ A timeout, missing journal, empty inventory or a live screen alone never
 proves that native input did not apply. Without the required witnesses the
 command appends nothing. There is no operator override. A pending PARK receipt
 cannot be bypassed; known native IDs are recovered with
-the same `thread parked` invocation, not this command. `PARKED` and legacy
-import claims are not resolved here.
+the same `thread parked` invocation, not this command. Legacy import claims are
+not resolved here. Run-bound Main can also
+[reconcile an outside exit](../main/retire-builders.md#disposable-builder-exited-outside-fleet)
+(including a recorded `PARKED` attempt), with separately observed settlement
+and release.
 
 ### Readiness proof selection
 

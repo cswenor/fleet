@@ -68,8 +68,9 @@ def main():
     p = sub.add_parser('reconcile', help='Main records evidence resolving an exact launch or unresolved dispatch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id', help='launch ID or reported unresolved dispatch ID')
-    p.add_argument('--evidence', help='legacy only: non-secret proof of exit or impossible dispatch')
+    p.add_argument('--evidence', help='non-secret proof of legacy recovery or log-mode outside exit')
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
+    p.add_argument('--pr', type=int, help='merged PR for a log-mode outside exit')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon an exact fresh-piece plan with a PARK conflict or no Pad identity')
     p = sub.add_parser('lane-cutover', help='Main records final legacy lane dispositions before migration')
@@ -351,13 +352,13 @@ def main():
             if c.get('lane_log') == 'log':
                 if args.clear_fresh_plan:
                     raise ValueError('--clear-fresh-plan is available only in legacy mode')
-                if args.seq is None or args.evidence is not None:
-                    raise ValueError('log-mode reconcile requires --seq and does not accept --evidence')
+                if args.seq is None:
+                    raise ValueError('log-mode reconcile requires --seq')
                 from .lane_reconcile import reconcile
-                result = reconcile(c, args.slot, args.launch_id, args.seq)
+                result = reconcile(c, args.slot, args.launch_id, args.seq, evidence=args.evidence, pr=args.pr)
             else:
-                if args.evidence is None or args.seq is not None:
-                    parser.error('legacy reconcile requires --evidence and does not accept --seq')
+                if args.evidence is None or args.seq is not None or args.pr is not None:
+                    parser.error('legacy reconcile requires --evidence and does not accept --seq or --pr')
                 from .dispatcher import reconcile
                 result = reconcile(c, args.slot, args.launch_id, args.evidence, clear_fresh_plan=args.clear_fresh_plan)
             print(json.dumps(result, indent=2))

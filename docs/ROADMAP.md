@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-488:** Run-bound Main can [reconcile a completed log-mode builder
+that exited outside Fleet](main/retire-builders.md#disposable-builder-exited-outside-fleet)
+using ordinary retirement completion proof and local vacancy and session
+evidence. Unfinished work and unconfirmed startup stay held. Reconcile
+never sends pane input. Rollout and incident recovery are separate.
+
 **TASK-485:** Both review recipes give Git-less reviewers the runner's verified
 ancestry result for the pinned target and head. Acceptance and publication
 still recheck ancestry. Consumer re-sync is Main-owned.

@@ -129,6 +129,35 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Disposable builder exited outside Fleet
+
+**Never type `/exit` into a log-mode pane.** Use `fleet retire` for normal
+retirement. If the builder already exited outside Fleet, configured Main
+bound to the Run recorded at launch may run the command below. Fleet checks
+the configured terminal's live Run binding, not whether an agent runs in it:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch LAUNCH_ID --seq N \
+  --evidence 'Verified the builder exited outside Fleet' --pr PR_NUMBER
+```
+
+For a `STARTED` launch, use `--pr` for the ordinary `retire` merge proof and
+canonical settled result, or omit it for a canonical Pad-done `No-PR:` result.
+Also omit it for a `PARKED` launch with its recorded PARK receipt. Unfinished,
+unproven or `UNCONFIRMED` work stays held.
+
+A complete local Orca roster must show the exact pane gone and the slot empty.
+Unknown pane identity or membership, a held or unknown session lease, or a
+local process witness blocks recovery. If interrupted after `SETTLED`, retry
+with the current sequence and omit `--evidence` and `--pr`. Release rechecks
+Main's binding to the recorded Run, then session and journal ownership, then
+the full local vacancy roster before freeing the slot.
+
+Keep the slot, Run binding, session and journal unchanged during the command.
+Concurrent native mutations (such as opening a pane or resuming the session)
+are outside this procedure. Reconcile never opens or closes a pane, submits
+input, or launches a builder.
+
 ### Disposable builder stopped with an error
 
 Use durable steering and cooperative PARK if the builder can still act.

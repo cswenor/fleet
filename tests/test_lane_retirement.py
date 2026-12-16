@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -780,9 +781,294 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
 
-    def reconcile(self, seq, launch='launch'):
+    def reconcile(self, seq, launch='launch', **kwargs):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            return lane_reconcile.reconcile(self.c, self.slot, launch, seq)
+            return lane_reconcile.reconcile(self.c, self.slot, launch, seq, **kwargs)
+
+    def outside_exit(self):
+        self.c['orca_repo_id'] = 'repo'
+        scope = {'hostIds': ['local'], 'omittedHostIds': []}
+        self.rosters = {
+            'worktrees': {'worktrees': [self.tree | {'repoId': 'repo', 'hostId': 'local', 'isArchived': False}],
+                          'totalCount': 1, 'truncated': False, 'hostScope': scope},
+            'terminals': {'terminals': [], 'totalCount': 0, 'truncated': False, 'hostScope': scope},
+        }
+
+        def roster(c, resource, action, *args):
+            self.assertEqual(action, 'list')
+            self.assertEqual(args[-2:], ('--environment', 'local'))
+            return self.rosters['worktrees' if resource == 'worktree' else 'terminals']
+
+        self.enterContext(patch.object(lane_reconcile, 'orca', side_effect=roster))
+        self.lease = self.enterContext(patch.object(lane_reconcile, 'json_run',
+                                                  return_value={'held': [], 'unknown': []}))
+        proc = Path(self.slot) / 'proc'
+        (proc / 'self').mkdir(parents=True)
+        (proc / 'self/cmdline').write_bytes(b'fleet\0')
+        (proc / 'self/mountinfo').write_text(f'1 2 0:1 / {proc} rw - proc proc rw\n')
+        self.enterContext(patch.object(lane_reconcile, 'PROC', proc))
+        self.evidence = 'Main verified the builder exited outside Fleet'
+
+    def test_outside_exit_releases_exact_branch_merge_when_pane_is_gone(self):
+        self.outside_exit()
+        lane = self.fold()
+        stamp = datetime.fromtimestamp(lane.accepted_at + 70, timezone.utc).isoformat()
+        repo = {'id': 9, 'full_name': self.c['repo']}
+        head = 'a' * 40
+        pull = {'number': 42, 'merged_at': stamp, 'base': {'repo': repo},
+                'head': {'repo': repo, 'sha': head, 'ref': 'task'}}
+        commit = {'sha': head, 'committer': {'date': stamp}}
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        with (patch.object(lane_retirement.steering, 'request', return_value=bound),
+              patch.object(lane_retirement, 'select_merge', lane_completion.select_merge),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'gh', side_effect=[pull, commit])):
+            self.assertEqual(self.reconcile(5, pr=42, evidence=self.evidence)['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['head_sha'], head)
+        self.assertEqual(self.fold().shell['proof']['pane'], 'absent')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_merged_pr_settles_then_releases_without_input(self):
+        self.outside_exit()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            # Interrupt after the first commit by observing a newly held lease.
+            first_lease = self.lease.return_value
+            self.lease.side_effect = [first_lease, {'held': ['uuid'], 'unknown': []}, first_lease]
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            self.assertEqual(self.fold().evidence['completion']['pr'], 42)
+            with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['pr'], 42)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_pane_opened_after_release_process_proof(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        self.enterContext(patch.object(lane_retirement.steering, 'request', return_value=bound))
+        lease = self.lease.return_value
+        shell = self.terminal | {'handle': 'new-shell', 'incarnationId': 'new-incarnation',
+                                 'executionHostId': 'local'}
+
+        def session_lease(*args):
+            if self.lease.call_count == 2:
+                terminals = self.rosters['terminals']
+                terminals['terminals'].append(shell)
+                terminals['totalCount'] = 1
+            return lease
+
+        self.lease.side_effect = session_lease
+        with self.assertRaisesRegex(ValueError, 'vacant slot'):
+            self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_unscoped_pane_with_incomplete_identity(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        roster = self.rosters['terminals']
+        row = {'handle': 'different-pane', 'executionHostId': 'local',
+               'worktreeId': None, 'worktreePath': None}
+        clear = self.lease.return_value
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            before = self.journal.read_bytes()
+            for row_change in ({}, {'incarnationId': None}, {'incarnationId': ''}):
+                with self.subTest(row_change=row_change), patch.dict(
+                        roster, terminals=[row | row_change], totalCount=1):
+                    with self.assertRaisesRegex(ValueError, 'known local pane identities'):
+                        self.reconcile(5, pr=42, evidence=self.evidence)
+                    self.assertEqual(self.journal.read_bytes(), before)
+
+            self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}, clear, clear]
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            with patch.dict(roster, terminals=[row | {'incarnationId': None}], totalCount=1):
+                with self.assertRaisesRegex(ValueError, 'known local pane identities'):
+                    self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+
+            with patch.dict(roster, terminals=[row | {'incarnationId': 'other-inc'}], totalCount=1):
+                self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_rechecks_run_authority_at_both_writes(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        rebound = {'run': {'id': 'run_test', 'coordinator_handle': 'different-main'}}
+
+        with patch.object(lane_retirement.steering, 'request') as native:
+            with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
+                self.reconcile(4, pr=42, evidence=self.evidence)
+            native.assert_not_called()
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=[bound, rebound]):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'STARTED')
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=[bound, bound, rebound]):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'SETTLED')
+
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_resume_refuses_main_bound_to_another_configured_run(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        clear = self.lease.return_value
+        self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}, clear]
+
+        with patch.object(lane_retirement.steering, 'request', return_value=bound) as native:
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            native.return_value = {'run': {'id': 'run_other', 'coordinator_handle': 'main'}}
+            with patch.dict(self.c['coordinator'], run='run_other'):
+                with self.assertRaisesRegex(ValueError, 'configured Run recorded at launch'):
+                    self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+            native.return_value = bound
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_resume_rechecks_ownership_after_main_lookup(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        clear = self.lease.return_value
+        held = {'held': ['uuid'], 'unknown': []}
+        self.lease.side_effect = [clear, held]
+        with patch.object(lane_retirement.steering, 'request', return_value=bound) as native:
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            before = self.journal.read_bytes()
+            self.lease.side_effect = None
+
+            def late_owner(*args):
+                # The resumed owner does not appear in the slot roster.
+                self.lease.return_value = held
+                return bound
+
+            native.side_effect = late_owner
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(6)
+            self.assertEqual(self.journal.read_bytes(), before)
+
+            native.side_effect = None
+            self.lease.return_value = clear
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_unfinished_work(self):
+        self.outside_exit()
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        before = self.journal.read_bytes()
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            state.write(self.c, name, {'scope': attempt['scope'], 'recorded': True})
+            with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            state.write(self.c, name, attempt | {'result': {
+                'recorded': True, 'message_id': 'result', 'body': 'Work cut short; publication incomplete.',
+                'settled_at': lane.accepted_at + 70,
+            }})
+            with self.assertRaisesRegex(ValueError, 'No-PR'):
+                self.reconcile(5, evidence=self.evidence)
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_releases_exact_no_pr_completion(self):
+        self.outside_exit()
+        self.record_investigation('Verified behavior.\nNo-PR: no defect found')
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'open'}}
+        with (patch.object(lane_retirement.steering, 'request', side_effect=self.run_current),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item)):
+            with self.assertRaisesRegex(ValueError, 'done'):
+                self.reconcile(5, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            item['fields']['status'] = 'done'
+            self.assertEqual(self.reconcile(5, evidence=self.evidence)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_releases_recorded_park_without_another_report(self):
+        self.outside_exit()
+        self.record_park()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            with self.assertRaisesRegex(ValueError, 'PARK retirement does not accept --pr'):
+                self.reconcile(6, evidence=self.evidence, pr=42)
+            self.assertEqual(self.fold().phase, 'PARKED')
+            self.assertEqual(self.reconcile(6, evidence=self.evidence)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['resume_note'], 'note')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_unconfirmed_startup(self):
+        self.cut_journal(4)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            lane = log.snapshot()
+            log.append('startup_unconfirmed', {**lanelog._launch_observation(lane),
+                       'reason': 'header not yet written'}, expected_seq=4)
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        before = self.journal.read_bytes()
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            with self.assertRaisesRegex(ValueError, 'STARTED or PARKED'):
+                self.reconcile(5, evidence=self.evidence, pr=42)
+        self.assertEqual(self.journal.read_bytes(), before)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_live_or_incompletely_observed_lanes(self):
+        self.outside_exit()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        terminal = self.terminal | {'executionHostId': 'local'}
+        roster = self.rosters['terminals']
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            for changes, diagnostic in (
+                ({'truncated': True}, 'complete local Orca roster'),
+                ({'totalCount': 1}, 'complete local Orca roster'),
+                ({'hostScope': {'hostIds': ['local'], 'omittedHostIds': ['remote']}}, 'complete local Orca roster'),
+                ({'terminals': [terminal], 'totalCount': 1}, 'not live'),
+                ({'terminals': [terminal | {'handle': 'other', 'incarnationId': 'next'}], 'totalCount': 1},
+                 'vacant slot'),
+            ):
+                with self.subTest(diagnostic=diagnostic), patch.dict(roster, changes):
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        self.reconcile(5, pr=42, evidence=self.evidence)
+                    self.assertEqual(self.fold().phase, 'STARTED')
+            proc = lane_reconcile.PROC / '42'
+            proc.mkdir()
+            (proc / 'cmdline').write_bytes(b'/bin/omp\0--session-dir\0' + bytes(self.session_dir) + b'\0')
+            with self.assertRaisesRegex(ValueError, 'process still names the session or journal'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            (proc / 'cmdline').write_bytes(b'/bin/omp\0--resume\0')
+            (proc / 'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())] * 4) + '\n')
+            (proc / 'fd').mkdir()
+            (proc / 'fd/3').symlink_to(self.session_dir / 'session.jsonl')
+            with self.assertRaisesRegex(ValueError, 'still has the journal open'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            (proc / 'fd/3').unlink()
+
+            disconnected = terminal | {'worktreeId': None, 'worktreePath': None,
+                                       'connected': False, 'writable': False}
+            with patch.dict(roster, terminals=[disconnected], totalCount=1):
+                self.assertEqual(self.reconcile(5, pr=42, evidence=self.evidence)['phase'], 'FREE')
+                self.assertEqual(self.fold().shell['proof']['pane'], 'disconnected')
+        self.assertEqual(self.actions, [])
 
     def cut_journal(self, seq):
         # Model interruption before the next record reaches its commit LF.

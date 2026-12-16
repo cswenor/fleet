@@ -75,10 +75,14 @@ def _release(c, log, settled, tree, *, previous=None):
             or _exact_tree(fresh, tree['path'])['id'] != tree['id']
             or any(pane['path'] == tree['path'] for pane in fresh['panes'])):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
+    return _record_release(log, settled, {'source': 'orca_terminal_show_and_inventory',
+                                         'tab': closed['tabId'], 'leaf': closed['leafId']})
+
+
+def _record_release(log, settled, proof):
     return log.append('release', {'launch_id': settled.launch_id, 'shell': {
         **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
-        'state': 'WITNESSED-CLOSED', 'proof': {'source': 'orca_terminal_show_and_inventory',
-                                             'tab': closed['tabId'], 'leaf': closed['leafId']},
+        'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
 
 
