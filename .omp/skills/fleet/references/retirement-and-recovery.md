@@ -129,6 +129,28 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Disposable builder exited outside Fleet
+
+**Never type `/exit` into a log-mode pane.** Use `fleet retire` for normal
+retirement. If the builder already exited outside Fleet, Run-bound Main may run:
+
+```sh
+fleet --config CONFIG reconcile --slot SLOT --launch LAUNCH_ID --seq N \
+  --evidence 'Verified the builder exited outside Fleet' --pr PR_NUMBER
+```
+
+Use `--pr` for the same merge proof as `retire`; omit it for the canonical Pad-done
+`No-PR:` result or recorded PARK. For unfinished work, use `--resume-note
+COMMENT_ID` instead of `--pr`, with the local backup and Pad resume note described
+below. This records `EXITED-OUTSIDE`, not completion or PARK. An accepted but
+unconfirmed startup requires the unfinished-work path.
+
+A complete local Orca roster must show the exact pane gone from the slot and
+the slot empty; a held or unknown session lease or local process witness blocks
+recovery. If interrupted after `SETTLED`, repeat without `--evidence`, `--pr` or
+`--resume-note` using the current sequence to recheck vacancy and release.
+This recovery never submits input, closes a pane or launches a builder.
+
 ### Disposable builder stopped with an error
 
 Use durable steering and cooperative PARK if the builder can still act.

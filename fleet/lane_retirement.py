@@ -75,10 +75,14 @@ def _release(c, log, settled, tree, *, previous=None):
             or _exact_tree(fresh, tree['path'])['id'] != tree['id']
             or any(pane['path'] == tree['path'] for pane in fresh['panes'])):
         raise ValueError('exact exited pane or slot vacancy unconfirmed; reconcile required')
+    return _record_release(log, settled, {'source': 'orca_terminal_show_and_inventory',
+                                         'tab': closed['tabId'], 'leaf': closed['leafId']})
+
+
+def _record_release(log, settled, proof):
     return log.append('release', {'launch_id': settled.launch_id, 'shell': {
         **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
-        'state': 'WITNESSED-CLOSED', 'proof': {'source': 'orca_terminal_show_and_inventory',
-                                             'tab': closed['tabId'], 'leaf': closed['leafId']},
+        'state': 'WITNESSED-CLOSED', 'proof': proof,
     }}, expected_seq=settled.seq)
 
 
@@ -200,6 +204,10 @@ def _error_ended(c, lane, slot, resume_note, attestation):
     if (lane_threads._pending_decision(attempt) or 'result' in attempt
             or any(row['status'] != 'sent' for row in steering_receipts)):
         raise ValueError(f'{operation} requires Main to reconcile pending or ambiguous thread actions')
+    return _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts, operation=operation)
+
+
+def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts, *, operation):
     note = lane_threads._resume_note(c, lane, resume_note, operation=operation, require_concrete_action=True)
     note_lines = set(note.splitlines())
     outstanding = sorted(row['message_id'] for row in steering_receipts if not row.get('acknowledged_at'))

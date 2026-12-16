@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -780,9 +781,156 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertTrue(self.show_after_exit)
         self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
 
-    def reconcile(self, seq, launch='launch'):
+    def reconcile(self, seq, launch='launch', **kwargs):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            return lane_reconcile.reconcile(self.c, self.slot, launch, seq)
+            return lane_reconcile.reconcile(self.c, self.slot, launch, seq, **kwargs)
+
+    def outside_exit(self):
+        self.c['orca_repo_id'] = 'repo'
+        scope = {'hostIds': ['local'], 'omittedHostIds': []}
+        self.rosters = {
+            'worktrees': {'worktrees': [self.tree | {'repoId': 'repo', 'hostId': 'local', 'isArchived': False}],
+                          'totalCount': 1, 'truncated': False, 'hostScope': scope},
+            'terminals': {'terminals': [], 'totalCount': 0, 'truncated': False, 'hostScope': scope},
+        }
+
+        def roster(c, resource, action, *args):
+            self.assertEqual(action, 'list')
+            self.assertEqual(args[-2:], ('--environment', 'local'))
+            return self.rosters['worktrees' if resource == 'worktree' else 'terminals']
+
+        self.enterContext(patch.object(lane_reconcile, 'orca', side_effect=roster))
+        self.lease = self.enterContext(patch.object(lane_reconcile, 'json_run',
+                                                  return_value={'held': [], 'unknown': []}))
+        proc = Path(self.slot) / 'proc'
+        (proc / 'self').mkdir(parents=True)
+        (proc / 'self/cmdline').write_bytes(b'fleet\0')
+        (proc / 'self/mountinfo').write_text(f'1 2 0:1 / {proc} rw - proc proc rw\n')
+        self.enterContext(patch.object(lane_reconcile, 'PROC', proc))
+        self.evidence = 'Main verified the builder exited outside Fleet'
+
+    def test_outside_exit_merged_pr_settles_then_releases_without_input(self):
+        self.outside_exit()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            # Interrupt after the first commit by observing a newly held lease.
+            first_lease = self.lease.return_value
+            self.lease.side_effect = [first_lease, {'held': ['uuid'], 'unknown': []}, first_lease]
+            with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'SETTLED')
+            self.assertEqual(self.fold().evidence['completion']['pr'], 42)
+            with self.assertRaisesRegex(ValueError, 'stale lane sequence'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['pr'], 42)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_unfinished_requires_local_backup_and_is_not_completion(self):
+        git, backup, head, _ = self.error_checkout()
+        self.outside_exit()
+        with self.assertRaisesRegex(ValueError, 'canonical attempt to be settled'):
+            self.reconcile(5, evidence=self.evidence)
+        git('update-ref', '-d', backup)
+        with self.assertRaisesRegex(ValueError, 'requires a direct local backup'):
+            self.reconcile(5, evidence=self.evidence, resume_note='note')
+        self.assertEqual(self.fold().phase, 'STARTED')
+        git('update-ref', backup, head)
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        state.write(self.c, name, attempt | {'result': {
+            'recorded': True, 'message_id': 'result', 'body': 'Work cut short; publication incomplete.',
+            'settled_at': lane.accepted_at + 70,
+        }})
+        self.assertEqual(self.reconcile(5, evidence=self.evidence, resume_note='note')['outcome'], 'EXITED-OUTSIDE')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertIsNone(self.fold().released_completion)
+        self.assertEqual(self.fold().evidence['resume']['head'], head)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_releases_exact_no_pr_completion(self):
+        self.outside_exit()
+        self.record_investigation('Verified behavior.\nNo-PR: no defect found')
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'open'}}
+        with (patch.object(lane_retirement.steering, 'request', side_effect=self.run_current),
+              patch.object(lane_completion, '_require_clock'),
+              patch.object(lane_completion, 'json_run', return_value=item)):
+            with self.assertRaisesRegex(ValueError, 'done'):
+                self.reconcile(5, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            item['fields']['status'] = 'done'
+            self.assertEqual(self.reconcile(5, evidence=self.evidence)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['kind'], 'investigation')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_releases_recorded_park_without_another_report(self):
+        self.outside_exit()
+        self.record_park()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            with self.assertRaisesRegex(ValueError, 'PARK retirement does not accept --pr'):
+                self.reconcile(6, evidence=self.evidence, pr=42)
+            self.assertEqual(self.fold().phase, 'PARKED')
+            self.assertEqual(self.reconcile(6, evidence=self.evidence)['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['resume_note'], 'note')
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_of_unconfirmed_startup_requires_wip_custody(self):
+        self.cut_journal(4)
+        with lanelog.locked(self.c, self.slot, existing=True) as log:
+            lane = log.snapshot()
+            log.append('startup_unconfirmed', {**lanelog._launch_observation(lane),
+                       'reason': 'header not yet written'}, expected_seq=4)
+        self.error_checkout()
+        self.outside_exit()
+        with self.assertRaisesRegex(ValueError, 'requires --resume-note'):
+            self.reconcile(5, evidence=self.evidence, pr=42)
+        self.assertEqual(self.fold().phase, 'UNCONFIRMED')
+        self.assertEqual(self.reconcile(5, evidence=self.evidence, resume_note='note')['outcome'], 'EXITED-OUTSIDE')
+        self.assertEqual(self.fold().phase, 'FREE')
+        self.assertIsNone(self.fold().released_completion)
+        self.assertEqual(self.actions, [])
+
+    def test_outside_exit_refuses_live_or_incompletely_observed_lanes(self):
+        self.outside_exit()
+        self.run_bindings = {'main': {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}}
+        terminal = self.terminal | {'executionHostId': 'local'}
+        roster = self.rosters['terminals']
+        with patch.object(lane_retirement.steering, 'request', side_effect=self.run_current):
+            for changes, diagnostic in (
+                ({'truncated': True}, 'complete local Orca roster'),
+                ({'totalCount': 1}, 'complete local Orca roster'),
+                ({'hostScope': {'hostIds': ['local'], 'omittedHostIds': ['remote']}}, 'complete local Orca roster'),
+                ({'terminals': [terminal], 'totalCount': 1}, 'not live'),
+                ({'terminals': [terminal | {'handle': 'other', 'incarnationId': 'next'}], 'totalCount': 1},
+                 'vacant slot'),
+            ):
+                with self.subTest(diagnostic=diagnostic), patch.dict(roster, changes):
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        self.reconcile(5, pr=42, evidence=self.evidence)
+                    self.assertEqual(self.fold().phase, 'STARTED')
+            proc = lane_reconcile.PROC / '42'
+            proc.mkdir()
+            (proc / 'cmdline').write_bytes(b'/bin/omp\0--session-dir\0' + bytes(self.session_dir) + b'\0')
+            with self.assertRaisesRegex(ValueError, 'process still names the session or journal'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            (proc / 'cmdline').write_bytes(b'/bin/omp\0--resume\0')
+            (proc / 'status').write_text('Uid:\t' + '\t'.join([str(os.getuid())] * 4) + '\n')
+            (proc / 'fd').mkdir()
+            (proc / 'fd/3').symlink_to(self.session_dir / 'session.jsonl')
+            with self.assertRaisesRegex(ValueError, 'still has the journal open'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+            self.assertEqual(self.fold().phase, 'STARTED')
+            (proc / 'fd/3').unlink()
+
+            disconnected = terminal | {'worktreeId': None, 'worktreePath': None,
+                                       'connected': False, 'writable': False}
+            with patch.dict(roster, terminals=[disconnected], totalCount=1):
+                self.assertEqual(self.reconcile(5, pr=42, evidence=self.evidence)['phase'], 'FREE')
+                self.assertEqual(self.fold().shell['proof']['pane'], 'disconnected')
+        self.assertEqual(self.actions, [])
 
     def cut_journal(self, seq):
         # Model interruption before the next record reaches its commit LF.

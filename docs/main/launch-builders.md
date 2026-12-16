@@ -20,8 +20,10 @@ session has already exited, recover with `fleet launch`, not another restart.
 Unresolved receipts withhold the entire slot, including different-task launches.
 Use exactly one private Fleet config per repository; reconcile unresolved
 launches before removing their slots from it.
-Use exact shell/incarnation evidence or `restart`'s durable shell verification.
-For positively observed manual retirement, Main may run
+For log mode, use [disposable retirement and recovery](retire-builders.md#disposable-log-mode-reconcile);
+never type `/exit` into a log-mode pane. In legacy mode, use exact shell/incarnation
+evidence or `restart`'s durable shell verification. For positively observed manual
+legacy retirement, Main may run
 `fleet reconcile --slot PATH --launch EXACT_ID --evidence 'non-secret exit proof'`
 from its configured terminal; live/unknown/incomplete health refuses. For an
 [unresolved legacy dispatch](../../README.md#main-confirmed-ready-queue), use the reported
@@ -74,7 +76,7 @@ classified as FOLLOW-UP in review.
 
 During those commands, keep the lane's remotes and other shared Git
 configuration unchanged from every checkout.
-For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
+For a finished idle legacy builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
 states refuse, including stale working screens; never inject Esc or /exit into
