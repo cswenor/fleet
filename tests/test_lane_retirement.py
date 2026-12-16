@@ -826,6 +826,25 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.fold().released_completion['pr'], 42)
         self.assertEqual(self.actions, [])
 
+    def test_outside_exit_rechecks_run_authority_at_both_writes(self):
+        self.outside_exit()
+        bound = {'run': {'id': 'run_test', 'coordinator_handle': 'main'}}
+        rebound = {'run': {'id': 'run_test', 'coordinator_handle': 'different-main'}}
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=[bound, rebound]):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'STARTED')
+
+        with patch.object(lane_retirement.steering, 'request', side_effect=[bound, bound, rebound]):
+            with self.assertRaisesRegex(CommandError, 'caller_not_bound_to_configured_run'):
+                self.reconcile(5, pr=42, evidence=self.evidence)
+        self.assertEqual(self.fold().phase, 'SETTLED')
+
+        with patch.object(lane_retirement.steering, 'request', return_value=bound):
+            self.assertEqual(self.reconcile(6)['phase'], 'FREE')
+        self.assertEqual(self.actions, [])
+
     def test_outside_exit_unfinished_requires_local_backup_and_is_not_completion(self):
         git, backup, head, _ = self.error_checkout()
         self.outside_exit()
@@ -842,7 +861,17 @@ class LaneRetirementTests(unittest.TestCase):
             'recorded': True, 'message_id': 'result', 'body': 'Work cut short; publication incomplete.',
             'settled_at': lane.accepted_at + 70,
         }})
-        self.assertEqual(self.reconcile(5, evidence=self.evidence, resume_note='note')['outcome'], 'EXITED-OUTSIDE')
+        clear = self.lease.return_value
+        self.lease.side_effect = [clear, {'held': ['uuid'], 'unknown': []}, clear, clear]
+        with self.assertRaisesRegex(ValueError, 'session still has an owner'):
+            self.reconcile(5, evidence=self.evidence, resume_note='note')
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        git('update-ref', '-d', backup)
+        with self.assertRaisesRegex(ValueError, 'requires a direct local backup'):
+            self.reconcile(6)
+        self.assertEqual(self.fold().phase, 'SETTLED')
+        git('update-ref', backup, head)
+        self.assertEqual(self.reconcile(6)['outcome'], 'EXITED-OUTSIDE')
         self.assertEqual(self.fold().phase, 'FREE')
         self.assertIsNone(self.fold().released_completion)
         self.assertEqual(self.fold().evidence['resume']['head'], head)

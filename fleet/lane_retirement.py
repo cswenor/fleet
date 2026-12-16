@@ -222,20 +222,25 @@ def _resume_evidence(c, lane, slot, resume_note, attestation, steering_receipts,
             raise ValueError(f'{operation} requires a dedicated "MESSAGE_ID: disposition" line in the Pad note for: '
                              + ', '.join(missing))
     backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
-
-    def verify_backup(head):
-        line = f'{backup} {head}'
-        refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
-        if line + ' ' not in refs.splitlines() or line not in note_lines:
-            raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
-
-    branch, head = lane_threads._clean_checkout(
-        lane, slot, verify_backup, operation=operation,
-        dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
-    )
+    branch, head = _resume_checkout(lane, slot, backup, operation=operation, note_lines=note_lines)
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
             'backup_ref': backup, 'resume_note': resume_note, 'outstanding_steering': outstanding,
             'attestation': attestation}
+
+
+def _resume_checkout(lane, slot, backup, *, operation, note_lines=None, recorded_head=None):
+    def verify_backup(head):
+        line = f'{backup} {head}'
+        refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
+        if (line + ' ' not in refs.splitlines()
+                or (note_lines is not None and line not in note_lines)
+                or (recorded_head is not None and head != recorded_head)):
+            raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
+
+    return lane_threads._clean_checkout(
+        lane, slot, verify_backup, operation=operation,
+        dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
+    )
 
 
 def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, error_ended=False,

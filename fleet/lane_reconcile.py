@@ -162,17 +162,29 @@ def _settle_outside(c, log, lane, slot, actor, evidence, pr, resume_note):
     if resume_note is not None:
         if lane.phase == 'PARKED':
             raise ValueError('PARKED task requires its retirement completion proof')
+        proof = _outside_proof(c, lane, slot)
         details = {'outcome': 'EXITED-OUTSIDE', 'resume': lane_retirement._resume_evidence(
             c, lane, slot, resume_note, attestation, receipts, operation='outside exit')}
     elif lane.phase not in ('STARTED', 'PARKED'):
         raise ValueError('unconfirmed task outside exit requires --resume-note')
     else:
         details['completion'] = lane_retirement._completion(c, lane, pr)
-    proof = _outside_proof(c, lane, slot)
+        proof = _outside_proof(c, lane, slot)
+    steering._main(c, operation='outside exit reconcile')
     return log.append('settled_outcome', {**lanelog._launch_observation(lane), 'evidence': {
         **lane_retirement._exact(lane), 'disposition': 'EXITED', 'proof': proof,
         'attestation': attestation, **details,
     }}, expected_seq=lane.seq)
+
+
+def _release_outside(c, log, lane, slot):
+    proof = _outside_proof(c, lane, slot)
+    resume = lane.evidence.get('resume')
+    if resume is not None:
+        lane_retirement._resume_checkout(lane, slot, resume['backup_ref'],
+                                         operation='outside exit release', recorded_head=resume['head'])
+    steering._main(c, operation='outside exit reconcile')
+    return lane_retirement._record_release(log, lane, proof)
 
 
 def reconcile(c, slot, launch_id, seq, *, evidence=None, pr=None, resume_note=None):
@@ -208,10 +220,9 @@ def reconcile(c, slot, launch_id, seq, *, evidence=None, pr=None, resume_note=No
             lane_threads.require_no_pending_park(c, lane)
         if evidence is not None:
             settled = _settle_outside(c, log, lane, slot, actor, evidence, pr, resume_note)
-            updated = lane_retirement._record_release(log, settled, _outside_proof(c, settled, slot))
+            updated = _release_outside(c, log, settled, slot)
         elif lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == _OUTSIDE_EXIT:
-            steering._main(c, operation='outside exit reconcile')
-            updated = lane_retirement._record_release(log, lane, _outside_proof(c, lane, slot))
+            updated = _release_outside(c, log, lane, slot)
         elif lane.phase == 'RESERVED':
             updated = log.append('cancel_reservation', {'launch_id': launch_id,
                                  'reason': 'no committed dispatch intent'}, expected_seq=seq)
