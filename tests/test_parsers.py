@@ -45,9 +45,17 @@ class HealthTests(unittest.TestCase):
                     self.assertEqual(health.omp_ui(footer + '\n╰─'), expected)
         self.assertEqual(health.omp_ui(' ⠙ 30s > ◑ GPT-6.1 Sol >\n╰─'), 'working')
 
+    def test_narrow_footer_without_model_segment(self):
+        working = ' ⠋ 31h > 📁 …ters ▶─────────49%┃─────1M ×21─\n╰─'
+        idle = ' π > 📁 …ters ▶──49%\n╰─'
+        self.assertEqual(health.omp_ui(working), 'working')
+        self.assertEqual(health.omp_ui(idle), 'idle')
+        self.assertEqual(health.omp_ui(idle + '\nnew transcript'), 'unknown')
+
     def test_thinking_indicator_does_not_replace_footer_structure(self):
         for text in (
                 ' prose > ◒ Opus 5.5 >\n╰─',
+                ' π > prose\n╰─',
                 ' π ◒ Opus 5.5 >\n╰─',
                 ' π > ◒ Opus 5.5 >',
                 ' π > ◒ Opus 5.5 >\nnot a border',
