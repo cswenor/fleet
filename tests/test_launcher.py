@@ -713,7 +713,7 @@ class RestartTests(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             self.s['quota']['fetched_at'] = time.time()
             with (redirect_stdout(stdout), redirect_stderr(stderr),
-                  patch.object(sys, 'argv', argv), patch.object(cli, 'load', return_value=self.c),
+                  patch.object(sys, 'argv', argv), patch.object(config, 'load', return_value=self.c),
                   patch.object(snapshot, 'collect', return_value=self.s),
                   patch.object(launcher, 'orca', side_effect=self._native_logged_start),
                   patch.object(health, 'orca', side_effect=self._native_logged_start),
