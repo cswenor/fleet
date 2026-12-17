@@ -566,8 +566,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return (next_piece_branch, selected if dry_run else _untracked(slot),
                 next_piece_candidates[0]['main_repo_id'])
     # Task-thread readers trim branch output; refuse an identity they cannot recover.
-    if raw_branch != current or not current.isprintable():
-        raise ValueError('launch withheld: branch name contains surrounding whitespace or non-printable characters')
+    if raw_branch != current:
+        raise ValueError('launch withheld: branch name contains surrounding whitespace')
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)

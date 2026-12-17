@@ -425,7 +425,7 @@ class RetirementTests(unittest.TestCase):
 
     def test_relaunch_refuses_unsafe_branch_name_before_exit(self):
         git = self.relaunch_repo()
-        for branch in ('task-1-wip\u00a0', '\u00a0task-1-wip', 'task-1-wi\u200bp'):
+        for branch in ('task-1-wip\u00a0', '\u00a0task-1-wip'):
             with self.subTest(branch=branch):
                 git('branch', '-m', branch)
                 self.assertEqual(git('branch', '--show-current'), (branch + '\n').encode())
@@ -665,8 +665,11 @@ class RetirementTests(unittest.TestCase):
     def test_cli_restart_withholds_replacement_if_final_quota_expires_during_probe(self):
         self.cli_restart_and_park(expire_quota=True)
 
+    def test_cli_same_ref_park_resumes_moved_branch_without_trimming_its_identity(self):
+        self.cli_restart_and_park(parked_branch='task-1-wi\u200bp')
+
     def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None,
-                             expire_quota=False):
+                             expire_quota=False, parked_branch=None):
         from fleet import cli, parking, quota
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
@@ -761,9 +764,11 @@ class RetirementTests(unittest.TestCase):
                     self.assertFalse(branch_push_override or live_repo_id != 123 or invalid_cache or expire_quota,
                                      'unexpected replacement input')
                     self.assertTrue(self.exited)
-                    self.assertEqual(git('branch', '--show-current').strip(), b'task-1-piece-old')
+                    self.assertEqual(git('branch', '--show-current').strip(),
+                                     (parked_branch or 'task-1-piece-old').encode())
                     return {'accepted': True}
-                self.assertEqual(git('branch', '--show-current').strip(), b'task-1-wip')
+                self.assertEqual(git('branch', '--show-current').strip(),
+                                 (parked_branch or 'task-1-wip').encode())
                 reply = self.orca(c, *args)
                 self.builder['shell_ready'] = True
                 return reply
@@ -788,6 +793,28 @@ class RetirementTests(unittest.TestCase):
                 patch.object(restart, 'orca', side_effect=native):
             self.launch.side_effect = self.launch_builder
             args = ('restart', 'TASK-1', '--slot', self.slot, '--finished-ref', 'TASK-1')
+            if parked_branch:
+                with patch.dict(os.environ, ORCA_TERMINAL_HANDLE='target'), \
+                        patch.object(restart.threads, 'request', return_value={
+                            'run': None, 'message': {'id': 'thread-message'}}), \
+                        patch.object(restart.threads, 'orca', side_effect=self.orca), \
+                        patch.object(restart.threads, 'pad'), \
+                        patch.object(parking, 'request', return_value={'message': {'id': 'park-message'}}), \
+                        patch.object(parking, 'json_run', side_effect=pad_read):
+                    invoke('thread', 'open', 'TASK-1', '--slot', self.slot)
+                    invoke('thread', 'result', 'TASK-1', '--body', 'Pause for a branch move')
+                    git('branch', '-m', parked_branch)
+                    git('push', origin, 'HEAD')
+                    invoke('thread', 'reopen', 'TASK-1', '--authorized-by', 'main-approval')
+                    parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+                result = invoke(*args)
+                self.assertEqual(parked['branch'], parked_branch)
+                self.assertEqual(result['retirement']['completion']['park'], parked)
+                self.assertEqual(result['launch']['branch'], parked_branch)
+                self.assertEqual(result['launch']['untracked_files'], [])
+                self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+                self.assertEqual([call[-3:] for call in self.sent], [('--text', '/exit', '--enter')])
+                return
             if invalid_cache:
                 error = invoke(*args, expected=2)
                 self.assertIn('openai-codex usage cache unavailable (busy or invalid)', error)
