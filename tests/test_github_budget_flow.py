@@ -112,7 +112,7 @@ class BudgetFlowTests(unittest.TestCase):
                     raise AssertionError(endpoint)
 
                 c = {'repo': 'owner/repo', 'root': directory, '_state': directory}
-                with patch.object(cli, 'load', return_value=c), \
+                with patch('fleet.config.load', return_value=c), \
                         patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'app_installation'})), \
                         patch('sys.argv', ['fleet', 'watch-pr', '7', '--timeout', '1']), \
                         patch.dict(github._pr_group_cache, clear=True), \

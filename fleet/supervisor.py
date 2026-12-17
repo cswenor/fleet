@@ -666,6 +666,9 @@ def push(c, s, receipt):
     # Only send credentials over TLS; never follow redirects carrying Authorization.
     if not url.startswith('https://'):
         raise ValueError('status.url must use https')
+    # Paths and process identity are private to the supervisor host.
+    if 'deployment' in s:
+        s = {key: value for key, value in s.items() if key != 'deployment'}
     github_view = s.get('github') or {}
     prs = github_view.get('prs', [])
     if any('churn' in p for p in prs):
@@ -1024,7 +1027,7 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
+def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
     if logged and deliver:
         raise ValueError('disposable log-mode serve requires --no-deliver')
@@ -1035,6 +1038,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         # Never read or advance the legacy delivery ledger in log mode.
         lanes = s['lane_log']
         _collection_timing(c, s, previous_snapshot, collection_started)
+        if deployment is not None:
+            s['deployment'] = deployment
         state.write(c, 'snapshot', s)
         report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
                   'lane_log': lanes}
@@ -1230,6 +1235,8 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
         pending = [event for event in pending
                    if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
         ledger['pending'] = pending
+    if deployment is not None:
+        s['deployment'] = deployment
     state.write(c, 'snapshot', s)
     state.write(c, 'supervisor', ledger)
     inventory = s.get('inventory')
@@ -1406,7 +1413,7 @@ def cycle(c, deliver=True, *, github_scheduler=None, push_status=False):
     return s, report
 
 
-def serve(c, deliver=True, once=False, *, push_status=False):
+def serve(c, deliver=True, once=False, *, deployment, push_status=False):
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -1416,7 +1423,8 @@ def serve(c, deliver=True, once=False, *, push_status=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)
+            _, report = cycle(c, deliver, deployment=deployment, github_scheduler=github_scheduler,
+                              push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:
                 break

@@ -127,7 +127,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
     def test_pending_timeout_cli_reports_holder_and_retry_exit(self):
         receipt = self.send()
         with self.launcher_holder() as holder, \
-                patch.object(cli, 'load', return_value=self.c), \
+                patch('fleet.config.load', return_value=self.c), \
                 patch('sys.argv', ['fleet', 'thread', 'pending']), self.as_main():
             metadata = state.read(self.c, 'launcher-holder')
             self.assertEqual(metadata['pid'], holder.pid)
@@ -148,7 +148,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
     def test_publication_contention_blocks_ack_not_read_only_check(self):
         receipt = self.send()
         with self.launcher_holder('launch-publication') as holder, \
-                patch.object(cli, 'load', return_value=self.c), \
+                patch('fleet.config.load', return_value=self.c), \
                 patch('sys.argv', ['fleet', 'thread', 'check', 'TASK-1', '--ack', receipt['token']]):
             started = time.monotonic()
             self.assertEqual(steering.check(self.c, 'TASK-1')['messages'][0]['token'],
@@ -431,7 +431,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
         first = self.send('First constraint.')
         second = self.send('Second constraint.')
         argv = ['fleet', 'thread', 'check', 'TASK-1']
-        with patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv):
+        with patch('fleet.config.load', return_value=self.c), patch('sys.argv', argv):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(), 0)
@@ -474,7 +474,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='launch'):
     def test_cli_send_pending_and_explicit_ack(self):
         def invoke(*args):
             output = io.StringIO()
-            with patch.object(cli, 'load', return_value=self.c), \
+            with patch('fleet.config.load', return_value=self.c), \
                     patch('sys.argv', ['fleet', 'thread', *args]), \
                     contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(), 0)

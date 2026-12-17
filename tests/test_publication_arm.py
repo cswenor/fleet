@@ -198,7 +198,7 @@ class ArmingTests(unittest.TestCase):
         for entry in ({'id': 'new-entry', 'headCommit': {'oid': 'c' * 40}}, None):
             with self.subTest(entry=entry):
                 self.queue_entry = entry
-                with (patch.object(cli, 'load', return_value=self.c),
+                with (patch('fleet.config.load', return_value=self.c),
                       patch.object(sys, 'argv', ['fleet', 'review-bot', 'arm', '7', '--head', HEAD]),
                       redirect_stdout(StringIO()) as output):
                     code = cli.main()

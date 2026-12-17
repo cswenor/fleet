@@ -128,7 +128,7 @@ with state.lock({'_state': sys.argv[1]}, sys.argv[2], operation='thread reply re
 
                     with patch.object(sys, 'argv', ['fleet', command, 'TASK-1',
                                                    '--slot', slot, *extra]), \
-                            patch.object(cli, 'load', return_value=self.c), \
+                            patch('fleet.config.load', return_value=self.c), \
                             patch.object(sys, 'platform', 'linux'), \
                             patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
                             patch('fleet.steering._main'), \

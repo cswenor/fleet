@@ -570,7 +570,7 @@ class RetirementTests(unittest.TestCase):
             fsync(fd)
 
         errors = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
                                               '--finished-ref', 'TASK-1']), \
                 patch.object(os, 'fsync', side_effect=fail_on_directory), redirect_stderr(errors):
@@ -738,7 +738,7 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(cli.main(), expected, errors.getvalue())
             return errors.getvalue() if expected else json.loads(output.getvalue())
 
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(restart.snapshot, 'collect', side_effect=snapshot_at_checkout), \
                 patch.object(restart.launcher, '_prepare_branch', side_effect=prepare), \
                 patch.object(restart.launcher, 'run', side_effect=git_transport), \
@@ -1007,7 +1007,7 @@ class RetirementTests(unittest.TestCase):
 
         def invoke():
             errors = io.StringIO()
-            with patch.object(cli, 'load', return_value=self.c), \
+            with patch('fleet.config.load', return_value=self.c), \
                     patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
                                                   '--finished-ref', 'TASK-1']), \
                     patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
@@ -1081,7 +1081,7 @@ class RetirementTests(unittest.TestCase):
                     else:
                         git('config', '--add', key, value)
                 errors = io.StringIO()
-                with patch.object(cli, 'load', return_value=self.c), \
+                with patch('fleet.config.load', return_value=self.c), \
                         patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-1', '--slot', self.slot,
                                                       '--finished-ref', 'TASK-1']), \
                         patch.object(restart.launcher, '_prepare_branch', wraps=self.prepare_branch), \
@@ -1839,7 +1839,7 @@ class RetirementTests(unittest.TestCase):
                 self.launch.reset_mock()
                 self.launch.side_effect = error
                 stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(cli, 'load', return_value=self.c), \
+                with patch('fleet.config.load', return_value=self.c), \
                         patch.object(cli.sys, 'argv', ['fleet', '--config', config, 'restart',
                             'TASK-2', '--slot', self.slot, '--finished-ref', 'TASK-1']), \
                         redirect_stdout(stdout), redirect_stderr(stderr):
@@ -1863,7 +1863,7 @@ class RetirementTests(unittest.TestCase):
         from fleet import cli
         self.launch.return_value = {}
         stderr = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2',
                     '--slot', self.slot, '--finished-ref', 'TASK-1']), redirect_stderr(stderr):
             self.assertNotEqual(cli.main(), 0)
@@ -1879,7 +1879,7 @@ class RetirementTests(unittest.TestCase):
         self.launch.side_effect = RuntimeError(
             '\x1b[31mcheckout refused TOKEN=do-not-persist\x1b[0m\nprivate second line')
         stderr = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2',
                     '--slot', self.slot, '--finished-ref', 'TASK-1']), redirect_stderr(stderr):
             self.assertNotEqual(cli.main(), 0)
@@ -1894,7 +1894,7 @@ class RetirementTests(unittest.TestCase):
         self.residue = '16;8t'
         self.cleanup_works = False
         stderr = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2',
                     '--slot', self.slot, '--finished-ref', 'TASK-1']), redirect_stderr(stderr):
             self.assertNotEqual(cli.main(), 0)
@@ -1923,7 +1923,7 @@ class RetirementTests(unittest.TestCase):
             raise CommandError('after-launch hook failed')
         self.launch.side_effect = fail_after_publication
         stderr = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2',
                     '--slot', self.slot, '--finished-ref', 'TASK-1']), redirect_stderr(stderr):
             self.assertNotEqual(cli.main(), 0)
@@ -1940,7 +1940,7 @@ class RetirementTests(unittest.TestCase):
         error.stderr = 'fatal: invalid reference: refs/remotes/origin/main'
         self.launch.side_effect = error
         stderr = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), \
+        with patch('fleet.config.load', return_value=self.c), \
                 patch.object(cli.sys, 'argv', ['fleet', 'restart', 'TASK-2',
                     '--slot', self.slot, '--finished-ref', 'TASK-1']), redirect_stderr(stderr):
             self.assertNotEqual(cli.main(), 0)

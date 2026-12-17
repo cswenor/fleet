@@ -2400,7 +2400,7 @@ class BranchPreparationTests(unittest.TestCase):
         retirements = state.read(self.c, 'retirements')
         args = ['fleet', 'reconcile', '--slot', slot, '--launch', launch_id,
                 '--clear-fresh-plan', '--evidence', 'verified old process exit and clean shell']
-        with patch.object(cli, 'load', return_value=self.c), patch.object(sys, 'argv', args), \
+        with patch('fleet.config.load', return_value=self.c), patch.object(sys, 'argv', args), \
                 patch.dict(os.environ, ORCA_TERMINAL_HANDLE='main'), \
                 patch.object(dispatcher.health, 'collect', return_value={'builders': []}):
             state.write(self.c, 'parks', {})
