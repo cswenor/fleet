@@ -530,7 +530,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         return run(['git', *args], slot, env=env, **kwargs)
 
     # An inherited Git override must not select the no-switch route for another checkout.
-    current = git('branch', '--show-current').strip()
+    raw_branch = git('branch', '--show-current').removesuffix('\n')
+    current = raw_branch.strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
     previous = (state.read(c, 'launches', {}).get(slot, {})
@@ -564,6 +565,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         # Published ignore rules determine what the fresh builder can see.
         return (next_piece_branch, selected if dry_run else _untracked(slot),
                 next_piece_candidates[0]['main_repo_id'])
+    # Task-thread readers trim branch output; refuse an identity they cannot recover.
+    if raw_branch != current or not current.isprintable():
+        raise ValueError('launch withheld: branch name contains surrounding whitespace or non-printable characters')
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)

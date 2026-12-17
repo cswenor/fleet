@@ -423,6 +423,19 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(rules.read_text(), 'unstaged work')
         self.assertEqual(git('show', ':RULES.md'), before_index)
 
+    def test_relaunch_refuses_unsafe_branch_name_before_exit(self):
+        git = self.relaunch_repo()
+        for branch in ('task-1-wip\u00a0', '\u00a0task-1-wip', 'task-1-wi\u200bp'):
+            with self.subTest(branch=branch):
+                git('branch', '-m', branch)
+                self.assertEqual(git('branch', '--show-current'), (branch + '\n').encode())
+                with self.assertRaisesRegex(ValueError, 'branch name contains.*old session untouched'):
+                    self.run_relaunch()
+                self.assertFalse(self.exited)
+                self.assertEqual(self.sent, [])
+                self.launch.assert_not_called()
+                self.assertEqual(state.read(self.c, 'retirements', {}), {})
+
     def test_relaunch_refuses_hidden_tracked_work_before_exit(self):
         git = self.relaunch_repo()
         rules = Path(self.slot) / 'RULES.md'
