@@ -135,8 +135,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-499 / TASK-279:** [Log-mode `thread ready`](main/task-threads.md)
-rejects handoffs whose first-line action is empty or consists only of
-placeholders. Main still decides whether the proposed work is in scope.
+rejects empty first-line actions and applies a fixed lexical placeholder
+check. Main still decides whether the proposed action is real and in scope.
 
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative

@@ -15,8 +15,8 @@ _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
 _ACTION_PLACEHOLDER = re.compile(
-    r'\b(?:t[.\s]*b[.\s]*[da]|t[.\s]*o[.\s]*d[.\s]*o|placeholder|next step|'
-    r'to be (?:determined|announced|decided))\b',
+    r'\b(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|placeholder|next\s+step|'
+    r'to\s+be\s+(?:determined|announced|decided|confirmed))\b',
     re.I,
 )
 

@@ -535,7 +535,7 @@ select a handoff, or authorize delivery.
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`. The first
-line must name an action beyond placeholders such as `TBD` or `<next step>`,
+line must pass the [lexical placeholder check](../main/task-threads.md),
 and the timestamp must be at least 60 seconds after the investigation handoff
 boundary. The selector checks the finished item's live `done` status after
 observing the qualifying comment. The operator must not edit or delete the
