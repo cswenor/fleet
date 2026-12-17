@@ -1,7 +1,5 @@
-import json
 import os
 from pathlib import Path
-from shlex import split
 import signal
 import tempfile
 import unittest
@@ -32,7 +30,6 @@ class LogServiceTests(unittest.TestCase):
         self.calls = []
         self.absent = {}
         self.effective = {}
-        self.legacy_argv = None
         self.cache_miss = False
         self.active = True
         self.exec_ok = True
@@ -58,24 +55,7 @@ class LogServiceTests(unittest.TestCase):
     def candidate_enabled(self):
         return self.enable_link.is_symlink()
 
-    def legacy_args(self):
-        if self.legacy_argv is not None:
-            return self.legacy_argv
-        start = next(line for line in self.fragment.read_text().splitlines() if line.startswith('ExecStart='))
-        return split(start.removeprefix('ExecStart='))
-
     def systemctl(self, argv, **kwargs):
-        if argv[:3] == ['busctl', '--user', '--json=short']:
-            bus = 'org.freedesktop.systemd1'
-            path = '/org/freedesktop/systemd1/unit/fleet_2downer_2dproject_2eservice'
-            if argv[3] == 'call':
-                self.assertEqual(argv[4:], [bus, '/org/freedesktop/systemd1', bus + '.Manager',
-                                            'GetUnit', 's', self.name])
-                return json.dumps({'type': 'o', 'data': [path]})
-            self.assertEqual(argv[3:], ['get-property', bus, path, bus + '.Service', 'ExecStart'])
-            self.calls.append('exec-start')
-            args = self.legacy_args()
-            return json.dumps({'type': 'a(sasbttttuii)', 'data': [[args[0], args, False, 0, 0, 0, 0, 0, 0, 0]]})
         if argv == ['systemctl', '--version']:
             return self.version
         self.assertEqual(argv[:2], ['systemctl', '--user'])
@@ -94,8 +74,7 @@ class LogServiceTests(unittest.TestCase):
             self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
         elif verb == 'show':
             keys = argv[5].split('=', 1)[1].split(',')
-            data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no',
-                    'NeedDaemonReload': 'no'}
+            data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no'}
             if 'stop' in self.calls:
                 self.calls.append('check-stopped')
                 data['ActiveState'] = 'active' if self.candidate_active else 'inactive'
@@ -115,14 +94,6 @@ class LogServiceTests(unittest.TestCase):
                                        f'serve --no-deliver --require-log-mode --state-home {self.state_home} ; '
                                        'ignore_errors=no ; start_time=[n/a] ; '
                                        'stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'))
-                if self.config.get('lane_log') != 'log':
-                    lines = self.fragment.read_text().splitlines()
-                    description = next(line.removeprefix('Description=') for line in lines
-                                       if line.startswith('Description='))
-                    args = self.legacy_args()
-                    data.update(Description=description,
-                                ExecStart=(f'{{ path={args[0]} ; argv[]={" ".join(args)} ; '
-                                           'ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }'))
                 data.update(self.effective)
             elif not self.fragment.exists():
                 self.calls.append('check-absent')
@@ -244,7 +215,6 @@ class LogServiceTests(unittest.TestCase):
 
     def test_legacy_reinstall_uses_per_service_state_home_on_older_systemd(self):
         self.config.pop('lane_log')
-        self.config['_path'] = "/private/Project $data/fleet.yml"
         self.version = 'systemd 249 (249.11)\n'
         self.manager['XDG_CONFIG_HOME'] = str(self.root / 'manager-config')
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
@@ -254,60 +224,6 @@ class LogServiceTests(unittest.TestCase):
         service.install(self.config, deliver=True, environment_file=str(environment))
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
-
-    def test_legacy_reinstall_refuses_a_name_collision_or_other_config(self):
-        self.config.update(repo='team-a/widget', lane_log='legacy')
-        self.name = 'fleet-team-a-widget.service'
-        self.fragment = self.units / self.name
-        service.install(self.config)
-        original = self.fragment.read_bytes()
-        for change, prop in (({'repo': 'team/a-widget', '_path': '/private/other.yml'}, 'Description'),
-                             ({'_path': '/private/other.yml'}, 'ExecStart')):
-            with self.subTest(change=change):
-                self.calls.clear()
-                with self.assertRaisesRegex(ValueError, prop):
-                    service.install({**self.config, **change}, deliver=True)
-                self.assertEqual(self.fragment.read_bytes(), original)
-                expected = ['verify'] if prop == 'Description' else ['verify', 'exec-start']
-                self.assertEqual(self.calls, expected)
-
-    def test_legacy_reinstall_refuses_a_config_redirected_by_a_drop_in(self):
-        self.config.pop('lane_log')
-        service.install(self.config)
-        original = self.fragment.read_bytes()
-        self.legacy_argv = ['/bin/fleet', '--config', '/private/other.yml', 'serve', '--no-deliver']
-        self.calls.clear()
-        with self.assertRaisesRegex(ValueError, 'ExecStart'):
-            service.install(self.config, deliver=True)
-        self.assertEqual(self.fragment.read_bytes(), original)
-        self.assertEqual(self.calls, ['verify', 'exec-start'])
-
-    def test_legacy_reinstall_distinguishes_identically_displayed_argv(self):
-        self.config.pop('lane_log')
-        service.install(self.config)
-        original = self.fragment.read_bytes()
-        self.legacy_argv = ['/bin/fleet', '--config', '/private/fleet.yml', 'serve',
-                            '--state-home=/var/lib/fleet serve', '--no-deliver']
-        candidate = {**self.config, '_path': '/private/fleet.yml serve --state-home=/var/lib/fleet'}
-        self.calls.clear()
-        with self.assertRaisesRegex(ValueError, 'ExecStart'):
-            service.install(candidate)
-        self.assertEqual(self.fragment.read_bytes(), original)
-        self.assertEqual(self.calls, ['verify', 'exec-start'])
-
-    def test_legacy_first_install_does_not_replace_a_concurrent_install(self):
-        self.config.pop('lane_log')
-
-        def other_installer_writes():
-            self.fragment.parent.mkdir(parents=True)
-            self.fragment.write_text('other installer owns the unit')
-            return '/bin'
-
-        with patch.object(service, 'service_path', side_effect=other_installer_writes):
-            with self.assertRaises(FileExistsError):
-                service.install(self.config)
-        self.assertEqual(self.fragment.read_text(), 'other installer owns the unit')
-        self.assertEqual(self.calls, ['check-absent'])
 
     def test_log_install_refuses_older_systemd_before_publishing(self):
         self.version = 'systemd 254 (254.7)\n'

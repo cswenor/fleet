@@ -1,7 +1,6 @@
 """Install one non-privileged foreground supervisor per configured project."""
 from pathlib import Path
 import http.client
-import json
 import os
 import re
 import shutil
@@ -64,8 +63,6 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
-    fragment = units / unit_name
-    write_mode = 'w'
     if supervisor_unit and not new_log_unit:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
@@ -75,7 +72,6 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
-        write_mode = _legacy_supervisor_write_mode(fragment, description, arguments[1])
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
@@ -115,6 +111,7 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         # EnvironmentFile is one literal path, not an ExecStart argv or Environment assignment.
         environment_directive = 'EnvironmentFile=' + environment_file.replace('%', '%%')
     exec_start = ' '.join(quote(arg, expand_dollars=True) for arg in args)
+    fragment = units / unit_name
     gate = units / (unit_name + '.d') / 'activation-approved'
     condition = ''
     if new_log_unit:
@@ -143,8 +140,7 @@ WantedBy=default.target
         _install_new_log(fragment, gate, unit, exec_start, args, directory)
     else:
         units.mkdir(parents=True, exist_ok=True)
-        with fragment.open(write_mode) as out:
-            out.write(unit)
+        fragment.write_text(unit)
         _systemctl('daemon-reload')
         _systemctl('enable', unit_name)
         _systemctl('restart', unit_name)
@@ -195,36 +191,6 @@ def _show(name, *properties):
     return dict(line.split('=', 1) for line in
                 _systemctl('show', '--all', '--full', '--property=' + ','.join(properties), name).splitlines()
                 if '=' in line)
-
-
-def _legacy_supervisor_write_mode(fragment, description, config_path):
-    name = fragment.name
-    observed = _show(name, 'LoadState', 'FragmentPath', 'DropInPaths',
-                     'NeedDaemonReload', 'Description')
-    if (observed.get('LoadState') == 'not-found' and observed.get('FragmentPath') == ''
-            and observed.get('DropInPaths') == ''):
-        # Reserve the name even if another first install also saw an absent unit.
-        return 'x'
-    _require(name, observed, {'LoadState': 'loaded', 'FragmentPath': str(fragment),
-                              'NeedDaemonReload': 'no', 'Description': description})
-    commands = _systemd_exec_start(name)
-    if len(commands) == 1:
-        executable, argv, ignore_errors, *_ = commands[0]
-        expected = [executable, '--config', config_path.replace('$', '$$'), 'serve']
-        if not ignore_errors and argv in (expected, [*expected, '--no-deliver']):
-            return 'w'
-    raise ValueError(f'{name}: effective ExecStart does not match this Fleet config; '
-                     'reconcile the unit before retrying')
-
-
-def _systemd_exec_start(name):
-    # The D-Bus property preserves argument boundaries that systemctl show drops.
-    bus = 'org.freedesktop.systemd1'
-    client = ['busctl', '--user', '--json=short']
-    unit = json.loads(run([*client, 'call', bus, '/org/freedesktop/systemd1',
-                           bus + '.Manager', 'GetUnit', 's', name]))
-    path, = unit['data']
-    return json.loads(run([*client, 'get-property', bus, path, bus + '.Service', 'ExecStart']))['data']
 
 
 def _require(name, observed, expected):

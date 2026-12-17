@@ -13,14 +13,6 @@ path for the supervisor, Main and builders. Keep backups offline. A different
 `--config` path does not isolate a repository's launch, thread or supervisor
 state; do not point another config at that state.
 
-Linux legacy installations retain their existing unit names. Two repositories
-can flatten to the same name (for example, `team-a/widget` and `team/a-widget`).
-Fleet refuses to replace a unit if its effective next-start definition names
-another repository or config. Reconcile the existing owner before retrying.
-Finish or stop any in-flight Fleet install and stop the old service before
-reassigning a unit by hand. Reloading systemd does not stop an already running
-supervisor.
-
 Before upgrading Fleet, [drain pending legacy decisions](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
 Use the same procedure after upgrade if a decision remained pending.
 
