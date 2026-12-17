@@ -3,11 +3,13 @@
 Use this route only from a log-mode lane configured for **manual publication**,
 with a GitHub.com PR targeting a repository other than `config.repo`. Before
 launch, Main records the external `OWNER/REPO`, authorized target branch,
-external head branch, target publication requirements and compatible merge
-method (squash or merge commit) in the Pad brief. Verify access to that repo
-and its checks; link this route in the brief. If target policy requires a queue,
-forbids synchronous merge or requires protection the guard cannot supply,
-withhold and ask Main. This route does not override an auto-merge launch prompt.
+task-owned external head branch, target publication requirements and compatible
+merge method (squash or merge commit) in the Pad brief. The head branch must be
+distinct from the authorized target and any other integration branch. Verify
+access to that repo and its checks; link this route in the brief. If target
+policy requires a queue, forbids synchronous merge or requires protection the
+guard cannot supply, withhold and ask Main. This route does not override an
+auto-merge launch prompt.
 
 For **that external PR only**, the briefed external head branch overrides the
 generated prompt's instruction to publish from the prepared Fleet lane branch.
@@ -23,9 +25,13 @@ and unbound terminal for Fleet thread commands. Clone the verified external
 repo into a private, task-owned directory outside the lane and shared checkouts.
 Use the briefed branch from the authorized target, or fetch and verify the
 recorded branch and head when resuming. No extra Fleet slot, linked worktree or
-stash. Explicitly push that branch to the external repo and open the PR there
-with the Pad ref and authorized target branch. This route uses a head branch in
-that repo, not a same-named branch in a fork.
+stash. **Before pushing**, check the destination ref against the brief and the
+external repo's publication branches. If it is the authorized target, another
+integration branch, or not demonstrably task-owned, do not push; ask Main to
+correct the brief. Do not rely on GitHub refusing a same-branch PR: that happens
+after the push. Push only the exact task head ref to the external repo and open
+the PR there with the Pad ref and authorized target branch. Do not use a
+same-named branch in a fork.
 
 `fleet watch-pr` resolves numbers in `config.repo`; neither its App, snapshots
 nor relays cover the external PR. Do not borrow another project's credentials.
