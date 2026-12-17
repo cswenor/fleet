@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-489:** [Owner-approved recovery for a completed outside exit](main/outside-exit.md)
+records the two observed release events without pane input. Unfinished and
+uncertain launches stay occupied. TASK-495 owns automated abandonment and
+enrollment; rollout is separate.
+
 **TASK-494:** Log-mode `may-start`, `next` and `launch` use a live GitHub
 repository identity check instead of collecting PR and queue inventory.
 Configured read Apps must verify the repository without stock fallback;
