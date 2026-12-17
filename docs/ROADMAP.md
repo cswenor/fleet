@@ -141,6 +141,11 @@ portable synchronous merge bind the reviewed head, not the merge-time target.
 External-only completion records the verified merge and GO as no configured-repo
 PR. Fleet Review Bot policy is unchanged. Consumer re-sync is Main-owned.
 
+**TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
+distinguishes unused-shell closure from launch retirement, requires affirmative
+exit evidence for former slots, and accounts for historical decisions and
+steering without reopening attempts. No CLI change or Evermore cutover.
+
 **TASK-496:** Fleet recognizes narrow OMP footers without a model label.
 Main liveness corroborates a recognized UI with the current pane's Orca
 process inventory; a retained frame without an OMP process is suspect.
