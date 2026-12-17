@@ -15,7 +15,8 @@ _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
 _ACTION_PLACEHOLDER = re.compile(
-    r'\b(?:tbd|todo|tba|placeholder|next step|to be (?:determined|announced|decided)|to do)\b',
+    r'\b(?:t[.\s]*b[.\s]*[da]|t[.\s]*o[.\s]*d[.\s]*o|placeholder|next step|'
+    r'to be (?:determined|announced|decided))\b',
     re.I,
 )
 
@@ -193,7 +194,8 @@ def _has_concrete_action(action):
             elif depth == 0:
                 outside.append(char)
         first = ''.join(outside)
-    return any(char.isalnum() for char in _ACTION_PLACEHOLDER.sub('', first))
+    # Numbered list markers are not an action.
+    return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', first))
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):

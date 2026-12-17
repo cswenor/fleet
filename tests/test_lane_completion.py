@@ -217,7 +217,8 @@ class LaneCompletionTests(unittest.TestCase):
         prefix = 'TASK-12 handoff: Next-Action: '
         self.comments = [self.handoff(prefix + action) for action in (
             '', 'TBD\u2028Context: awaiting Main', 'tOdO: <test>', 'TBA / To Be Determined.',
-            '<outer <inner>> + <checks>', '<next piece>\nRun tests on the following line')]
+            '<outer <inner>> + <checks>', '<next piece>\nRun tests on the following line',
+            'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>', '1) <test> / 2. <branch>')]
         with self.assertRaisesRegex(ValueError, 'no structured handoff with a concrete Next-Action'):
             self.select(next_ref='TASK-13')
         self.comments.append(dict(self.handoff(prefix + 'TODO: verify <branch> after <CI>'), id='real'))
