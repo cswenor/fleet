@@ -142,6 +142,7 @@ steering without reopening attempts. No CLI change or Evermore cutover.
 **TASK-496:** Fleet recognizes narrow OMP footers without a model label.
 Main liveness corroborates a recognized UI with the current pane's Orca
 process inventory; a retained frame without an OMP process is suspect.
+TASK-498 covers this with a captured post-exit frame from an isolated Orca pane.
 Stable checkout realignment is separate and owner-approved.
 
 **TASK-494:** Log-mode `may-start`, `next` and `launch` use a live GitHub
