@@ -359,6 +359,34 @@ An explicit `PATH` in `--environment-file` overrides the filtered service PATH; 
 The service survives terminal exit; host reboot requires a user manager at boot
 (ask the host administrator to enable lingering if necessary).
 
+On Linux with both the systemctl client and user manager at systemd 255 or later,
+`fleet install-service` with `lane_log: log` provisions **only a new**
+observation-only user service; `--deliver` is refused.
+The service won't start if its config no longer specifies log mode. A legacy
+reinstall refuses to overwrite a unit with the log-mode drop-in at the install
+destination, but can still set its state home in its `EnvironmentFile`.
+Install Fleet on PATH first. For a log-mode install, the shell and user manager
+must agree on `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins that state root.
+Fleet does not support a custom user manager unit search path or changes to its
+lookup environment outside Fleet, including via `import-environment` or `set-environment`.
+Fleet checks for existing unit files, drop-ins and dependency
+directories, refreshes the manager while the name is absent, and refuses
+unexpected dependencies visible to the manager or a different effective unit.
+An unloaded unit started after provisioning can add dependencies the installer
+could not see. Fleet verifies that the service is active before and after
+enabling it. Check for a fresh matching supervisor snapshot
+before launching builders. On a refusal after startup, Fleet stops the new unit
+and removes only its own enablement link, reports any unverified cleanup, and
+retains its files for reconciliation. The installer handles one SIGINT or SIGTERM
+before committing activation. After successful post-enable verification and the commit decision,
+a late signal does not undo the installation. Repeated interruptions or
+interruption during cleanup are out of scope.
+During provisioning, do not edit or reload the unit's definition or change its
+dependency graph, including by starting an incumbent that would add a dependency
+on the new name.
+For existing services use the
+[cutover runbook](docs/main/lane-cutover.md#import-verify-then-switch).
+
 ### macOS host (TASK-36)
 
 macOS installation and actual Mac/Orca runtime acceptance are complete; see

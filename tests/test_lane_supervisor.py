@@ -193,6 +193,26 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertIn('requires --no-deliver' if args[0] == 'serve' else
                               'command unavailable in disposable log mode', err)
 
+    def test_pinned_log_supervisor_refuses_a_legacy_config_before_serve(self):
+        for lane_log in (None, 'legacy'):
+            with self.subTest(lane_log=lane_log):
+                if lane_log is None:
+                    self.c.pop('lane_log')
+                else:
+                    self.c['lane_log'] = lane_log
+                with patch.object(supervisor, 'serve') as serve:
+                    code, _, err = self.run_cli('serve', '--no-deliver', '--require-log-mode')
+                self.assertEqual(code, 2)
+                self.assertIn('requires lane_log: log', err)
+                serve.assert_not_called()
+
+    def test_log_mode_installer_refuses_delivery_without_systemd_mutations(self):
+        with patch('fleet.service.run') as command:
+            code, _, err = self.run_cli('install-service', '--deliver')
+        self.assertEqual(code, 2)
+        self.assertIn('does not allow --deliver', err)
+        command.assert_not_called()
+
     def proposal_cli(self, tasks, *, list_error=None):
         def pad(_, group, verb, *args):
             if (group, verb) == ('item', 'list'):

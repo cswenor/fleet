@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 
 
@@ -16,6 +17,9 @@ def main():
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
     p.add_argument('--no-deliver', action='store_true')
+    p.add_argument('--require-log-mode', action='store_true',
+                   help='refuse to serve if the config is not in disposable log mode')
+    p.add_argument('--state-home', help='pin XDG_STATE_HOME before loading the supervisor config')
     p.add_argument('--push-status', action='store_true',
                    help='opt in to configured Central pushes in log mode (requires --no-deliver)')
     p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
@@ -170,7 +174,7 @@ def main():
     t.add_argument('--reason', required=True)
     t.add_argument('--timeout', type=int, default=120, help='bounded idle wait, 1–600 seconds')
     p = sub.add_parser('install-service')
-    p.add_argument('--deliver', action='store_true', help='enable durable inbox messages')
+    p.add_argument('--deliver', action='store_true', help='enable durable inbox messages (legacy only)')
     p.add_argument('--environment-file', help='private service token file (macOS: literal KEY=value)')
     sub.add_parser('central-serve')
     p = sub.add_parser('central-install-service')
@@ -226,7 +230,13 @@ def main():
             if args.command == 'may-start':
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
+        if args.command == 'serve' and args.state_home is not None:
+            if not os.path.isabs(args.state_home):
+                raise ValueError('serve --state-home requires an absolute path')
+            os.environ['XDG_STATE_HOME'] = args.state_home
         c = load(args.config)
+        if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
+            raise ValueError('serve --require-log-mode requires lane_log: log')
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
@@ -241,7 +251,7 @@ def main():
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
-                                    'relays', 'critical-path', 'review-bot'):
+                                    'relays', 'critical-path', 'review-bot', 'install-service'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
