@@ -40,6 +40,10 @@ check_manual_pr() {
 Main runs `check_manual_pr` after the [policy recheck](independent-review.md#independent-review)
 and exact-head CI verification, just before recording
 **MERGE GO PR N HEAD FULL_SHA BASE TARGET_SHA REVIEW SESSION_ID**.
+For log-mode lanes, Main records the exact GO as a standalone plain-text line
+on the launch-bound Pad item **before** sending the native reply. Keep the
+record even when the grant is not used. Do not issue it if the repository is
+frozen for [outside-exit abandonment](replace-slot.md).
 The builder takes `PR_NUMBER`, `GATED_HEAD`, `GATED_BASE` and `GATED_SESSION`
 from that reply, not from a replacement receipt. Reconfirm the applicable
 policy paths against that receipt. The exact live target commit also pins
@@ -96,7 +100,8 @@ With `release: main`, for each exact-head `release_ready` request, Main checks:
    No builder/admin bypass; human count 0 does not require last-push approval.
 
 Reply **RELEASE PR N HEAD FULL_SHA** in the original native question thread,
-not MERGE GO, and record the ruling on Pad. The authorized builder or Main may
+not MERGE GO. In log mode, record that exact line on the launch-bound Pad item
+before replying, with the same retention and freeze rules as GO. The authorized builder or Main may
 then run `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and

@@ -123,6 +123,7 @@ def _outstanding(c, lane):
 
 
 _NON_AFFIRMATIVE = re.compile(r'^(?:none|unknown|pending|tbd|draft|unverified|unconfirmed|n/a)\b', re.I)
+_PUBLICATION_GRANT = re.compile(r'^(?:MERGE GO|RELEASE) PR\b', re.M)
 
 
 def _concrete(value):
@@ -161,6 +162,19 @@ def _note(rows, ids, comment, header, after, scope, extra, *, backup_prefix=None
     return fields, backup_line, timestamp
 
 
+def _require_no_new_grants(rows, ids, approved_at):
+    # Main records authorizations on the exact Pad item before issuing them.
+    # Refuse even a different PR on this item rather than assuming it used a
+    # different branch. Equal timestamps cannot prove the grant came first.
+    for row in rows:
+        body = row.get('body')
+        if (row.get('workspace_id'), row.get('item_id')) != ids or not isinstance(body, str):
+            raise ValueError('slot abandonment requires complete publication history on the launch-bound Pad item')
+        if (_PUBLICATION_GRANT.search(body)
+                and restart._timestamp(row.get('created_at')).timestamp() >= approved_at):
+            raise ValueError('slot abandonment withheld: publication grant recorded at or after owner approval')
+
+
 def _pad_proof(c, lane, slot, approval_id, custody_id):
     request = lane.request
     ids = request.get('pad_workspace_id'), request.get('pad_item_id')
@@ -181,6 +195,7 @@ def _pad_proof(c, lane, slot, approval_id, custody_id):
              'Incarnation': lane.incarnation, 'Repo-ID': str(request['repo_id']), 'Branch': request['branch']}
     approval, _, at = _note(rows, ids, approval_id, f'{lane.ref} outside-exit owner approval', lane.accepted_at,
                             scope, {'Decision', 'Close', 'Close-Evidence'})
+    _require_no_new_grants(rows, ids, at)
     drain = {'GO', 'RELEASE', 'Armers', 'In-Flight'}
     custody, backup_line, _ = _note(
         rows, ids, custody_id, f'{lane.ref} outside-exit Main custody', at, scope,
@@ -223,11 +238,11 @@ def abandon(c, slot, launch_id, seq, approval, custody):
                 or request.get('pty_process') != 'exec-omp' or not request.get('worktree')
                 or type(request.get('repo_id')) is not int or not request.get('branch')):
             raise ValueError('slot abandonment requires the recorded Run, repository and a disposable builder launch')
-        proof = _pad_proof(c, lane, slot, approval, custody)
-        lane_retirement._require_publication_quiescent(c, lane)
         steering._main(c, operation=operation)
         worktree = _vacant(c, slot, lane)
         _session_absent(c, lane)
+        proof = _pad_proof(c, lane, slot, approval, custody)
+        lane_retirement._require_publication_quiescent(c, lane)
         updated = log.append('abandon', {**lanelog._launch_observation(lane), 'evidence': {
             **lane_retirement._exact(lane), 'disposition': 'ABANDONED',
             'proof': {**proof, 'actor': actor, 'run': request['run'], 'worktree': worktree,

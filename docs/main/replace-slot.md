@@ -23,7 +23,7 @@ Repo-ID: <GitHub repository ID recorded at launch>
 Branch: <exact recorded task branch>
 ```
 
-Start the owner approval comment with `TASK-N outside-exit owner approval`. After the identity lines include:
+Start the owner approval comment with `TASK-N outside-exit owner approval`. The typed `Close: WITNESSED` field is the owner's positive attestation. Main verifies that the owner actually witnessed the exit and that the explanatory text agrees; Fleet does not interpret the meaning of that prose. After the identity lines include:
 
 ```text
 Decision: APPROVED ABANDONMENT
@@ -49,7 +49,9 @@ MESSAGE_ID: <concrete disposition for this exact outstanding message>
 Attestation: FINAL
 ```
 
-`Attestation: FINAL` must be the last line in both comments; use only the specified fields. `NONE` means positively none, not unknown; use one disposition line per known outstanding message. If Main cannot attest any entry, stop rather than recording it as drained. Protect private process/journal data: do not copy argv or raw logs into Pad.
+`Attestation: FINAL` must be the last line in both comments; use only the specified fields. `NONE` means positively none, not unknown. Give a disposition for every outstanding message recorded by Fleet. If other native messages still require a disposition, or Main cannot attest an entry, leave the lane held for owner-approved manual handling. Do not copy argv or raw logs into Pad.
+
+[Publication grants](auto-merge.md) must be recorded before issuance on the launch-bound Pad item, including grants that were never used. If that record is incomplete or Main cannot establish a continuous freeze, leave the lane held. Fleet refuses a `MERGE GO PR` or `RELEASE PR` record on that item at or after owner approval, even with no live arming or queue entry. After any lapse in the freeze, do not reuse the previous approval or custody: obtain fresh attestations after restoring the freeze and draining permissions.
 
 ## Commit the fence, then enroll a different path
 

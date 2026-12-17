@@ -187,6 +187,31 @@ class LaneReplacementTests(unittest.TestCase):
                 self.abandon()
         self.assertEqual(self.old_lane().seq, 5)
 
+    def test_retry_refuses_new_publication_grants_even_when_not_armed(self):
+        self.launch()
+        approval = self.comments[0]
+        at = datetime.fromisoformat(approval['created_at'])
+
+        def grant(kind, stamp):
+            return approval | {'id': 'grant', 'created_at': stamp.isoformat(),
+                               'body': f'{kind} PR 11 HEAD {self.head}'}
+
+        self.comments.append(grant('MERGE GO', at - timedelta(seconds=1)))
+        with patch.object(lanelog._LockedLog, 'append', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.abandon()
+        self.assertEqual(self.old_lane().seq, 5)
+        for kind, stamp in [('MERGE GO', at + timedelta(seconds=1)), ('RELEASE', at)]:
+            with self.subTest(kind=kind):
+                self.comments[-1] = grant(kind, stamp)
+                with self.assertRaisesRegex(ValueError, 'publication grant recorded'):
+                    self.abandon()
+                self.assertEqual(self.old_lane().seq, 5)
+        # Reapproval only after the grant is drained and the freeze is restored.
+        for comment in self.comments[:2]:
+            comment['created_at'] = (at + timedelta(seconds=2)).isoformat()
+        self.assertEqual(self.abandon()['phase'], 'ABANDONED')
+
     def test_native_arming_and_abandonment_cannot_overlap(self):
         self.launch()
         with patch.object(publication, '_arm', side_effect=lambda *_: self.abandon()):
