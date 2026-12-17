@@ -246,6 +246,8 @@ class LogServiceTests(unittest.TestCase):
         for text in ('[Unit]\nDescription=Hand-written service\n',
                      '[Service]\n' + expected,
                      '[Unit]\n' + expected + 'Description=Other service\n',
+                     '[Unit]\n' + expected + 'Documentation=https://example.com/\\  \n'
+                     'Description=Other service\n',
                      '[Unit]\nDocumentation=https://example.com/\\\n' + expected):
             with self.subTest(unit=text):
                 self.fragment.write_text(text)

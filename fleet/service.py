@@ -154,21 +154,21 @@ WantedBy=default.target
 def _legacy_supervisor_write_mode(fragment, description):
     try:
         with fragment.open() as unit:
-            in_unit = continued = owned = False
+            in_unit = owned = False
             for raw in unit:
-                line = raw.strip()
+                line = raw.strip(' \t\r\n')
                 if not line or line.startswith(('#', ';')):
                     continue
-                if continued:
-                    continued = line.endswith('\\')
-                    continue
-                continued = line.endswith('\\')
+                # Fleet emits neither a BOM nor continued directives. Refuse
+                # those forms rather than guessing systemd's logical lines.
+                if line.startswith('\ufeff') or line.endswith('\\') or '\0' in line:
+                    break
                 if line.startswith('['):
                     in_unit = line == '[Unit]'
                 elif in_unit:
                     key, sep, value = line.partition('=')
-                    if sep and key.rstrip() == 'Description':
-                        if continued or owned or value.strip() != description:
+                    if sep and key.rstrip(' \t\r\n') == 'Description':
+                        if owned or value.strip(' \t\r\n') != description:
                             break
                         owned = True
             else:
