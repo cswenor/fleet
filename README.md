@@ -354,7 +354,8 @@ Keep that checkout at a stable path and install system PyYAML first. Service nam
 arguments by restarting only this supervisor, never its builders.
 On Linux a legacy reinstall checks the existing unit's effective next-start
 repository and Fleet config; it refuses a mismatch without renaming the unit.
-Stop the old service before any manual reassignment.
+Finish or stop any in-flight Fleet install and stop the old service before
+reassigning a unit by hand.
 Installation fails unless the user service is active; a successful unit-file
 write or `enable --now` alone is not startup proof.
 The installer keeps existing absolute PATH directories in order, except `/tmp/.mount_*` AppImage paths; if none remain, it uses `/usr/local/bin:/usr/bin:/bin`.

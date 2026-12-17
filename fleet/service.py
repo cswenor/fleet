@@ -1,6 +1,7 @@
 """Install one non-privileged foreground supervisor per configured project."""
 from pathlib import Path
 import http.client
+import json
 import os
 import re
 import shutil
@@ -199,22 +200,31 @@ def _show(name, *properties):
 def _legacy_supervisor_write_mode(fragment, description, config_path):
     name = fragment.name
     observed = _show(name, 'LoadState', 'FragmentPath', 'DropInPaths',
-                     'NeedDaemonReload', 'Description', 'ExecStart')
+                     'NeedDaemonReload', 'Description')
     if (observed.get('LoadState') == 'not-found' and observed.get('FragmentPath') == ''
             and observed.get('DropInPaths') == ''):
         # Reserve the name even if another first install also saw an absent unit.
         return 'x'
     _require(name, observed, {'LoadState': 'loaded', 'FragmentPath': str(fragment),
                               'NeedDaemonReload': 'no', 'Description': description})
-    # systemctl show renders argv as a space-joined string, not shell words.
-    # Match the entire command, including paths with spaces, not a substring.
-    config = re.escape(config_path.replace('$', '$$'))
-    if not re.fullmatch(r'\{ path=(.+?) ; argv\[\]=\1 --config ' + config
-                        + r' serve(?: --no-deliver)? ; ignore_errors=no ; [^{}]* \}',
-                        observed.get('ExecStart', '')):
-        raise ValueError(f'{name}: effective ExecStart does not match this Fleet config; '
-                         'reconcile the unit before retrying')
-    return 'w'
+    commands = _systemd_exec_start(name)
+    if len(commands) == 1:
+        executable, argv, ignore_errors, *_ = commands[0]
+        expected = [executable, '--config', config_path.replace('$', '$$'), 'serve']
+        if not ignore_errors and argv in (expected, [*expected, '--no-deliver']):
+            return 'w'
+    raise ValueError(f'{name}: effective ExecStart does not match this Fleet config; '
+                     'reconcile the unit before retrying')
+
+
+def _systemd_exec_start(name):
+    # The D-Bus property preserves argument boundaries that systemctl show drops.
+    bus = 'org.freedesktop.systemd1'
+    client = ['busctl', '--user', '--json=short']
+    unit = json.loads(run([*client, 'call', bus, '/org/freedesktop/systemd1',
+                           bus + '.Manager', 'GetUnit', 's', name]))
+    path, = unit['data']
+    return json.loads(run([*client, 'get-property', bus, path, bus + '.Service', 'ExecStart']))['data']
 
 
 def _require(name, observed, expected):

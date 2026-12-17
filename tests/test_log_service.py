@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from shlex import split
@@ -31,6 +32,7 @@ class LogServiceTests(unittest.TestCase):
         self.calls = []
         self.absent = {}
         self.effective = {}
+        self.legacy_argv = None
         self.cache_miss = False
         self.active = True
         self.exec_ok = True
@@ -56,7 +58,24 @@ class LogServiceTests(unittest.TestCase):
     def candidate_enabled(self):
         return self.enable_link.is_symlink()
 
+    def legacy_args(self):
+        if self.legacy_argv is not None:
+            return self.legacy_argv
+        start = next(line for line in self.fragment.read_text().splitlines() if line.startswith('ExecStart='))
+        return split(start.removeprefix('ExecStart='))
+
     def systemctl(self, argv, **kwargs):
+        if argv[:3] == ['busctl', '--user', '--json=short']:
+            bus = 'org.freedesktop.systemd1'
+            path = '/org/freedesktop/systemd1/unit/fleet_2downer_2dproject_2eservice'
+            if argv[3] == 'call':
+                self.assertEqual(argv[4:], [bus, '/org/freedesktop/systemd1', bus + '.Manager',
+                                            'GetUnit', 's', self.name])
+                return json.dumps({'type': 'o', 'data': [path]})
+            self.assertEqual(argv[3:], ['get-property', bus, path, bus + '.Service', 'ExecStart'])
+            self.calls.append('exec-start')
+            args = self.legacy_args()
+            return json.dumps({'type': 'a(sasbttttuii)', 'data': [[args[0], args, False, 0, 0, 0, 0, 0, 0, 0]]})
         if argv == ['systemctl', '--version']:
             return self.version
         self.assertEqual(argv[:2], ['systemctl', '--user'])
@@ -100,8 +119,7 @@ class LogServiceTests(unittest.TestCase):
                     lines = self.fragment.read_text().splitlines()
                     description = next(line.removeprefix('Description=') for line in lines
                                        if line.startswith('Description='))
-                    start = next(line for line in lines if line.startswith('ExecStart='))
-                    args = split(start.removeprefix('ExecStart='))
+                    args = self.legacy_args()
                     data.update(Description=description,
                                 ExecStart=(f'{{ path={args[0]} ; argv[]={" ".join(args)} ; '
                                            'ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }'))
@@ -250,20 +268,32 @@ class LogServiceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, prop):
                     service.install({**self.config, **change}, deliver=True)
                 self.assertEqual(self.fragment.read_bytes(), original)
-                self.assertEqual(self.calls, ['verify'])
+                expected = ['verify'] if prop == 'Description' else ['verify', 'exec-start']
+                self.assertEqual(self.calls, expected)
 
     def test_legacy_reinstall_refuses_a_config_redirected_by_a_drop_in(self):
         self.config.pop('lane_log')
         service.install(self.config)
         original = self.fragment.read_bytes()
-        self.effective['ExecStart'] = ('{ path=/bin/fleet ; argv[]=/bin/fleet --config '
-                                       '/private/other.yml serve --no-deliver ; '
-                                       'ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }')
+        self.legacy_argv = ['/bin/fleet', '--config', '/private/other.yml', 'serve', '--no-deliver']
         self.calls.clear()
         with self.assertRaisesRegex(ValueError, 'ExecStart'):
             service.install(self.config, deliver=True)
         self.assertEqual(self.fragment.read_bytes(), original)
-        self.assertEqual(self.calls, ['verify'])
+        self.assertEqual(self.calls, ['verify', 'exec-start'])
+
+    def test_legacy_reinstall_distinguishes_identically_displayed_argv(self):
+        self.config.pop('lane_log')
+        service.install(self.config)
+        original = self.fragment.read_bytes()
+        self.legacy_argv = ['/bin/fleet', '--config', '/private/fleet.yml', 'serve',
+                            '--state-home=/var/lib/fleet serve', '--no-deliver']
+        candidate = {**self.config, '_path': '/private/fleet.yml serve --state-home=/var/lib/fleet'}
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, 'ExecStart'):
+            service.install(candidate)
+        self.assertEqual(self.fragment.read_bytes(), original)
+        self.assertEqual(self.calls, ['verify', 'exec-start'])
 
     def test_legacy_first_install_does_not_replace_a_concurrent_install(self):
         self.config.pop('lane_log')
