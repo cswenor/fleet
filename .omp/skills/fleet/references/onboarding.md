@@ -74,6 +74,8 @@ On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
 ## Setting up a new project
 
+One operator (Fleet Main) sets up a project; never run two setups for the same repository at once.
+
 Ask the owner only for the GitHub organization, visibility and what the
 product is (including any stated non-negotiables). Derive the repo slug and
 record those answers as scope. Default everything within that scope: Main
