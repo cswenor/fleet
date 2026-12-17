@@ -98,9 +98,9 @@ class LaneThreadTests(unittest.TestCase):
         self.delivered.append(message)
         return {'message': {'id': f'message-{len(self.delivered)}'}}
 
-    def thread(self, command, ref='TASK-1', *, body='', pr=None, **options):
+    def thread(self, command, ref='TASK-1', *, body='', pr=None, repo_checkout=None, **options):
         return lane_threads.execute(self.c, Namespace(thread_command=command, ref=ref, body=body,
-                                                      pr=pr, **options))
+                                                      pr=pr, repo_checkout=repo_checkout, **options))
 
     def settle(self):
         self.thread('open')
@@ -401,6 +401,148 @@ class LaneThreadTests(unittest.TestCase):
 
     def park(self, note='resume'):
         return self.thread('parked', resume_note=note)
+
+    def test_cross_repo_note_cannot_park_only_the_pushed_fleet_checkout(self):
+        _, _, note = self.park_checkout()
+        for marker in ('GitHub WIP:', '  GitHub WIP:', '- github wip:', 'Inline GitHub WIP'):
+            body = f'{note["body"]}\n{marker} owner/bot task-1-bot {"a" * 40}'
+            with (self.subTest(marker=marker), patch.dict(note, {'body': body}),
+                  self.assertRaisesRegex(ValueError, 'requires --repo-checkout')):
+                self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
+    def test_cross_repo_park_and_retire_via_cli_with_real_git(self):
+        _, fleet_file, note = self.park_checkout()
+        Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')
+        fleet_local = Path(self.slot, 'keep')
+        fleet_local.write_text('Fleet local file')
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        checkout, remote = scratch / 'bot', scratch / 'remote.git'
+        checkout.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=checkout, text=True,
+                                           stderr=subprocess.PIPE).strip()
+
+        git('init', '--bare', str(remote))
+        branch, repo = 'task-1-bot-retry', 'owner/bot'
+        git('init', '-b', branch)
+        git('config', 'user.name', 'Fleet test')
+        git('config', 'user.email', 'fleet-test@example.invalid')
+        bot_file = checkout / 'tracked'
+        bot_file.write_text('bot committed\n')
+        git('add', 'tracked')
+        git('commit', '-m', 'Bot WIP')
+        git('push', str(remote), f'HEAD:refs/heads/{branch}')
+        git('remote', 'add', 'origin', f'https://github.com/{repo}.git')
+        (checkout / 'keep').write_text('Bot local file')
+
+        def pin_note():
+            head = git('rev-parse', 'HEAD')
+            note['body'] = f'TASK-1 resume: Next-Action: Finish the bot retry\nGitHub WIP: {repo} {branch} {head}'
+            return head
+
+        pin_note()
+
+        def github(c, *args):
+            self.assertEqual((c['repo'], args[7:]), (repo, ('owner=owner', '-f', 'name=bot', '-f',
+                                                            f'ref=refs/heads/{branch}')))
+            pushed, _ = git('ls-remote', '--exit-code', '--refs', str(remote), f'refs/heads/{branch}').split()
+            return {'data': {'repository': {'databaseId': 456, 'nameWithOwner': repo, 'ref': {
+                'name': branch, 'prefix': 'refs/heads/', 'target': {'oid': pushed},
+            }}}}
+
+        self.github.side_effect = github
+
+        def invoke(*args, error=None):
+            stdout, stderr = StringIO(), StringIO()
+            with (patch.object(cli, 'load', return_value=self.c),
+                  patch.object(sys, 'argv', ['fleet', *args]),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main()
+            self.assertEqual(code, 2 if error else 0, stderr.getvalue())
+            if error:
+                self.assertIn(error, stderr.getvalue())
+                return
+            return json.loads(stdout.getvalue())
+
+        park = ('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+        cross = (*park, '--repo-checkout', str(checkout))
+        pause = self.thread('result', body='Paused with the bot PR open.')
+        invoke(*park, error='requires an unsettled canonical attempt')
+        with patch.dict(self.c, {'lane_log': 'legacy'}):
+            invoke(*cross, error='only in manual disposable log mode')
+        with patch.dict(self.c, {'publication': {'mode': 'auto_merge'}}):
+            invoke(*cross, error='requires manual publication')
+        action, wip = note['body'].splitlines()
+        for malformed in (action, f'{action}\n {wip}', f'{action}\n{wip}\n{wip}',
+                          f'{action}\n{wip}\n- github wip missing branch'):
+            with self.subTest(note=malformed), patch.dict(note, {'body': malformed}):
+                invoke(*cross, error='GitHub WIP')
+        name, attempt = lane_threads._read_attempt(self.c, self.lane)
+        for override, error in (
+            ({'question': {'message_id': 'pending'}}, 'pending decision'),
+            ({'next_report': {'status': 'sending'}}, 'cannot replace a next report'),
+            ({'result': {**attempt['result'], 'body': 'No-PR: completed'}}, 'pause without No-PR'),
+        ):
+            with self.subTest(override=override):
+                state.write(self.c, name, attempt | override)
+                invoke(*cross, error=error)
+        state.write(self.c, name, attempt)
+        git('remote', 'set-url', '--push', 'origin', 'https://github.com/owner/fork')
+        invoke(*cross, error='matching GitHub fetch and sole push URLs')
+        git('config', '--unset', 'remote.origin.pushurl')
+        bot_file.write_text('bot dirty\n')
+        invoke(*cross, error='cross-repo park requires a clean tracked worktree')
+        bot_file.write_text('bot committed\n')
+        fleet_file.write_text('Fleet dirty\n')
+        invoke(*cross, error='park requires a clean tracked worktree')
+        fleet_file.write_text('initial\n')
+        git('commit', '--allow-empty', '-m', 'Another local commit')
+        invoke(*cross, error='HEAD does not match the resume note')
+        head = pin_note()
+        invoke(*cross, error='HEAD pushed to the exact GitHub task branch')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertNotIn('park', self.receipt())
+        self.assertEqual(len(self.delivered), 1)  # Only the preceding pause result.
+
+        git('push', str(remote), f'HEAD:refs/heads/{branch}')
+        parked = invoke(*cross)
+        self.assertEqual(parked['repo_checkout'], {
+            'path': str(checkout), 'repo': repo, 'repo_id': 456, 'branch': branch, 'head': head,
+            'untracked_count': 1, 'untracked_files': ['keep'],
+        })
+        self.assertEqual((parked['untracked_count'], parked['untracked_files']), (1, ['keep']))
+        self.assertIn(f'GitHub WIP: {repo} {branch} {head}', self.delivered[-1]['--body'])
+        self.assertEqual(self.receipt()['result']['message_id'], pause['message_id'])
+        self.assertEqual(invoke(*cross), parked)
+        invoke(*park, '--repo-checkout', str(scratch), error='different checkout')
+        self.assertEqual(len(self.delivered), 2)
+
+        tree = {'id': 'tree', 'path': self.slot}
+        pane = self.pane | {'tabId': 'tab', 'leafId': 'leaf'}
+        process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
+        with (patch.object(lane_retirement.sys, 'platform', 'linux'),
+              patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(lane_retirement.health, 'collect', side_effect=[
+                  {'worktrees': [tree], 'panes': [{'path': self.slot, 'terminal': 'pane', 'incarnation_id': 'inc'}]},
+                  {'worktrees': [tree], 'panes': []},
+              ]),
+              patch.object(lane_retirement, '_idle', return_value={'process': process}),
+              patch.object(lane_retirement, '_process_exited', return_value=True),
+              patch.object(lane_retirement, 'orca', side_effect=[
+                  {'terminal': pane},
+                  {'send': {'handle': 'pane', 'accepted': True, 'prompt': {'processIncarnation': 'inc'}}},
+                  {'wait': {'handle': 'pane', 'condition': 'exit', 'satisfied': True, 'status': 'exited',
+                            'exitCode': 0, 'exitCause': {'kind': 'exited', 'exitCode': 0}}},
+                  {'terminal': pane | {'connected': False, 'writable': False}},
+              ])):
+            retired = invoke('retire', '--slot', self.slot, '--launch', self.lane.launch_id)
+        self.assertEqual(retired['phase'], 'FREE')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).released_completion['kind'], 'park')
+        self.assertEqual((fleet_local.read_text(), (checkout / 'keep').read_text()),
+                         ('Fleet local file', 'Bot local file'))
 
     def test_park_records_once_and_finishes_after_append_failure(self):
         git, _, _ = self.park_checkout()

@@ -86,9 +86,41 @@ using `gh pr view` and the current attempt's recorded question and GO before
 accepting completion or running `fleet --config CONFIG retire --slot SLOT --launch ID`
 without `--pr`. All usual retirement proofs still apply.
 
-For any pause, including a durable PARK request, do not run `thread parked`:
-it verifies only the Fleet checkout. Record bot branch and head on Pad. Ask
-Main in the pending subthread, or use `thread question` if none is pending.
-Main coordinates preservation and retirement case by case.
+For a Main-approved pause or durable PARK request, finish the current step,
+commit and push bot WIP, and hand off PR watch coverage to Main before stopping.
+Resolve any pending decision first. Write a new Pad comment on the active task
+at least 60 seconds after launch. Use these two lines plus the PR URL, review
+and CI state, pending gates, and concrete resume instructions:
+
+```text
+TASK-N resume: Next-Action: Verify the preserved bot branch and resume review
+GitHub WIP: cswenor/fleet-review-bot task-N-short-title FULL_SHA
+```
+
+Use the actual task ref, branch and full pushed SHA. In manual log mode, run
+this as the last builder action, then end the turn:
+
+```sh
+fleet --config CONFIG thread parked TASK-N --resume-note COMMENT_ID --repo-checkout "$clone_dir"
+```
+
+Fleet checks the exact task branch and clean tracked files in the lane, and
+checks the private clone's branch, origin, clean tracked files, and HEAD against
+the Pad note and GitHub.com ref. Only bot WIP needs to be pushed for this form.
+Neither checkout is changed; the receipt lists their untracked files separately.
+Both log-mode and legacy ordinary PARK refuse any note containing the reserved
+text `GitHub WIP`, regardless of case or position. Only manual log mode supports
+the flag. Use the marker only on the one exact tuple line above; a missing,
+malformed or repeated declaration refuses cross-repo PARK.
+Do not settle a new result first. For an already settled pause without a `No-PR:`
+marker, the same command preserves the recorded result; a pending decision
+or next report blocks PARK. Retry a known delivery only with the same note
+and checkout; reconcile an ambiguous send instead of sending again.
+
+After the fold is `PARKED`, Main uses guarded `fleet retire --slot SLOT
+--launch EXACT_ID` without `--pr`. Main must accept a different eligible
+launch into that slot before TASK-N returns to ordinary admission. On a
+Main-approved fresh resume, verify the recorded bot branch and head and
+re-arm the watch on the same PR; no publication gate is carried over.
 
 

@@ -609,7 +609,7 @@ proof. The builder is the only branch writer through PARK and keeps the checkout
 quiescent. After Pad lookup, one GitHub.com GraphQL query reads the configured
 repository's stable ID and exact task branch head, without following renames.
 The ID must match the launch, and the returned head must match local HEAD.
-PARK never consults local Git remotes. It then verifies the local branch,
+Ordinary PARK never consults local Git remotes. It then verifies the local branch,
 head, index and tracked status. Git inspection diagnostics on stderr withhold
 PARK even when Git exits successfully.
 Sparse checkouts and gitlinks are refused without entering any submodule.
@@ -622,6 +622,19 @@ filesystem and Git's normal content semantics; filter or attribute drivers
 that misreport content and non-POSIX filesystems are out of scope. Fleet does
 not clean or stage files; the report gives the non-ignored untracked total and
 lists up to 50 paths, stopping at an 8 KiB budget for JSON-quoted path lines.
+
+For a Main-briefed [manual cross-repository task](../main/cross-repo-bot.md),
+`--repo-checkout PATH` additionally verifies the external Git checkout named
+by the caller. A separate `GitHub WIP: OWNER/REPO BRANCH FULL_SHA` line in the
+same Pad note binds its origin, task branch and HEAD to the pushed GitHub.com
+ref. Ordinary PARK in either lane mode refuses any case-insensitive occurrence
+of `GitHub WIP`; the cross-repo form requires exactly one occurrence on the
+exact tuple line and remains log-mode only.
+Both checkouts must have clean tracked files; the Fleet branch need not be
+pushed. Each untracked inventory has its own bounds. The same receipt and
+retirement path apply, including when a recorded, settled cross-repo pause
+without a `No-PR:` marker already exists; neither a pending decision nor a next
+report may be superseded. Admission after retirement is unchanged.
 
 A refused proof leaves `STARTED` without a send receipt. An ambiguous send
 leaves `STARTED` with the exact attempt fenced against further task-thread

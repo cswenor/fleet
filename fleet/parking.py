@@ -9,6 +9,10 @@ from .commands import json_run, run
 from .mailbox import request, send_with_receipt
 
 
+def _has_cross_repo_marker(text):
+    return 'github wip' in text.casefold()
+
+
 def completion(c, ref, launch):
     """Return only a fully recorded park for the current canonical attempt."""
     receipt = state.read(c, 'parks', {}).get(launch.get('id'), {})
@@ -99,6 +103,8 @@ def _evidence(c, ref, launch, slot, resume_note, attempt):
     _check_item(c, ref, launch)
     if not legacy_pad.note_matches(notes[0], legacy_pad.binding(c, launch)):
         raise ValueError('park requires the exact resume-note comment on the launched Pad item')
+    if _has_cross_repo_marker(notes[0]['body']):
+        raise ValueError('cross-repo park requires manual disposable log mode and --repo-checkout')
 
     # Check tracked files after the remote and Pad reads, just before journaling.
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout').strip() == 'true':

@@ -222,7 +222,7 @@ def _error_ended(c, lane, slot, resume_note, attestation):
             raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
 
     branch, head = lane_threads._clean_checkout(
-        lane, slot, verify_backup, operation=operation,
+        slot, lane.request['branch'], verify_backup, operation=operation,
         dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
     )
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
