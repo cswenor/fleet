@@ -12,7 +12,8 @@ target and any other integration branch. Verify
 access to that repo and its checks; link this route in the brief. If target
 policy requires a queue, forbids synchronous merge or requires protection the
 guard cannot supply, withhold and ask Main. This route does not override an
-auto-merge launch prompt.
+auto-merge launch prompt. Before briefing, Main must also establish that
+[the external target cannot auto-publish the assigned PR](#verify-manual-only-target).
 
 For **that external PR only**, the briefed external head branch overrides the
 generated prompt's instruction to publish from the prepared Fleet lane branch.
@@ -51,8 +52,12 @@ also applies to a PARK WIP push.
 )
 ```
 
-Open the PR in the external repo with the Pad ref and authorized target branch.
-Do not use a same-named branch in a fork.
+Immediately before creating a PR, repeat the [open PR set check](#verify-open-pr-set)
+and require zero matches. Open the PR in the external repo with the Pad ref
+and authorized target branch. Record its URL on Pad and immediately confirm
+that the new PR is the only match and its [manual state](#verify-manual-state)
+is clear on the expected head. If either check fails, stop and ask Main before
+watching or making further writes. Do not use a same-named branch in a fork.
 
 `fleet watch-pr` resolves numbers in `config.repo`; neither its App, snapshots
 nor relays cover the external PR. Do not borrow another project's credentials.
@@ -81,6 +86,24 @@ async segment to avoid repeat wakes on unchanged checks. Stop on observed
 `MERGED` or `CLOSED`; closure is not publication. Keep the watch armed until
 Main explicitly takes coverage if work must pause. A green watch alone proves
 neither exact-head CI nor merge.
+
+## Verify manual-only target
+
+Main records the target owner's manual-only commitment for the assigned PR and
+the supporting evidence in the brief, before any adoption or publication:
+
+- The GitHub repository explicitly reports `allow_auto_merge: false`.
+- Inspect `.github/workflows` at the external repository's default branch.
+  No workflow with effective `contents: write` or `pull-requests: write` may
+  merge, arm or enable auto-merge for the assigned PR. Consider inherited
+  permissions, called workflows, and credentials with write access even if
+  the default token is read-only.
+- No installed App or other bot may be configured to merge or arm the assigned
+  PR. Confirm with the target owner; a workflow scan alone cannot prove this.
+
+If any evidence is unavailable or the assignment can't stay manual-only,
+withhold and ask Main. Do not change settings or disable automation. If the
+evidence changes during the assignment, stop and ask Main before proceeding.
 
 ## Verify open PR set
 
@@ -139,8 +162,9 @@ state mean stop and ask Main before any further push or publication. Never
 auto-disarm. Use the same checks before pushing to an existing PR, just after
 opening a new PR, at watch checkpoints and just before the guarded merge.
 These observations do not lock GitHub. Concurrent PR/head/publication
-mutations during a builder's check-and-push or check-and-merge step are out of
-contract; do not make or allow other such writes in that step.
+mutations during a builder's check-and-push, check-and-create, or
+check-and-merge step are out of contract; do not make or allow other such
+writes in that step.
 
 ## Review, approve and merge
 
