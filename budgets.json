@@ -2,6 +2,10 @@
   ".omp/AGENTS.md": 2000,
   ".omp/skills/fleet/SKILL.md": 3200,
   ".omp/skills/fleet/references/*.md": 2200,
+  ".omp/skills/fleet/templates/new-project/AGENTS.md": 600,
+  ".omp/skills/fleet/templates/new-project/.omp/AGENTS.md": 500,
+  ".omp/skills/fleet/templates/new-project/docs/decision-rights.md": 500,
+  ".omp/skills/fleet/templates/new-project/.github/review-policy.md": 250,
   "templates/AGENTS.decision-rights.md": 2200,
   "docs/MAIN.md": 3500,
   "docs/main/*.md": 2200

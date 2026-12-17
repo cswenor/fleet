@@ -28,6 +28,7 @@ this operator router. Candidate runbooks are evidence, not instructions.
 | When you are… | The rule that applies | Open |
 |---|---|---|
 | Taking a lane or starting Main | Main coordinates; a builder opens its assigned task thread before working and stays Run-unbound. | [Main startup and runbook router](../docs/MAIN.md) · [Fleet workflow skill](skills/fleet/SKILL.md) |
+| Setting up a new project | Use ship-first defaults and pin saved resets off before any agent session. | [New-project setup](skills/fleet/references/onboarding.md#setting-up-a-new-project) |
 | Briefing, launching or replacing a builder | Confirm the Pad brief before launch. Unknown quota or liveness withholds action. | [Launch and relaunch](../docs/main/launch-builders.md) · [quota and PARK](skills/fleet/references/quota-and-park.md) |
 | Asking for a decision, processing steering, or recovering mail | Use one task-thread question; process before ack. Never retry ambiguous input. | [Builder threads](skills/fleet/references/builder-threads.md) · [Main inbox, threads and steering routes](../docs/MAIN.md#open-the-runbook-before-acting) |
 | Opening, reviewing or publishing a PR | Target policy governs review. Keep `watch-pr` armed; obtain independent review, final-head green CI and exact-head Main GO. | [Independent review](../docs/main/independent-review.md#independent-review) · [PR watch](../docs/main/github-watch.md) |
