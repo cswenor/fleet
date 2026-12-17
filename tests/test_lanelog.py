@@ -90,6 +90,7 @@ PREFIXES = {
     'UNCONFIRMED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'startup_unconfirmed'),
     'STARTED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started'),
     'PARKED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked'),
+    'ABANDONED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'abandon'),
     'RETIRING': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent'),
     'parked-retiring': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked',
                         'retire_intent'),
@@ -123,6 +124,9 @@ CASES = {
                             {'DISPATCHED': 'UNCONFIRMED'}),
     'reconcile_started': (PROVEN, {'DISPATCHED': 'STARTED', 'UNCONFIRMED': 'STARTED'}),
     'parked': (PARK, {'STARTED': 'PARKED'}),
+    'abandon': (outcome('ABANDONED') | {'evidence': outcome('ABANDONED')['evidence'] | {
+        'pad_comment': 'note',
+    }}, dict.fromkeys(('STARTED', 'UNCONFIRMED'), 'ABANDONED')),
     'retire_intent': ({'launch_id': 'A', 'intent': {
         'mode': 'exit', 'terminal': 'pane', 'incarnation': 'incarnation'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),

@@ -143,6 +143,7 @@ _TRANSITIONS = {
     'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
     'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
+    'abandon': (('STARTED', 'UNCONFIRMED'), 'ABANDONED', 'launch_id evidence'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
     'settled_outcome': (_POST_DISPATCH, 'SETTLED', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
@@ -305,7 +306,7 @@ def _apply(current, event):
     if kind in ('reconcile_legacy_free', 'import_free'):
         dispositions = {
             'reconcile_legacy_free': ('NO-LEGACY-OCCUPANCY',),
-            'import_free': ('NO-LEGACY-OCCUPANCY', 'LEGACY-RELEASED'),
+            'import_free': ('NO-LEGACY-OCCUPANCY', 'LEGACY-RELEASED', 'VACANT-ENROLLMENT'),
         }[kind]
         evidence = payload['evidence']
         fields = {'disposition', 'proof'}
@@ -316,10 +317,10 @@ def _apply(current, event):
             raise LaneLogError(f'{kind} requires {" or ".join(dispositions)} with proof')
         if kind == 'reconcile_legacy_free':
             _validate_import_resolution(current, evidence, slot)
-        elif evidence['disposition'] == 'LEGACY-RELEASED':
+        elif evidence['disposition'] in ('LEGACY-RELEASED', 'VACANT-ENROLLMENT'):
             cutover_pad_workspace = evidence['proof'].get('pad_workspace')
             if not _text(cutover_pad_workspace):
-                raise LaneLogError('LEGACY-RELEASED requires an attested Pad workspace')
+                raise LaneLogError(f'{evidence["disposition"]} requires a recorded Pad workspace')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
@@ -327,6 +328,12 @@ def _apply(current, event):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         _validate_import_resolution(current, evidence, slot)
         return replace(current, seq=seq, phase=destination, input_resolution=evidence, last_event=kind)
+    if kind == 'abandon':
+        evidence = payload['evidence']
+        _validate_exact(current, evidence)
+        if (evidence.get('disposition') != 'ABANDONED'
+                or not _text(evidence.get('pad_comment'))):
+            raise LaneLogError('abandonment requires exact Pad custody evidence')
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
         _validate_exact(current, evidence)
@@ -459,6 +466,39 @@ def read_snapshot(c, slot):
     with state.read_slot_lock(c, slot):
         with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
             return _scan(file, key)[0]
+
+
+def _reject_abandoned(c):
+    for slot in c['builder']['slots']:
+        key = state.slot_key(slot)
+        try:
+            # Append-only committed records are sufficient for this configuration
+            # veto. Don't contend with running thread/launch writers here.
+            with state.open_regular_read(Path(c['_state']) / (key + '.jsonl')) as file:
+                lane, _ = _scan(file, key)
+        except (OSError, ValueError):
+            # Operational readers still reject missing, unsafe or invalid logs.
+            continue
+        if lane.phase == 'ABANDONED':
+            raise ValueError(f'builder.slots includes permanently abandoned slot {slot}; replace its path')
+
+
+def _enroll(c, slot, observe):
+    """Observe vacancy under the slot lease, then create the first record only."""
+    with state.slot_lock(c, slot, wait_seconds=15, track_holder=False):
+        key = state.slot_key(slot)
+        path = Path(c['_state']) / (key + '.jsonl')
+        if os.path.lexists(path):
+            raise ValueError('slot enrollment requires a path with no prior lane log')
+        proof = observe()
+        fd = os.open(path, os.O_APPEND | os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'a+b', buffering=0) as file:
+            # Only the empty new file can reach this append. If interrupted
+            # before a complete record, it remains unavailable, never FREE.
+            return _LockedLog(file, key).append('import_free', {
+                'observed_slot': key, 'observed_seq': 0,
+                'evidence': {'disposition': 'VACANT-ENROLLMENT', 'proof': proof},
+            }, expected_seq=0)
 
 
 class _LockedLog:

@@ -72,6 +72,16 @@ def main():
     p.add_argument('--seq', type=int, help='log mode only: exact committed sequence to reconcile')
     p.add_argument('--clear-fresh-plan', action='store_true',
                    help='legacy only: abandon an exact fresh-piece plan with a PARK conflict or no Pad identity')
+    p = sub.add_parser('lane-slot', help='Run-bound Main replaces a stuck log-mode slot without pane actions')
+    actions = p.add_subparsers(dest='slot_command', required=True)
+    abandon = actions.add_parser('abandon', help='Permanently fence the exact outside-exit slot')
+    enroll = actions.add_parser('enroll', help='Import a new, registered vacant path')
+    for command in (abandon, enroll):
+        command.add_argument('--slot', required=True)
+    abandon.add_argument('--launch', required=True, dest='launch_id')
+    abandon.add_argument('--seq', type=int, required=True)
+    abandon.add_argument('--pad-comment', required=True, help='Exact launch-bound Pad authorization and custody note')
+    abandon.add_argument('--pr', type=int, help='Prove a merged PR for a STARTED launch')
     p = sub.add_parser('lane-cutover', help='Main records final legacy lane dispositions before migration')
     action = p.add_subparsers(dest='cutover_command', required=True)
     claims = action.add_parser('claims', help='show the exact legacy claim summary and digest to review')
@@ -214,12 +224,13 @@ def main():
             return 0
         if getattr(args, 'lane_log', False):
             from . import lane_preview
-            result = lane_preview.collect(load(args.config, require_orca=False))
+            result = lane_preview.collect(load(args.config, require_orca=False, allow_abandoned_slots=True))
             print(json.dumps(result, indent=2) if args.json else lane_preview.render(result, args.command))
             if args.command == 'may-start':
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
-        c = load(args.config)
+        c = (load(args.config, allow_abandoned_slots=True)
+             if args.command == 'lane-slot' and args.slot_command == 'enroll' else load(args.config))
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
@@ -234,7 +245,7 @@ def main():
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
-                                    'relays', 'critical-path', 'review-bot'):
+                                    'relays', 'critical-path', 'review-bot', 'lane-slot'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -244,6 +255,13 @@ def main():
         usage_token = github_usage.configure(
             c, kind, pr=getattr(args, 'number', None) or getattr(args, 'pr', None) or getattr(args, 'attest_pr', None),
             ref=getattr(args, 'ref', None))
+        if args.command == 'lane-slot':
+            from . import lane_replacement
+            result = (lane_replacement.enroll(c, args.slot) if args.slot_command == 'enroll' else
+                      lane_replacement.abandon(c, args.slot, args.launch_id, args.seq,
+                                               args.pad_comment, pr=args.pr))
+            print(json.dumps(result, indent=2))
+            return 0
         if args.command == 'lane-cutover':
             from . import lane_cutover
             result = (lane_cutover.claims(c, pad_ref=args.pad_ref) if args.cutover_command == 'claims'

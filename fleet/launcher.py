@@ -520,7 +520,7 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
             raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
     if requested is not None and folds[requested].phase != 'FREE':
         raise ValueError(f'launch withheld: slot {requested} is {folds[requested].phase}')
-    if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
+    if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING', 'ABANDONED')
            for f in folds.values()):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
     if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):

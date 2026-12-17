@@ -83,6 +83,7 @@ you are about to do. Project policy still takes precedence as described above.
 | Opening, reviewing, fixing, or merging a PR | Arm `watch-pr` while open; review under target policy with the stock overlay. Review and CI must cover the exact final head. | [Review, CI, and publication](references/review-and-publication.md) |
 | Arming auto-merge, entering the queue, or pushing after arming | Follow the configured release mode. Verify disarm/dequeue before any new push. | [Opt-in bot/native auto-merge](references/review-and-publication.md#opt-in-botnative-auto-merge-mode) |
 | Finishing, handing off, retiring, or proposing a shared rollout | Settle the attempt and prove completion; no readiness on inherited work, no deployment permission from merge. | [Completion, deployment and retirement](references/retirement-and-recovery.md) |
+| A log-mode builder exited outside Fleet | Never type `/exit` by hand. Main can replace, not release, a proven outside-exit slot. | [Outside-exit recovery](references/retirement-and-recovery.md#disposable-builder-exited-outside-fleet) |
 | Handling reserve, PARK, or saved resets | Unknown quota does not authorize PARK. Saved-reset spend needs prior recorded owner approval. | [Quota, PARK and saved resets](references/quota-and-park.md) |
 | Restarting shared Orca or recovering after a restart | Builders never restart Orca; Main needs owner approval and project notice, and leaves inbox waits running. | [Orca shared-runtime restart and recovery](references/orca-restart.md) |
 

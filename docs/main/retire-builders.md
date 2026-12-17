@@ -155,13 +155,10 @@ exact launch ID and current sequence:
 fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
 ```
 
-Normal recovery never types into or closes a pane. Use the sequence in the
-result for any next step; exit settlement and vacancy are separate
-observations. Missing or conflicting evidence keeps the lane occupied.
-Do not retry `launch` or `retire` to obtain another native receipt.
-
-There is no override for an inconclusive native outcome. If the lane is stuck,
-retain its log and escalate to Main. Any **owner-approved per-project rollback**
+Never `/exit` a log-mode builder by hand. Reconcile never types or closes panes;
+use the returned sequence for the next step. Unknown keeps the lane occupied.
+Do not retry `launch` or `retire` for another receipt.
+Any **owner-approved per-project rollback**
 must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
 before legacy admission resumes. The switch alone does not settle a pending
 action or make legacy files current.
@@ -169,6 +166,10 @@ Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
 `thread parked` invocation; an unknown PARK send keeps the attempt fenced.
 
 Legacy reconcile still requires `--evidence`.
+
+### Replace a slot after a proven outside exit
+
+[Slot replacement](replace-slot.md) abandons the old path without releasing it.
 
 ### Post-restart clipped screen
 

@@ -72,7 +72,7 @@ def resolve_orca(c):
     return executable
 
 
-def load(path, *, require_orca=True):
+def load(path, *, require_orca=True, allow_abandoned_slots=False):
     path = Path(path).expanduser().resolve()
     c = yaml.safe_load(path.read_text())
     if not isinstance(c, dict) or c.get('version') != 1:
@@ -285,4 +285,7 @@ def load(path, *, require_orca=True):
         c['orca'] = resolve_orca(c)
     c['_path'] = str(path)
     c['_state'] = str(project_path(c['repo']))
+    if c.get('lane_log') == 'log' and not allow_abandoned_slots:
+        from .lanelog import _reject_abandoned
+        _reject_abandoned(c)
     return c
