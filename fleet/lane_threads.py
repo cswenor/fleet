@@ -482,47 +482,83 @@ def _wait(c, args, caller):
         return {**result, 'event': 'timeout'}
 
 
+def _decision_comment(attempt, lane, question, reply):
+    return (f'Fleet task thread: {attempt["thread_id"]}\n'
+            f'Attempt: {lane.launch_id}\nQuestion: {question["message_id"]}\n'
+            f'Reply: {reply["id"]}\nNative subthread: {question["thread_id"]}\nDecision: {reply["body"]}')
+
+
+def _recover_cached_decision(c, lane, attempt, question, cached, save, timeout):
+    # A prior write may have succeeded despite a lost response.
+    comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                         lane.ref, '--format', 'json'], c['root'], timeout=timeout())
+    body = _decision_comment(attempt, lane, question, cached)
+    if any(comment['body'] == body for comment in comments):
+        question['reply_recorded'] = True
+        save()
+        return True
+    return False
+
+
+def _reply_order(reply):
+    # Native timestamps have second precision; sequence orders same-second replies.
+    return reply.get('created_at', ''), reply.get('sequence', 0)
+
+
 def _wait_until(c, args, caller, timeout, result):
     slot = _builder_slot(c, args, caller, timeout=timeout())
-    with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
-        _live(c, lane, slot, timeout=timeout)
-        question = attempt.get('question')
-        if question is None:
-            raise ValueError('no question to wait for')
-        if question['status'] == 'sending':
-            raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
-        result.update(thread_id=attempt['thread_id'], attempt=lane.launch_id, question=question['message_id'])
-        _record_question(c, lane, attempt, save, question, timeout=timeout)
-        scope, token = attempt['scope'], question['thread_id']
+    scope = token = None
     while True:
-        reply = question.get('reply')
-        if reply is None:
-            history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
-            messages = history.get('messages')
-            if not isinstance(messages, list) or history.get('count') != len(messages):
-                raise ValueError('invalid terminal inbox')
-            result['messages'] = messages
-            reply = next((m for m in messages if threads._matches_native_reply(c, {'terminal': caller}, question, m)
-                          and isinstance(m.get('body'), str)), None)
+        with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
+            question = attempt.get('question', {})
+            if scope is None:
+                _live(c, lane, slot, timeout=timeout)
+                if not question:
+                    raise ValueError('no question to wait for')
+                if question['status'] == 'sending':
+                    raise ValueError(f'ambiguous question send on {question["thread_id"]}; reconcile native inbox; never resend')
+                scope, token = attempt['scope'], question['thread_id']
+                result.update(thread_id=attempt['thread_id'], attempt=lane.launch_id, question=question['message_id'])
+                _record_question(c, lane, attempt, save, question, timeout=timeout)
+            elif scope != attempt['scope'] or token != question.get('thread_id'):
+                raise ValueError('launch or question changed; re-run thread wait')
+            cached = question.get('reply')
+            if question.get('reply_recorded') or (cached is not None and
+                    _recover_cached_decision(c, lane, attempt, question, cached, save, timeout)):
+                return {**result, 'event': 'reply', 'reply': cached}
+
+        history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
+        messages = history.get('messages')
+        if not isinstance(messages, list) or history.get('count') != len(messages):
+            raise ValueError('invalid terminal inbox')
+        result['messages'] = messages
+        reply = max((m for m in messages if threads._matches_native_reply(c, {'terminal': caller}, question, m)
+                     and isinstance(m.get('body'), str)), key=_reply_order, default=None)
         with _attempt(c, args, slot, caller, timeout=timeout) as (_, lane, attempt, save):
             question = attempt.get('question', {})
             if scope != attempt['scope'] or token != question.get('thread_id'):
                 raise ValueError('launch or question changed; re-run thread wait')
-            if question.get('reply') or reply is not None:
-                if not question.get('reply_recorded'):
-                    _live(c, lane, slot, timeout=timeout)
-                    timeout()
-                    if 'reply' not in question:
-                        question['reply'] = reply
-                        save()
-                    decision = question['reply']
-                    threads.pad(c, lane.ref, f'Fleet task thread: {attempt["thread_id"]}\n'
-                                f'Attempt: {lane.launch_id}\nQuestion: {question["message_id"]}\n'
-                                f'Reply: {decision["id"]}\nNative subthread: {token}\nDecision: {decision["body"]}',
-                                timeout=timeout())
-                    question['reply_recorded'] = True
-                    save()
+            if question.get('reply_recorded'):
                 return {**result, 'event': 'reply', 'reply': question['reply']}
+            if question.get('reply') != cached:
+                continue  # Another wait staged a reply; check its Pad outcome first.
+            if cached is not None and (reply is None or _reply_order(cached) >= _reply_order(reply)):
+                reply = cached
+            if reply is not None:
+                _live(c, lane, slot, timeout=timeout)
+                timeout()
+                if reply is not cached:
+                    # An overlapping (possibly older) wait may have committed the
+                    # cached reply while the lease was released for native I/O.
+                    if cached is not None and _recover_cached_decision(
+                            c, lane, attempt, question, cached, save, timeout):
+                        return {**result, 'event': 'reply', 'reply': cached}
+                    question['reply'] = reply
+                    save()
+                threads.pad(c, lane.ref, _decision_comment(attempt, lane, question, reply), timeout=timeout())
+                question['reply_recorded'] = True
+                save()
+                return {**result, 'event': 'reply', 'reply': reply}
         time.sleep(min(2, timeout()))
 
 

@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-350:** Disposable [decision waits](design/lane-event-log.md#task-thread-delivery)
+prefer a newer authorized reply when the earlier one did not reach Pad.
+An exact existing Pad comment recovers the committed decision without rewriting
+it. Legacy mode is unchanged.
+
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative
 exit evidence for former slots, and accounts for historical decisions and
