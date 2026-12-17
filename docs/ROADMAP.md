@@ -137,7 +137,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 **TASK-510:** [Ordinary launches](main/launch-builders.md#brief-and-launch-builders)
 refuse a checked-out submodule commit that differs from the recorded gitlink,
 or staged or unstaged tracked edits in the submodule, even when Git is
-configured to ignore them. Untracked files alone do not withhold recovery.
+configured to ignore them. This applies to initialized nested submodules too.
+Index flags that hide tracked edits withhold recovery; untracked files alone
+do not.
 
 **TASK-523:** [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
 has Main declare the product's trust boundaries, trusted infrastructure and

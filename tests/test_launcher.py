@@ -734,10 +734,10 @@ class RestartTests(unittest.TestCase):
         moved = git('-C', 'vendor', 'rev-parse', 'HEAD')
         git('config', 'submodule.vendor.ignore', 'all')
 
-        def assert_refused():
+        def assert_refused(reason='slot has uncommitted tracked work'):
             code, _, error = self._launch_log_cli()
             self.assertEqual(code, 2, error)
-            self.assertIn('slot has uncommitted tracked work', error)
+            self.assertIn(reason, error)
             self.assertEqual(git('branch', '--show-current'), branch)
             self.assertEqual(git('rev-parse', ':vendor'), recorded)
             self.assertEqual(journal.read_bytes(), seed)
@@ -757,7 +757,36 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(git('-C', 'vendor', 'show', ':RULES.md'), 'unstaged')
 
         git('-C', 'vendor', 'restore', '--staged', '--worktree', 'RULES.md')
-        user_file = vendor / 'local notes'
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                git('-C', 'vendor', 'update-index', '--' + flag, 'RULES.md')
+                sub_file.write_text('hidden tracked edit')
+                assert_refused('cannot prove tracked cleanliness')
+                self.assertEqual(sub_file.read_text(), 'hidden tracked edit')
+            git('-C', 'vendor', 'update-index', '--no-' + flag, 'RULES.md')
+            git('-C', 'vendor', 'restore', '--worktree', 'RULES.md')
+
+        nested = 'nested vendor'
+        git('-C', 'vendor', '-c', 'protocol.file.allow=always', 'submodule', 'add',
+            '--name', 'nested', str(source), nested)
+        git('-C', 'vendor', 'config', '-f', '.gitmodules', 'submodule.nested.ignore', 'all')
+        git('-C', 'vendor', 'add', '.gitmodules')
+        commit('-C', 'vendor')
+        git('add', 'vendor')
+        commit()
+        recorded = git('rev-parse', 'HEAD:vendor')
+        nested_path = vendor / nested
+        nested_head = git('-C', str(nested_path), 'rev-parse', 'HEAD')
+        (nested_path / 'RULES.md').write_text('nested commit')
+        git('-C', str(nested_path), 'add', 'RULES.md')
+        commit('-C', str(nested_path))
+        nested_moved = git('-C', str(nested_path), 'rev-parse', 'HEAD')
+        with self.subTest(nested_commit=nested_moved):
+            assert_refused()
+            self.assertEqual(git('-C', str(nested_path), 'rev-parse', 'HEAD'), nested_moved)
+        git('-C', str(nested_path), 'checkout', '--detach', nested_head)
+
+        user_file = nested_path / 'local notes'
         user_file.write_text('keep me')
         code, output, error = self._launch_log_cli()
         self.assertEqual(code, 0, error)
