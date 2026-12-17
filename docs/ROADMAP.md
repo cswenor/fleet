@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-497 (following TASK-489):** [Owner-approved recovery after an outside exit](main/outside-exit.md)
+requires the exact attempt's canonical settled result and guarded retirement's
+completion proof before both settlement and release. A merge alone cannot
+free the lane. Unfinished, PARK and uncertain launches stay on their existing
+paths. TASK-495 tracks automation; rollout is separate.
+
 **TASK-494:** Log-mode `may-start`, `next` and `launch` use a live GitHub
 repository identity check instead of collecting PR and queue inventory.
 Configured read Apps must verify the repository without stock fallback;
