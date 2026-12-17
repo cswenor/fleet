@@ -215,30 +215,33 @@ def _next_piece_target_conflicts(slot, entries, tracked):
     return leaves, collapsed
 
 
-def _check_next_piece_worktree(slot, destination, *, check_collisions):
+def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_piece=False):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
     tracked = set()
     for tree in ('HEAD', destination):
         args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
         entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
-        if re.search(rb'(?:^|\x00)160000 ', entries):
+        if next_piece and re.search(rb'(?:^|\x00)160000 ', entries):
             raise ValueError(reason)
         if check_collisions and tree == 'HEAD':
             tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
     slot = os.fsencode(slot)
     leaves, collapsed = _next_piece_target_conflicts(slot, entries, tracked) if check_collisions else (set(), set())
+    if not next_piece and not (leaves or collapsed):
+        return
 
     # A previous checkout can leave a populated submodule behind even when
     # neither tree has its gitlink. In the worktree it is a nested repository.
     def unreadable(exc):
-        raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
+        context = reason if next_piece else 'launch withheld: cannot prove task branch checkout is safe'
+        raise ValueError(f'{context}: cannot inspect {exc.filename!r}') from exc
 
     collisions, blocked_dirs = [], set()
     for root, directories, files in os.walk(slot, onerror=unreadable):
         if root == slot:
             if b'.git' in directories:
                 directories.remove(b'.git')
-        elif b'.git' in directories or b'.git' in files:
+        elif next_piece and (b'.git' in directories or b'.git' in files):
             raise ValueError(reason)
         if not (leaves or collapsed) or len(collisions) == 50:
             continue
@@ -267,7 +270,8 @@ def _check_next_piece_worktree(slot, destination, *, check_collisions):
                 if len(collisions) == 50:
                     break
     if collisions:
-        raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
+        checkout = 'next-piece' if next_piece else 'task branch'
+        raise ValueError(f'{checkout} checkout would overwrite ignored or untracked paths '
                          '(up to 50 shown): ' + ', '.join(collisions) +
                          '; move conflicting paths aside and retry')
 
@@ -359,7 +363,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
                 slot, require_silent_stderr=True)
         except CommandError as exc:
             raise ValueError(unreachable) from exc
-    _check_next_piece_worktree(slot, destination, check_collisions=current != branch)
+    _check_checkout_worktree(slot, destination, check_collisions=current != branch, next_piece=True)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
@@ -479,6 +483,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
+        _check_checkout_worktree(slot, destination)
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):

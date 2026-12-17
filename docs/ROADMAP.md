@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-499 / TASK-453:** Ordinary task branch checkout in both lane modes
+refuses to overwrite local ignored or untracked paths, including special files
+and empty directories. Move conflicting paths aside before retrying. This
+does not add automatic moved-branch PARK resume.
+
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative
 exit evidence for former slots, and accounts for historical decisions and

@@ -1808,12 +1808,41 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         (self.slot / 'conflict').write_text('user content')
         before = self.git('write-tree')
-        with self.assertRaises(CommandError):
-            launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                     str(self.slot), dry_run=True)
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'conflict'"):
+            self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('write-tree'), before)
         self.assertEqual((self.slot / 'conflict').read_text(), 'user content')
+
+    def test_log_task_checkout_preserves_special_files_in_replaced_directory(self):
+        self.c['lane_log'] = 'log'
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        (self.slot / 'cache').write_text('target content')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache as a file')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('cache/\n')
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        pipe = cache / 'user-pipe'
+        os.mkfifo(pipe)
+        (cache / 'empty').mkdir()
+
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "would overwrite.*'cache/"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                self.assertTrue(pipe.is_fifo())
+                self.assertTrue((cache / 'empty').is_dir())
+
+        cache.rename(self.root / 'saved-cache')
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertTrue((self.root / 'saved-cache/user-pipe').is_fifo())
 
     def test_rules_preflight_preserves_untracked_ignored_and_absolute_files(self):
         (self.slot / '.git/info/exclude').write_text('ignored-rules\n')
