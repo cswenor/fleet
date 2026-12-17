@@ -134,6 +134,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-500:** GitHub returned create errors for TASK-234 on both REST and
+GraphQL, but the same builder session later created non-draft #254. No persistent
+lane auth or wrapper difference was found. The
+[ambiguous-create procedure](main/github-watch.md#keep-the-builder-watch-armed)
+documents all-state reconciliation and the REST draft fallback observed on #252.
+The exact backend trigger is unknown; no runtime or credential changes.
+
 **TASK-248:** The [private process capture](../README.md#private-process-capture) reports
 unmatched unresolved log-mode dispatches in configured slots. The observations
 are advisory; restart and legacy capture are unchanged.

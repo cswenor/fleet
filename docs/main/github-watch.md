@@ -2,6 +2,10 @@
 
 ## Keep the builder watch armed
 
+If GitHub errors while creating a PR, use the
+[ambiguous-create procedure](../../.omp/skills/fleet/references/pr-create-recovery.md)
+before any retry.
+
 Finite long work runs via omp async shell; completion wakes the owning session.
 Its job timeout may exceed 600 seconds. Every foreground/background inbox or CI
 wait segment, including wait-tool calls and watcher timeouts, is at most
