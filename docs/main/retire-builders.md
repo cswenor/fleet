@@ -190,9 +190,9 @@ assistant message or a thread result does not prove an empty omitted composer.
    Do not guess a pts, use sudo, or send a terminal query as input.
    Native `tail` length is not frame height; `tailRows.trailingSpaces` is not
    right-edge padding. The installed CLI exposes no authoritative frame geometry.
-3. **Recovery A — Main-only, owner-approved finished-builder exception.**
-   Main's TASK-88 ruling `msg_a0b4555866e0` records four manual recoveries and
-   permits this path only for finished builders. Verify the current launch's
+3. **Recovery A — legacy only, Main-only, owner-approved.**
+   Log mode: never send input; hold and escalate. TASK-88's exception is
+   for finished legacy builders only. Verify the current launch's
    settled completion receipt (or matching merged PR plus finished Pad task),
    canonical final assistant stop, live session lease, exact foreground OMP
    PID/starttime/pts and terminal incarnation. The exact pane must be done/idle,
