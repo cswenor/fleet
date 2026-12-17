@@ -16,8 +16,9 @@ stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
    deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
-   Resolve any active governor PARK and verify the legacy supervisor consumed
-   the reconciliation before stopping it. Only a
+   Inventory [historical decisions and steering](#disposition-historical-mail)
+   separately. Resolve any active governor PARK and verify the legacy supervisor
+   consumed the reconciliation before stopping it. Only a
    [receiptless orphan PARK](#repair-an-orphaned-governor-park) uses the offline
    repair below. Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
@@ -31,9 +32,23 @@ stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
    one `/exit` submission, exact OMP process exit, then a confirmed clean shell
    of the same incarnation. Record `fleet --config "$CONFIG" reconcile --slot
    "$SLOT" --launch "$ID" --evidence "$EXIT_PROOF"` **before** closing that
-   exact verified shell. Do not close unknown panes or treat absence as proof
-   of exit. Fresh stock Orca worktree/terminal inventory must show one exact
-   registration and no panes in every configured slot, even ready shells.
+   exact verified shell. For a lane without a launch receipt, use the
+   [unused shell check](#close-a-proven-unused-shell) instead. Fresh stock
+   Orca inventory must show one exact worktree registration and no panes in
+   every configured slot.
+
+### Close a proven unused shell
+
+Only Main in the approved frozen window: match the slot/worktree, terminal
+handle and pane incarnation. Verify a connected, Run-unbound pane at a clean
+foreground shell prompt with no draft; corroborate with process and job evidence
+showing no child process or background/stopped job. Check legacy receipts and
+journals for launch, dispatch, preparation, retirement, PARK or other ownership.
+Preserve the checkout, including local commits and all files. Recheck identity
+and shell evidence immediately before `orca terminal close --terminal HANDLE --json`.
+Close only that pane; never send `/exit` or fabricate a reconcile receipt.
+Re-inventory the whole roster. Unknown identity, occupancy, ownership or closure
+outcome blocks cutover; do not close or retry on a guess.
 
 ### Repair an orphaned governor PARK
 
@@ -101,19 +116,44 @@ every recorded terminal handle and incarnation, including disconnected or
 unscoped panes. A match or unknown result stops cutover; do not close a pane or
 send input to make the check pass.
 
-Record the roster observation and per-slot dispositions on the cutover Pad item:
-exact launch IDs and matching reconciliation receipts or positive exit evidence,
-plus PARK launch/request IDs and how each claim was resolved. Absence from the
-roster is a separate check, not exit proof. Unknown ownership, unresolved native
-input, and active PARK all still block. Run fresh `claims` and `attest` only
-after these checks; a saved attestation alone does not prove that the former-pane
-check ran.
+Record the roster observation and [exit dispositions](#prove-a-former-launch-exited)
+on the cutover Pad item, plus PARK launch/request IDs and their resolutions.
+Unknown ownership, unresolved native input and active PARK still block.
+A saved attestation does not prove that the roster check ran.
 
 Review every row in `claims.former_slots`, including nested retirement inputs
 and both launch IDs in governor PARK history. A newer receipt does not settle
 an ambiguous earlier input. If attestation or import refuses, retain the
 evidence and stay on legacy authority. Do not edit or omit receipts, add a
 former slot to the config, or copy logs from a different source.
+
+### Prove a former launch exited
+
+For each exact launch, record **RECONCILED** with its matching receipt, or
+**EXITED-ATTESTED** with Main-reviewed independent proof. Cite the source and
+time of a recorded OMP process/PTY exit or verified close that confirms exit.
+Tie the event to the exact launch, OMP session, terminal pane and incarnation
+(for process evidence, bind PID and start time). A close request, empty roster,
+newer branch or merge is not exit evidence. Attestation records Main's review,
+not historical proof. If proof is missing or conflicting, record **HOLD**, keep
+legacy authoritative, and withhold attestation, import and switch.
+
+### Disposition historical mail
+
+Main only: on private read-only copies of `threads-*.json` and launch receipts,
+inspect current and archived attempts, settled or not. Separate live ownership
+from historical attempts. List questions without `reply_recorded` and `sent`
+steering without `acknowledged_at`; flag ambiguous sends too. Record ref,
+launch/attempt, original message ID and native subthread (attempt thread for
+steering), marking missing IDs unknown.
+
+Match Pad comments, cached replies and non-consuming Orca inbox history to the
+exact attempt/message/subthread. Verify reply ID, original question, author,
+recipient and ruling. Delivery/read is not steering processing. On the cutover
+Pad item cite proof or record Main's explicit work disposition, with owner
+approval where required. If unresolved, record **HOLD** with owner and next
+action; hold affected work and cutover. No reopening, resending, invented acks,
+ledger edits or broad inbox ack. The native delivery drain remains separate.
 
 ### Record the reviewed dispositions
 
