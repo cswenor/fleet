@@ -496,7 +496,8 @@ def _check_branch_git_context(slot, env, *, switching):
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
@@ -555,7 +556,11 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
     _check_occupied_gitlinks(disk, head_tree)
     require_clean()
-    git('fetch', '--prune', 'origin')
+    transport = {key: os.environ[key] for key in (
+        'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
+        'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT',
+    ) if key in os.environ}
+    run(['git', 'fetch', '--prune', 'origin'], slot, env=env | transport if transport else env)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
         # Squash/rebase publication may outlive the deleted origin task ref.

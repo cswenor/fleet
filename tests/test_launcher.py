@@ -1920,6 +1920,27 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((other / 'file').read_text(), 'uncommitted elsewhere')
         self.assertEqual((self.slot / 'file').read_text(), 'base')
 
+    def test_ordinary_fetch_keeps_ssh_command_but_refuses_repository_override(self):
+        default_ssh = self.root / 'ssh'
+        default_ssh.write_text('#!/bin/sh\nexit 97\n')
+        default_ssh.chmod(0o755)
+        custom_ssh = self.root / 'custom-ssh'
+        custom_ssh.write_text('#!/bin/sh\nexec git-upload-pack ' + shlex.quote(str(self.remote)) + '\n')
+        custom_ssh.chmod(0o755)
+        tracking = 'refs/remotes/origin/main'
+        self.git('remote', 'set-url', 'origin', 'ssh://fixture.invalid/repo')
+        self.git('update-ref', '-d', tracking)
+
+        with patch.dict(os.environ, PATH=f'{self.root}{os.pathsep}{os.environ["PATH"]}',
+                        GIT_SSH_COMMAND=shlex.quote(str(custom_ssh)), GIT_SSH_VARIANT='simple'):
+            with patch.dict(os.environ, GIT_DIR=str(self.remote)):
+                with self.assertRaisesRegex(ValueError, 'Git environment overrides.*GIT_DIR'):
+                    self.prepare(dry_run=True)
+            self.assertEqual(self.git('for-each-ref', '--format=%(refname)', tracking), '')
+            self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', tracking).strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
     def link_scratch_git_directory(self):
         marker = self.slot / '.git'
         common = self.root / 'common.git'

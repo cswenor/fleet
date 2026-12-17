@@ -54,13 +54,13 @@ files are preserved, listed (first 50 paths plus total count) in the launch rece
 and protected by a fixed builder-prompt instruction. Ordinary branch switches
 refuse conflicts with pre-existing local entries and occupied submodule paths in
 either branch. Move the reported path aside without discarding it and retry.
-Fleet fails closed: a clone made with `--separate-git-dir` can be refused; use
-the configured linked worktree instead. Multiple tracked hardlinks can make a
-case-only rename look like a collision; replace the extra link with a separate
-file of the same contents before retrying.
+Fleet fails closed: use the configured linked worktree, not a clone with
+`--separate-git-dir`. If tracked hardlinks obstruct a case-only rename, replace
+the extra link with a separate file of identical contents and retry.
 Ordinary checkout and no-switch recovery refuse inherited Git repository/index
 overrides. No-switch recovery allows `core.worktree` only when it resolves to
 the configured lane; ordinary checkout requires it unset.
+Fetch-only Git environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
