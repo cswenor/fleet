@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-248:** The [private process capture](../README.md#private-process-capture) reports
+unmatched unresolved log-mode dispatches in configured slots. The observations
+are advisory; restart and legacy capture are unchanged.
+
 **TASK-350:** Disposable [decision waits](design/lane-event-log.md#task-thread-delivery)
 prefer a newer authorized reply when the earlier one did not reach Pad.
 An exact existing Pad comment recovers the committed decision without rewriting

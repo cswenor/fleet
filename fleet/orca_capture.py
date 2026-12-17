@@ -9,6 +9,7 @@ import re
 import stat
 import time
 import sys
+from . import lanelog, state
 from .commands import CommandError, orca, run
 from .config import load
 from .process_identity import omp_executable
@@ -253,6 +254,42 @@ def _processes(paths):
     return rows, sorted(set(errors)), diagnostics
 
 
+def _lane_process_diagnostics(c, processes):
+    """Compare current unresolved dispatches to local observations, not exit proof."""
+    agents_by_cwd = {}
+    for process in processes:
+        if process['kind'] == 'agent' and process['identity_stable'] and process['state'] != 'Z':
+            agents_by_cwd.setdefault(process['cwd'], []).append(process)
+
+    diagnostics = []
+    for slot in dict.fromkeys(c['builder']['slots']):
+        try:
+            lane = lanelog.read_snapshot(c, slot)
+            if lane.phase not in ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED'):
+                continue
+            # Before a startup journal exists, exact exec argv can still match.
+            command = b'\0'.join(os.fsencode(arg) for arg in lane.request['argv']) + b'\0'
+            argv_hash = hashlib.sha256(command).hexdigest()
+        except FileNotFoundError:
+            reason = 'missing'
+        except state.LauncherBusy:
+            reason = 'busy'
+        except (OSError, ValueError):
+            reason = 'unreadable_or_invalid'
+        else:
+            if not any(
+                process.get('argv_sha256') == argv_hash or any(
+                    session['complete'] and session['id'] == lane.session_id and session.get('cwd') == slot
+                    for session in process['sessions'])
+                for process in agents_by_cwd.get(slot, ())
+            ):
+                diagnostics.append({'slot': slot, 'status': 'process_not_observed', 'phase': lane.phase,
+                                    'launch_id': lane.launch_id, 'ref': lane.ref, 'session_id': lane.session_id})
+            continue
+        diagnostics.append({'slot': slot, 'status': 'lane_log_unavailable', 'reason': reason})
+    return diagnostics
+
+
 def _peek_run(query, run_id, terminal):
     # Orca's read-only Run peek selects unread current_delivery rows (including
     # delivered but unacknowledged rows), oldest first, with a fixed limit of 100.
@@ -362,6 +399,8 @@ def collect(c, services, *, run_ids=()):
             errors.append('boot_identity_unavailable')
     else:
         errors.append('boot_identity_unavailable')
+    lane_diagnostics = ({'lane_process_diagnostics': _lane_process_diagnostics(c, processes)}
+                        if c.get('lane_log') == 'log' else {})
     return {'schema': 1, 'started_at': started, 'finished_at': datetime.now(timezone.utc).isoformat(),
             'capture_pid': os.getpid(), 'boot_id': boot_id,
             'clock_ticks_per_second': os.sysconf('SC_CLK_TCK'),
@@ -369,6 +408,7 @@ def collect(c, services, *, run_ids=()):
             'runtime_process': _pick(status.get('app', {}), ('pid', 'running')),
             'terminals': terminals, 'processes': processes, 'services': states,
             'proc_diagnostics': proc_diagnostics,
+            **lane_diagnostics,
             'mailboxes': mailboxes,
             'errors': sorted(set(errors)),
             'limitations': ['No consuming check/ack; Main must retain existing native Delivery receipt separately.',
