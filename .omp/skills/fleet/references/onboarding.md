@@ -177,16 +177,21 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    instead of seeding. The final `mkdir` also refuses an exact path that
    appeared after the check. Verify both log/lock pairs; stop on partial setup
    and reconcile before starting a writer.
-5. **Use the existing log-mode service procedure.** Follow the service
-   step in [Import, verify, then switch](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch):
-   use the `lane-log.conf` drop-in with `serve --no-deliver`; never run
-   `install-service` in log mode. Hardened activation for a brand-new unit
-   is tracked in TASK-514.
+5. **Verify lane vacancy and hand off activation.** Run plain
+   `fleet --config "$CONFIG" status --json`. Require both `.lane_log.lanes[]`
+   to be `FREE` at sequence 1, no lane errors, and
+   `.lane_log.lane_capacity_available == true`. File-only FREE is not enough;
+   native FREE proves lane vacancy, not supervisor activation.
 
-   Before starting Main, run plain `fleet --config "$CONFIG" status --json`.
-   Require both `.lane_log.lanes[]` to be `FREE` at sequence 1, no lane
-   errors, and `.lane_log.lane_capacity_available == true`. File-only FREE
-   is not enough.
+   **On a clean host, stop here.** Fleet Main provisions the project's
+   log-mode unit before the supervisor or Main starts. Hardened activation
+   for a brand-new unit is tracked in TASK-514.
+
+   Only for a separately provisioned unit whose repository identity has
+   been verified, follow the service step of
+   [Import, verify, then switch](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch):
+   use `lane-log.conf` with `serve --no-deliver`; never run `install-service`
+   in log mode. Require a fresh matching supervisor snapshot before moving on.
 6. **Start Main in its bound terminal.** Run omp at the project root with
    `--model anthropic/claude-opus-5-5 --thinking high`; do not use agy as
    orchestrator. Retain the actual startup model/effort and prove the installed
