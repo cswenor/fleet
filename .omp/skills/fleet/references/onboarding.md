@@ -182,9 +182,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`, with a sibling
    `fleet-OWNER-PROJECT.service.d/lane-log.conf`. Before writing either,
    require `systemctl --user show --property=LoadState --value "$UNIT"` to
-   succeed with `not-found`. Check every directory from
-   `systemd-analyze --user unit-paths` for the exact unit and its `.d`
-   directory, including dangling symlinks. `team-a/widget` and
+   succeed with `not-found`. Check the destination paths for the exact unit
+   and its `.d` directory, including dangling symlinks. `team-a/widget` and
    `team/a-widget` would otherwise both use `fleet-team-a-widget.service`.
    If the exact unit file or `.d` path already exists for any reason, stop
    before writing either. Use [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
@@ -222,10 +221,17 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    ```
 
    Keep `XDG_STATE_HOME` the same for CLI and service (add it explicitly to
-   the unit if using a nondefault location). `systemctl --user daemon-reload`,
-   then `systemctl --user enable --now "$UNIT"`; touch only this new unit.
-   Verify the effective `ExecStart`, active service and a fresh matching
-   GitHub repository snapshot (which also proves the service can run `gh`). Run plain
+   the unit if using a nondefault location). Run `systemctl --user daemon-reload`.
+   **Before enabling or starting anything**, query the running manager with
+   `systemctl --user show -p FragmentPath -p DropInPaths -p ExecStart "$UNIT"`.
+   Require `FragmentPath` to be exactly the base file you wrote, `DropInPaths`
+   to contain only your exact `lane-log.conf`, and effective `ExecStart` to be
+   exactly the pinned Fleet executable and project config with `serve --no-deliver`.
+   If any field is missing or different, stop without enabling or starting
+   the unit; an inherited override can change what runs. Otherwise run
+   `systemctl --user enable --now "$UNIT"` for only this new unit. Recheck
+   the effective `ExecStart`, active service and a fresh matching GitHub
+   repository snapshot (which also proves the service can run `gh`). Run plain
    `fleet --config "$CONFIG" status --json`; require both
    `.lane_log.lanes[]` to be `FREE` at sequence 1, no lane errors, and
    `.lane_log.lane_capacity_available == true`. File-only FREE is not enough.
