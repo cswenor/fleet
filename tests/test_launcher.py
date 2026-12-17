@@ -16,9 +16,23 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import config, dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import cli, config, dispatcher, health, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
+
+
+def link_scratch_git_directory(slot, root):
+    marker = slot / '.git'
+    common = root / 'common.git'
+    marker.rename(common)
+    admin = common / 'worktrees/scratch'
+    admin.mkdir(parents=True)
+    for name in ('HEAD', 'index'):
+        (admin / name).write_bytes((common / name).read_bytes())
+    (admin / 'commondir').write_text('../..\n')
+    (admin / 'gitdir').write_text(str(marker) + '\n')
+    marker.write_text(f'gitdir: {admin}\n')
+    return admin
 
 
 class RestartTests(unittest.TestCase):
@@ -122,6 +136,7 @@ class RestartTests(unittest.TestCase):
             return branch, inventory, None
 
         with (patch.object(launcher, '_prepare_branch', side_effect=prepare),
+              patch.object(launcher, '_check_prepared_ordinary_checkout'),
               patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]),
               patch.object(launcher, 'orca', side_effect=self.orca),
               patch.object(health, 'orca', side_effect=self.orca),
@@ -668,6 +683,113 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.created, 1)
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['terminal_incarnation_id'], 'created')
+
+    def test_log_launch_cli_revalidates_ordinary_checkout_before_dispatch(self):
+        journal = self._log_mode()
+        seed = journal.read_bytes()
+        self.s['inventory']['builders'] = []
+        slot = Path(self.slot)
+        remote = slot.parent / 'origin.git'
+        rules = slot / 'RULES.md'
+
+        def git(*args):
+            return launcher.run(['git', *args], self.slot).strip()
+
+        git('switch', '-c', 'main')
+        git('add', 'RULES.md')
+        git('-c', 'user.name=Fleet tests', '-c', 'user.email=test@example.invalid',
+            'commit', '-m', 'base')
+        git('clone', '--bare', self.slot, str(remote))
+        git('remote', 'add', 'origin', str(remote))
+        user_file = slot / 'local notes'
+        user_file.write_bytes(b'preserve\x00me')
+        branch = 'task-123-test'
+        hook = slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nprintf staged > RULES.md\ngit add RULES.md\nprintf unstaged > RULES.md\n')
+        hook.chmod(0o755)
+        argv = ['fleet', 'launch', 'TASK-123', '--slot', self.slot]
+
+        def launch_cli():
+            stdout, stderr = io.StringIO(), io.StringIO()
+            self.s['quota']['fetched_at'] = time.time()
+            with (redirect_stdout(stdout), redirect_stderr(stderr),
+                  patch.object(sys, 'argv', argv), patch.object(config, 'load', return_value=self.c),
+                  patch.object(snapshot, 'collect', return_value=self.s),
+                  patch.object(launcher, 'orca', side_effect=self._native_logged_start),
+                  patch.object(health, 'orca', side_effect=self._native_logged_start),
+                  patch.object(health, 'collect', return_value=self.s['inventory']),
+                  patch.object(health, 'coordinator', return_value=self.main_liveness),
+                  patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
+                  patch.object(dispatcher, 'pad', side_effect=self.pad_item),
+                  patch.object(launcher, 'gh', return_value=[]),
+                  patch.object(service_env, 'run', side_effect=self.reset_probe)):
+                code = cli.main()
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        code, _, error = launch_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn('slot has uncommitted tracked work', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(git('show', ':RULES.md'), 'staged')
+        self.assertEqual(rules.read_text(), 'unstaged')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+
+        hook.unlink()
+        git('restore', '--staged', '--worktree', 'RULES.md')
+        git('switch', 'main')
+        hook.write_text('#!/bin/sh\nset -e\ngit update-index --assume-unchanged RULES.md\nprintf hidden > RULES.md\n')
+        hook.chmod(0o755)
+        code, _, error = launch_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn('cannot prove tracked cleanliness', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(rules.read_text(), 'hidden')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+        hook.unlink()
+        git('update-index', '--no-assume-unchanged', 'RULES.md')
+        git('restore', '--worktree', 'RULES.md')
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                git('update-index', '--' + flag, 'RULES.md')
+                rules.write_text('hidden')
+                self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+                code, _, error = launch_cli()
+                self.assertEqual(code, 2, error)
+                self.assertIn('cannot prove tracked cleanliness', error)
+                self.assertEqual(git('branch', '--show-current'), branch)
+                self.assertEqual(rules.read_text(), 'hidden')
+                self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+                self.assertEqual(journal.read_bytes(), seed)
+                self.assertEqual((self.sent, self.created), ([], 0))
+                git('update-index', '--no-' + flag, 'RULES.md')
+                git('restore', '--worktree', 'RULES.md')
+        admin = link_scratch_git_directory(slot, slot.parent)
+        backlink = admin / 'gitdir'
+        backlink.write_text(str(slot.parent / 'sibling' / '.git') + '\n')
+        index = (admin / 'index').read_bytes()
+
+        code, _, error = launch_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn('backlink does not name this lane', error)
+        self.assertEqual((admin / 'index').read_bytes(), index)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+
+        backlink.write_text(str(slot / '.git') + '\n')
+        # The synthetic common directory has no primary checkout.
+        (slot.parent / 'common.git/HEAD').write_text(git('rev-parse', 'HEAD') + '\n')
+        git('switch', 'main')
+        code, output, error = launch_cli()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['branch'], branch)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.assertEqual((self.sent, self.created), ([], 1))
+        self.assertEqual(user_file.read_bytes(), b'preserve\x00me')
 
     def test_log_launch_never_recreates_on_lost_malformed_or_wrong_worktree_reply(self):
         path = self._log_mode()
@@ -1942,17 +2064,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
 
     def link_scratch_git_directory(self):
-        marker = self.slot / '.git'
-        common = self.root / 'common.git'
-        marker.rename(common)
-        admin = common / 'worktrees/scratch'
-        admin.mkdir(parents=True)
-        for name in ('HEAD', 'index'):
-            (admin / name).write_bytes((common / name).read_bytes())
-        (admin / 'commondir').write_text('../..\n')
-        (admin / 'gitdir').write_text(str(marker) + '\n')
-        marker.write_text(f'gitdir: {admin}\n')
-        return admin
+        return link_scratch_git_directory(self.slot, self.root)
 
     def test_ordinary_checkout_refuses_stale_linked_gitdir_and_accepts_matching_backlink(self):
         admin = self.link_scratch_git_directory()

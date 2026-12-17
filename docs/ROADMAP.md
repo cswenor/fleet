@@ -134,6 +134,23 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+<a id="task-503-checkout-guard"></a>
+**TASK-503:** [Ordinary launches](main/launch-builders.md#brief-and-launch-builders)
+recheck the configured lane root, linked-checkout backlink, expected branch and
+tracked cleanliness before builder input. A successful hook that leaves tracked
+edits or a stale backlink on no-switch recovery withholds launch. So do
+`assume-unchanged` and `skip-worktree` entries, which can hide tracked edits.
+Fleet checks for those entries before checkout or legacy retirement as well, so
+a pre-existing flag cannot strand a relaunch after exit. Ordinary preparation
+also refuses a branch name with leading or trailing whitespace before checkout
+or retirement, rather than passing a name later task-thread commands would
+trim. Fleet leaves the branch, index and files intact; reconcile them before
+retrying.
+Git config redirection (including conditional worktree settings and URL rewrites),
+concurrent changes to refs or checkout state during a Fleet command, and
+deliberate tampering are unsupported. Legacy `--keep-uncommitted`, fresh-piece
+and PARK behavior are unchanged.
+
 **TASK-505:** [Manual log-mode cross-repo builders](main/cross-repo-bot.md)
 can PARK pushed bot WIP with a Pad-pinned branch and head. Fleet verifies
 clean tracked files and inventories untracked files in both checkouts. Main

@@ -59,7 +59,8 @@ Fleet fails closed: use the configured linked worktree, not a clone with
 the extra link with a separate file of identical contents and retry.
 Ordinary checkout and no-switch recovery refuse inherited Git repository/index
 overrides. No-switch recovery allows `core.worktree` only when it resolves to
-the configured lane; ordinary checkout requires it unset.
+the configured lane; ordinary checkout requires it unset. See
+[checkout refusal and recovery](../ROADMAP.md#task-503-checkout-guard).
 Fetch-only Git environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
