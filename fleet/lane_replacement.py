@@ -1,9 +1,10 @@
 """Main-only abandonment and create-only enrollment; no native mutations."""
 import os
 from pathlib import Path
+import re
 import sys
 
-from . import dispatcher, lane_retirement, lane_threads, lanelog, publication, restart, steering
+from . import dispatcher, lane_import, lane_retirement, lane_threads, lanelog, publication, restart, steering
 from .commands import CommandError, json_run, orca
 
 _PROC = Path('/proc')
@@ -121,12 +122,15 @@ def _outstanding(c, lane):
     return outstanding
 
 
+_NON_AFFIRMATIVE = re.compile(r'^(?:none|unknown|pending|tbd|draft|unverified|unconfirmed|n/a)\b', re.I)
+
+
 def _concrete(value):
-    return value.casefold() not in ('none', 'unknown', 'pending', 'tbd', 'draft', 'n/a') and (
-        lane_threads._has_action_outside_placeholders(value))
+    return (not _NON_AFFIRMATIVE.match(value)
+            and lane_threads._has_action_outside_placeholders(value))
 
 
-def _note(rows, ids, comment, header, after):
+def _note(rows, ids, comment, header, after, scope, extra, *, backup_prefix=None):
     matches = [row for row in rows if row.get('id') == comment]
     if (len(matches) != 1 or (matches[0].get('workspace_id'), matches[0].get('item_id')) != ids
             or not isinstance(matches[0].get('body'), str)):
@@ -137,14 +141,24 @@ def _note(rows, ids, comment, header, after):
     if first != header or timestamp < after:
         raise ValueError('Pad abandonment comment has the wrong action or predates the required boundary')
     lines = tail.splitlines()
+    if not lines or lines[-1] != 'Attestation: FINAL':
+        raise ValueError('Pad abandonment requires a final signed-off attestation, not a draft')
+    allowed = scope.keys() | extra
     fields = {}
-    for line in lines:
+    backup_line = None
+    for line in lines[:-1]:
+        if backup_prefix is not None and line.startswith(backup_prefix):
+            if backup_line is not None:
+                raise ValueError('duplicate Pad backup ref')
+            backup_line = line
+            continue
         field, sep, value = line.partition(': ')
-        if sep:
-            if field in fields:
-                raise ValueError(f'duplicate Pad abandonment field: {field}')
-            fields[field] = value.strip()
-    return fields, lines, timestamp
+        if not sep or field not in allowed or field in fields:
+            raise ValueError('unexpected or duplicate Pad abandonment field')
+        fields[field] = value.strip()
+    if any(fields.get(key) != value for key, value in scope.items()):
+        raise ValueError('Pad abandonment approval and custody must both name the exact launch and branch')
+    return fields, backup_line, timestamp
 
 
 def _pad_proof(c, lane, slot, approval_id, custody_id):
@@ -162,18 +176,22 @@ def _pad_proof(c, lane, slot, approval_id, custody_id):
     rows = dispatcher.pad(c, 'item', 'comments', lane.ref)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError('slot abandonment requires readable Pad comments')
-    approval, _, at = _note(rows, ids, approval_id, f'{lane.ref} outside-exit owner approval', lane.accepted_at)
-    custody, lines, _ = _note(rows, ids, custody_id, f'{lane.ref} outside-exit Main custody', at)
     scope = {'Slot': slot, 'Worktree': request['worktree'], 'Launch': lane.launch_id, 'Phase': lane.phase,
              'Seq': str(lane.seq), 'Session': lane.session_id, 'Terminal': lane.terminal,
              'Incarnation': lane.incarnation, 'Repo-ID': str(request['repo_id']), 'Branch': request['branch']}
-    if any(fields.get(key) != value for fields in (approval, custody) for key, value in scope.items()):
-        raise ValueError('Pad abandonment approval and custody must both name the exact launch and branch')
+    approval, _, at = _note(rows, ids, approval_id, f'{lane.ref} outside-exit owner approval', lane.accepted_at,
+                            scope, {'Decision', 'Close', 'Close-Evidence'})
+    drain = {'GO', 'RELEASE', 'Armers', 'In-Flight'}
+    custody, backup_line, _ = _note(
+        rows, ids, custody_id, f'{lane.ref} outside-exit Main custody', at, scope,
+        drain | outstanding | {'Publication', 'Publication-Evidence', 'Host', 'Host-Evidence', 'Next-Action'},
+        backup_prefix=f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id} ',
+    )
     if (approval.get('Decision') != 'APPROVED ABANDONMENT' or approval.get('Close') != 'WITNESSED'
             or not _concrete(approval.get('Close-Evidence', ''))):
         raise ValueError('Pad abandonment requires affirmative owner approval and positive close witness evidence')
     if (custody.get('Publication') != 'FROZEN'
-            or any(custody.get(key) not in ('NONE', 'DRAINED') for key in ('GO', 'RELEASE', 'Armers', 'In-Flight'))
+            or any(custody.get(key) not in ('NONE', 'DRAINED') for key in drain)
             or not _concrete(custody.get('Publication-Evidence', ''))):
         raise ValueError('Pad abandonment requires affirmative publication freeze and authorization/actor drain')
     if (custody.get('Host') != 'VERIFIED EXITED' or not _concrete(custody.get('Host-Evidence', ''))
@@ -182,7 +200,7 @@ def _pad_proof(c, lane, slot, approval_id, custody_id):
     missing = sorted(mid for mid in outstanding if not _concrete(custody.get(mid, '')))
     if missing:
         raise ValueError('Pad custody requires a concrete disposition for: ' + ', '.join(missing))
-    _, head, backup = lane_threads._backup_checkout(lane, slot, lines, operation='slot abandonment')
+    _, head, backup = lane_threads._backup_checkout(lane, slot, (backup_line,), operation='slot abandonment')
     return {'owner_approval': approval_id, 'custody': custody_id, 'head': head, 'backup_ref': backup,
             'outstanding_messages': sorted(outstanding)}
 
@@ -230,6 +248,7 @@ def enroll(c, slot, replaces):
         raise ValueError('slot enrollment requires a configured ABANDONED predecessor on this Run and workspace')
 
     def observe():
+        lane_import._require_unused_slot(Path(c['_state']), slot)
         steering._main(c, operation=operation)
         return {
             'worktree': _vacant(c, slot), 'actor': actor, 'run': c['coordinator']['run'],

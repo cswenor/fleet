@@ -39,6 +39,7 @@ class Snapshot:
     accepted_at: float | None = None
     dispatch_intent_at: float | None = None
     cutover_pad_workspace: str | None = None
+    enrolled_worktree: str | None = None
 
     @property
     def imported(self):
@@ -56,12 +57,7 @@ _ENROLLMENT_SOURCE = 'outside_exit_enrollment'
 
 
 def _recorded_worktree(lane):
-    if lane.request:
-        return lane.request.get('worktree')
-    proof = (lane.evidence or {}).get('proof', {})
-    if proof.get('source') == _ENROLLMENT_SOURCE:
-        return proof['worktree']
-    return None
+    return lane.enrolled_worktree or (lane.request or {}).get('worktree')
 
 
 def _launch_observation(current):
@@ -177,6 +173,8 @@ def _text(value):
 def _validate_action(current, slot, kind, payload):
     if 'request' in payload:
         request = payload['request']
+        if current.enrolled_worktree and request.get('worktree') != current.enrolled_worktree:
+            raise LaneLogError('launch request does not match the enrolled worktree')
         argv = request.get('argv')
         authority = request.get('authority')
         if (not isinstance(argv, list) or not argv or not all(_text(arg) for arg in argv)
@@ -315,6 +313,7 @@ def _apply(current, event):
         ):
             raise LaneLogError('acceptance evidence must name the accepted terminal and incarnation')
     cutover_pad_workspace = current.cutover_pad_workspace
+    enrolled_worktree = current.enrolled_worktree
     if kind in ('reconcile_legacy_free', 'import_free'):
         dispositions = {
             'reconcile_legacy_free': ('NO-LEGACY-OCCUPANCY',),
@@ -339,6 +338,7 @@ def _apply(current, event):
                     or proof['replaces'] == slot
                     or type(proof.get('abandoned_seq')) is not int or proof['abandoned_seq'] < 1):
                 raise LaneLogError('slot enrollment requires an exact, different abandoned predecessor')
+            enrolled_worktree = proof['worktree']
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
@@ -397,11 +397,13 @@ def _apply(current, event):
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
-                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
+                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace,
+                        enrolled_worktree=enrolled_worktree)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
-                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
+                        last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace,
+                        enrolled_worktree=enrolled_worktree, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
     changes.update(

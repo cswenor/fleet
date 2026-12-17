@@ -28,7 +28,8 @@ Start the owner approval comment with `TASK-N outside-exit owner approval`. Afte
 ```text
 Decision: APPROVED ABANDONMENT
 Close: WITNESSED
-Close-Evidence: <who witnessed what positively identify the exact closed pane, and when>
+Close-Evidence: <who positively witnessed the exact pane close, what they saw and when>
+Attestation: FINAL
 ```
 
 Start the Main custody comment with `TASK-N outside-exit Main custody`. After the identity lines include:
@@ -45,9 +46,10 @@ Host-Evidence: <fresh non-secret host proof, including detached session owners>
 Next-Action: <concrete next step for the unfinished task>
 refs/heads/fleet-backup/TASK-N-LAUNCH_ID FULL_SHA
 MESSAGE_ID: <concrete disposition for this exact outstanding message>
+Attestation: FINAL
 ```
 
-`NONE` means positively none, not unknown; use one disposition line per known outstanding message. If Main cannot attest any entry, stop rather than recording it as drained. Protect private process/journal data: do not copy argv or raw logs into Pad.
+`Attestation: FINAL` must be the last line in both comments; use only the specified fields. `NONE` means positively none, not unknown; use one disposition line per known outstanding message. If Main cannot attest any entry, stop rather than recording it as drained. Protect private process/journal data: do not copy argv or raw logs into Pad.
 
 ## Commit the fence, then enroll a different path
 

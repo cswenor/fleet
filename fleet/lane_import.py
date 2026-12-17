@@ -176,6 +176,16 @@ def _collect(sources, slot, slots):
     return rows
 
 
+def _require_unused_slot(root, slot):
+    sources = _read_sources(root)
+    claims = _slot_claims(sources)
+    # Exact or aliased historical paths are not new. Unattributed receipts
+    # still block: they cannot prove this path has no legacy occupancy.
+    if (any(str(Path(path).resolve()) == slot for path in claims)
+            or any(_collect(sources, slot, set(claims) | {slot}).values())):
+        raise ValueError('slot enrollment withheld: legacy receipts name or cannot exclude the replacement path')
+
+
 def _receipt_digest(row):
     return sha256(json.dumps(row, sort_keys=True).encode('ascii')).hexdigest()
 

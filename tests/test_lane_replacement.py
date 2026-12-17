@@ -105,12 +105,13 @@ class LaneReplacementTests(unittest.TestCase):
         stamp = datetime.fromtimestamp(lane.accepted_at, timezone.utc) + timedelta(seconds=60)
         binding = {'item_id': 'item', 'workspace_id': 'workspace', 'created_at': stamp.isoformat()}
         self.comments = [binding | {'id': 'approval', 'body': 'TASK-1 outside-exit owner approval\n' + scope +
-                          'Decision: APPROVED ABANDONMENT\nClose: WITNESSED\nClose-Evidence: observed exact pane exit'},
+                          'Decision: APPROVED ABANDONMENT\nClose: WITNESSED\nClose-Evidence: observed exact pane exit\n'
+                          'Attestation: FINAL'},
                          binding | {'id': 'custody', 'body': 'TASK-1 outside-exit Main custody\n' + scope +
                           'Publication: FROZEN\nGO: NONE\nRELEASE: DRAINED\nArmers: DRAINED\nIn-Flight: NONE\n'
                           'Publication-Evidence: Main and prior armer confirmed permission surrendered and request finished\n'
                           'Host: VERIFIED EXITED\nHost-Evidence: exact process and detached helpers checked\n'
-                          f'Next-Action: Inspect unpublished commits\n{self.backup} {self.head}'}]
+                          f'Next-Action: Inspect unpublished commits\n{self.backup} {self.head}\nAttestation: FINAL'}]
         return lane
 
     def abandon(self, seq=5):
@@ -201,9 +202,12 @@ class LaneReplacementTests(unittest.TestCase):
     def test_pad_approval_is_affirmative_and_matches_live_item_and_receipts(self):
         lane = self.launch()
         approval = self.comments[0]['body']
-        for old, new in [('APPROVED ABANDONMENT', 'PENDING APPROVAL'), ('Incarnation: inc', 'Incarnation: other')]:
+        for old, new in [('APPROVED ABANDONMENT', 'PENDING APPROVAL'), ('Incarnation: inc', 'Incarnation: other'),
+                         ('observed exact pane exit', 'UNKNOWN — nobody witnessed the pane close'),
+                         ('Attestation: FINAL', 'Attestation: DRAFT'),
+                         ('Decision: APPROVED ABANDONMENT', 'DRAFT\nDecision: APPROVED ABANDONMENT')]:
             self.comments[0]['body'] = approval.replace(old, new)
-            with self.assertRaisesRegex(ValueError, 'owner approval|exact launch'):
+            with self.assertRaisesRegex(ValueError, 'owner approval|exact launch|positive close|draft|unexpected'):
                 self.abandon()
         self.comments[0]['body'] = approval
         self.item['id'] = 'recreated'
@@ -216,7 +220,8 @@ class LaneReplacementTests(unittest.TestCase):
         state.write(self.c, name, attempt)
         with self.assertRaisesRegex(ValueError, 'msg_decision, msg_steer'):
             self.abandon()
-        self.comments[1]['body'] += '\nmsg_steer: carry into new brief\nmsg_decision: resolved on Pad by Main'
+        self.comments[1]['body'] = self.comments[1]['body'].replace(
+            'Attestation: FINAL', 'msg_steer: carry into new brief\nmsg_decision: resolved on Pad by Main\nAttestation: FINAL')
         before = state.read(self.c, name)
         self.abandon()
         self.assertEqual(self.old_lane().evidence['proof']['outstanding_messages'], ['msg_decision', 'msg_steer'])
@@ -272,6 +277,32 @@ class LaneReplacementTests(unittest.TestCase):
         self.assertEqual((abandoned['phase'], enrolled['phase']), ('ABANDONED', 'FREE'))
         self.assertEqual(self.c['builder']['slots'], [self.old])
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
+
+    def test_enrollment_rejects_legacy_claims_without_any_lane_log(self):
+        self.launch()
+        self.abandon()
+        state.write(self.c, 'last-launch', {'id': 'former-launch'})
+        with self.assertRaisesRegex(ValueError, 'cannot exclude'):
+            self.enroll()
+        state.write(self.c, 'last-launch', {})
+        state.write(self.c, 'launches', {self.new: {'id': 'former-launch', 'slot': self.new}})
+        with self.assertRaisesRegex(ValueError, 'legacy receipts'):
+            self.enroll()
+        self.assertFalse(self.new_log.exists())
+
+    def test_enrollment_worktree_binding_survives_cancelled_reservation(self):
+        lane = self.launch()
+        self.abandon()
+        self.enroll()
+        with lanelog.locked(self.c, self.new, existing=True) as log:
+            log.append('reserve', {'launch_id': 'new-launch', 'ref': 'TASK-9', 'session_id': 'new-session',
+                       'request': lane.request | {'argv': ['omp', '--session-id', 'new-session'], 'worktree': 'new'}},
+                       expected_seq=1)
+            log.append('cancel_reservation', {'launch_id': 'new-launch', 'reason': 'interrupted'}, expected_seq=2)
+        self.c['builder']['slots'] = [self.new]
+        folds = launcher._lane_admission(self.c, None, self.new)
+        with self.assertRaisesRegex(ValueError, 'differs from the enrollment'):
+            launcher._log_slot_admission(self.c, {'worktrees': [self.tree(self.new, 'replacement')]}, folds, self.new)
 
     def test_partial_enrollment_is_not_free_or_reinitialized(self):
         self.launch()
