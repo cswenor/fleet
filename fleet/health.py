@@ -211,36 +211,46 @@ def coordinator(c, *, require_current_agent=False):
         text = '\n'.join(screen.get('tail', []))
         if screen.get('source') == 'screen-unavailable':
             text = ''
-        screenless_agent = False
-        if not text.strip() and terminal.get('agentIdentity') == 'omp':
-            processes = orca(c, 'worktree', 'ps')
-            pane = (terminal.get('tabId'), terminal.get('leafId'))
-            if (all(pane) and terminal.get('worktreeId') and
-                    not processes.get('truncated') and
-                    not processes.get('hostScope', {}).get('omittedHostIds')):
-                agents = [agent for tree in processes['worktrees']
-                          if tree.get('worktreeId') == terminal['worktreeId']
-                          for agent in tree.get('agents', [])
-                          if agent.get('paneKey') == ':'.join(pane)]
-                screenless_agent = len(agents) == 1 and agents[0].get('agentType') == 'omp'
+        ui = omp_ui(text)
+        screenless_agent = not text.strip() and terminal.get('agentIdentity') == 'omp'
+        check_process = ui != 'unknown' or screenless_agent
+        pane_fields = ('worktreeId', 'tabId', 'leafId')
+        omp_present = None
+        if check_process:
+            tree_id, tab_id, leaf_id = (terminal.get(key) for key in pane_fields)
+            if tree_id and tab_id and leaf_id:
+                processes = orca(c, 'worktree', 'ps')
+                if (not processes.get('truncated') and
+                        not processes.get('hostScope', {}).get('omittedHostIds')):
+                    trees = [tree for tree in processes['worktrees']
+                             if tree.get('worktreeId') == tree_id]
+                    if len(trees) == 1:
+                        pane = f'{tab_id}:{leaf_id}'
+                        agents = [agent for agent in trees[0]['agents']
+                                  if agent.get('paneKey') == pane]
+                        if not agents:
+                            omp_present = False
+                        elif len(agents) == 1 and agents[0].get('agentType'):
+                            omp_present = agents[0]['agentType'] == 'omp'
         # A replacement during the read cannot borrow the old incarnation's timer.
         current = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
         if (current.get('incarnationId') != result['incarnation_id'] or
                 current.get('connected') is not True or current.get('orphaned')):
             return result
-        # Pane inventory is observational only; never substitute it for a screen
-        # in shell readiness, idle proof, launch or retirement.
-        if (screenless_agent and current.get('agentIdentity') == 'omp' and
-                all(current.get(key) == terminal.get(key)
-                    for key in ('tabId', 'leafId', 'worktreeId'))):
-            return {**result, 'state': 'up', 'reason': 'screen unavailable; omp agent present'}
-        ui = omp_ui(text)
-        if require_current_agent and ui != 'unknown' and current.get('agentIdentity') != 'omp':
-            return {**result, 'reason': 'terminal no longer identifies an omp agent'}
-        if ui == 'ask':
-            return {**result, 'state': 'up', 'reason': 'awaiting owner input (ask prompt)'}
-        if ui != 'unknown':
-            return {**result, 'state': 'up', 'reason': 'live omp UI'}
+        # Pane inventory is observational only; never substitute it for an idle proof.
+        if check_process:
+            if any(current.get(key) != terminal.get(key) for key in pane_fields):
+                return result
+            current_is_omp = current.get('agentIdentity') == 'omp'
+            if ui != 'unknown' and require_current_agent and not current_is_omp:
+                return {**result, 'reason': 'terminal no longer identifies an omp agent'}
+            if omp_present is True and current_is_omp:
+                reason = ('screen unavailable; omp agent present' if screenless_agent else
+                          'awaiting owner input (ask prompt)' if ui == 'ask' else 'live omp UI')
+                return {**result, 'state': 'up', 'reason': reason}
+            if ui != 'unknown' and omp_present is False:
+                return {**result, 'state': 'suspect', 'reason': 'omp UI on screen but no omp process'}
+            return {**result, 'reason': 'omp process unconfirmed'}
         lines = [line for line in ANSI.sub('', text).splitlines() if line.strip()]
         shell = shell_ready(screen)
         crash_index = next((i for i in range(len(lines) - 1, -1, -1)
