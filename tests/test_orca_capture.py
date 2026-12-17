@@ -51,20 +51,19 @@ class CaptureTests(unittest.TestCase):
                                        no_dispatch, retired, superseded, live, starting, missing]},
                  'coordinator': {'run': 'run'}}
             session = {'id': 'uuid-A', 'cwd': live, 'complete': True}
-            agent = {'kind': 'agent', 'identity_stable': True, 'state': 'S', 'cwd': live,
-                     'sessions': [session]}
             command = b'\0'.join(os.fsencode(arg) for arg in IDENTITY['request']['argv']) + b'\0'
-            processes = [agent, {**agent, 'cwd': dispatched},  # session header cwd disagrees
-                         {**agent, 'cwd': starting, 'sessions': [],
-                          'argv_sha256': sha256(command).hexdigest()},
+            agent = {'kind': 'agent', 'identity_stable': True, 'state': 'S', 'cwd': live,
+                     'argv_sha256': sha256(command).hexdigest(), 'sessions': [session]}
+            processes = [agent, {**agent, 'cwd': starting, 'sessions': []},
                          {**agent, 'cwd': unconfirmed, 'kind': 'js_eval_process',
                           'sessions': [{**session, 'cwd': unconfirmed}]},
                          {**agent, 'cwd': unconfirmed, 'identity_stable': False,
                           'sessions': [{**session, 'cwd': unconfirmed}]},
                          {**agent, 'cwd': unconfirmed, 'state': 'Z',
                           'sessions': [{**session, 'cwd': unconfirmed}]},
-                         {**agent, 'cwd': dispatching,
-                          'sessions': [{**session, 'cwd': dispatching, 'id': 'other'}]}]
+                         {**agent, 'cwd': dispatching, 'argv_shape': ['--resume'],
+                          'argv_sha256': sha256(b'omp\0--resume\0uuid-A\0').hexdigest(),
+                          'sessions': [{**session, 'cwd': dispatching}]}]
 
             def native(config, *args):
                 if args == ('status',):
@@ -80,8 +79,13 @@ class CaptureTests(unittest.TestCase):
                 self.fail('unexpected native command')
 
             out = root / 'capture'
+            proc = root / 'proc'
+            boot = proc / 'sys/kernel/random/boot_id'
+            boot.parent.mkdir(parents=True)
+            boot.write_text('boot\n')
             files = set(root.iterdir())
             with patch('sys.argv', ['capture', '--config', 'config', '--out', str(out)]), \
+                    patch.object(capture, 'PROC', proc), \
                     patch.object(capture, 'load', return_value=c), \
                     patch.object(capture, 'orca', side_effect=native), \
                     patch.object(capture, '_processes', return_value=(processes, [], [])), \

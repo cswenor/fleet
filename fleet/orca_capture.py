@@ -256,10 +256,8 @@ def _processes(paths):
 
 def _lane_process_diagnostics(c, processes):
     """Compare current unresolved dispatches to local observations, not exit proof."""
-    agents_by_cwd = {}
-    for process in processes:
-        if process['kind'] == 'agent' and process['identity_stable'] and process['state'] != 'Z':
-            agents_by_cwd.setdefault(process['cwd'], []).append(process)
+    observed = {(process['cwd'], process['argv_sha256']) for process in processes
+                if process['kind'] == 'agent' and process['identity_stable'] and process['state'] != 'Z'}
 
     diagnostics = []
     for slot in dict.fromkeys(c['builder']['slots']):
@@ -267,7 +265,8 @@ def _lane_process_diagnostics(c, processes):
             lane = lanelog.read_snapshot(c, slot)
             if lane.phase not in ('DISPATCHING', 'DISPATCHED', 'UNCONFIRMED'):
                 continue
-            # Before a startup journal exists, exact exec argv can still match.
+            # A resumed transcript can carry the same session ID. Match exec argv,
+            # which is available even before the launch writes its first session event.
             command = b'\0'.join(os.fsencode(arg) for arg in lane.request['argv']) + b'\0'
             argv_hash = hashlib.sha256(command).hexdigest()
         except FileNotFoundError:
@@ -277,12 +276,7 @@ def _lane_process_diagnostics(c, processes):
         except (OSError, ValueError):
             reason = 'unreadable_or_invalid'
         else:
-            if not any(
-                process.get('argv_sha256') == argv_hash or any(
-                    session['complete'] and session['id'] == lane.session_id and session.get('cwd') == slot
-                    for session in process['sessions'])
-                for process in agents_by_cwd.get(slot, ())
-            ):
+            if (slot, argv_hash) not in observed:
                 diagnostics.append({'slot': slot, 'status': 'process_not_observed', 'phase': lane.phase,
                                     'launch_id': lane.launch_id, 'ref': lane.ref, 'session_id': lane.session_id})
             continue
