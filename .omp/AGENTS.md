@@ -165,7 +165,7 @@ builders MUST keep `fleet --config CONFIG watch-pr PR` armed as an async backgro
 command, process each event, and re-arm after every completion (including
 timeout/error) until merged or closed. For an explicitly briefed log-mode Review Bot
 task, use the [cross-repo bot procedure](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane).
-For other pre-briefed manual log-mode PRs outside `config.repo`, use the
+For other pre-briefed manual log-mode tasks with only an external PR, use the
 [external PR watch](skills/fleet/references/external-repository.md#open-and-watch).
 Never rely on retired `pr-wait.sh` scripts
 or a single-workflow `gh run watch` alone. Fix named failures even if an initial

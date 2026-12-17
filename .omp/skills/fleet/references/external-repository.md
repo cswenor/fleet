@@ -1,9 +1,10 @@
 # Publish a task in another repository
 
 Use this route only from a log-mode lane configured for **manual publication**,
-with a GitHub.com PR targeting a repository other than `config.repo`. Before
-launch, Main records the external `OWNER/REPO`, authorized target branch,
-task-owned external head branch, target publication requirements and compatible
+for one GitHub.com PR outside `config.repo`. A Pad task using this route has
+no configured-repo PR; split work requiring both repositories into separate
+tasks and briefs. Before launch, Main records the external `OWNER/REPO`,
+authorized target branch, task-owned head branch, publication requirements and compatible
 merge method (squash or merge commit) in the Pad brief. Name the PR URL if it
 exists; for new work, identify the intended PR by repo and branches and record
 its URL on Pad when opened. The head branch must be distinct from the authorized
@@ -17,8 +18,7 @@ For **that external PR only**, the briefed external head branch overrides the
 generated prompt's instruction to publish from the prepared Fleet lane branch.
 Use this route instead of the generated configured-repo watch, PR reporting,
 completion and PARK steps for that PR. The prepared lane branch still owns the
-launch and task thread, and remains the publication branch for any separately
-briefed configured-repo PR. Do not repoint Fleet or change the lane's remotes.
+launch and task thread. Do not repoint Fleet or change the lane's remotes.
 
 ## Open and watch
 
@@ -32,9 +32,12 @@ slot, linked worktree or stash. **Before pushing**, check the ref against the br
 external repo's publication branches. If it is the authorized target, another
 integration branch, or not demonstrably task-owned, do not push; ask Main to
 correct the brief. Do not rely on GitHub refusing a same-branch PR: that happens
-after the push. In the verified external clone, set `EXTERNAL_HEAD_BRANCH` to
-the briefed branch and push only that ref:
- 
+after the push. Check for an existing open PR from the external task branch;
+do not push to it until you verify [manual state](#verify-manual-state). For a
+new PR, verify manual state immediately after opening it. In the verified
+external clone, set `EXTERNAL_HEAD_BRANCH` to the briefed branch and push only
+that ref:
+
 ```sh
 git push origin "HEAD:refs/heads/$EXTERNAL_HEAD_BRANCH"
 ```
@@ -57,12 +60,38 @@ Run the checks watch asynchronously with an outer timeout of at most 600
 seconds. It watches CI, not PR state. Run `view` at each completion, including
 on timeout or error. Match the URL, head repo and branch to the brief; act on
 changes to checks, head, target, conflicts or reviews. `baseRefOid` is diagnostic,
-not proof of the live target tip or the integration base. Check Fleet steering and
-all native inbox types before re-arming; wait 60 seconds inside the next bounded
+not proof of the live target tip or the integration base. For an open PR, verify
+[manual state](#verify-manual-state) at each watch checkpoint. Check Fleet steering
+and all native inbox types before re-arming; wait 60 seconds inside the next bounded
 async segment to avoid repeat wakes on unchanged checks. Stop on observed
 `MERGED` or `CLOSED`; closure is not publication. Keep the watch armed until
 Main explicitly takes coverage if work must pause. A green watch alone proves
 neither exact-head CI nor merge.
+
+## Verify manual state
+
+Main verifies this before briefing adoption of an existing PR. Keep the PR
+unarmed and unqueued throughout the manual assignment; no maintainer should
+arm or enqueue it. Use both read-only GitHub.com lookups:
+
+```sh
+GH_HOST=github.com gh api --hostname github.com "repos/$EXTERNAL_REPO/pulls/$PR_NUMBER" \
+  --jq 'if has("auto_merge") then {url:.html_url,head:.head.sha,auto_merge} else error("missing auto_merge") end'
+GH_HOST=github.com gh api graphql --hostname github.com \
+  -f owner="${EXTERNAL_REPO%/*}" -f name="${EXTERNAL_REPO#*/}" -F pr="$PR_NUMBER" -f query='
+  query($owner: String!, $name: String!, $pr: Int!) {
+    repository(owner: $owner, name: $name) {
+      pullRequest(number: $pr) { url headRefOid mergeQueueEntry { id } }
+    }
+  }'
+```
+
+Require both responses to identify the briefed PR and the same expected head;
+REST `auto_merge` and GraphQL `mergeQueueEntry` must both be explicitly `null`.
+Missing fields, errors, mismatched heads, or armed/queued state mean stop and
+ask Main before any further push or publication. Never auto-disarm. Use the
+same checks before pushing to an existing PR, just after opening a new PR,
+at watch checkpoints and just before the guarded merge.
 
 ## Review, approve and merge
 
@@ -88,7 +117,8 @@ outstanding manual GO per external repo.
 
 From the external clone, take the gate inputs from that GO, including
 `REVIEW_REPO` and `PR_NUMBER`. Reconfirm that the live PR is open and its URL,
-head repo and head branch match it and the brief. Immediately run the pinned
+head repo and head branch match it and the brief. Verify manual state on the
+approved head and immediately run the pinned
 [guarded manual merge](manual-publication.md) unchanged: `check_manual_pr` and
 the synchronous REST `PUT` with `sha=GATED_HEAD` and the approved merge method.
 Require `merged: true`; GitHub enforces that SHA at merge time. Do not substitute
@@ -115,9 +145,7 @@ is missing or does not match, report it to Main and do not mark Pad done or
 settle as clean. Record the PR URL, merge SHA/time, actual parent(s) and tree,
 GO receipt, exact review and CI evidence on Pad.
 
-If the brief also requires a configured-repo PR, keep the thread open until
-that PR finishes under the normal Fleet publication path. For an external-only
-merge, mark Pad done and settle the exact launch with
+After verifying the external merge, mark Pad done and settle the exact launch with
 `fleet --config CONFIG thread result REF --body TEXT`, including a standalone
 line in this format:
 
@@ -140,7 +168,7 @@ Fleet does not verify the external merge; idle, exit and vacancy proofs remain.
 
 For a pause, including a durable PARK request, preserve WIP in the external
 clone: finish the current step, commit and push to the briefed external branch
-using the checks above. Record the repo, branch, pushed head, PR state and next
+using the checks above. Record the repo, branch, full pushed SHA, PR state and next
 action in a Pad resume note. If you cannot safely push, record where the work
 is and ask Main how to preserve it. Do not use `thread parked` to certify
 external WIP; it checks only the lane checkout. Ask Main in the pending

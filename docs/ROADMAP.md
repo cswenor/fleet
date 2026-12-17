@@ -135,9 +135,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-484:** A pre-briefed [external repository route](../.omp/skills/fleet/references/external-repository.md)
-lets a manual log-mode builder publish only the named external PR from its
-briefed external branch. The external target supplies policy; Main GO and the
-portable synchronous merge bind the reviewed head, not the merge-time target.
+lets a manual log-mode builder publish one external-only PR from its briefed
+external branch, with verified unarmed and unqueued state. The external target
+supplies policy; Main GO and the portable synchronous merge bind the reviewed
+head, not the merge-time target.
 External-only completion records the verified merge and GO as no configured-repo
 PR. Fleet Review Bot policy is unchanged. Consumer re-sync is Main-owned.
 
