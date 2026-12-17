@@ -63,6 +63,8 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
+    fragment = units / unit_name
+    write_mode = 'w'
     if supervisor_unit and not new_log_unit:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
@@ -72,6 +74,7 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
+        write_mode = _legacy_supervisor_write_mode(fragment, description)
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
@@ -111,7 +114,6 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         # EnvironmentFile is one literal path, not an ExecStart argv or Environment assignment.
         environment_directive = 'EnvironmentFile=' + environment_file.replace('%', '%%')
     exec_start = ' '.join(quote(arg, expand_dollars=True) for arg in args)
-    fragment = units / unit_name
     gate = units / (unit_name + '.d') / 'activation-approved'
     condition = ''
     if new_log_unit:
@@ -140,12 +142,42 @@ WantedBy=default.target
         _install_new_log(fragment, gate, unit, exec_start, args, directory)
     else:
         units.mkdir(parents=True, exist_ok=True)
-        fragment.write_text(unit)
+        with fragment.open(write_mode) as out:
+            out.write(unit)
         _systemctl('daemon-reload')
         _systemctl('enable', unit_name)
         _systemctl('restart', unit_name)
         _systemctl('is-active', '--quiet', unit_name)
     return {'unit': unit_name}
+
+
+def _legacy_supervisor_write_mode(fragment, description):
+    try:
+        with fragment.open() as unit:
+            in_unit = owned = False
+            for raw in unit:
+                line = raw.strip(' \t\r\n')
+                if not line or line.startswith(('#', ';')):
+                    continue
+                # Fleet emits neither a BOM nor continued directives. Refuse
+                # those forms rather than guessing systemd's logical lines.
+                if line.startswith('\ufeff') or line.endswith('\\') or '\0' in line:
+                    break
+                if line.startswith('['):
+                    in_unit = line == '[Unit]'
+                elif in_unit:
+                    key, sep, value = line.partition('=')
+                    if sep and key.rstrip(' \t\r\n') == 'Description':
+                        if owned or value.strip(' \t\r\n') != description:
+                            break
+                        owned = True
+            else:
+                if owned:
+                    return 'w'
+    except FileNotFoundError:
+        return 'x'
+    raise ValueError(f'{fragment.name}: existing unit does not have a single matching Fleet '
+                     f'[Unit] Description={description}; reconcile the unit before retrying')
 
 
 def _systemctl(*args, **kwargs):

@@ -352,6 +352,10 @@ Keep that checkout at a stable path and install system PyYAML first. Service nam
 `fleet-owner-project.service`. Inspect with `systemctl --user status` and
 `journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
 arguments by restarting only this supervisor, never its builders.
+On Linux, legacy installation refuses to replace a destination unit file unless
+its `[Unit]` description identifies the configured repository. Existing unit
+names are unchanged. Serialize installs for the same name across legacy and
+log mode, and stop the old service before reassigning a unit by hand.
 Installation fails unless the user service is active; a successful unit-file
 write or `enable --now` alone is not startup proof.
 The installer keeps existing absolute PATH directories in order, except `/tmp/.mount_*` AppImage paths; if none remain, it uses `/usr/local/bin:/usr/bin:/bin`.
