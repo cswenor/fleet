@@ -148,8 +148,16 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
 
    ```bash
    umask 077
-   SCRATCH=$(mktemp -d)
-   python3 -c 'import json, sys
+    STATE="${XDG_STATE_HOME:-$HOME/.local/state}/fleet/${REPO/\//--}"
+    mkdir -m 0700 -p "$(dirname "$STATE")" &&
+    python3 -c 'from pathlib import Path
+   import sys
+   dest = Path(sys.argv[1])
+   if any(p.name.casefold() == dest.name.casefold() for p in dest.parent.iterdir()):
+       sys.exit("Fleet state name already exists; stop and follow Repository name reuse")' "$STATE" &&
+    mkdir -m 0700 "$STATE" &&
+    SCRATCH=$(mktemp -d) &&
+    python3 -c 'import json, sys
    from fleet.config import load
    from fleet.lane_import import import_legacy
    c = load(sys.argv[1], require_orca=False)
@@ -157,15 +165,15 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    print(json.dumps(rows, indent=2))
    sys.exit(not rows or any(r != {"phase": "FREE", "seq": 1} for r in rows.values()))' \
      "$CONFIG" "$SCRATCH" &&
-   STATE="${XDG_STATE_HOME:-$HOME/.local/state}/fleet/${REPO/\//--}" &&
-   mkdir -m 0700 -p "$(dirname "$STATE")" &&
-   mkdir -m 0700 "$STATE" &&
    install -m 0600 "$SCRATCH"/slot-*.jsonl "$SCRATCH"/slot-*.lock "$STATE/"
    ```
 
    `CONFIG` is absolute and `REPO` is exactly the configured `owner/project`.
-   The state directory must not already exist. Verify both log/lock pairs;
-   stop on any partial copy and reconcile before starting a writer.
+   Reject any existing exact or case-only state name, even a dangling symlink;
+   follow [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
+   instead of seeding. The final `mkdir` also refuses an exact path that
+   appeared after the check. Verify both log/lock pairs; stop on partial setup
+   and reconcile before starting a writer.
 5. **Write the user service by hand, not `install-service`.** Use
    `fleet-OWNER-PROJECT.service` under
    `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`, with a sibling
