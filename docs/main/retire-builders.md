@@ -11,20 +11,14 @@ check terminal identity, not live Run binding. Wait for restart to finish before
 rebinding Main's Run; rebinding does not revoke an in-flight restart.
 `fleet relaunch` and investigation restarts require Run-bound Main.
 
-In legacy mode, `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` makes
-pushed WIP eligible for same-ref resume or different-ref reassignment without a
-fake merge. Tracked changes must be committed and pushed. Non-ignored untracked
-files are preserved regardless of age; up to 50 relative paths and their total
-count appear in the receipt and PARKED report. Never delete or commit unrelated
-files. Local HEAD must equal the actual origin branch head, and the
-concrete Pad resume comment must be newer than launch. The command records the
-completion and settles the canonical attempt, then the builder ends its turn.
-Main confirms a fresh resume with
-`fleet --config CONFIG restart REF --slot PATH --finished-ref REF`, preserving
-the parked branch. PARKED never qualifies for FRESH-READY.
-For launches without a Pad identity, use
+Legacy `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID`
+requires clean tracked files, HEAD at the actual origin branch head, and a
+concrete Pad resume comment newer than launch. Preserve all untracked files;
+the receipt and report list up to 50 non-ignored paths and their total count.
+The command records completion and settles the attempt; the builder stops.
+Main confirms a fresh resume with `fleet --config CONFIG restart REF --slot PATH --finished-ref REF`.
+PARKED never qualifies for FRESH-READY. If launch lacks a Pad identity, use
 [legacy receipt recovery](../../README.md#finished-without-a-next-ref-explicit-park-completion).
-Resume is always fresh and Main-confirmed.
 
 For drills, run candidate `python3 -m fleet.cli` in its checkout or neutral cwd
 with candidate `PYTHONPATH`, never another Fleet checkout. Checks use the slot.
@@ -58,8 +52,9 @@ After verified exit, the new launch records `task-N-piece-<retiring-launch-id>`
 from fetched `origin/main` and lists non-ignored untracked files, including those
 newly visible under its ignore rules. Old commits stay on the old branch. A retry
 accepts an existing piece only at the pinned base; preserve extra commits and have
-Main reconcile. Valid PARK qualifies for either restart without a merge; same-ref
-resume keeps the branch opened by that attempt.
+Main reconcile. Valid PARK qualifies for either restart without a merge.
+For same-ref restart or post-exit launch recovery, switch back to the branch
+in the PARK receipt before retrying; a different checkout withholds resume.
 
 For an investigation finished without a PR, Main may instead run:
 
