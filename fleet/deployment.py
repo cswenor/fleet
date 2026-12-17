@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -31,6 +32,9 @@ def _source(checkout):
         raise ValueError('Fleet package is not installed from a source checkout')
     commit = git('rev-parse', '--verify', 'HEAD').decode('ascii')
     git('ls-files', '--error-unmatch', 'fleet/deployment.py')
+    if (git('config', '--type=bool', '--default=false', '--get', 'core.ignoreStat') == b'true'
+            or re.search(rb'(?:^|\x00)[a-zS] ', git('ls-files', '-v', '-z'))):
+        raise ValueError('Fleet checkout index can hide tracked changes')
     dirty = bool(git('status', '--porcelain', '--untracked-files=normal'))
     if git('rev-parse', '--verify', 'HEAD').decode('ascii') != commit:
         raise ValueError('Fleet checkout changed during verification')

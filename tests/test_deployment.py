@@ -70,6 +70,22 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match the deployed commit'):
             self.verify()
 
+    def test_refuses_index_settings_that_hide_tracked_changes(self):
+        deployment.record(self.c)
+        self.git('config', 'core.ignoreStat', 'true')
+        with self.assertRaisesRegex(ValueError, 'index can hide tracked changes'):
+            self.verify()
+        self.git('config', '--unset', 'core.ignoreStat')
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                self.git('update-index', '--' + flag, 'fleet/deployment.py')
+                self.module.write_text('# edit hidden from git status\n')
+                self.assertEqual(self.git('status', '--porcelain'), '')
+                with self.assertRaisesRegex(ValueError, 'index can hide tracked changes'):
+                    self.verify()
+                self.git('update-index', '--no-' + flag, 'fleet/deployment.py')
+                self.git('restore', 'fleet/deployment.py')
+
     def test_cleaning_a_dirty_start_does_not_authorize_recovery(self):
         self.module.write_text('# local edit at startup\n')
         deployment.record(self.c)

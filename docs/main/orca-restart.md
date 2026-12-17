@@ -3,8 +3,10 @@
 ### Shared Orca service restart
 
 TASK-13's 2026-11-10 live restart preserved all 15 terminals and omp processes.
-Run `fleet --config CONFIG orca-restart --plan PRIVATE_PLAN --dry-run` from the
-reviewed checkout first. Version 2 needs only ID, private journal directory,
+[Verify the installed Fleet checkout and interpreter](../../.omp/skills/fleet/references/onboarding.md#find-the-installed-fleet-checkout)
+before dry run. Use the same verified absolute interpreter and checkout for
+both phases of the command in the operator runbook below.
+Version 2 needs only ID, private journal directory,
 stock service name and project config paths, with optional timeout/stop-policy
 approval. The [operator runbook](../orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
 defines the schema and service identity/privilege checks.

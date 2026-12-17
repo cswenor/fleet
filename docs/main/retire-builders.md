@@ -161,14 +161,16 @@ Reconcile never types or closes panes. Use its returned sequence. Exit and
 vacancy are separate proofs; missing or conflicting evidence keeps the lane
 occupied. Never retry `launch` or `retire` for another receipt.
 
-Never `/exit` a log-mode builder by hand. Escalate a proven outside exit to
-Main for [owner-approved completed-lane recovery](outside-exit.md). Unknown
-or unfinished lanes stay occupied. Any **owner-approved per-project rollback**
-must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
-before legacy admission resumes. The switch alone does not settle a pending
-action or make legacy files current.
-Do not use reconcile to bypass PARK: finish a known-ID receipt with the same
-`thread parked` invocation; an unknown PARK send keeps the attempt fenced.
+Never manually `/exit` a log-mode builder. For a proven outside exit, Main
+[verifies Fleet's deployed checkout and interpreter](../../.omp/skills/fleet/references/onboarding.md#find-the-installed-fleet-checkout),
+then follows that checkout's `docs/main/outside-exit.md` with the verified
+absolute interpreter and owner approval. Unknown or unfinished lanes stay occupied.
+Owner-approved rollback requires the
+[quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
+before legacy admission. Switching alone neither settles pending actions nor
+updates legacy state.
+Never bypass PARK with reconcile: repeat `thread parked` only for a known-ID
+receipt; unknown sends stay fenced.
 
 Legacy reconcile still requires `--evidence`.
 
