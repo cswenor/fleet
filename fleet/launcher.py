@@ -462,6 +462,16 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
+def _ordinary_git_env():
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
+
+
+def _require_clean_tracked(slot, env):
+    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot, env=env).strip():
+        raise ValueError('launch withheld: slot has uncommitted tracked work')
+
+
 def _check_branch_git_context(slot, env, *, switching):
     local = run(['git', 'rev-parse', '--local-env-vars'], slot, env=env).split()
     overrides = sorted(key for key in (*local, 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM') if key in os.environ)
@@ -471,7 +481,10 @@ def _check_branch_git_context(slot, env, *, switching):
         keys = run(['git', 'config', '--null', '--name-only', '--list'], slot, env=env, text=False)
         if b'core.worktree' in keys.split(b'\0'):
             raise ValueError('branch preparation refuses configured core.worktree; remove it from the lane Git context')
+    _check_lane_git_paths(slot, env)
 
+
+def _check_lane_git_paths(slot, env):
     def git_path(option):
         value = run(['git', 'rev-parse', option], slot, env=env, text=False)
         return Path(os.fsdecode(value.removesuffix(b'\n')))
@@ -479,8 +492,6 @@ def _check_branch_git_context(slot, env, *, switching):
     root = Path(slot).resolve()
     if git_path('--show-toplevel').resolve() != root:
         raise ValueError('branch preparation refuses Git worktree redirection: Git worktree is not the configured lane')
-    if not switching:
-        return
     marker = root / '.git'
     gitdir = git_path('--absolute-git-dir').resolve()
     if gitdir != marker:
@@ -493,19 +504,26 @@ def _check_branch_git_context(slot, env, *, switching):
             raise ValueError('branch preparation refuses a redirected Git directory: backlink does not name this lane')
 
 
+def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
+    env = _ordinary_git_env()
+    _check_lane_git_paths(slot, env)
+    if run(['git', 'branch', '--show-current'], slot, env=env).removesuffix('\n') != branch:
+        raise ValueError(f'launch withheld: prepared checkout no longer has expected branch {branch}')
+    if not keep_uncommitted:
+        _require_clean_tracked(slot, env)
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
+    env = _ordinary_git_env()
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
 
     def require_clean(status_env=env):
-        if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'],
-                                        slot, env=status_env).strip():
-            raise ValueError('launch withheld: slot has uncommitted tracked work')
+        if not keep_uncommitted:
+            _require_clean_tracked(slot, status_env)
 
     # An inherited Git override must not select the no-switch route for another checkout.
     current = git('branch', '--show-current').strip()
@@ -1234,6 +1252,9 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # A log-mode create replaces the PTY's original shell. Legacy reuse
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
+        if piece_repo_id is None:
+            # Checkout can run a successful hook that leaves tracked edits.
+            _check_prepared_ordinary_checkout(w['path'], branch, keep_uncommitted=_keep_uncommitted)
         if logged:
             # Finish the slower Main proof before sampling native lane
             # membership for the local reservation.
