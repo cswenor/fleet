@@ -213,11 +213,38 @@ class LaneCompletionTests(unittest.TestCase):
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
 
-    def test_ready_returns_comment_evidence_without_judging_the_declared_action(self):
-        for action in ('', 'TBD\u2028Context: awaiting Main', '<next piece>'):
+    def test_ready_refuses_actions_containing_markers_or_no_letters(self):
+        prefix = 'TASK-12 handoff: Next-Action: '
+        actions = (
+            '', 'TBD\u2028Context: awaiting Main', 'tOdO: <test>', 'TBA / To Be Determined.',
+            '<next step>\nRun tests on the following line', '1) 23',
+            'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>',
+            'To be  determined', 'TBC', 'T.B.C. / to be\tconfirmed',
+            '_TBC_', '*TBD*', '`TODO`', '~~TBA~~', "'_To be  determined_'",
+            '**T.** **B.** **D.**', '`T.B.D.`', '`T. B. D .`', '`T B D`',
+            '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`', r'<name with \` suffix> / `TODO`',
+            'Fix the TODO in the parser', 'TODO_handler', 'TODO_TBD', '`_todo`', '``_todo``',
+            'Run the suite <placeholder>', 'Compare T.B D to the baseline', 'Check the next-step notes',
+            'TODO½ day: verify the parser', 'Review TBDé before retry', 'Review ＡTBC before retry', '検証',
+        )
+        for action in actions:
             with self.subTest(action=action):
-                self.comments = [self.handoff('TASK-12 handoff: Next-Action: ' + action)]
-                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'comment')
+                self.comments = [self.handoff(prefix + action)]
+                with self.assertRaisesRegex(ValueError, 'no structured handoff with a concrete Next-Action'):
+                    self.select(next_ref='TASK-13')
+
+    def test_ready_accepts_action_without_listed_markers(self):
+        prefix = 'TASK-12 handoff: Next-Action: '
+        for action in ('Verify <branch> after <CI>',
+                       '`<` should be escaped in rendered Pad comments',
+                       'Check that < renders literally after <label>',
+                       'Inspect TODOish and tbd2 in the parser'):
+            with self.subTest(action=action):
+                self.comments = [
+                    self.handoff(prefix + '_TBC_'),
+                    dict(self.handoff(prefix + action), id='real'),
+                ]
+                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'real')
 
     def test_unknown_clock_or_unaccepted_fold_refuses_before_reading_pad(self):
         self.clock.return_value = 'no'

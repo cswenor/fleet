@@ -14,6 +14,12 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
+_ACTION_SEPARATOR = re.compile(r'[^A-Za-z0-9]+')
+_ACTION_LETTER = re.compile('[a-z]')
+_ACTION_PLACEHOLDER = re.compile(
+    r'\b(?:t ?b ?[dac]|t ?o ?d ?o|placeholder|next step|'
+    r'to be (?:determined|announced|decided|confirmed))\b',
+)
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,15 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
     return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}
 
 
+def _has_concrete_action(action):
+    # Only the declaration line counts; context below it cannot supply the action.
+    first = next(iter(action.splitlines()), '')
+    # Non-ASCII characters and markup are word separators. Any listed
+    # marker vetoes the line, even when it also contains real action text.
+    normalized = _ACTION_SEPARATOR.sub(' ', first).lower()
+    return _ACTION_LETTER.search(normalized) is not None and not _ACTION_PLACEHOLDER.search(normalized)
+
+
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
     """Check a NEXT declaration in the original Pad workspace after the selected proof."""
     request = lane.request
@@ -183,10 +198,14 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
                          next_ref, '--format', 'json'], c['root'])
     prefix = f'{lane.ref} handoff: Next-Action:'
     for comment in comments:
-        if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
+        if comment.get('workspace_id') != workspace_id:
+            continue
+        body = comment['body']
+        if (body.startswith(prefix) and _has_concrete_action(body[len(prefix):])
                 and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
             return comment['id']
-    raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+    raise ValueError(f'no structured handoff with a concrete Next-Action on {next_ref} '
+                     'at least 60 seconds after completion')
 
 
 def require_investigation_done(c, lane: Snapshot):

@@ -268,14 +268,26 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(state.read(self.c, name, {}), attempt)
         self.assertEqual(self.actions, [])
 
-    def test_error_retirement_refuses_placeholder_only_next_action(self):
+    def test_error_retirement_refuses_placeholder_next_action(self):
         _, _, _, note = self.error_checkout()
         _, backup_line = note['body'].split('\n', 1)
         before = self.journal.read_bytes()
-        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>'):
+        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>',
+                       'TODO: <test>', 'T.B.D.', '1. <next step>', 'To be  determined', 'TBC',
+                       '_TBC_', '**T.** **B.** **D.**', '`T. B. D .`',
+                       '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`',
+                       r'<name with \` suffix> / `TODO`', 'Fix the TODO in the parser', '`_todo`',
+                       'TODO½ day: verify the parser', 'Review TBDé before retry'):
             with self.subTest(action=action):
                 note['body'] = f'TASK-1 resume: Next-Action: {action}\n{backup_line}'
                 with self.assertRaisesRegex(ValueError, 'concrete Next-Action'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
+        for separator in ('\u2028', '\u2029'):
+            with self.subTest(separator=ascii(separator)):
+                note['body'] = f'TASK-1 resume: Next-Action: {separator}`<` should render literally\n{backup_line}'
+                with self.assertRaisesRegex(ValueError, 'resume note must start'):
                     self.retire_error()
                 self.assertEqual(self.journal.read_bytes(), before)
                 self.assertEqual(self.actions, [])

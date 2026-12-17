@@ -296,13 +296,18 @@ def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=Fal
         raise ValueError(f'{operation} requires the exact resume-note comment on the recorded Pad item')
     note = notes[0]
     prefix = f'{lane.ref} resume: Next-Action:'
-    first, _, _ = note['body'].partition('\n')
+    if require_concrete_action:
+        first = next(iter(note['body'].splitlines()), '')
+    else:
+        first, _, _ = note['body'].partition('\n')
     action = first[len(prefix):].strip() if first.startswith(prefix) else ''
     if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
             or re.fullmatch(r'<[^<>]+>', action)):
         raise ValueError(f'{operation} resume note must start with "{prefix} <next step>"')
-    if require_concrete_action and not _has_action_outside_placeholders(action):
-        raise ValueError(f'{operation} resume note needs concrete Next-Action text outside angle-bracketed placeholders')
+    if require_concrete_action and not (
+            _has_action_outside_placeholders(action) and lane_completion._has_concrete_action(action)):
+        raise ValueError(f'{operation} resume note needs a concrete Next-Action without listed markers '
+                         'and with text outside angle fields')
     if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
         raise ValueError(f'{operation} resume note must be written at least 60 seconds after launch')
     return note['body']
