@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import signal
@@ -13,7 +14,9 @@ class LogServiceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
+        self.state_home = self.root / 'state storage'
+        self.manager = {'XDG_CONFIG_HOME': str(self.root), 'XDG_STATE_HOME': str(self.state_home)}
         self.units = self.root / 'systemd/user'
         self.vendor = self.root / 'vendor'
         self.vendor.mkdir()
@@ -35,7 +38,7 @@ class LogServiceTests(unittest.TestCase):
         self.exits_on_enable = False
         self.stop_ok = True
         self.interrupt_at = None
-        for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
+        for mock in (patch.dict(os.environ, self.manager),
                      patch.object(service.sys, 'platform', 'linux'),
                      patch.object(service.shutil, 'which', return_value='/bin/fleet'),
                      patch.object(service, 'run', side_effect=self.systemctl)):
@@ -45,6 +48,8 @@ class LogServiceTests(unittest.TestCase):
     def systemctl(self, argv, **kwargs):
         self.assertEqual(argv[:2], ['systemctl', '--user'])
         verb = argv[2]
+        if verb == 'show-environment':
+            return json.dumps(self.manager)
         if '--property=UnitPath' in argv:
             return f'{self.units} {self.vendor}\n'
         if verb == 'daemon-reload':
@@ -68,7 +73,8 @@ class LogServiceTests(unittest.TestCase):
                             Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
                             Before='shutdown.target', After='app.slice basic.target default.target',
                             ExecStart=('{ path=/bin/fleet ; argv[]=/bin/fleet --config /private/fleet.yml '
-                                       'serve --no-deliver --require-log-mode ; ignore_errors=no ; start_time=[n/a] ; '
+                                       f'serve --no-deliver --require-log-mode --state-home {self.state_home} ; '
+                                       'ignore_errors=no ; start_time=[n/a] ; '
                                        'stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'))
                 data.update(self.effective)
             elif not self.fragment.exists():
@@ -90,7 +96,7 @@ class LogServiceTests(unittest.TestCase):
                     signal.raise_signal(signal.SIGINT)
                 self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
                                  'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" '
-                                 '"--no-deliver" "--require-log-mode"\n')
+                                 f'"--no-deliver" "--require-log-mode" "--state-home" "{self.state_home}"\n')
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
             elif verb == 'enable':
@@ -163,7 +169,9 @@ class LogServiceTests(unittest.TestCase):
                 self.marker = self.drop_in.with_name('activation-approved')
                 self.effective = props
                 self.calls.clear()
-                with patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp}), self.assertRaises(ValueError):
+                with (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp}),
+                      patch.dict(self.manager, {'XDG_CONFIG_HOME': tmp}),
+                      self.assertRaises(ValueError)):
                     service.install(self.config)
                 self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify'])
                 self.assertFalse(self.marker.exists())
@@ -184,6 +192,26 @@ class LogServiceTests(unittest.TestCase):
             service.install(self.config)
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
+
+    def test_legacy_reinstall_refuses_a_different_config_home(self):
+        service.install(self.config)
+        fragment = self.fragment.read_bytes()
+        self.config.pop('lane_log')
+        other = self.root / 'other-config'
+        calls = self.calls[:]
+        with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(other)}):
+            with self.assertRaisesRegex(ValueError, 'XDG_CONFIG_HOME must match'):
+                service.install(self.config, deliver=True)
+        self.assertFalse(other.exists())
+        self.assertEqual(self.fragment.read_bytes(), fragment)
+        self.assertEqual(self.calls, calls)
+
+    def test_rejects_mismatched_manager_state_home_before_publishing(self):
+        self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
+        with self.assertRaisesRegex(ValueError, 'XDG_STATE_HOME must match'):
+            service.install(self.config)
+        self.assertFalse(self.fragment.exists())
+        self.assertEqual(self.calls, [])
 
     def test_legacy_reinstall_preserves_same_service_without_systemctl(self):
         service.install(self.config)

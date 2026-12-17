@@ -363,14 +363,18 @@ On Linux, `fleet install-service` with `lane_log: log` provisions **only a
 new** observation-only user service; `--deliver` is refused. The service won't
 start if its config no longer specifies log mode. A legacy reinstall refuses
 to overwrite a unit with the log-mode drop-in. Install Fleet on PATH first.
+For a supervisor install, the shell and user manager must agree on the effective
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME`. The log service pins that state root.
 Fleet checks for existing unit files, drop-ins and dependency
 directories, refreshes the manager while the name is absent, and refuses
 unexpected dependencies or a different effective unit. It starts and verifies
 the service before enabling it. Check for a fresh matching supervisor snapshot
 before launching builders. On a refusal after startup, Fleet stops and disables
 the new unit, reports any unverified cleanup, and retains its files for
-reconciliation. The installer handles one SIGINT or SIGTERM during activation;
-repeated interruptions or interruption during cleanup are out of scope.
+reconciliation. The installer handles one SIGINT or SIGTERM before committing
+activation. After successful post-enable verification and the commit decision,
+a late signal does not undo the installation. Repeated interruptions or
+interruption during cleanup are out of scope.
 During provisioning, do not edit or reload the unit's definition or change its
 dependency graph, including by starting an incumbent that would add a dependency
 on the new name.

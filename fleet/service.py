@@ -1,6 +1,7 @@
 """Install one non-privileged foreground supervisor per configured project."""
 from pathlib import Path
 import http.client
+import json
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ def install(c, deliver=False, environment_file=None):
     if log_mode:
         arguments.append('--require-log-mode')
     result = _install(name, arguments, c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file,
-                      new_log_unit=log_mode)
+                      new_log_unit=log_mode, supervisor_unit=True)
     return {**result, 'delivery_enabled': deliver, 'config': c['_path']}
 
 
@@ -55,14 +56,15 @@ def install_central(c, environment_file):
     raise ValueError('central service did not become ready; inspect fleet-central.service')
 
 
-def _install(unit_name, arguments, directory, description, environment_file=None, *, new_log_unit=False):
+def _install(unit_name, arguments, directory, description, environment_file=None, *,
+             new_log_unit=False, supervisor_unit=False):
     if sys.platform == 'darwin':
         return launchd.install(unit_name, arguments, directory, environment_file)
     if not sys.platform.startswith('linux'):
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
-    if not new_log_unit:
+    if supervisor_unit and not new_log_unit:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
             drop_in.lstat()
@@ -71,6 +73,11 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
+    if supervisor_unit:
+        state_home = _matching_service_homes(config_home)
+        if new_log_unit:
+            # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
+            arguments = [*arguments, '--state-home', str(state_home)]
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -141,6 +148,20 @@ WantedBy=default.target
 
 def _systemctl(*args, **kwargs):
     return run(['systemctl', '--user', *args], **kwargs)
+
+
+def _matching_service_homes(config_home):
+    manager = json.loads(_systemctl('show-environment', '--output=json', '--no-pager'))
+    if not isinstance(manager, dict):
+        raise ValueError('could not verify the systemd user environment')
+    state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
+    defaults = {'XDG_CONFIG_HOME': '.config', 'XDG_STATE_HOME': '.local/state'}
+    for key, shell_home in (('XDG_CONFIG_HOME', config_home), ('XDG_STATE_HOME', state_home)):
+        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / defaults[key]
+        if (not shell_home.is_absolute() or not manager_home.is_absolute()
+                or shell_home.resolve() != manager_home.resolve()):
+            raise ValueError(f"{key} must match the systemd user manager before installing a supervisor")
+    return state_home.resolve()
 
 
 # Any dependency on the absent name is outside the new-unit contract.

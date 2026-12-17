@@ -181,6 +181,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    `fleet --config "$CONFIG" status --json`. Require both `.lane_log.lanes[]`
    to be `FREE` at sequence 1, no lane errors, and
    `.lane_log.lane_capacity_available == true`. File-only FREE is not enough.
+   The invoking shell and systemd user manager must resolve the same
+   `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins the verified state root.
    For a brand-new Linux unit, run `fleet --config "$CONFIG" install-service`
    without `--deliver`. Require a fresh matching supervisor snapshot before
    starting Main. If the service already exists, use the

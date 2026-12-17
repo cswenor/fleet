@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 
 
@@ -18,6 +19,7 @@ def main():
     p.add_argument('--no-deliver', action='store_true')
     p.add_argument('--require-log-mode', action='store_true',
                    help='refuse to serve if the config is not in disposable log mode')
+    p.add_argument('--state-home', help='pin XDG_STATE_HOME before loading the supervisor config')
     p.add_argument('--push-status', action='store_true',
                    help='opt in to configured Central pushes in log mode (requires --no-deliver)')
     p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
@@ -228,6 +230,10 @@ def main():
             if args.command == 'may-start':
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
+        if args.command == 'serve' and args.state_home is not None:
+            if not os.path.isabs(args.state_home):
+                raise ValueError('serve --state-home requires an absolute path')
+            os.environ['XDG_STATE_HOME'] = args.state_home
         c = load(args.config)
         if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
             raise ValueError('serve --require-log-mode requires lane_log: log')
