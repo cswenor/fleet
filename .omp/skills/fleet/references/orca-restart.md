@@ -16,12 +16,12 @@ own evidence.
    stock service and `{name, config}` project entries, optional bounded timeout
    and existing systemd stop-policy approval. No Main commands/session records,
    idle confirmations, handoff mtimes or external timer are required.
-3. Run `fleet --config CONFIG orca-restart --plan PRIVATE_PLAN --dry-run`.
-   It prints planned actions and BEFORE capture without mutations. Resolve
-   service identity/authority, incomplete pending mail, coordinator binding,
-   terminal inventory or supervisor blockers before execution.
-4. Only Main executes the same command without `--dry-run`, directly from its
-   configured Run-bound terminal, asynchronously with a bounded job deadline.
+3. Use the installed runbook's source-based `--dry-run` invocation. It prints
+   planned actions and BEFORE capture without mutations. Resolve service
+   identity/authority, incomplete pending mail, coordinator binding, terminal
+   inventory or supervisor blockers before execution.
+4. Only Main uses that same source-based invocation without `--dry-run`, from
+   its configured Run-bound terminal, asynchronously with a bounded job deadline.
    Verify the new active service PID/runtime, every prior handle connected,
    coordinator bindings and active supervisors.
    Automatic per-Run comparison reports lost/new pending IDs; lost or incomplete

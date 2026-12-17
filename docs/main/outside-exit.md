@@ -4,15 +4,6 @@ Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](ret
 
 ## Before either write
 
-Read this file from the clean Fleet source checkout the project supervisor
-actually runs. For a non-editable install, stop and refer the lane to Fleet Main,
-which must confirm a source checkout matching the deployed Fleet revision before
-performing any owner-approved recovery. Use that same checkout and its Python
-environment for every Fleet step; do not use a copy of this procedure, another
-revision, or `fleet` from `PATH`. Keep the checkout and environment unchanged
-throughout recovery. If the checkout or runbook cannot be verified locally,
-**STOP; keep the lane occupied**.
-
 1. Record affirmative owner approval on the launch-bound Pad item **before** acting. Name the slot, worktree ID, launch ID, phase, sequence, session and exact terminal/incarnation, and identify the positive outside-close witness. Preserve the checkout, journals and thread receipts. Resolve pending or ambiguous thread messages and record custody of outstanding steering and readiness decisions. Unfinished work or unresolved evidence: **STOP; keep the lane occupied**.
 2. Keep the project and Pad quiescent through both appends. Pause launches, retirement, pane/worktree changes and journal access for this lane. Coordinate with Pad editors: no changes to the task, approval or completion evidence during recovery. Resolve any outstanding GO or arm permission and confirm no publication or merge is in flight. Obtain agreement from each actor who could publish; an unarmed snapshot is not a freeze. Do not send input or change GitHub state.
 3. Get fresh affirmative evidence from the local host: no process with the exact session or launch ID and no open file under the launch journal directory. Inspect the process table and recursive open-file inventory with sufficient visibility (including detached helpers and deleted-but-open files); check OMP session ownership as well. Unknown visibility, inaccessible records, disagreement or an open file means STOP. Record the evidence, not raw process arguments or journal contents, on the same Pad item. Use the complete live Orca rosters and exact publication/merge reads below, not cached status.
@@ -20,47 +11,20 @@ throughout recovery. If the checkout or runbook cannot be verified locally,
 
 ## Reference append sequence
 
-Save the Python block from this installed file to a private script. Run it with
-that install's interpreter as
-`/absolute/python -IB /private/outside-exit.py /absolute/installed-fleet`.
-Without a call at the end it only loads the definitions and does not read or
-write a lane. After the checklist, append the reviewed call to
-`record_outside_exit` and run the same command in the configured Main terminal
-immediately after collecting the manual host proofs. Pass the canonical
-configured path and exact current launch, phase and sequence. `approval` is the
-recorded Pad comment ID for the owner approval and close witness; before
-calling, verify it and record fresh process/journal proofs on the same item.
-`pr` is the proven merged PR number or `None` for canonical No-PR. These are
-reviewed operator inputs, not evidence inferred from strings.
+Use the Fleet Python modules matching the installed version. In a single Main process, call `record_outside_exit` immediately after collecting the manual host proofs. Pass the canonical configured path and exact current launch, phase and sequence. `approval` is the recorded Pad comment ID for the owner approval and close witness; before calling, verify it and record fresh process/journal proofs on the same item. `pr` is the proven merged PR number or `None` for canonical No-PR. These are reviewed operator inputs, not evidence inferred from strings.
 
 ```python
-import sys
 from dataclasses import replace
 from pathlib import Path
+
+from fleet import lane_retirement as retirement, lanelog, steering
+from fleet.commands import orca
+from fleet.lane_reconcile import _OUTSIDE_EXIT_SOURCE
 
 
 def require(ok, message):
     if not ok:
         raise ValueError(message)
-
-
-require(sys.flags.isolated and len(sys.argv) == 2,
-        'Use the Fleet interpreter with -IB SCRIPT /absolute/installed-fleet')
-checkout = Path(sys.argv[1])
-require(checkout.is_absolute(), 'Installed Fleet checkout must be absolute')
-checkout = checkout.resolve(strict=True)
-require((checkout / 'docs/main/outside-exit.md').is_file(),
-        'Read this procedure from the installed Fleet checkout')
-require('fleet' not in sys.modules, 'Fleet was loaded before checkout selection')
-sys.path.insert(0, str(checkout))
-import fleet
-require(Path(fleet.__file__).resolve().parent == checkout / 'fleet',
-        'Fleet package did not load from the installed checkout')
-from fleet.commands import orca
-from fleet.lane_reconcile import _OUTSIDE_EXIT_SOURCE
-from fleet.lane_retirement import _completion, _exact, _require_publication_quiescent
-from fleet.lanelog import _launch_observation, locked
-from fleet.steering import _main
 
 
 def roster(c, resource, field):
@@ -99,29 +63,29 @@ def vacancy(c, slot, lane):
 def completion(c, started, pr):
     # Guarded retirement checks the exact settled attempt and refuses PARK
     # intents/receipts on STARTED. Folded PARK is excluded by the phase guard.
-    proof = _completion(c, started, pr)
+    proof = retirement._completion(c, started, pr)
     require(proof and proof['kind'] == ('investigation' if pr is None else 'merge'),
             'No exact canonical completion')
     return proof
 
 
 def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
-    actor = _main(c, operation='outside-exit recovery')
+    actor = steering._main(c, operation='outside-exit recovery')
     require(c['lane_log'] == 'log' and slot in c['builder']['slots']
             and str(Path(slot).resolve()) == slot and approval, 'Wrong config, slot or approval')
-    with locked(c, slot, existing=True) as log:
+    with lanelog.locked(c, slot, existing=True) as log:
         lane = log.snapshot()
         require(phase in ('STARTED', 'SETTLED') and (lane.phase, lane.seq, lane.launch_id) == (phase, seq, launch)
                 and lane.accepted_at is not None and lane.request['run'] == c['coordinator']['run']
                 and lane.request['pty_process'] == 'exec-omp' and lane.terminal != actor,
                 'Launch, authority or phase changed')
         if phase == 'STARTED':
-            _require_publication_quiescent(c, lane)
+            retirement._require_publication_quiescent(c, lane)
             proof = {**vacancy(c, slot, lane), 'owner_approval': approval, 'actor': actor}
             started = lane
             settled = log.append('settled_outcome', {
-                **_launch_observation(lane),
-                'evidence': {**_exact(lane), 'disposition': 'EXITED',
+                **lanelog._launch_observation(lane),
+                'evidence': {**retirement._exact(lane), 'disposition': 'EXITED',
                              'proof': proof, 'completion': completion(c, started, pr)},
             }, expected_seq=seq)
         else:
@@ -134,11 +98,11 @@ def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
             # and completion selectors must use the preceding sequence.
             started = replace(lane, phase='STARTED', seq=seq - 1)
             settled = lane
-        _require_publication_quiescent(c, settled)
+        retirement._require_publication_quiescent(c, settled)
         proof = {**vacancy(c, slot, settled), 'owner_approval': approval, 'actor': actor}
         require(completion(c, started, pr) == settled.evidence['completion'], 'Completion proof changed')
         return log.append('release', {'launch_id': launch, 'shell': {
-            **_exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
+            **retirement._exact(settled), 'observed_slot': settled.slot, 'observed_seq': settled.seq,
             'state': 'WITNESSED-CLOSED', 'proof': proof,
         }}, expected_seq=settled.seq)
 ```
