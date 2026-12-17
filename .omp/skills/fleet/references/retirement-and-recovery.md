@@ -154,6 +154,11 @@ on Pad and supplies the steps from its own installed Fleet docs. Execute only
 under its direction in the affected project's existing authorized, Run-bound
 Main context. Escalation does not transfer authority.
 
+For either recovery case, send from your Run to the current Fleet Main Run
+only after verifying the destination through an established Fleet contact or
+the owner. If you cannot verify or reach that Run, ask the owner to route the
+evidence and keep the lane occupied. Never guess a Run ID.
+
 ### Disposable builder stopped with an error
 
 Use durable steering and cooperative PARK if the builder can still act.
