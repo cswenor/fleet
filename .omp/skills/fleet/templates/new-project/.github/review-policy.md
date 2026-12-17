@@ -8,7 +8,7 @@ Apply Fleet's [shared review policy](../.omp/skills/fleet/references/review-poli
 
 ## Merge criteria
 
-The target is `main`. Only introduced P0/P1 findings under the declared threat model block; record smaller issues as Pad follow-ups. A change that weakens a product non-negotiable cannot merge. Keep review and CI independent: fresh unadvised read-only Sol medium review, then verify the required CI for the exact final head. Default accepted verdict is `PASS`; this is manual publication, not authority to arm auto-merge. Main gives exact-head GO after both gates and the live target/head recheck. The builder squash-merges without bypass. No Review Bot is assumed.
+The target is `main`. Only introduced P0/P1 findings under the declared threat model block; record smaller issues as Pad follow-ups. An independent WITHHOLD still blocks until Main resolves it; severity labels don't waive it. A change that weakens a product non-negotiable cannot merge. Keep review and CI independent: fresh unadvised read-only Sol medium review, then verify the required CI for the exact final head. Default accepted verdict is `PASS`; this is manual publication, not authority to arm auto-merge. Main gives exact-head GO after both gates and the live target/head recheck. The builder squash-merges without bypass. No Review Bot is assumed.
 
 ## Required CI
 

@@ -119,7 +119,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    Verify the live rules and check names. Default to manual publication:
    independent review, required CI and exact-head Main GO; no Review Bot
    or automatic arming. Only P0/P1 findings block; log smaller issues as
-   Pad follow-ups. Required gates and product invariants still apply.
+   Pad follow-ups. An independent WITHHOLD still blocks until Main resolves
+   it; severity labels don't waive it. Required gates and product invariants still apply.
 3. **Register only the project's two lanes.** Use the stock Orca CLI guide.
    Register the checkout with `orca repo add --path "$ROOT" --json`. From a
    dedicated Main shell at that root, create and bind one project Run with
@@ -185,11 +186,14 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    `systemd-analyze --user unit-paths` for the exact unit and its `.d`
    directory, including dangling symlinks. `team-a/widget` and
    `team/a-widget` would otherwise both use `fleet-team-a-widget.service`.
-   On any collision choose a distinct unused name for the new unit; never
-   replace or restart the incumbent. Create the new `.d` directory with
-   plain `mkdir` (no `-p`) and write both files with shell noclobber
-   (`set -C`). If any write fails, stop and reconcile before reloading.
-   Use absolute paths for this project and pinned executable, and set
+   If the exact unit file or `.d` path already exists for any reason, stop
+   before writing either. Use [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
+   to resolve the existing identity; never reuse an incumbent unit or orphaned
+   drop-in. Create the new `.d` directory exclusively with plain `mkdir`
+   (no `-p`) and both files exclusively with shell noclobber (`set -C`).
+   If a write fails, stop and reconcile before reloading. Record the exact
+   GitHub `owner/project` in `Description`. Use absolute paths for this
+   project and pinned executable, and set
    `PATH` to trusted absolute executable directories that contain the
    service's tools (including `gh` and `git`). Do not import a shell
    environment or credentials. The base unit and override both keep delivery off:
