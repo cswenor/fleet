@@ -58,7 +58,7 @@ Fleet fails closed: a clone made with `--separate-git-dir` can be refused; use
 the configured linked worktree instead. Multiple tracked hardlinks can make a
 case-only rename look like a collision; replace the extra link with a separate
 file of the same contents before retrying.
-Branch preparation refuses `core.worktree` and inherited Git repository/index
+Ordinary checkout refuses `core.worktree` and inherited Git repository/index
 overrides; run from the configured lane with those overrides unset.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com

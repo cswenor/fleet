@@ -1920,7 +1920,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((other / 'file').read_text(), 'uncommitted elsewhere')
         self.assertEqual((self.slot / 'file').read_text(), 'base')
 
-    def test_ordinary_checkout_refuses_stale_linked_gitdir_and_accepts_matching_backlink(self):
+    def link_scratch_git_directory(self):
         marker = self.slot / '.git'
         common = self.root / 'common.git'
         marker.rename(common)
@@ -1929,9 +1929,14 @@ class BranchPreparationTests(unittest.TestCase):
         for name in ('HEAD', 'index'):
             (admin / name).write_bytes((common / name).read_bytes())
         (admin / 'commondir').write_text('../..\n')
+        (admin / 'gitdir').write_text(str(marker) + '\n')
+        marker.write_text(f'gitdir: {admin}\n')
+        return admin
+
+    def test_ordinary_checkout_refuses_stale_linked_gitdir_and_accepts_matching_backlink(self):
+        admin = self.link_scratch_git_directory()
         backlink = admin / 'gitdir'
         backlink.write_text(str(self.root / 'sibling' / '.git') + '\n')
-        marker.write_text(f'gitdir: {admin}\n')
         # Git discovers the slot root despite the other checkout's admin directory.
         self.assertEqual(self.git('rev-parse', '--show-toplevel').strip(), str(self.slot))
         original_index = (admin / 'index').read_bytes()
@@ -1940,7 +1945,7 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((admin / 'HEAD').read_text(), 'ref: refs/heads/main\n')
         self.assertEqual((admin / 'index').read_bytes(), original_index)
 
-        backlink.write_text(str(marker) + '\n')
+        backlink.write_text(str(self.slot / '.git') + '\n')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
 
@@ -2445,7 +2450,18 @@ class BranchPreparationTests(unittest.TestCase):
         other = self.root / 'other'
         self.git('clone', '--branch', 'main', str(self.remote), str(other))
         self.git('config', 'core.worktree', str(other))
-        self.assert_piece_refuses(piece, 'refuses configured core.worktree')
+        self.assert_piece_refuses(piece, 'next-piece Git worktree is not the configured lane')
+
+    def test_next_piece_accepts_worktree_local_core_worktree_pointing_to_lane(self):
+        piece = self.plan_piece(retired=True)
+        self.link_scratch_git_directory()
+        self.git('config', 'extensions.worktreeConfig', 'true')
+        self.git('config', '--worktree', 'core.worktree', str(self.slot))
+        self.assertEqual(self.prepare(dry_run=True, next_piece_branch=piece,
+                                      next_piece_candidates=(self.piece_proof(),)), piece)
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
 
     def test_next_piece_rechecks_collisions_if_main_advances_after_preflight(self):
         piece = self.plan_piece(retired=True)
