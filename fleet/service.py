@@ -73,9 +73,9 @@ def _install(unit_name, arguments, directory, description, environment_file=None
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
     if new_log_unit:
-        version = re.match(r'systemd (\d+)(?=[.\s~+-]|$)', run(['systemctl', '--version']))
-        if not version or int(version[1]) < 255:
-            raise ValueError('log-mode installation requires systemd 255 or later')
+        client = run(['systemctl', '--version']).removeprefix('systemd ')
+        _require_systemd_version(client, 'systemctl client')
+        _require_systemd_version(_systemctl('show', '--property=Version', '--value'), 'user manager')
         state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
         _require_matching_homes(config_home, state_home)
         # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
@@ -150,6 +150,12 @@ WantedBy=default.target
 
 def _systemctl(*args, **kwargs):
     return run(['systemctl', '--user', *args], **kwargs)
+
+
+def _require_systemd_version(value, source):
+    version = re.match(r'(\d+)(?=[.\s~+-]|$)', value)
+    if not version or int(version[1]) < 255:
+        raise ValueError(f'log-mode installation requires systemd 255 or later ({source})')
 
 
 def _require_matching_homes(config_home, state_home):
@@ -235,20 +241,26 @@ def _require_unused_name(fragment):
         raise ValueError('could not verify the systemd user unit search path')
     for directory in paths:
         for suffix in ('', '.d', '.wants', '.requires', '.upholds'):
-            path = Path(directory) / (fragment.name + suffix)
-            try:
-                path.lstat()  # A dangling symlink also owns the name.
-            except FileNotFoundError:
-                continue
-            raise ValueError(f'not a new systemd unit: {path} already exists')
+            _require_absent_path(Path(directory) / (fragment.name + suffix))
+
+
+def _require_absent_path(path):
+    try:
+        path.lstat()  # A dangling symlink also owns the name.
+    except FileNotFoundError:
+        return
+    raise ValueError(f'not a new systemd unit: {path} already exists')
 
 
 def _install_new_log(fragment, gate, unit, exec_start, args, directory):
     name = fragment.name
+    enable_link = fragment.parent / 'default.target.wants' / name
+    _require_absent_path(enable_link)
     _require_unused_name(fragment)
     # A condition prevents execution, not dependency jobs. Reload before exposing
     # a startable definition, so stale Upholds/Conflicts cannot stop an incumbent.
     _systemctl('daemon-reload')
+    _require_absent_path(enable_link)
     _require_unused_name(fragment)
     _require(name, _show(name, *_ABSENT), _ABSENT)
 
@@ -294,13 +306,15 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
     if not re.fullmatch(re.escape(prefix) + r'[^{}]* \}', observed.get('ExecStart', '')):
         raise ValueError(f'{name}: unexpected systemd ExecStart; refusing to start')
 
-    _activate_new_log(name, gate)
+    _activate_new_log(fragment, gate, enable_link)
 
 
-def _activate_new_log(name, gate):
+def _activate_new_log(fragment, gate, enable_link):
+    name = fragment.name
     handlers = {}
     interrupted = None
     failure = None
+    enable_attempted = False
 
     def request_interrupt(signum, _frame):
         nonlocal interrupted
@@ -318,6 +332,7 @@ def _activate_new_log(name, gate):
                 _systemctl('is-active', '--quiet', name)
                 _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
                 if interrupted is None:
+                    enable_attempted = True
                     _systemctl('enable', '--no-reload', name)
                     _systemctl('is-active', '--quiet', name)
         except (CommandError, OSError, ValueError) as error:
@@ -327,7 +342,7 @@ def _activate_new_log(name, gate):
         # its write. Keep the handlers installed until the rollback is finished.
         if interrupted is None and failure is None:
             return
-        cleanup = _undo_log_activation(name, gate)
+        cleanup = _undo_log_activation(fragment, gate, enable_link, enable_attempted)
         result = '; '.join(cleanup) if cleanup else 'unit stopped and disabled; files retained'
         reason = f'interrupted by {interrupted.name}' if interrupted is not None else str(failure)
         raise ValueError(f'{name}: activation refused ({reason}); {result}') from failure
@@ -336,7 +351,8 @@ def _activate_new_log(name, gate):
             signal.signal(signum, handler)
 
 
-def _undo_log_activation(name, gate):
+def _undo_log_activation(fragment, gate, enable_link, enable_attempted):
+    name = fragment.name
     errors = []
 
     def attempt(label, action):
@@ -352,7 +368,17 @@ def _undo_log_activation(name, gate):
             observed = _show(name, *_INACTIVE)
         _require(name, observed, _INACTIVE)
 
+    def unlink_owned_enablement():
+        try:
+            target = enable_link.readlink()
+        except FileNotFoundError:
+            return
+        if Path(os.path.abspath(enable_link.parent / target)) != fragment:
+            raise ValueError('enablement link does not point at the staged unit')
+        enable_link.unlink()
+
     def verify_disabled():
+        _require_absent_path(enable_link)
         # The unit object's UnitFileState is cached after enable --no-reload.
         fields = _systemctl('list-unit-files', '--no-legend', '--no-pager', '--full', name).split()
         if fields[:2] != [name, 'disabled']:
@@ -360,7 +386,9 @@ def _undo_log_activation(name, gate):
 
     attempt('could not close activation gate', lambda: gate.unlink(missing_ok=True))
     attempt('stop failed', lambda: _systemctl('stop', '--job-mode=ignore-dependencies', name, timeout=15))
-    attempt('disable failed', lambda: _systemctl('disable', '--no-reload', name, timeout=15))
+    if enable_attempted:
+        # Broad systemctl disable may remove unrelated symlinks targeting the same fragment.
+        attempt('could not remove enablement link', unlink_owned_enablement)
     attempt('inactive state unverified', verify_inactive)
     attempt('disabled state unverified', verify_disabled)
     return errors

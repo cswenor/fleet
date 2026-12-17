@@ -359,8 +359,9 @@ An explicit `PATH` in `--environment-file` overrides the filtered service PATH; 
 The service survives terminal exit; host reboot requires a user manager at boot
 (ask the host administrator to enable lingering if necessary).
 
-On Linux with systemd 255 or later, `fleet install-service` with `lane_log: log`
-provisions **only a new** observation-only user service; `--deliver` is refused.
+On Linux with both the systemctl client and user manager at systemd 255 or later,
+`fleet install-service` with `lane_log: log` provisions **only a new**
+observation-only user service; `--deliver` is refused.
 The service won't start if its config no longer specifies log mode. A legacy
 reinstall refuses to overwrite a unit with the log-mode drop-in at the install
 destination, but can still set its state home in its `EnvironmentFile`.
@@ -374,10 +375,10 @@ unexpected dependencies visible to the manager or a different effective unit.
 An unloaded unit started after provisioning can add dependencies the installer
 could not see. Fleet verifies that the service is active before and after
 enabling it. Check for a fresh matching supervisor snapshot
-before launching builders. On a refusal after startup, Fleet stops and disables
-the new unit, reports any unverified cleanup, and retains its files for
-reconciliation. The installer handles one SIGINT or SIGTERM before committing
-activation. After successful post-enable verification and the commit decision,
+before launching builders. On a refusal after startup, Fleet stops the new unit
+and removes only its own enablement link, reports any unverified cleanup, and
+retains its files for reconciliation. The installer handles one SIGINT or SIGTERM
+before committing activation. After successful post-enable verification and the commit decision,
 a late signal does not undo the installation. Repeated interruptions or
 interruption during cleanup are out of scope.
 During provisioning, do not edit or reload the unit's definition or change its

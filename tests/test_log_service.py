@@ -18,6 +18,7 @@ class LogServiceTests(unittest.TestCase):
         self.state_home = self.root / "state's storage"
         self.manager = {'XDG_CONFIG_HOME': str(self.root), 'XDG_STATE_HOME': str(self.state_home)}
         self.version = 'systemd 255 (255.4)\n'
+        self.manager_version = '255.4-1ubuntu8.18\n'
         self.units = self.root / 'systemd/user'
         self.vendor = self.root / 'vendor'
         self.vendor.mkdir()
@@ -34,7 +35,7 @@ class LogServiceTests(unittest.TestCase):
         self.exec_ok = True
         self.late_conflict = False
         self.incumbent_active = True
-        self.candidate_active = self.candidate_enabled = False
+        self.candidate_active = False
         self.enable_ok = True
         self.exits_on_enable = False
         self.stop_ok = True
@@ -45,6 +46,14 @@ class LogServiceTests(unittest.TestCase):
                      patch.object(service, 'run', side_effect=self.systemctl)):
             mock.start()
             self.addCleanup(mock.stop)
+
+    @property
+    def enable_link(self):
+        return self.units / 'default.target.wants' / self.name
+
+    @property
+    def candidate_enabled(self):
+        return self.enable_link.is_symlink()
 
     def systemctl(self, argv, **kwargs):
         if argv == ['systemctl', '--version']:
@@ -57,6 +66,8 @@ class LogServiceTests(unittest.TestCase):
                 quoted = path.replace('\\', '\\\\').replace("'", "\\'")
                 assignments.append(f"{key}=$'{quoted}'")
             return '\n'.join(assignments)
+        if '--property=Version' in argv:
+            return self.manager_version
         if '--property=UnitPath' in argv:
             return f'"{self.units}" "{self.vendor}"\n'
         if verb == 'daemon-reload':
@@ -107,7 +118,9 @@ class LogServiceTests(unittest.TestCase):
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
             elif verb == 'enable':
-                self.candidate_enabled = True
+                self.enable_link.parent.mkdir(exist_ok=True)
+                if not self.candidate_enabled:
+                    self.enable_link.symlink_to(self.fragment)
                 if self.exits_on_enable:
                     self.active = self.candidate_active = False
                 if self.interrupt_at == 'enable':
@@ -127,7 +140,7 @@ class LogServiceTests(unittest.TestCase):
                 if self.late_conflict and '--job-mode=ignore-dependencies' not in argv:
                     self.incumbent_active = False
             elif verb == 'disable':
-                self.candidate_enabled = False
+                raise AssertionError('broad disable can remove unrelated links')
             elif verb == 'list-unit-files':
                 state = 'enabled' if self.candidate_enabled else 'disabled'
                 return f'{self.name} {state} enabled\n'
@@ -219,6 +232,22 @@ class LogServiceTests(unittest.TestCase):
         self.assertFalse(self.fragment.exists())
         self.assertEqual(self.calls, [])
 
+    def test_log_install_refuses_older_running_user_manager(self):
+        self.manager_version = '254.7\n'
+        with self.assertRaisesRegex(ValueError, 'requires systemd 255 or later .*user manager'):
+            service.install(self.config)
+        self.assertFalse(self.fragment.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_log_install_refuses_preexisting_enablement_link(self):
+        self.enable_link.parent.mkdir(parents=True)
+        self.enable_link.symlink_to(self.fragment)
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            service.install(self.config)
+        self.assertFalse(self.fragment.exists())
+        self.assertTrue(self.enable_link.is_symlink())
+        self.assertEqual(self.calls, [])
+
     def test_log_install_refuses_a_different_config_home(self):
         other = self.root / 'other-config'
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(other)}):
@@ -271,12 +300,16 @@ class LogServiceTests(unittest.TestCase):
         self.interrupt_at = 'cleanup'
         self.assert_interrupt_cleanup('SIGINT')
 
-    def test_partial_enable_failure_stops_and_disables_candidate(self):
+    def test_partial_enable_failure_removes_only_the_candidates_link(self):
         self.enable_ok = False
+        other = self.enable_link.with_name('helper.service')
+        other.parent.mkdir(parents=True)
+        other.symlink_to(self.fragment)
         with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
             service.install(self.config)
         self.assertFalse(self.candidate_active)
         self.assertFalse(self.candidate_enabled)
+        self.assertEqual(other.readlink(), self.fragment)
         self.assertFalse(self.marker.exists())
 
     def test_sigint_after_accepted_start_rolls_back(self):
@@ -311,4 +344,4 @@ class LogServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
             service.install(self.config)
         self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'reload-staged', 'verify', 'start',
-                                      'is-active', 'stop', 'disable', 'check-stopped', 'list-unit-files'])
+                                      'is-active', 'stop', 'check-stopped', 'list-unit-files'])
