@@ -1,10 +1,12 @@
 """Fence an outside exit permanently; enroll capacity at a different path."""
+from contextlib import ExitStack
 import errno
 import fcntl
 import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 from . import lane_completion, lane_retirement, lane_threads, lanelog, state, steering
 from .commands import CommandError, json_run, orca
@@ -35,8 +37,10 @@ def _roster(c, field, *command):
 def _vacant(c, slot, lane=None):
     if str(Path(slot).resolve()) != slot or not Path(slot).is_dir():
         raise ValueError('canonical slot path changed during replacement')
-    trees = _roster(c, 'worktrees', 'worktree', 'list', '--repo', 'id:' + c['orca_repo_id'])
+    trees = _roster(c, 'worktrees', 'worktree', 'list')
     tree = _exact_tree({'worktrees': trees}, slot)
+    known_ids = {row['id'] for row in trees if lanelog._text(row.get('id'))
+                 and lanelog._text(row.get('path')) and Path(row['path']).is_absolute()}
     if (tree.get('repoId') != c['orca_repo_id'] or tree.get('hostId') != 'local'
             or tree.get('isArchived') is not False or (lane and tree['id'] != lane.request['worktree'])):
         raise ValueError('slot replacement requires the exact registered local worktree')
@@ -47,26 +51,27 @@ def _vacant(c, slot, lane=None):
                     key in pane and (pane[key] is None or lanelog._text(pane[key]))
                     for key in ('worktreeId', 'worktreePath'))):
             raise ValueError('slot replacement requires known local pane identity and membership')
-        path = pane['worktreePath']
+        path, tree_id = pane['worktreePath'], pane['worktreeId']
         if path is not None and not Path(path).is_absolute():
             raise ValueError('slot replacement requires an absolute pane path')
+        if path is None and tree_id is not None and tree_id not in known_ids:
+            raise ValueError('slot replacement requires known local pane membership')
         if (pane['worktreeId'] == tree['id'] or (path is not None and str(Path(path).resolve()) == slot)
                 or (lane and (handle == lane.terminal or incarnation == lane.incarnation))):
             raise ValueError('slot replacement requires a vacant slot and no recorded pane')
     return tree['id']
 
 
-def _journal_has_no_writer(journal):
-    # A Linux read lease refuses any open writer regardless of process name,
-    # including writers whose /proc fd links this user cannot inspect. Closing
-    # each probe descriptor releases the lease immediately. A concurrent open
-    # can request a lease break; use the normally ignored SIGURG, not SIGIO.
+def _lease_journals(journal, stack, leases):
+    # Existing journal files remain leased through the local append. A write
+    # opener requests a lease break; SIGURG is ignored by the standalone CLI.
     with os.scandir(journal) as entries:
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                _journal_has_no_writer(entry.path)
+                _lease_journals(entry.path, stack, leases)
                 continue
             fd = state.open_private_regular(Path(entry.path), os.O_RDONLY)
+            stack.callback(os.close, fd)
             try:
                 fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
                 fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
@@ -74,8 +79,27 @@ def _journal_has_no_writer(journal):
                 if error.errno in (errno.EAGAIN, errno.EACCES):
                     raise ValueError('slot abandonment refused: journal writer or conflicting lease') from error
                 raise
-            finally:
-                os.close(fd)
+            leases.append(fd)
+
+
+def _journal_barrier(journal, stack):
+    try:
+        start = time.monotonic()
+        leases = []
+        _lease_journals(journal, stack, leases)
+        if not leases:
+            return None
+        seconds = int(Path('/proc/sys/fs/lease-break-time').read_text())
+        deadline = start + min(1, seconds / 2)
+    except (OSError, RecursionError) as error:
+        raise ValueError('slot abandonment cannot verify the journal writer barrier') from error
+
+    def before_write():
+        if (any(fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_RDLCK for fd in leases)
+                or time.monotonic() >= deadline):
+            raise ValueError('slot abandonment refused: journal lease no longer stable')
+
+    return before_write
 
 
 def _session_absent(c, lane):
@@ -106,8 +130,7 @@ def _session_absent(c, lane):
                     raise ValueError('slot abandonment refused: local process names the session or journal')
             except FileNotFoundError:
                 continue  # Process disappeared during inspection.
-        _journal_has_no_writer(journal)
-    except (CommandError, OSError, IndexError, RecursionError, UnicodeError) as error:
+    except (CommandError, OSError, IndexError, UnicodeError) as error:
         raise ValueError(refusal) from error
 
 
@@ -128,6 +151,11 @@ def _custody(c, lane, comment_id):
         if question.get('status') != 'sent' or not lanelog._text(question.get('message_id')):
             raise ValueError('slot abandonment requires reconciliation of the ambiguous decision send')
         outstanding.add(question['message_id'])
+    if report := attempt.get('next_report'):
+        if report.get('status') != 'sent' or not lanelog._text(report.get('message_id')):
+            raise ValueError('slot abandonment requires reconciliation of the ambiguous next report')
+        # A recorded send does not prove a ruling arrived.
+        outstanding.add(report['message_id'])
     rows = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
                      lane.ref, '--format', 'json'], c['root'])
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -171,16 +199,18 @@ def abandon(c, slot, launch_id, seq, pad_comment, *, pr=None):
         completion = lane_completion.select_merge(c, lane, pr=pr) if pr is not None else None
         lane_retirement._require_publication_quiescent(c, lane)
         steering._main(c, operation=operation)
-        _session_absent(c, lane)
         worktree = _vacant(c, slot, lane)
-        updated = log.append('abandon', {**lanelog._launch_observation(lane), 'evidence': {
-            **lane_retirement._exact(lane), 'disposition': 'ABANDONED',
-            'proof': {'worktree': worktree, 'pane': 'absent',
-                      'session': 'omp_lease_and_process_argv_clear', 'journal': 'no_open_writer',
-                      'publication': 'quiescent'},
-            'pad_comment': pad_comment, 'outstanding_messages': custody, 'completion': completion,
-            'actor': actor, 'run': lane.request['run'],
-        }}, expected_seq=seq)
+        _session_absent(c, lane)
+        with ExitStack() as stack:
+            before_write = _journal_barrier(lane.request['journal_dir'], stack)
+            updated = log.append('abandon', {**lanelog._launch_observation(lane), 'evidence': {
+                **lane_retirement._exact(lane), 'disposition': 'ABANDONED',
+                'proof': {'worktree': worktree, 'pane': 'absent',
+                          'session': 'omp_lease_and_process_argv_clear', 'journal': 'read_lease_barrier',
+                          'publication': 'quiescent'},
+                'pad_comment': pad_comment, 'outstanding_messages': custody, 'completion': completion,
+                'actor': actor, 'run': lane.request['run'],
+            }}, expected_seq=seq, before_write=before_write)
     return {'slot': slot, 'launch_id': launch_id, 'ref': lane.ref, 'phase': updated.phase,
             'seq': updated.seq, 'completion': completion, 'pad_comment': pad_comment}
 

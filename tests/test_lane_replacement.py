@@ -1,5 +1,6 @@
 import fcntl
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -161,11 +162,50 @@ class LaneReplacementTests(unittest.TestCase):
             self.abandon()
         self.assertEqual(lanelog.read_snapshot(self.c, self.old), before)
 
+    def test_recorded_next_report_requires_message_custody(self):
+        before = self.start()
+        name, attempt = lane_threads._read_attempt(self.c, before)
+        attempt['next_report'] = {'recorded': True, 'status': 'sent', 'message_id': 'msg_next'}
+        state.write(self.c, name, attempt)
+        with self.assertRaisesRegex(ValueError, 'custody: msg_next'):
+            self.abandon()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.old), before)
+        self.note += '\nmsg_next: Resolve the outstanding readiness decision.'
+        self.abandon()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.old).evidence['outstanding_messages'], ['msg_next'])
+
+    def test_unknown_pane_membership_withholds_enrollment(self):
+        self.panes.append({'executionHostId': 'local', 'worktreeId': 'unknown', 'worktreePath': None,
+                           'handle': 'new-pane', 'incarnationId': 'new-inc'})
+        with self.assertRaisesRegex(ValueError, 'known local pane membership'):
+            lane_replacement.enroll(self.c, self.new)
+        with self.assertRaises(FileNotFoundError):
+            lanelog.read_snapshot(self.c, self.new)
+
     @unittest.skipUnless(hasattr(fcntl, 'F_SETLEASE'), 'requires Linux file leases')
     def test_non_omp_journal_writer_blocks_abandonment(self):
         before = self.start()
         with (self.journal / 'journal.jsonl').open('wb'):
             with self.assertRaisesRegex(ValueError, 'journal writer'):
+                self.abandon()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.old), before)
+        self.assertEqual(self.abandon()['phase'], 'ABANDONED')
+
+    @unittest.skipUnless(hasattr(fcntl, 'F_SETLEASE'), 'requires Linux file leases')
+    def test_write_break_request_during_append_leaves_log_unchanged(self):
+        before = self.start()
+        journal = self.journal / 'journal.jsonl'
+        journal.touch()
+        append = lanelog._LockedLog.append
+
+        def overlap(log, kind, payload, **kwargs):
+            with self.assertRaises(BlockingIOError):
+                fd = os.open(journal, os.O_WRONLY | os.O_NONBLOCK)
+                os.close(fd)
+            return append(log, kind, payload, **kwargs)
+
+        with patch.object(lanelog._LockedLog, 'append', overlap):
+            with self.assertRaisesRegex(ValueError, 'lease no longer stable'):
                 self.abandon()
         self.assertEqual(lanelog.read_snapshot(self.c, self.old), before)
         self.assertEqual(self.abandon()['phase'], 'ABANDONED')

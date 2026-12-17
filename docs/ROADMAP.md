@@ -133,11 +133,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   no shared restart/deployment. TASK-34 separately owns restart race/self-claim.
 
 ## Phase status and evidence
-+
-+**TASK-489:** Run-bound Main can [replace a proven outside-exit log-mode slot](main/retire-builders.md#replace-a-slot-after-a-proven-outside-exit)
-+without pane actions. The old path stays permanently abandoned; a different
-+vacant path is enrolled before updating the configured slots. Abandonment does
-+not settle a task. Rollout is separate.
+
+**TASK-489:** Run-bound Main can [replace a proven outside-exit log-mode slot](main/replace-slot.md)
+without pane actions. The old path stays permanently abandoned; a different
+vacant path is enrolled before updating the configured slots. Abandonment does
+not settle a task. Rollout is separate.
 
 **TASK-485:** Both review recipes give Git-less reviewers the runner's verified
 ancestry result for the pinned target and head. Acceptance and publication

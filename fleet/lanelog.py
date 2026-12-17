@@ -520,7 +520,7 @@ class _LockedLog:
     def snapshot(self):
         return self._read()[0]
 
-    def append(self, kind, payload, *, expected_seq):
+    def append(self, kind, payload, *, expected_seq, before_write=None):
         current, committed = self._read()
         if expected_seq != current.seq:
             raise LaneLogError(f'stale lane sequence {expected_seq}; current is {current.seq}')
@@ -532,6 +532,8 @@ class _LockedLog:
             'payload': payload,
         }, allow_nan=False, separators=(',', ':')) + '\n').encode('ascii')
         updated = _apply(current, _decode(line))
+        if before_write is not None:
+            before_write()
         if self._file.tell() != committed:
             self._file.truncate(committed)
         if self._file.write(line) != len(line):

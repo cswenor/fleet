@@ -129,15 +129,15 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
-+### Disposable builder exited outside Fleet
-+
-+Never `/exit` a log-mode builder by hand; use guarded retirement. If it already
-+exited, do not type into or close any pane. Run-bound Main can
-+[abandon the exact slot and enroll a new path](https://github.com/cswenor/fleet/blob/main/docs/main/retire-builders.md#replace-a-slot-after-a-proven-outside-exit)
-+after proving absence, checking native publication and recording Pad custody.
-+Keep the old checkout and log. Abandonment is irreversible and is not task
-+completion; `UNCONFIRMED` is not proof of exit or completion.
-+
+### Disposable builder exited outside Fleet
+
+Never `/exit` a log-mode builder by hand; use guarded retirement. If it already
+exited, do not type into or close any pane. Run-bound Main can
+[abandon the exact slot and enroll a new path](https://github.com/cswenor/fleet/blob/main/docs/main/replace-slot.md)
+after proving absence, checking native publication and recording Pad custody.
+Keep the old checkout and log. Abandonment is irreversible and is not task
+completion; `UNCONFIRMED` is not proof of exit or completion.
+
 ### Disposable builder stopped with an error
 
 Use durable steering and cooperative PARK if the builder can still act.

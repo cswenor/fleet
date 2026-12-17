@@ -17,8 +17,8 @@ capacity at a different path. It never opens, closes or types into panes.
    msg_123: Carry the outstanding instruction into the next brief.
    ```
 
-   Add a disposition for each unacknowledged steering message and pending
-   decision ID that Fleet lists. Account for work and publication on the old
+   Add a disposition for each unacknowledged steering message, pending decision
+   and recorded ready/needs-next message ID. Account for work and publication on the old
    branch before assigning that ref again. The command does not move branches,
    settle the thread, update Pad status or write to GitHub.
 2. Record abandonment using the exact current ID and sequence:
@@ -31,9 +31,10 @@ capacity at a different path. It never opens, closes or types into panes.
    launch. Omitting it records no completion, regardless of Pad status.
    `UNCONFIRMED` is never completion. Fleet requires complete local Orca rosters
    with the recorded pane absent, no live launch session or journal writer,
-   and no armed or queued PR from the launch branch. Linux file leases must
-   be available on the journal filesystem. Unknown
-   evidence or an ambiguous thread send refuses; do not retry blind. Success
+   and no armed or queued PR from the launch branch. Fleet holds Linux read
+   leases on existing journal files through the append. If leases are
+   unavailable, evidence is unknown or a thread send is ambiguous, stop and
+   reconcile; do not retry blind. Success
    is `ABANDONED`, not `FREE`, PARK or FRESH-READY. Do not re-add `OLD`.
 3. Create a different local Orca worktree under the project's lane policy,
    without starting an agent. The registered worktree must have no panes and
