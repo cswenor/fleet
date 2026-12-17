@@ -185,6 +185,24 @@ class LogServiceTests(unittest.TestCase):
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
 
+    def test_legacy_reinstall_preserves_same_service_without_systemctl(self):
+        service.install(self.config)
+        self.config.pop('lane_log')
+        fragment = self.fragment.read_bytes()
+        drop_in = self.drop_in.read_bytes()
+        with patch.object(service, 'run', side_effect=AssertionError('unexpected systemctl')):
+            with self.assertRaisesRegex(ValueError, 'log-mode supervisor procedure'):
+                service.install(self.config, deliver=True)
+            self.assertEqual(self.fragment.read_bytes(), fragment)
+            self.assertEqual(self.drop_in.read_bytes(), drop_in)
+
+            self.drop_in.unlink()
+            self.drop_in.symlink_to(self.drop_in.with_name('removed.conf'))
+            with self.assertRaisesRegex(ValueError, 'log-mode supervisor procedure'):
+                service.install(self.config, deliver=True)
+            self.assertEqual(self.fragment.read_bytes(), fragment)
+            self.assertTrue(self.drop_in.is_symlink())
+
     def test_extra_mount_path_is_refused_before_start(self):
         self.config['root'] = '/work projects/fleet'
         self.effective['RequiresMountsFor'] = '"/work projects/fleet" "/unrelated data"'

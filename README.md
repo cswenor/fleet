@@ -361,7 +361,8 @@ The service survives terminal exit; host reboot requires a user manager at boot
 
 On Linux, `fleet install-service` with `lane_log: log` provisions **only a
 new** observation-only user service; `--deliver` is refused. The service won't
-start if its config no longer specifies log mode. Install Fleet on PATH first.
+start if its config no longer specifies log mode. A legacy reinstall refuses
+to overwrite a unit with the log-mode drop-in. Install Fleet on PATH first.
 Fleet checks for existing unit files, drop-ins and dependency
 directories, refreshes the manager while the name is absent, and refuses
 unexpected dependencies or a different effective unit. It starts and verifies

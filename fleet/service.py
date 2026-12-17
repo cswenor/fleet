@@ -12,6 +12,9 @@ from . import launchd
 from .service_env import service_path
 
 
+_LOG_DROP_IN = 'lane-log.conf'
+
+
 def install(c, deliver=False, environment_file=None):
     log_mode = c.get('lane_log') == 'log'
     if log_mode and (deliver or not sys.platform.startswith('linux')):
@@ -59,6 +62,15 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
+    if not new_log_unit:
+        drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
+        try:
+            drop_in.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
+                             'and follow the log-mode supervisor procedure in the Fleet README')
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -193,7 +205,7 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
 
     fragment.parent.mkdir(parents=True, exist_ok=True)
     gate.parent.mkdir()
-    drop_in = gate.parent / 'lane-log.conf'
+    drop_in = gate.parent / _LOG_DROP_IN
     with drop_in.open('x') as out:
         out.write(f'[Service]\nExecStart=\nExecStart={exec_start}\n')
     with fragment.open('x') as out:
