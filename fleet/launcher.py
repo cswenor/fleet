@@ -570,6 +570,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         raise ValueError('launch withheld: branch name contains surrounding whitespace')
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
+        if same_ref:
+            from .parking import completion
+            parked = completion(c, ref, previous)
+            if parked and (expected := parked['park']['branch']) != current:
+                raise ValueError(f'launch withheld: PARK resume requires checked-out branch {expected}; '
+                                 f'found {current}. Switch the lane back to {expected} and retry')
         _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:

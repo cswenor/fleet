@@ -668,8 +668,14 @@ class RetirementTests(unittest.TestCase):
     def test_cli_same_ref_park_resumes_moved_branch_without_trimming_its_identity(self):
         self.cli_restart_and_park(parked_branch='task-1-wi\u200bp')
 
+    def test_cli_same_ref_park_refuses_wrong_branch_before_exit(self):
+        self.cli_restart_and_park(parked_branch='task-1-moved', wrong_branch='task-1-other')
+
+    def test_same_ref_launch_recovery_refuses_wrong_park_branch(self):
+        self.cli_restart_and_park(parked_branch='task-1-moved', wrong_branch='task-1-other', recovery=True)
+
     def cli_restart_and_park(self, *, live_repo_id=123, branch_push_override=False, invalid_cache=None,
-                             expire_quota=False, parked_branch=None):
+                             expire_quota=False, parked_branch=None, wrong_branch=None, recovery=False):
         from fleet import cli, parking, quota
         git, _ = self.same_ref_repo(check_origin=True)
         origin = str(Path(self.slot) / 'origin.git')
@@ -765,10 +771,10 @@ class RetirementTests(unittest.TestCase):
                                      'unexpected replacement input')
                     self.assertTrue(self.exited)
                     self.assertEqual(git('branch', '--show-current').strip(),
-                                     (parked_branch or 'task-1-piece-old').encode())
+                                     (wrong_branch or parked_branch or 'task-1-piece-old').encode())
                     return {'accepted': True}
                 self.assertEqual(git('branch', '--show-current').strip(),
-                                 (parked_branch or 'task-1-wip').encode())
+                                 (wrong_branch or parked_branch or 'task-1-wip').encode())
                 reply = self.orca(c, *args)
                 self.builder['shell_ready'] = True
                 return reply
@@ -807,6 +813,21 @@ class RetirementTests(unittest.TestCase):
                     git('push', origin, 'HEAD')
                     invoke('thread', 'reopen', 'TASK-1', '--authorized-by', 'main-approval')
                     parked = invoke('thread', 'parked', 'TASK-1', '--resume-note', 'resume')
+                if wrong_branch:
+                    git('switch', '-c', wrong_branch)
+                    if recovery:
+                        with self.assertRaisesRegex(ValueError, 'PARK.*branch'):
+                            self.prepare_branch(self.c, 'TASK-1', {'title': 'Task'}, self.slot)
+                    else:
+                        error = invoke(*args, expected=2)
+                        self.assertIn(f'PARK resume requires checked-out branch {parked_branch}', error)
+                        self.assertIn(wrong_branch, error)
+                        self.assertIn('old session untouched', error)
+                    self.assertEqual(self.sent, [])
+                    self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                    self.assertEqual(git('branch', '--show-current').strip(), wrong_branch.encode())
+                    self.assertEqual(git('rev-parse', 'HEAD').strip(), old_head)
+                    return
                 result = invoke(*args)
                 self.assertEqual(parked['branch'], parked_branch)
                 self.assertEqual(result['retirement']['completion']['park'], parked)

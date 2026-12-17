@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-511:** Legacy [same-ref PARK resume and launch recovery](main/retire-builders.md#guarded-retirement)
+refuse a checkout on a different branch from the PARK receipt, even if the
+checkout is clean. A branch moved before PARK still resumes on its recorded
+name. Different-ref reassignment and disposable log mode are unchanged.
+
 <a id="task-503-checkout-guard"></a>
 **TASK-503:** [Ordinary launches](main/launch-builders.md#brief-and-launch-builders)
 recheck the configured lane root, linked-checkout backlink, expected branch and
