@@ -13,6 +13,7 @@ from . import lane_completion, lanelog, restart, state, steering, threads
 from .commands import CommandError, gh, json_run, orca, run
 from .launcher import resolve_model
 from .mailbox import NativeProcessNotStarted, request, send_with_receipt
+from .parking import _has_cross_repo_marker
 
 
 _COMMANDS = ('open', 'question', 'report', 'wait', 'send', 'check',
@@ -439,7 +440,7 @@ def _untracked(checkout, *, label=None):
 
 def _park_evidence(c, lane, slot, resume_note, repo_checkout=None):
     note = _resume_note(c, lane, resume_note, operation='park')
-    wip_lines = [line for line in note.splitlines() if 'github wip' in line.casefold()]
+    wip_lines = [line for line in note.splitlines() if _has_cross_repo_marker(line)]
     dirty = 'park requires a clean tracked worktree; commit and push WIP first'
     proof, repo_files = None, ''
     verify_head = None

@@ -111,6 +111,14 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(state.read(self.c, 'parks', {}), {})
 
+    def test_legacy_rejects_reserved_cross_repo_note_before_reporting(self):
+        self.comments[0]['body'] += f'\n  - GitHub wip: owner/bot task-1-bot {self.head}'
+        with self.assertRaisesRegex(ValueError, 'log mode and --repo-checkout'):
+            self.park()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pads, [])
+        self.assertEqual(state.read(self.c, 'parks', {}), {})
+
     def test_changed_and_detached_branches_refuse(self):
         for branch in ('', 'main', 'task-10-other'):
             self.branch = branch
