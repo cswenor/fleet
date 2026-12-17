@@ -51,7 +51,10 @@ current task-branch ref matches) keeps the exact branch and committed/unpushed W
 without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
-and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
+and protected by a fixed builder-prompt instruction. A checkout can refuse
+at an existing populated directory where the target records a submodule,
+even if Git itself would leave that directory in place. Move the conflicting
+path aside without discarding user data, then retry.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
@@ -69,8 +72,9 @@ a pushed unmerged exact task branch). Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,
-`fleet restart`, or `fleet retire` runs. Violations are out of contract and
-classified as FOLLOW-UP in review.
+`fleet restart`, or `fleet retire` runs. Stop background writers too: checkout
+preflight does not protect FIFOs or empty directories created during the
+command. Concurrent writes are out of contract.
 
 During those commands, keep the lane's remotes and other shared Git
 configuration unchanged from every checkout.
