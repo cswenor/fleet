@@ -16,7 +16,8 @@ own evidence.
    stock service and `{name, config}` project entries, optional bounded timeout
    and existing systemd stop-policy approval. No Main commands/session records,
    idle confirmations, handoff mtimes or external timer are required.
-3. Use the installed runbook's source-based `--dry-run` invocation. It prints
+3. Use the installed runbook's source-based `--dry-run` invocation with the
+   verified deployment interpreter. It prints
    planned actions and BEFORE capture without mutations. Resolve service
    identity/authority, incomplete pending mail, coordinator binding, terminal
    inventory or supervisor blockers before execution.

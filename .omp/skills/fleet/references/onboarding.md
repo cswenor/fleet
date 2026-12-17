@@ -78,12 +78,15 @@ On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
 Use the absolute Fleet source checkout the project supervisor actually runs.
 Trace the running supervisor's `ExecStart` through its launcher and Python
-environment to Fleet's imported package in a Git checkout, or verify the source
-from a deployment record for that running supervisor. `WorkingDirectory` is the
-consumer project root, not evidence of Fleet's source. Read the named runbook
-there and run Fleet steps with that checkout's code by absolute path. Keep the
-clean checkout unchanged during the procedure. If the checkout or named runbook
-cannot be verified locally, **stop and ask Fleet Main**.
+environment; the interpreter must resolve `fleet` inside that clean Git
+checkout. `WorkingDirectory` is the consumer project root, not Fleet source
+evidence. The running process must have started **after** the checkout's last
+HEAD change. On systemd compare `systemctl --user show -p ExecMainStartTimestamp UNIT`
+with `git -C CHECKOUT reflog -1 --date=iso HEAD`, accounting for time zones.
+An equal, newer or unknown HEAD-change timestamp, or an unverified checkout
+or runbook, means **stop and ask Fleet Main**. Read the runbook in the verified
+checkout and run Fleet steps with that checkout's code by absolute path.
+Keep the checkout unchanged throughout the procedure.
 For a non-editable install, Fleet Main must confirm a source checkout matching
 the deployed Fleet revision and use its runbook and code for any owner-approved
 recovery. Do not substitute a consumer checkout, a downloaded runbook, or a
