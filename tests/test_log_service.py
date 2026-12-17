@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from shlex import split
 import signal
 import tempfile
 import unittest
@@ -74,7 +75,8 @@ class LogServiceTests(unittest.TestCase):
             self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
         elif verb == 'show':
             keys = argv[5].split('=', 1)[1].split(',')
-            data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no'}
+            data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no',
+                    'NeedDaemonReload': 'no'}
             if 'stop' in self.calls:
                 self.calls.append('check-stopped')
                 data['ActiveState'] = 'active' if self.candidate_active else 'inactive'
@@ -94,6 +96,15 @@ class LogServiceTests(unittest.TestCase):
                                        f'serve --no-deliver --require-log-mode --state-home {self.state_home} ; '
                                        'ignore_errors=no ; start_time=[n/a] ; '
                                        'stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'))
+                if self.config.get('lane_log') != 'log':
+                    lines = self.fragment.read_text().splitlines()
+                    description = next(line.removeprefix('Description=') for line in lines
+                                       if line.startswith('Description='))
+                    start = next(line for line in lines if line.startswith('ExecStart='))
+                    args = split(start.removeprefix('ExecStart='))
+                    data.update(Description=description,
+                                ExecStart=(f'{{ path={args[0]} ; argv[]={" ".join(args)} ; '
+                                           'ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }'))
                 data.update(self.effective)
             elif not self.fragment.exists():
                 self.calls.append('check-absent')
@@ -215,6 +226,7 @@ class LogServiceTests(unittest.TestCase):
 
     def test_legacy_reinstall_uses_per_service_state_home_on_older_systemd(self):
         self.config.pop('lane_log')
+        self.config['_path'] = "/private/Project $data/fleet.yml"
         self.version = 'systemd 249 (249.11)\n'
         self.manager['XDG_CONFIG_HOME'] = str(self.root / 'manager-config')
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
@@ -224,6 +236,41 @@ class LogServiceTests(unittest.TestCase):
         service.install(self.config, deliver=True, environment_file=str(environment))
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
+
+    def test_legacy_reinstall_refuses_a_name_collision_or_other_config(self):
+        self.config.update(repo='team-a/widget', lane_log='legacy')
+        self.name = 'fleet-team-a-widget.service'
+        self.fragment = self.units / self.name
+        service.install(self.config)
+        original = self.fragment.read_bytes()
+        for change, prop in (({'repo': 'team/a-widget', '_path': '/private/other.yml'}, 'Description'),
+                             ({'_path': '/private/other.yml'}, 'ExecStart')):
+            with self.subTest(change=change):
+                self.calls.clear()
+                with self.assertRaisesRegex(ValueError, prop):
+                    service.install({**self.config, **change}, deliver=True)
+                self.assertEqual(self.fragment.read_bytes(), original)
+                self.assertEqual(self.calls, ['verify'])
+
+    def test_legacy_reinstall_refuses_a_config_redirected_by_a_drop_in(self):
+        self.config.pop('lane_log')
+        service.install(self.config)
+        original = self.fragment.read_bytes()
+        self.effective['ExecStart'] = ('{ path=/bin/fleet ; argv[]=/bin/fleet --config '
+                                       '/private/other.yml serve --no-deliver ; '
+                                       'ignore_errors=no ; pid=0 ; code=(null) ; status=0/0 }')
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, 'ExecStart'):
+            service.install(self.config, deliver=True)
+        self.assertEqual(self.fragment.read_bytes(), original)
+        self.assertEqual(self.calls, ['verify'])
+
+    def test_log_install_uses_default_state_home_when_empty_in_shell_and_manager(self):
+        self.manager.update(HOME=str(self.root), XDG_STATE_HOME='')
+        self.state_home = self.root / '.local/state'
+        with patch.dict(os.environ, self.manager):
+            service.install(self.config)
+        self.assertIn(f'"--state-home" "{self.state_home}"', self.fragment.read_text())
 
     def test_log_install_refuses_older_systemd_before_publishing(self):
         self.version = 'systemd 254 (254.7)\n'

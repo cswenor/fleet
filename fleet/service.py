@@ -10,6 +10,7 @@ import time
 from .commands import CommandError, run
 from . import launchd
 from .service_env import service_path
+from .state import state_home
 
 
 _LOG_DROP_IN = 'lane-log.conf'
@@ -63,6 +64,7 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
+    fragment = units / unit_name
     if supervisor_unit and not new_log_unit:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
@@ -72,14 +74,15 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
+        _require_legacy_supervisor_owner(fragment, description, arguments[1])
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
         _require_systemd_version(_systemctl('show', '--property=Version', '--value'), 'user manager')
-        state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-        _require_matching_homes(config_home, state_home)
+        state_root = state_home()
+        _require_matching_homes(config_home, state_root)
         # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
-        arguments = [*arguments, '--state-home', str(state_home.resolve())]
+        arguments = [*arguments, '--state-home', str(state_root.resolve())]
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -111,7 +114,6 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         # EnvironmentFile is one literal path, not an ExecStart argv or Environment assignment.
         environment_directive = 'EnvironmentFile=' + environment_file.replace('%', '%%')
     exec_start = ' '.join(quote(arg, expand_dollars=True) for arg in args)
-    fragment = units / unit_name
     gate = units / (unit_name + '.d') / 'activation-approved'
     condition = ''
     if new_log_unit:
@@ -170,7 +172,11 @@ def _require_matching_homes(config_home, state_home):
                 raise ValueError(f'could not decode {key} from the systemd user environment')
             manager[key] = path
     for key, (shell_home, default) in homes.items():
-        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / default
+        value = manager.get(key)
+        if value is None or (key == 'XDG_STATE_HOME' and not value):
+            manager_home = Path(manager.get('HOME', '')) / default
+        else:
+            manager_home = Path(value)
         if (not shell_home.is_absolute() or not manager_home.is_absolute()
                 or shell_home.resolve() != manager_home.resolve()):
             raise ValueError(f"{key} must match the systemd user manager before installing a supervisor")
@@ -191,6 +197,27 @@ def _show(name, *properties):
     return dict(line.split('=', 1) for line in
                 _systemctl('show', '--all', '--full', '--property=' + ','.join(properties), name).splitlines()
                 if '=' in line)
+
+
+def _require_legacy_supervisor_owner(fragment, description, config_path):
+    name = fragment.name
+    observed = _show(name, 'LoadState', 'FragmentPath', 'DropInPaths',
+                     'NeedDaemonReload', 'Description', 'ExecStart')
+    if (observed.get('LoadState') == 'not-found' and observed.get('FragmentPath') == ''
+            and observed.get('DropInPaths') == ''):
+        # A cached miss is not permission to overwrite an on-disk fragment.
+        _require_absent_path(fragment)
+        return
+    _require(name, observed, {'LoadState': 'loaded', 'FragmentPath': str(fragment),
+                              'NeedDaemonReload': 'no', 'Description': description})
+    # systemctl show renders argv as a space-joined string, not shell words.
+    # Match the entire command, including paths with spaces, not a substring.
+    config = re.escape(config_path.replace('$', '$$'))
+    if not re.fullmatch(r'\{ path=(.+?) ; argv\[\]=\1 --config ' + config
+                        + r' serve(?: --no-deliver)? ; ignore_errors=no ; [^{}]* \}',
+                        observed.get('ExecStart', '')):
+        raise ValueError(f'{name}: effective ExecStart does not match this Fleet config; '
+                         'reconcile the unit before retrying')
 
 
 def _require(name, observed, expected):

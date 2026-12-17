@@ -151,7 +151,9 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
 
    ```bash
    umask 077
-    STATE="${XDG_STATE_HOME:-$HOME/.local/state}/fleet/${REPO/\//--}"
+    STATE=$(python3 -c 'import sys
+   from fleet.config import load
+   print(load(sys.argv[1], require_orca=False)["_state"])' "$CONFIG") &&
     mkdir -m 0700 -p "$(dirname "$STATE")" &&
     python3 -c 'from pathlib import Path
    import sys
@@ -171,7 +173,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    install -m 0600 "$SCRATCH"/slot-*.jsonl "$SCRATCH"/slot-*.lock "$STATE/"
    ```
 
-   `CONFIG` is absolute and `REPO` is exactly the configured `owner/project`.
+   `CONFIG` is absolute. Fleet resolves the destination from that config;
+   unset or empty `XDG_STATE_HOME` uses `~/.local/state`.
    Reject any existing exact or case-only state name, even a dangling symlink;
    follow [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
    instead of seeding. The final `mkdir` also refuses an exact path that

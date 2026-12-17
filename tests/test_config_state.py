@@ -30,6 +30,17 @@ class ConfigStateTests(unittest.TestCase):
         }))
         return config.load(self.path, require_orca=False)
 
+    def test_unset_and_empty_state_home_use_the_same_default_as_onboarding(self):
+        for value in (None, '', str(self.state.parent)):
+            with self.subTest(value=value), patch.dict(os.environ, HOME=str(self.root)):
+                if value is None:
+                    os.environ.pop('XDG_STATE_HOME')
+                else:
+                    os.environ['XDG_STATE_HOME'] = value
+                base = Path(value) if value else self.root / '.local/state'
+                self.assertEqual(self.load('Owner/Project')['_state'],
+                                 str(base / 'fleet/Owner--Project'))
+
     def test_refuses_case_only_change_without_touching_state(self):
         original = self.state / 'Mixed-Owner--Mixed--Repo'
         original.mkdir(parents=True)
