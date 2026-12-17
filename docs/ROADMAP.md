@@ -136,8 +136,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 **TASK-502:** For a completed builder that exits outside Fleet or a legacy
 `agent_prompt_blocked` incident, the vendored skill has project Main preserve
-the lane, collect evidence and ask Fleet Main via its Run. Fleet Main owns
-the owner-approved recovery. Internal runbooks and recovery guards are unchanged.
+the lane, collect evidence and ask Fleet Main via its Run. Fleet Main coordinates
+owner-approved recovery in the affected project's existing authorized context.
+Internal runbooks and recovery guards are unchanged.
 
 **TASK-500:** GitHub returned create errors for TASK-234 on both REST and
 GraphQL, but the same builder session later created non-draft #254. No persistent

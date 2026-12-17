@@ -149,8 +149,10 @@ Collect the exact slot and launch ID, canonical settled result, PR or merge
 proof (or explicit no-PR outcome), Pad resume note if available, and fresh
 idle, exit and vacancy evidence. Report whether publication is quiescent.
 Identify any missing or conflicting evidence; do not infer exit from a blank
-screen or missing process. Only Fleet Main performs recovery with its own
-installed Fleet after obtaining owner approval on Pad.
+screen or missing process. Fleet Main coordinates recovery after owner approval
+on Pad and supplies the steps from its own installed Fleet docs. Execute only
+under its direction in the affected project's existing authorized, Run-bound
+Main context. Escalation does not transfer authority.
 
 ### Disposable builder stopped with an error
 
@@ -206,14 +208,14 @@ for a fresh session on the clean same-task branch, subject to all launch gates.
 ### Legacy builder stopped with an error
 
 After `agent_prompt_blocked`, **stop and ask Fleet Main via your Run**. An
-error is not completion. Leave the lane occupied, preserve unpublished work
-and do not update a task branch or PR head, retry ambiguous input, or run local
-exit or reconciliation steps.
+error is not completion. Leave the lane occupied. Do not retry ambiguous input
+or run local exit or reconciliation steps. Anchor unpublished commits to a
+durable local ref or a separate backup ref; never update a task branch or PR head.
 
 Collect the [same launch and publication evidence](#builder-exited-outside-fleet)
-and include the Pad resume note with any backup ref, full commit SHA,
-outstanding steering and concrete next step. Report whether the builder is
-positively idle, positively exited, or unknown. Only Fleet Main performs
-owner-approved recovery using its own installed Fleet.
+and include the Pad resume note with the exact ref, its location, full commit
+SHA, outstanding steering and concrete next step. Report whether the builder is
+positively idle, positively exited, or unknown. Fleet Main coordinates recovery;
+the same owner approval and authorized execution context apply.
 
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
