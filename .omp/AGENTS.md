@@ -105,8 +105,10 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   turn. It sends one next-ref decision request after new-merge/park/no-PR proof;
   never substitute an ordinary status report.
 - On a durable quota PARK request for a [cross-repo bot task](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane),
-  follow that procedure instead of `thread parked`.
-- For other durable quota PARK requests: finish the current step, commit and push WIP
+  follow that procedure instead of `thread parked`. For other pre-briefed
+  [external-repository tasks](skills/fleet/references/external-repository.md#settle-and-retire),
+  use that route's external WIP preservation, not `thread parked`.
+- For remaining durable quota PARK requests: finish the current step, commit and push WIP
   to the task branch, write a concrete Pad resume comment, then make
   `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last
   lane action. It verifies clean tracked pushed WIP; all non-ignored untracked
@@ -162,8 +164,10 @@ No model-turn polling. Use async builds and CI watches. While owning an open Fle
 builders MUST keep `fleet --config CONFIG watch-pr PR` armed as an async background
 command, process each event, and re-arm after every completion (including
 timeout/error) until merged or closed. For an explicitly briefed log-mode Review Bot
-task, follow the [cross-repo procedure](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
-instead. Never rely on retired `pr-wait.sh` scripts
+task, use the [cross-repo bot procedure](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane).
+For other pre-briefed manual log-mode PRs outside `config.repo`, use the
+[external PR watch](skills/fleet/references/external-repository.md#open-and-watch).
+Never rely on retired `pr-wait.sh` scripts
 or a single-workflow `gh run watch` alone. Fix named failures even if an initial
 failure returns again. Orca send means durable enqueue, not guaranteed wake. Check mail at natural
 checkpoints without hiding status/replies behind type filters. Process a Delivery

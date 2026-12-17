@@ -62,9 +62,10 @@ cover and why Fleet keeps the whole-PR watcher.
 
 ### Review Bot PRs from a Fleet lane
 
-Only the [Main-approved log-mode bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane)
-uses stock `gh` in place of `fleet watch-pr`. A Fleet snapshot, App or matching PR
-number does not identify a bot PR. Use explicit GitHub.com and repository:
+For Review Bot, follow the [Main-approved bot procedure](launch-builders.md#review-bot-tasks-from-a-fleet-lane).
+For other pre-briefed manual log-mode external PRs, use the
+[external PR watch](../../.omp/skills/fleet/references/external-repository.md#open-and-watch).
+Fleet snapshots, Apps and PR numbers do not identify external PRs. For Review Bot:
 
 ```sh
 GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo github.com/cswenor/fleet-review-bot --watch --fail-fast

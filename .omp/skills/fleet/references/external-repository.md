@@ -4,8 +4,10 @@ Use this route only from a log-mode lane configured for **manual publication**,
 with a GitHub.com PR targeting a repository other than `config.repo`. Before
 launch, Main records the external `OWNER/REPO`, authorized target branch,
 task-owned external head branch, target publication requirements and compatible
-merge method (squash or merge commit) in the Pad brief. The head branch must be
-distinct from the authorized target and any other integration branch. Verify
+merge method (squash or merge commit) in the Pad brief. Name the PR URL if it
+exists; for new work, identify the intended PR by repo and branches and record
+its URL on Pad when opened. The head branch must be distinct from the authorized
+target and any other integration branch. Verify
 access to that repo and its checks; link this route in the brief. If target
 policy requires a queue, forbids synchronous merge or requires protection the
 guard cannot supply, withhold and ask Main. This route does not override an
@@ -136,8 +138,12 @@ Record the independently verified external evidence on Pad and in `--evidence`.
 Attestation does not make `ready` or `needs-next` accept a missing marker.
 Fleet does not verify the external merge; idle, exit and vacancy proofs remain.
 
-For a pause, including a durable PARK request, do not use `thread parked` to
-prove external WIP: it checks only the lane checkout. Record external branch,
-head and PR state on Pad. Ask Main in the pending subthread, or use `thread
-question` if none is pending. Main coordinates preservation, watch coverage
-and retirement. A pause or PARK is not a completed publication.
+For a pause, including a durable PARK request, preserve WIP in the external
+clone: finish the current step, commit and push to the briefed external branch
+using the checks above. Record the repo, branch, pushed head, PR state and next
+action in a Pad resume note. If you cannot safely push, record where the work
+is and ask Main how to preserve it. Do not use `thread parked` to certify
+external WIP; it checks only the lane checkout. Ask Main in the pending
+subthread, or use `thread question` if none is pending. Keep watch coverage
+until Main takes it. This route does not create a PARK completion or authorize
+retirement.
