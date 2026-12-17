@@ -1977,6 +1977,27 @@ class BranchPreparationTests(unittest.TestCase):
                     self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{upstream}').strip(), remote)
                 self.git('switch', 'main')
 
+    def test_ordinary_checkout_preserves_upstream_when_shared_fetch_prunes_tracking_ref(self):
+        branch = 'task-123-fix-branch'
+        remote = 'refs/remotes/origin/' + branch
+        self.git('push', 'origin', 'main:refs/heads/' + branch)
+        run = launcher.run
+
+        def prune_at_checkout(args, *rest, **kwargs):
+            result = run(args, *rest, **kwargs)
+            if args[:2] == ['git', 'switch']:
+                self.git('--git-dir=' + str(self.remote), 'update-ref', '-d', 'refs/heads/' + branch)
+                self.git('fetch', '--prune', 'origin')
+            return result
+
+        with patch.object(launcher, 'run', side_effect=prune_at_checkout):
+            self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('for-each-ref', '--format=%(refname)', remote), '')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('config', '--get', f'branch.{branch}.remote').strip(), 'origin')
+        self.assertEqual(self.git('config', '--get', f'branch.{branch}.merge').strip(), 'refs/heads/' + branch)
+
     def test_ordinary_checkout_accepts_tracked_case_rename(self):
         path = self.slot / 'Guide.md'
         path.write_text('guide')

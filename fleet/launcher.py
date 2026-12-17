@@ -617,9 +617,12 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             # task's owned local branch. Do not detach or reset that branch.
             git(*switch, branch)
         else:
-            git(*switch, '--no-track', '-c', branch, commit)
             if target:
-                git('branch', '--set-upstream-to=' + remote, branch)
+                # A sibling fetch can prune the tracking ref. Store the selected
+                # upstream before checkout without resolving that ref again.
+                git('config', '--local', '--replace-all', f'branch.{branch}.remote', 'origin')
+                git('config', '--local', '--replace-all', f'branch.{branch}.merge', local)
+            git(*switch, '--no-track', '-c', branch, commit)
         return branch, inventory, None
 
 
