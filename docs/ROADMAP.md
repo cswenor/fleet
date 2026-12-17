@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-510:** [Ordinary launches](main/launch-builders.md#brief-and-launch-builders)
+refuse a checked-out submodule commit that differs from the recorded gitlink,
+or staged or unstaged tracked edits in the submodule, even when Git is
+configured to ignore them. Untracked files alone do not withhold recovery.
+
 **TASK-523:** [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
 has Main declare the product's trust boundaries, trusted infrastructure and
 out-of-scope compromises in the initial review policy. Review-policy edits

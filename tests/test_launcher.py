@@ -684,6 +684,88 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['terminal_incarnation_id'], 'created')
 
+    def _launch_log_cli(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        self.s['quota']['fetched_at'] = time.time()
+        argv = ['fleet', 'launch', 'TASK-123', '--slot', self.slot]
+        with (redirect_stdout(stdout), redirect_stderr(stderr),
+              patch.object(sys, 'argv', argv), patch.object(config, 'load', return_value=self.c),
+              patch.object(snapshot, 'collect', return_value=self.s),
+              patch.object(launcher, 'orca', side_effect=self._native_logged_start),
+              patch.object(health, 'orca', side_effect=self._native_logged_start),
+              patch.object(health, 'collect', return_value=self.s['inventory']),
+              patch.object(health, 'coordinator', return_value=self.main_liveness),
+              patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
+              patch.object(dispatcher, 'pad', side_effect=self.pad_item),
+              patch.object(launcher, 'gh', return_value=[]),
+              patch.object(service_env, 'run', side_effect=self.reset_probe)):
+            code = cli.main()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_log_no_switch_launch_refuses_hidden_tracked_submodule_changes(self):
+        journal = self._log_mode()
+        seed = journal.read_bytes()
+        self.s['inventory']['builders'] = []
+        slot = Path(self.slot)
+        vendor = slot / 'vendor'
+        source = slot.parent / 'source'
+        branch = 'task-123-test'
+
+        def git(*args):
+            return launcher.run(['git', *args], self.slot).strip()
+
+        def commit(*args):
+            git('-c', 'user.name=Fleet tests', '-c', 'user.email=test@example.invalid',
+                *args, 'commit', '-m', 'fixture')
+
+        git('switch', '-c', branch)
+        git('add', 'RULES.md')
+        commit()
+        git('clone', '--local', self.slot, str(source))
+        git('-c', 'protocol.file.allow=always', 'submodule', 'add', str(source), 'vendor')
+        git('config', '-f', '.gitmodules', 'submodule.vendor.ignore', 'dirty')
+        git('add', '.gitmodules')
+        commit()
+        recorded = git('rev-parse', 'HEAD:vendor')
+        git('-C', 'vendor', 'checkout', '--detach', recorded)
+        (vendor / 'RULES.md').write_text('different commit')
+        git('-C', 'vendor', 'add', 'RULES.md')
+        commit('-C', 'vendor')
+        moved = git('-C', 'vendor', 'rev-parse', 'HEAD')
+        git('config', 'submodule.vendor.ignore', 'all')
+
+        def assert_refused():
+            code, _, error = self._launch_log_cli()
+            self.assertEqual(code, 2, error)
+            self.assertIn('slot has uncommitted tracked work', error)
+            self.assertEqual(git('branch', '--show-current'), branch)
+            self.assertEqual(git('rev-parse', ':vendor'), recorded)
+            self.assertEqual(journal.read_bytes(), seed)
+            self.assertEqual((self.sent, self.created), ([], 0))
+
+        assert_refused()
+        self.assertEqual(git('-C', 'vendor', 'rev-parse', 'HEAD'), moved)
+
+        git('-C', 'vendor', 'checkout', '--detach', recorded)
+        git('config', '--unset', 'submodule.vendor.ignore')
+        sub_file = vendor / 'RULES.md'
+        sub_file.write_text('unstaged')
+        assert_refused()
+        self.assertEqual(sub_file.read_text(), 'unstaged')
+        git('-C', 'vendor', 'add', 'RULES.md')
+        assert_refused()
+        self.assertEqual(git('-C', 'vendor', 'show', ':RULES.md'), 'unstaged')
+
+        git('-C', 'vendor', 'restore', '--staged', '--worktree', 'RULES.md')
+        user_file = vendor / 'local notes'
+        user_file.write_text('keep me')
+        code, output, error = self._launch_log_cli()
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)['branch'], branch)
+        self.assertEqual(git('-C', 'vendor', 'rev-parse', 'HEAD'), recorded)
+        self.assertEqual(user_file.read_text(), 'keep me')
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+
     def test_log_launch_cli_revalidates_ordinary_checkout_before_dispatch(self):
         journal = self._log_mode()
         seed = journal.read_bytes()
@@ -707,26 +789,7 @@ class RestartTests(unittest.TestCase):
         hook = slot / '.git/hooks/post-checkout'
         hook.write_text('#!/bin/sh\nprintf staged > RULES.md\ngit add RULES.md\nprintf unstaged > RULES.md\n')
         hook.chmod(0o755)
-        argv = ['fleet', 'launch', 'TASK-123', '--slot', self.slot]
-
-        def launch_cli():
-            stdout, stderr = io.StringIO(), io.StringIO()
-            self.s['quota']['fetched_at'] = time.time()
-            with (redirect_stdout(stdout), redirect_stderr(stderr),
-                  patch.object(sys, 'argv', argv), patch.object(config, 'load', return_value=self.c),
-                  patch.object(snapshot, 'collect', return_value=self.s),
-                  patch.object(launcher, 'orca', side_effect=self._native_logged_start),
-                  patch.object(health, 'orca', side_effect=self._native_logged_start),
-                  patch.object(health, 'collect', return_value=self.s['inventory']),
-                  patch.object(health, 'coordinator', return_value=self.main_liveness),
-                  patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
-                  patch.object(dispatcher, 'pad', side_effect=self.pad_item),
-                  patch.object(launcher, 'gh', return_value=[]),
-                  patch.object(service_env, 'run', side_effect=self.reset_probe)):
-                code = cli.main()
-            return code, stdout.getvalue(), stderr.getvalue()
-
-        code, _, error = launch_cli()
+        code, _, error = self._launch_log_cli()
         self.assertEqual(code, 2, error)
         self.assertIn('slot has uncommitted tracked work', error)
         self.assertEqual(git('branch', '--show-current'), branch)
@@ -740,7 +803,7 @@ class RestartTests(unittest.TestCase):
         git('switch', 'main')
         hook.write_text('#!/bin/sh\nset -e\ngit update-index --assume-unchanged RULES.md\nprintf hidden > RULES.md\n')
         hook.chmod(0o755)
-        code, _, error = launch_cli()
+        code, _, error = self._launch_log_cli()
         self.assertEqual(code, 2, error)
         self.assertIn('cannot prove tracked cleanliness', error)
         self.assertEqual(git('branch', '--show-current'), branch)
@@ -756,7 +819,7 @@ class RestartTests(unittest.TestCase):
                 git('update-index', '--' + flag, 'RULES.md')
                 rules.write_text('hidden')
                 self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
-                code, _, error = launch_cli()
+                code, _, error = self._launch_log_cli()
                 self.assertEqual(code, 2, error)
                 self.assertIn('cannot prove tracked cleanliness', error)
                 self.assertEqual(git('branch', '--show-current'), branch)
@@ -771,7 +834,7 @@ class RestartTests(unittest.TestCase):
         backlink.write_text(str(slot.parent / 'sibling' / '.git') + '\n')
         index = (admin / 'index').read_bytes()
 
-        code, _, error = launch_cli()
+        code, _, error = self._launch_log_cli()
         self.assertEqual(code, 2, error)
         self.assertIn('backlink does not name this lane', error)
         self.assertEqual((admin / 'index').read_bytes(), index)
@@ -783,7 +846,7 @@ class RestartTests(unittest.TestCase):
         # The synthetic common directory has no primary checkout.
         (slot.parent / 'common.git/HEAD').write_text(git('rev-parse', 'HEAD') + '\n')
         git('switch', 'main')
-        code, output, error = launch_cli()
+        code, output, error = self._launch_log_cli()
         self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output)['branch'], branch)
         self.assertEqual(git('branch', '--show-current'), branch)

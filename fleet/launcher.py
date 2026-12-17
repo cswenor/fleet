@@ -467,8 +467,8 @@ def _ordinary_git_env():
             if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
 
 
-def _require_clean_tracked(slot, env):
-    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot, env=env).strip():
+def _require_clean_tracked(slot, env, *status_args):
+    if run(['git', 'status', '--porcelain', '--untracked-files=no', *status_args], slot, env=env).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
 
 
@@ -478,7 +478,8 @@ def _require_ordinary_clean_tracked(slot, env, *, keep_uncommitted=False):
     index = run(['git', 'ls-files', '-v', '-z'], slot, env=env, text=False)
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('launch withheld: cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    _require_clean_tracked(slot, env)
+    # Override submodule.*.ignore without treating untracked files as edits.
+    _require_clean_tracked(slot, env, '--ignore-submodules=untracked')
 
 
 def _check_branch_git_context(slot, env, *, switching):
