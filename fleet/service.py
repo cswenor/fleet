@@ -73,10 +73,12 @@ def _install(unit_name, arguments, directory, description, environment_file=None
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
     if supervisor_unit:
-        state_home = _matching_service_homes(config_home)
-        if new_log_unit:
+        state_home = (Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
+                      if new_log_unit else None)
+        _require_matching_homes(config_home, state_home)
+        if state_home is not None:
             # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
-            arguments = [*arguments, '--state-home', str(state_home)]
+            arguments = [*arguments, '--state-home', str(state_home.resolve())]
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -149,23 +151,23 @@ def _systemctl(*args, **kwargs):
     return run(['systemctl', '--user', *args], **kwargs)
 
 
-def _matching_service_homes(config_home):
+def _require_matching_homes(config_home, state_home):
+    homes = {'XDG_CONFIG_HOME': (config_home, '.config')}
+    if state_home is not None:
+        homes['XDG_STATE_HOME'] = (state_home, '.local/state')
     manager = {}
     for line in _systemctl('show-environment', '--no-pager').split('\n'):
         key, sep, value = line.partition('=')
-        if sep and key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'):
+        if sep and (key == 'HOME' or key in homes):
             path = _systemd_word(value)
             if path is None:
                 raise ValueError(f'could not decode {key} from the systemd user environment')
             manager[key] = path
-    state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-    defaults = {'XDG_CONFIG_HOME': '.config', 'XDG_STATE_HOME': '.local/state'}
-    for key, shell_home in (('XDG_CONFIG_HOME', config_home), ('XDG_STATE_HOME', state_home)):
-        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / defaults[key]
+    for key, (shell_home, default) in homes.items():
+        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / default
         if (not shell_home.is_absolute() or not manager_home.is_absolute()
                 or shell_home.resolve() != manager_home.resolve()):
             raise ValueError(f"{key} must match the systemd user manager before installing a supervisor")
-    return state_home.resolve()
 
 
 # Any dependency on the absent name is outside the new-unit contract.
@@ -191,25 +193,44 @@ def _require(name, observed, expected):
             raise ValueError(f'{name}: unexpected systemd {prop}; reconcile the unit before retrying')
 
 
+# shell_maybe_quote uses POSIX ($'…') for show-environment and double quotes
+# for string arrays. Match complete words before decoding; never evaluate shell.
+_SYSTEMD_WORD = re.compile(
+    r"""\$'((?:[^'\\]|\\[abfnrtv'\\]|\\[0-3][0-7]{2})*)'"""
+    r'|"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"'
+    r"""|([^'"\\\s]+)""")
+_SYSTEMD_ESCAPES = dict(zip('abfnrtv"\'\\`$', '\a\b\f\n\r\t\v"\'\\`$'))
+
+
+def _decode_systemd_word(match):
+    posix, double, raw = match.groups()
+    if raw is not None:
+        return raw
+    return re.sub(r'\\([0-3][0-7]{2}|.)',
+                  lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else _SYSTEMD_ESCAPES[m[1]],
+                  posix if posix is not None else double)
+
+
 def _systemd_word(value):
-    # shell_maybe_quote renders show-environment in POSIX ($'…') form and
-    # string-array elements in double quotes. Decode one word, never shell code.
-    if re.fullmatch(r"""[^'"\\\s]+""", value) or value == '':
+    if not value:
         return value
-    if value.startswith("$'"):
-        quoted = re.fullmatch(r"\$'((?:[^'\\]|\\[abfnrtv'\\]|\\[0-3][0-7]{2})*)'", value)
-    else:
-        quoted = re.fullmatch(r'"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"', value)
-    if quoted:
-        escapes = dict(zip('abfnrtv"\'\\`$', '\a\b\f\n\r\t\v"\'\\`$'))
-        return re.sub(r'\\([0-3][0-7]{2}|.)',
-                      lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else escapes[m[1]],
-                      quoted[1])
-    return None
+    match = _SYSTEMD_WORD.fullmatch(value)
+    return _decode_systemd_word(match) if match else None
+
+
+def _systemd_paths(value):
+    paths = []
+    end = 0
+    for match in _SYSTEMD_WORD.finditer(value):
+        if value[end:match.start()] != (' ' if paths else ''):
+            return []
+        paths.append(_decode_systemd_word(match))
+        end = match.end()
+    return paths if end == len(value) else []
 
 
 def _require_unused_name(fragment):
-    paths = _systemctl('show', '--property=UnitPath', '--value').split()
+    paths = _systemd_paths(_systemctl('show', '--property=UnitPath', '--value').rstrip('\n'))
     if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
         raise ValueError('could not verify the systemd user unit search path')
     for directory in paths:
@@ -240,20 +261,21 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
         out.write(unit)
 
     expected = {**_INACTIVE, 'LoadState': 'loaded', 'Id': name, 'Names': name,
-                'FragmentPath': str(fragment), 'DropInPaths': str(drop_in),
+                'FragmentPath': str(fragment),
                 'Transient': 'no', 'NeedDaemonReload': 'no', 'UnitFileState': 'disabled',
                 'DefaultDependencies': 'yes', 'WorkingDirectory': directory,
                 'Type': 'exec', 'Slice': 'app.slice',
                 **dict.fromkeys(_EMPTY, ''), 'Conflicts': 'shutdown.target', 'Before': 'shutdown.target'}
-    properties = (*expected, 'ExecStart', 'Requires', 'After', 'RequiresMountsFor')
+    properties = (*expected, 'ExecStart', 'Requires', 'After', 'RequiresMountsFor', 'DropInPaths')
     observed = _show(name, *properties)
     if observed.get('LoadState') == 'not-found':
         # Some managers keep the negative name cache until another reload.
         _systemctl('daemon-reload')
         observed = _show(name, *properties)
     _require(name, observed, expected)
-    if _systemd_word(observed.get('RequiresMountsFor', '')) != directory:
-        raise ValueError(f'{name}: unexpected systemd RequiresMountsFor; reconcile the unit before retrying')
+    for prop, expected_path in (('RequiresMountsFor', directory), ('DropInPaths', str(drop_in))):
+        if _systemd_paths(observed.get(prop, '')) != [expected_path]:
+            raise ValueError(f'{name}: unexpected systemd {prop}; reconcile the unit before retrying')
 
     # WorkingDirectory can add ordering edges to mounted ancestors. No other
     # edges are allowed beyond the user service defaults and After=default.target.

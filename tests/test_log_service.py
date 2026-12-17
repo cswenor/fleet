@@ -13,7 +13,8 @@ class LogServiceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tmp.name).resolve() / 'Project Config'
+        self.root.mkdir()
         self.state_home = self.root / "state's storage"
         self.manager = {'XDG_CONFIG_HOME': str(self.root), 'XDG_STATE_HOME': str(self.state_home)}
         self.units = self.root / 'systemd/user'
@@ -54,7 +55,7 @@ class LogServiceTests(unittest.TestCase):
                 assignments.append(f"{key}=$'{quoted}'")
             return '\n'.join(assignments)
         if '--property=UnitPath' in argv:
-            return f'{self.units} {self.vendor}\n'
+            return f'"{self.units}" "{self.vendor}"\n'
         if verb == 'daemon-reload':
             self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
         elif verb == 'show':
@@ -70,7 +71,7 @@ class LogServiceTests(unittest.TestCase):
             elif self.fragment.exists() and not (self.cache_miss and 'reload-staged' not in self.calls):
                 self.calls.append('verify')
                 data.update(LoadState='loaded', Id=self.name, Names=self.name,
-                            FragmentPath=str(self.fragment), DropInPaths=str(self.drop_in),
+                            FragmentPath=str(self.fragment), DropInPaths=f'"{self.drop_in}"',
                             UnitFileState='disabled', NeedDaemonReload='no', DefaultDependencies='yes',
                             WorkingDirectory=self.config['root'], RequiresMountsFor='/project', Type='exec',
                             Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
@@ -195,6 +196,16 @@ class LogServiceTests(unittest.TestCase):
             service.install(self.config)
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
+
+    def test_legacy_reinstall_uses_per_service_state_home(self):
+        self.config.pop('lane_log')
+        self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
+        environment = self.root / 'legacy.env'
+        environment.write_text(f'XDG_STATE_HOME="{self.state_home}"\n')
+        service.install(self.config)
+        service.install(self.config, deliver=True, environment_file=str(environment))
+        self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
+        self.assertEqual(self.calls.count('restart'), 2)
 
     def test_legacy_reinstall_refuses_a_different_config_home(self):
         service.install(self.config)
