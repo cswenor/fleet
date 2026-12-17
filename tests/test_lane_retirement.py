@@ -887,8 +887,8 @@ class LaneRetirementTests(unittest.TestCase):
               patch('fleet.lane_threads.run', side_effect=git),
               patch('fleet.lane_threads._require_pushed')):
             self.assertEqual(lane_completion.select_merge(self.c, lane, pr=11)['head_sha'], head)
-            self.assertEqual(lane_threads._park_evidence(self.c, lane, self.slot, 'note'),
-                             ('task', head, b''))
+            evidence, _, _ = lane_threads._park_evidence(self.c, lane, self.slot, 'note')
+            self.assertEqual((evidence['branch'], evidence['head']), ('task', head))
 
     def test_reconcile_unconfirmed_startup_does_not_repeat_launch(self):
         self.cut_journal(4)

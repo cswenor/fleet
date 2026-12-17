@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-505:** [Manual log-mode cross-repo builders](main/cross-repo-bot.md)
+can PARK pushed bot WIP with a Pad-pinned branch and head. Fleet verifies
+clean tracked files and inventories untracked files in both checkouts. Main
+retires the exact PARKED launch without `--pr`; ordinary PARK and successor
+admission are unchanged.
+
 **TASK-502:** For a completed builder that exits outside Fleet or a legacy
 `agent_prompt_blocked` incident, the vendored skill has project Main preserve
 the lane, collect evidence and ask Fleet Main via its Run. Fleet Main coordinates

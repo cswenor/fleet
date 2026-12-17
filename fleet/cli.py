@@ -159,6 +159,7 @@ def main():
     t = commands.add_parser('parked', help='settle pushed WIP with a durable Pad resume note')
     t.add_argument('ref')
     t.add_argument('--resume-note', required=True, help='Pad resume comment ID on this task')
+    t.add_argument('--repo-checkout', help='manual log mode only: private cross-repo Git checkout root')
     t = commands.add_parser('send', help='Main sends durable steering without terminal input')
     t.add_argument('ref')
     t.add_argument('--body', required=True)
@@ -238,6 +239,8 @@ def main():
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
+        elif args.command == 'thread' and args.thread_command == 'parked' and args.repo_checkout is not None:
+            raise ValueError('thread parked --repo-checkout is available only in manual disposable log mode')
         from . import github_usage
         kind = ('supervisor' if args.command == 'serve' else
                 getattr(args, 'review_bot_command', None) or args.command)

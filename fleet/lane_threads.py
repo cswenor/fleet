@@ -255,19 +255,29 @@ def _require_pushed(c, launch, head):
     if (not isinstance(repo, str) or repo.casefold() != c['repo'].casefold()
             or type(repo_id) is not int or repo_id < 1):
         raise ValueError('park requires the GitHub repository and ID recorded at launch')
+    _pushed_ref(c, repo, branch, head, repo_id=repo_id)
+
+
+def _pushed_ref(c, repo, branch, head, *, repo_id=None):
     owner, name = repo.split('/', 1)
     query = ('query($owner: String!, $name: String!, $ref: String!) {'
              ' repository(owner: $owner, name: $name, followRenames: false) {'
-             ' databaseId ref(qualifiedName: $ref) { prefix name target { oid } } } }')
+             ' databaseId nameWithOwner ref(qualifiedName: $ref) { prefix name target { oid } } } }')
     result = gh(c, 'api', 'graphql', '--hostname', 'github.com', '-f', f'query={query}',
                 '-f', f'owner={owner}', '-f', f'name={name}', '-f', f'ref=refs/heads/{branch}')
-    remote = result.get('data', {}).get('repository')
-    if not remote or remote.get('databaseId') != repo_id:
-        raise ValueError('park requires the GitHub repository ID recorded at launch')
+    remote = (result.get('data') or {}).get('repository') if not result.get('errors') else None
+    observed_id = (remote or {}).get('databaseId')
+    if repo_id is not None:
+        if observed_id != repo_id:
+            raise ValueError('park requires the GitHub repository ID recorded at launch')
+    elif (type(observed_id) is not int or observed_id < 1
+          or (remote.get('nameWithOwner') or '').casefold() != repo.casefold()):
+        raise ValueError('park requires the exact GitHub repository named in the resume note')
     ref = remote.get('ref')
     if (not ref or ref.get('prefix') != 'refs/heads/' or ref.get('name') != branch
             or (ref.get('target') or {}).get('oid') != head):
         raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
+    return observed_id
 
 
 def _has_action_outside_placeholders(action):
@@ -320,9 +330,7 @@ def _inspect_git(slot, args, *, text=True):
     return run([*_GIT, *args], slot, text=text, require_silent_stderr=True)
 
 
-def _clean_checkout(lane, slot, verify_head, *, operation, dirty_error):
-    launch = lane.request
-
+def _clean_checkout(slot, branch, verify_head=None, *, operation, dirty_error):
     def git(*args):
         return _inspect_git(slot, args).strip()
 
@@ -330,12 +338,12 @@ def _clean_checkout(lane, slot, verify_head, *, operation, dirty_error):
     if overrides:
         raise ValueError(f'{operation} requires the lane Git context; unset {", ".join(overrides)}')
     if git('rev-parse', '--show-toplevel') != slot:
-        raise ValueError(f'{operation} requires the exact launched Git worktree')
-    branch = launch['branch']
+        raise ValueError(f'{operation} requires the exact Git worktree root')
     if git('branch', '--show-current') != branch:
-        raise ValueError(f'{operation} requires the journaled task branch')
+        raise ValueError(f'{operation} requires the expected task branch: {branch}')
     head = git('rev-parse', 'HEAD')
-    verify_head(head)
+    if verify_head is not None:
+        verify_head(head)
     if git('branch', '--show-current') != branch or git('rev-parse', 'HEAD') != head:
         raise ValueError(f'{operation} branch or HEAD changed during verification')
     if git('config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout') == 'true':
@@ -360,56 +368,128 @@ def _clean_checkout(lane, slot, verify_head, *, operation, dirty_error):
     return branch, head
 
 
-def _park_evidence(c, lane, slot, resume_note):
-    _resume_note(c, lane, resume_note, operation='park')
-    branch, head = _clean_checkout(lane, slot, lambda head: _require_pushed(c, lane.request, head),
-                                   operation='park',
-                                   dirty_error='park requires a clean tracked worktree; commit and push WIP first')
-    paths = _inspect_git(slot, ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
-                               'ls-files', '--others', '--exclude-standard', '-z'), text=False)
-    return branch, head, paths
+def _cross_repo_checkout(c, lane, checkout):
+    if (lane.request.get('auto_merge')
+            or c.get('publication', {}).get('mode', 'manual') != 'manual'):
+        raise ValueError('park --repo-checkout requires manual publication')
+    checkout = Path(checkout).resolve()
+    for path in (c['root'], *c['builder']['slots']):
+        root = Path(path).resolve()
+        if checkout.is_relative_to(root) or root.is_relative_to(checkout):
+            raise ValueError('park --repo-checkout must be outside the Fleet checkout and lanes')
+    return str(checkout)
 
 
-def _park(c, lane, slot, log, attempt, save, resume_note):
+def _cross_repo_wip(c, lane, checkout, note, dirty_error):
+    lines = [line for line in note.splitlines() if line.startswith('GitHub WIP:')]
+    match = re.fullmatch(r'GitHub WIP: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) (\S+) ([0-9a-f]{40})',
+                         lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError('cross-repo park requires one "GitHub WIP: OWNER/REPO BRANCH FULL_SHA" resume-note line')
+    repo, branch, expected = match.groups()
+    if repo.casefold() == c['repo'].casefold():
+        raise ValueError('cross-repo park requires a different GitHub repository')
+    prefix = lane.ref.lower()
+    if branch != prefix and not branch.startswith(prefix + '-'):
+        raise ValueError(f'cross-repo park requires a {prefix} task branch')
+
+    observed_id = None
+
+    def verify_head(head):
+        nonlocal observed_id
+        if head != expected:
+            raise ValueError('cross-repo park checkout HEAD does not match the resume note')
+        origin = re.compile(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+                            rf'(?i:{re.escape(repo)})(?:\.git)?')
+        for flags in ((), ('--push', '--all')):
+            url = _inspect_git(checkout, ('remote', 'get-url', *flags, 'origin')).removesuffix('\n')
+            if not origin.fullmatch(url):
+                raise ValueError('cross-repo park requires matching GitHub fetch and sole push URLs for origin')
+        # The Fleet repository's App, if configured, cannot read a different
+        # project. Use the same stock GitHub.com access as the bot PR workflow.
+        observed_id = _pushed_ref({'root': checkout, 'repo': repo}, repo, branch, head)
+
+    _, head = _clean_checkout(checkout, branch, verify_head, operation='cross-repo park', dirty_error=dirty_error)
+    files, rendered = _untracked(checkout, label='Cross-repo')
+    return {'path': checkout, 'repo': repo, 'repo_id': observed_id, 'branch': branch, 'head': head,
+            **files}, rendered
+
+
+def _untracked(checkout, *, label=None):
+    paths = _inspect_git(checkout, ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+                                   'ls-files', '--others', '--exclude-standard', '-z'), text=False)
+    count = paths.count(b'\0')
+    files, rendered = [], []
+    # Bound ASCII JSON bytes after escaping filenames for native and Pad argv.
+    remaining, start = 8192, 0
+    for _ in range(min(count, 50)):
+        end = paths.index(b'\0', start)
+        file = os.fsdecode(paths[start:end])
+        line = json.dumps(file)
+        if len(line) + 1 > remaining:
+            break
+        files.append(file)
+        rendered.append(line)
+        remaining -= len(line) + 1
+        start = end + 1
+    heading = f'{label} untracked' if label else 'Untracked'
+    text = (f'\n{heading} files preserved ({count} total; listing {len(files)}):'
+            + ''.join('\n' + line for line in rendered)) if count else ''
+    return {'untracked_files': files, 'untracked_count': count}, text
+
+
+def _park_evidence(c, lane, slot, resume_note, repo_checkout=None):
+    note = _resume_note(c, lane, resume_note, operation='park')
+    dirty = 'park requires a clean tracked worktree; commit and push WIP first'
+    proof, repo_files = None, ''
+    verify_head = None
+    if repo_checkout is None:
+        def verify_head(head):
+            _require_pushed(c, lane.request, head)
+    else:
+        checkout = _cross_repo_checkout(c, lane, repo_checkout)
+        proof, repo_files = _cross_repo_wip(c, lane, checkout, note, f'cross-repo {dirty}')
+    branch, head = _clean_checkout(slot, lane.request['branch'], verify_head, operation='park', dirty_error=dirty)
+    files, fleet_files = _untracked(slot, label='Fleet' if proof else None)
+    return {'branch': branch, 'head': head, **files}, proof, fleet_files + repo_files
+
+
+def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
     if _pending_decision(attempt):
         raise ValueError('pending decision must be resolved and recorded before PARK')
     if 'result' in attempt:
-        raise ValueError('park requires an unsettled canonical attempt with no result in progress')
+        if repo_checkout is None:
+            raise ValueError('park requires an unsettled canonical attempt with no result in progress')
+        result = attempt['result']
+        if ('settled_at' not in result or not result.get('recorded')
+                or lane_completion._NO_PR.search(result['body'])):
+            raise ValueError('cross-repo park requires a recorded, settled pause without No-PR if a result exists')
+    if repo_checkout is not None and 'next_report' in attempt:
+        raise ValueError('cross-repo park cannot replace a next report')
     if not resume_note.strip():
         raise ValueError('park requires a resume-note comment ID')
     report = attempt.get('park')
-    if report is not None and report['resume_note'] != resume_note:
-        raise ValueError('park already journaled with a different resume note')
+    if report is not None:
+        if report['resume_note'] != resume_note:
+            raise ValueError('park already journaled with a different resume note')
+        retry_path = str(Path(repo_checkout).resolve()) if repo_checkout is not None else None
+        if report.get('repo_checkout', {}).get('path') != retry_path:
+            raise ValueError('park already journaled with a different checkout')
     if lane.phase == 'PARKED':
         if not report or not report.get('recorded') or lane.park['resume_note'] != resume_note:
             raise ValueError('park receipt does not match the journaled completion')
         _live(c, lane, slot)
         return report
     if report is None:
-        branch, head, paths = _park_evidence(c, lane, slot, resume_note)
+        report, proof, file_listing = _park_evidence(c, lane, slot, resume_note, repo_checkout)
+        report['resume_note'] = resume_note
         body = (f'Pad-Ref: {lane.ref}\nPARKED\nLaunch: {lane.launch_id}\nAttempt: {lane.launch_id}\n'
-                f'Branch: {branch}\nHEAD: {head}\nResume note: {resume_note}\n'
-                'Committed WIP is pushed; fresh session required for resume.')
-        count = paths.count(b'\0')
-        files, rendered = [], []
-        # Native status and its Pad receipt pass the body as a single argv
-        # element. Count ASCII JSON bytes after escaping filenames.
-        remaining, start = 8192, 0
-        for _ in range(min(count, 50)):
-            end = paths.index(b'\0', start)
-            file = os.fsdecode(paths[start:end])
-            line = json.dumps(file)
-            if len(line) + 1 > remaining:
-                break
-            files.append(file)
-            rendered.append(line)
-            remaining -= len(line) + 1
-            start = end + 1
-        if count:
-            body += (f'\nUntracked files preserved ({count} total; listing {len(files)}):'
-                     + ''.join('\n' + line for line in rendered))
-        report = {'body': body, 'resume_note': resume_note, 'branch': branch, 'head': head,
-                  'untracked_files': files, 'untracked_count': count}
+                f'Branch: {report["branch"]}\nHEAD: {report["head"]}\nResume note: {resume_note}\n')
+        if proof:
+            report['repo_checkout'] = proof
+            body += f'GitHub WIP: {proof["repo"]} {proof["branch"]} {proof["head"]}\n'
+        report['body'] = (body + 'Committed WIP is pushed; fresh session required for resume.'
+                          + file_listing)
     _deliver(c, lane, slot, attempt, save, 'park', report, kind='status',
              subject=f'{lane.ref}: PARKED', label='Park report')
     log.append('parked', {'launch_id': lane.launch_id, 'resume_note': resume_note,
@@ -632,7 +712,7 @@ def execute(c, args):
     slot = _builder_slot(c, args, caller)
     with _attempt(c, args, slot, caller) as (log, lane, attempt, save):
         if command == 'parked':
-            report = _park(c, lane, slot, log, attempt, save, args.resume_note)
+            report = _park(c, lane, slot, log, attempt, save, args.resume_note, args.repo_checkout)
         elif command == 'open':
             _live(c, lane, slot)
             _open(c, lane, slot, attempt, save)
