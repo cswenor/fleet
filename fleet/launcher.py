@@ -630,7 +630,7 @@ def _log_slot_admission(c, inventory, folds, requested):
 def log_proposal_preflight(c):
     """Verify Main liveness and the non-quota gates before sampling providers."""
     require_descriptor_exec()
-    s = snapshot.collect(c, with_quota=False)
+    s = snapshot.collect(c, with_quota=False, admission_only=True)
     _log_project_admission(c, s, with_quota=False)
 
 
@@ -662,7 +662,7 @@ def log_may_start(c):
     s = {}
     try:
         require_descriptor_exec()
-        s = snapshot.collect(c)
+        s = snapshot.collect(c, admission_only=True)
         _log_project_admission(c, s)
         inventory = health.collect(c)
         # Match the reservation boundary: observe folds after the slow native
@@ -793,7 +793,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
         folds = _lane_admission(c, ref, slot) if logged else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
-        s = snapshot.collect(c)
+        s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
         slots = c['builder']['slots']
         if logged:
@@ -895,7 +895,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
             executable, executable_id = require_session_id_support(cwd=w['path'], pin=True)
         else:
             executable = _replacement_omp or require_session_id_support(cwd=w['path'])
-        fresh = snapshot.collect(c, quota_timestamps=True)
+        fresh = snapshot.collect(c, quota_timestamps=True, admission_only=logged)
         admission = (_log_snapshot_admission(c, fresh) if logged
                      else _legacy_snapshot_admission(c, fresh, w['path']))
         preparation['admission'] = admission

@@ -9,8 +9,10 @@ import time
 import unittest
 from unittest.mock import patch
 
+from test_github_api import budget, response
+
 from fleet import (
-    central, cli, critical_path, dispatcher, health, lane_import, lanelog, launcher,
+    central, cli, commands, critical_path, dispatcher, github_api, health, lane_import, lanelog, launcher,
     mailbox, relays, snapshot, state, supervisor,
 )
 from fleet.commands import CommandError
@@ -48,7 +50,7 @@ class LaneSupervisorTests(unittest.TestCase):
         self.on_run_read = None
         self.github = {'repo_id': 123}
         self.quota = {'may_start': True}
-        self.collect_github = lambda *_: self.github
+        self.collect_github = lambda *_, **__: self.github
         self.collect_quota = lambda *_, **__: self.quota
 
 
@@ -252,7 +254,7 @@ class LaneSupervisorTests(unittest.TestCase):
         now = time.time()
         observed = []
 
-        def github(*_):
+        def github(*_, **__):
             nonlocal now
             observed.append('github')
             now += 5
@@ -479,6 +481,48 @@ class LaneSupervisorTests(unittest.TestCase):
         code, out, err = self.run_cli('may-start', '--lane-log', '--json')
         self.assertEqual(code, 0, err)
         self.assertTrue(json.loads(out)['lane_capacity_available'])
+
+    def test_admission_reads_only_repository_identity(self):
+        self.collect_github = snapshot._github
+        self.collect_quota = lambda *_, **__: {'may_start': True, 'fetched_at': time.time()}
+        repo = {'id': 123, 'url': 'https://api.github.com/repos/owner/scratch',
+                'full_name': 'owner/scratch'}
+        with (patch.dict(os.environ, {'GH_TOKEN': 'test-token', 'GH_HOST': 'github.com'}),
+              patch.object(commands, '_execute', return_value=response(repo)) as execute):
+            self.assertAdmission()
+            code, out, err = self.proposal_cli([self.queued('TASK-1')])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['proposal'], {'ref': 'TASK-1', 'slot': self.a})
+        self.assertEqual([call.args[0] for call in execute.call_args_list],
+                         [['gh', 'api', '-i', '-X', 'GET', 'repos/owner/scratch']] * 2)
+        for call in execute.call_args_list:
+            self.assertLessEqual(call.kwargs['timeout'], 30)
+
+    def test_admission_refuses_github_failures_despite_saved_identity(self):
+        self.collect_github = snapshot._github
+        now = time.time()
+        state.write(self.c, 'snapshot', {'repo': self.c['repo'], 'github': self.github,
+                                       'generated_at': now, 'collection': {'finished_at': now}})
+        repo = {'id': 123, 'url': 'https://api.github.com/repos/owner/scratch',
+                'full_name': 'owner/scratch'}
+        with patch.dict(os.environ, {'GH_TOKEN': 'test-token', 'GH_HOST': 'github.com'}):
+            for outcome, reason in (
+                (response(repo | {'full_name': 'owner/moved'}), 'repo moved/renamed'),
+                (response(repo | {'full_name': None}), 'repository ID unavailable'),
+                (response(status=404, code=1), 'github collection unavailable'),
+                (github_api.CollectionDeadlineExpired(), 'identity lookup timed out'),
+                (response(repo, headers=budget(remaining=499, reset=int(time.time()) + 600)),
+                 'github budget low'),
+            ):
+                reply = {'side_effect': outcome} if isinstance(outcome, Exception) else {'return_value': outcome}
+                with self.subTest(reason=reason), patch.object(commands, '_execute', **reply):
+                    self.assertAdmission(reason)
+            with patch.object(commands, '_execute', side_effect=AssertionError('budget should block reads')):
+                self.assertAdmission('github budget low')
+            self.c['github'] = {'read_auth': {'configured': True}}
+            with (patch('fleet.github_auth.resolve', return_value=(None, {'kind': 'stock'})),
+                  patch.object(commands, '_execute', side_effect=AssertionError('stock fallback'))):
+                self.assertAdmission('GitHub App read identity unavailable')
 
     def test_plain_admission_checks_fresh_github_quota_and_disk(self):
         state.write(self.c, 'snapshot', {'repo': self.c['repo'], 'github': self.github})

@@ -8,14 +8,25 @@ from pathlib import Path
 import shutil
 import time
 from . import github, github_api, health, publication, quota, state
-from .commands import CommandError
+from .commands import CommandError, gh
 from .display import duration
 
 
-def _github(c, result, **kwargs):
-    with github_api.Session(c, persistent=True) as session:
+def _github(c, result, *, admission_only=False, **kwargs):
+    deadline = time.monotonic() + 30 if admission_only else None
+    with github_api.Session(c, persistent=True, deadline=deadline) as session:
         try:
-            return github.collect(c, **kwargs)
+            if not admission_only:
+                return github.collect(c, **kwargs)
+            session.require_app = bool(c.get('github', {}).get('read_auth'))
+            metadata = gh(c, 'api', f'repos/{c["repo"]}')
+            repo_id = github.github_com_repo_id(metadata)
+            if repo_id is None:
+                return {}
+            name = metadata.get('full_name')
+            if not isinstance(name, str) or not name:
+                return {}
+            return {'repo_id': repo_id, 'repo_move_error': github.repo_move_error(c, metadata)}
         finally:
             result['github_requests'] = dict(session.stats)
             result['github_auth'] = dict(session.auth)
@@ -86,11 +97,11 @@ def shared(c, *, repo_id=None):
 
 
 def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=False,
-            with_quota=True, quota_timestamps=False):
-    """Collect local health; only serve-owned schedulers may defer GitHub reads."""
+            with_quota=True, quota_timestamps=False, admission_only=False):
+    """Collect local health and GitHub visibility, or live identity for log admission."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
-    saved, shared_info = shared(c) if shared_github else (None, {})
+    saved, shared_info = shared(c) if shared_github and not admission_only else (None, {})
     reuse = (saved is not None and shared_info['source'] == 'fresh'
              and isinstance(saved.get('github'), dict))
     if shared_github:
@@ -105,6 +116,8 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     if c.get('publication', {}).get('mode') == 'auto_merge':
         result['publication'] = publication.guard(c)
     def collect_github():
+        if admission_only:
+            return _github(c, result, admission_only=True)
         if reuse:
             return saved['github']
         if github_scheduler is not None:
@@ -129,15 +142,20 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         except github_api.BudgetLow as error:
             result['github_budget'] = {**result.get('github_budget', {}), 'reset': error.reset,
                                        'blocked': True}
+        except github_api.CollectionDeadlineExpired:
+            result['errors'].append('GitHub repository identity lookup timed out')
         except (CommandError, ValueError, KeyError, TypeError) as error:
-            label = key + ' collection unavailable'
+            if getattr(error, 'code', None) == 'app_read_unavailable' and admission_only:
+                label = 'GitHub App read identity unavailable'
+            else:
+                label = key + ' collection unavailable'
             result['errors'].append(label)
             result.setdefault('error_details', {})[label] = _collection_reason(error)
     if error := result.get('quota', {}).get('error'):
         label = 'quota collection unavailable'
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = error
-    if result.get('inventory') is not None and result.get('github') is not None:
+    if not admission_only and result.get('inventory') is not None and result.get('github') is not None:
         health.add_pr_stalls(c, result['inventory'], result['github'], now)
     if with_quota and c.get('_drill_usage_file'):
         result['drill'] = True

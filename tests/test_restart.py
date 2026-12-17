@@ -678,7 +678,7 @@ class RetirementTests(unittest.TestCase):
             if expire_quota:
                 clock += self.c['quota']['max_age_seconds'] + 1
 
-        def snapshot_at_checkout(c, *, quota_timestamps=False):
+        def snapshot_at_checkout(c, *, quota_timestamps=False, admission_only=False):
             prepared = git('branch', '--show-current').strip() == b'task-1-piece-old'
             if prepared:
                 self.assertTrue(self.exited)

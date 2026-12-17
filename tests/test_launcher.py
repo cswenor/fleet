@@ -121,7 +121,16 @@ class RestartTests(unittest.TestCase):
             branch = preparation(c, ref, item, slot) if preparation else 'task-123-test'
             return branch, inventory, None
 
-        with patch.object(launcher, '_prepare_branch', side_effect=prepare), patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]), patch.object(launcher, 'orca', side_effect=self.orca), patch.object(health, 'orca', side_effect=self.orca), patch.object(health, 'collect', side_effect=self.collect_native), patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main_liveness), patch.object(launcher, 'run', side_effect=self.command), patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS), patch.object(dispatcher, 'pad', side_effect=self.pad_item), patch.object(dispatcher, 'run', return_value=current_branch):
+        with (patch.object(launcher, '_prepare_branch', side_effect=prepare),
+              patch.object(launcher.snapshot, 'collect', side_effect=snapshots or [self.s, self.s]),
+              patch.object(launcher, 'orca', side_effect=self.orca),
+              patch.object(health, 'orca', side_effect=self.orca),
+              patch.object(health, 'collect', side_effect=lambda c, *_: self.collect_native(c)),
+              patch.object(health, 'coordinator', side_effect=lambda _, **kw: self.main_liveness),
+              patch.object(launcher, 'run', side_effect=self.command),
+              patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
+              patch.object(dispatcher, 'pad', side_effect=self.pad_item),
+              patch.object(dispatcher, 'run', return_value=current_branch)):
             return launcher.launch(self.c, 'TASK-123', None if automatic else self.slot, **selection)
 
     def test_publication_prompt_uses_configured_review_verdicts(self):
@@ -491,7 +500,7 @@ class RestartTests(unittest.TestCase):
         original = self.orca
 
         def launch_at(dispatch_at):
-            def collect_snapshot(_c, *, quota_timestamps=False):
+            def collect_snapshot(_c, *, quota_timestamps=False, admission_only=False):
                 self.assertEqual(clock, 1000)
                 return final if quota_timestamps else initial
 
@@ -524,7 +533,7 @@ class RestartTests(unittest.TestCase):
         final = self.s | {'quota': self.s['quota'] | {'fetched_at': clock}}
 
         def launch_at(dispatch_at):
-            def collect_snapshot(_c, *, quota_timestamps=False):
+            def collect_snapshot(_c, *, quota_timestamps=False, admission_only=False):
                 self.assertEqual(clock, 1000)
                 return final if quota_timestamps else initial
 
@@ -630,18 +639,26 @@ class RestartTests(unittest.TestCase):
     def test_log_launch_does_not_reserve_if_repository_identity_disappears_or_changes(self):
         path = self._log_mode()
         seed = path.read_bytes()
-        unknown = dict(self.s, github={})
-        for before, after, reason in (
-            (unknown, self.s, 'repository ID unavailable'),
-            (self.s, unknown, 'repository identity changed'),
-            (self.s, dict(self.s, github={'repo_id': 5678}), 'repository identity changed'),
-        ):
-            with self.subTest(before=before['github'], after=after['github']):
-                with self.assertRaisesRegex(ValueError, reason):
-                    self.launch(snapshots=[before, after])
-                self.assertEqual(path.read_bytes(), seed)
-                self.assertEqual(self.created, 0)
-                self.assertEqual(self.sent, [])
+        self.c['disk'] = {'path': self.slot, 'min_free_gb': 0}
+        repo = {'id': 1234, 'url': 'https://api.github.com/repos/owner/project',
+                'full_name': 'owner/project'}
+        collect = snapshot.collect
+        with (patch.dict(os.environ, {'GH_TOKEN': 'test-token', 'GH_HOST': 'github.com'}),
+              patch.object(snapshot.quota, 'collect', return_value=self.s['quota']),
+              patch.object(snapshot.github, 'collect', side_effect=AssertionError('full GitHub inventory'))):
+            for before, after, reason in (
+                ({}, repo, 'repository ID unavailable'),
+                (repo, {}, 'repository identity changed'),
+                (repo, repo | {'id': 5678}, 'repository identity changed'),
+            ):
+                with (self.subTest(before=before, after=after),
+                      patch.object(snapshot, 'gh', side_effect=[before, after]) as lookup):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.launch(snapshots=collect)
+                    self.assertEqual(lookup.call_count, 2 if before else 1)
+                    self.assertEqual(path.read_bytes(), seed)
+                    self.assertEqual(self.created, 0)
+                    self.assertEqual(self.sent, [])
 
     def test_log_launch_correlates_create_to_the_worktree(self):
         self._log_mode()
@@ -732,7 +749,7 @@ class RestartTests(unittest.TestCase):
     def test_log_launch_refuses_free_sequence_change_before_any_checkout(self):
         self._log_mode()
 
-        def collect_snapshot(c):
+        def collect_snapshot(c, **_):
             with lanelog.locked(c, self.slot, existing=True) as log:
                 lane = log.snapshot()
                 reserved = log.append('reserve', {
@@ -856,7 +873,7 @@ class RestartTests(unittest.TestCase):
         subprocess.run(['git', 'init', str(target)], check=True, capture_output=True)
         (target / 'RULES.md').write_text('rules')
 
-        def collect(_c):
+        def collect(_c, **_):
             slot = Path(self.slot)
             if not slot.is_symlink():
                 slot.rename(slot.with_suffix('.original'))
@@ -877,7 +894,7 @@ class RestartTests(unittest.TestCase):
             slot.rename(slot.with_suffix('.original'))
             slot.symlink_to(target, target_is_directory=True)
 
-        def initial(_c):
+        def initial(_c, **_):
             substitute()
             return self.s
 
