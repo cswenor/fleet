@@ -82,9 +82,10 @@ angle-bracketed fields and these markers: `TBD`, `TODO`, `TBA`, `TBC`,
 literal text. The check ignores dots and whitespace in acronyms, extra
 whitespace between words in phrase markers, and Markdown emphasis or
 strikethrough around prose markers. Inline code counts as a marker only if
-the whole span matches after normalization;
-for example, `` `_todo` `` is an identifier, not a marker. Numeric list
-markers alone do not count. Main still checks the action before restart.
+the whole span matches after normalization. The check fails closed: it may
+also refuse actions that resemble markers, such as bare `_todo` or `TODO_`.
+If refused, rephrase the action or put the identifier in backticks. Numeric
+list markers alone do not count. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.
 The same receipt lookup applies to the four scoped sends. Publication rules
 are unchanged.
