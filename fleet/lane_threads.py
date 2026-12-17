@@ -380,8 +380,7 @@ def _cross_repo_checkout(c, lane, checkout):
     return str(checkout)
 
 
-def _cross_repo_wip(c, lane, checkout, note, dirty_error):
-    lines = [line for line in note.splitlines() if line.startswith('GitHub WIP:')]
+def _cross_repo_wip(c, lane, checkout, lines, dirty_error):
     match = re.fullmatch(r'GitHub WIP: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) (\S+) ([0-9a-f]{40})',
                          lines[0]) if len(lines) == 1 else None
     if not match:
@@ -440,15 +439,18 @@ def _untracked(checkout, *, label=None):
 
 def _park_evidence(c, lane, slot, resume_note, repo_checkout=None):
     note = _resume_note(c, lane, resume_note, operation='park')
+    wip_lines = [line for line in note.splitlines() if line.startswith('GitHub WIP:')]
     dirty = 'park requires a clean tracked worktree; commit and push WIP first'
     proof, repo_files = None, ''
     verify_head = None
     if repo_checkout is None:
+        if wip_lines:
+            raise ValueError('park with a GitHub WIP resume-note line requires --repo-checkout')
         def verify_head(head):
             _require_pushed(c, lane.request, head)
     else:
         checkout = _cross_repo_checkout(c, lane, repo_checkout)
-        proof, repo_files = _cross_repo_wip(c, lane, checkout, note, f'cross-repo {dirty}')
+        proof, repo_files = _cross_repo_wip(c, lane, checkout, wip_lines, f'cross-repo {dirty}')
     branch, head = _clean_checkout(slot, lane.request['branch'], verify_head, operation='park', dirty_error=dirty)
     files, fleet_files = _untracked(slot, label='Fleet' if proof else None)
     return {'branch': branch, 'head': head, **files}, proof, fleet_files + repo_files

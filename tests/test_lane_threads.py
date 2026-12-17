@@ -402,6 +402,14 @@ class LaneThreadTests(unittest.TestCase):
     def park(self, note='resume'):
         return self.thread('parked', resume_note=note)
 
+    def test_cross_repo_note_cannot_park_only_the_pushed_fleet_checkout(self):
+        _, _, note = self.park_checkout()
+        note['body'] += f'\nGitHub WIP: owner/bot task-1-bot {"a" * 40}'
+        with self.assertRaisesRegex(ValueError, 'requires --repo-checkout'):
+            self.park()
+        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
+        self.native.assert_not_called()
+
     def test_cross_repo_park_and_retire_via_cli_with_real_git(self):
         _, fleet_file, note = self.park_checkout()
         Path(self.slot, '.git', 'info', 'exclude').write_text('/state/\n/scratch_uuid.jsonl\n')

@@ -108,6 +108,7 @@ Fleet checks the exact task branch and clean tracked files in the lane, and
 checks the private clone's branch, origin, clean tracked files, and HEAD against
 the Pad note and GitHub.com ref. Only bot WIP needs to be pushed for this form.
 Neither checkout is changed; the receipt lists their untracked files separately.
+A note with the `GitHub WIP:` line cannot use ordinary PARK without the flag.
 Do not settle a new result first. For an already settled pause without a `No-PR:`
 marker, the same command preserves the recorded result; a pending decision
 or next report blocks PARK. Retry a known delivery only with the same note
