@@ -281,6 +281,13 @@ class LaneRetirementTests(unittest.TestCase):
                     self.retire_error()
                 self.assertEqual(self.journal.read_bytes(), before)
                 self.assertEqual(self.actions, [])
+        for separator in ('\u2028', '\u2029'):
+            with self.subTest(separator=ascii(separator)):
+                note['body'] = f'TASK-1 resume: Next-Action: {separator}`<` should render literally\n{backup_line}'
+                with self.assertRaisesRegex(ValueError, 'resume note must start'):
+                    self.retire_error()
+                self.assertEqual(self.journal.read_bytes(), before)
+                self.assertEqual(self.actions, [])
         note['body'] = f'TASK-1 resume: Next-Action: <branch> Re-run the regression <test>\n{backup_line}'
         self.assertEqual(self.retire_error()['outcome'], 'ERROR-ENDED')
 

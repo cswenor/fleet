@@ -14,7 +14,8 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
-_ACTION_WRAPPER = re.compile(r'(?<![\w*~`])[_*~`]+|[_*~`]+(?![\w*~`])')
+_ACTION_CODE_SPAN = re.compile(r'(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)')
+_ACTION_WRAPPER = re.compile(r'(?<![\w*~])[_*~]+|[_*~]+(?![\w*~])')
 # Match whole markers, not parts of underscored identifiers left after unwrapping.
 _ACTION_PLACEHOLDER = re.compile(
     r'(?<![^\W_])(?<!_)(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|'
@@ -197,9 +198,21 @@ def _has_concrete_action(action):
                 continue
             outside.append(char)
         first = ''.join(outside)
-    first = _ACTION_WRAPPER.sub('', first)
+    end = 0
+    for span in _ACTION_CODE_SPAN.finditer(first):
+        code = span[2].strip()
+        if not _ACTION_PLACEHOLDER.fullmatch(code.rstrip('.')) and any(char.isalpha() for char in code):
+            return True
+        if _has_prose_action(first[end:span.start()]):
+            return True
+        end = span.end()
+    return _has_prose_action(first[end:])
+
+
+def _has_prose_action(text):
+    text = _ACTION_WRAPPER.sub('', text)
     # Numbered list markers are not an action.
-    return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', first))
+    return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', text))
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):

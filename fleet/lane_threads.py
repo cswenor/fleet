@@ -284,7 +284,10 @@ def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=Fal
         raise ValueError(f'{operation} requires the exact resume-note comment on the recorded Pad item')
     note = notes[0]
     prefix = f'{lane.ref} resume: Next-Action:'
-    first, _, _ = note['body'].partition('\n')
+    if require_concrete_action:
+        first = next(iter(note['body'].splitlines()), '')
+    else:
+        first, _, _ = note['body'].partition('\n')
     action = first[len(prefix):].strip() if first.startswith(prefix) else ''
     if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
             or re.fullmatch(r'<[^<>]+>', action)):

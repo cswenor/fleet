@@ -80,9 +80,10 @@ angle-bracketed fields and these markers: `TBD`, `TODO`, `TBA`, `TBC`,
 `placeholder`, `next step`, and `to be` followed by `determined`, `announced`,
 `decided`, or `confirmed`. Nested fields are ignored; an unmatched `<` is
 literal text. Dots and spaces in acronyms, extra whitespace between words,
-and Markdown emphasis, strikethrough, or inline code around markers do not
-change the result. Numeric list markers alone do not count. This lexical
-check does not judge other prose; Main checks the action before restart.
+and Markdown emphasis or strikethrough around prose markers do not change
+the result. Inline code counts as a marker only if the whole span matches;
+for example, `` `_todo` `` is an identifier, not a marker. Numeric list
+markers alone do not count. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.
 The same receipt lookup applies to the four scoped sends. Publication rules
 are unchanged.
