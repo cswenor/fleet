@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-523:** [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+has Main declare the product's trust boundaries, trusted infrastructure and
+out-of-scope compromises in the initial review policy. Review-policy edits
+need an owner `Gate:` only if they change a product non-negotiable.
+
 **TASK-512:** [Linux legacy supervisor installation](../README.md#supervisor-and-launch)
 refuses to replace a destination unit file whose description does not identify
 the configured repository. Existing unit names and same-owner reinstalls are
