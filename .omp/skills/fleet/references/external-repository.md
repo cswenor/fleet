@@ -4,8 +4,8 @@ Use this route only from a log-mode lane configured for **manual publication**,
 for one GitHub.com PR outside `config.repo`. A Pad task using this route has
 no configured-repo PR; split work requiring both repositories into separate
 tasks and briefs. Before launch, Main records the external `OWNER/REPO`,
-authorized target branch, task-owned head branch, publication requirements and compatible
-merge method (squash or merge commit) in the Pad brief. Name the PR URL if it
+authorized target branch, task-owned head branch, publication requirements and
+compatible merge method (squash or merge commit) in the Pad brief. Name the PR URL if it
 exists; for new work, identify the intended PR by repo and branches and record
 its URL on Pad when opened. The head branch must be distinct from the authorized
 target and any other integration branch. Verify
@@ -32,11 +32,10 @@ slot, linked worktree or stash. **Before pushing**, check the ref against the br
 external repo's publication branches. If it is the authorized target, another
 integration branch, or not demonstrably task-owned, do not push; ask Main to
 correct the brief. Do not rely on GitHub refusing a same-branch PR: that happens
-after the push. Check for an existing open PR from the external task branch;
-do not push to it until you verify [manual state](#verify-manual-state). For a
-new PR, verify manual state immediately after opening it. In the verified
-external clone, set `EXTERNAL_HEAD_BRANCH` to the briefed branch and push only
-that ref:
+after the push. Before pushing, verify the [open PR set](#verify-open-pr-set)
+and, if the PR exists, its [manual state](#verify-manual-state). For a new PR,
+verify manual state immediately after opening it. In the verified external
+clone, set `EXTERNAL_HEAD_BRANCH` to the briefed branch and push only that ref:
 
 ```sh
 git push origin "HEAD:refs/heads/$EXTERNAL_HEAD_BRANCH"
@@ -68,11 +67,30 @@ async segment to avoid repeat wakes on unchanged checks. Stop on observed
 Main explicitly takes coverage if work must pause. A green watch alone proves
 neither exact-head CI nor merge.
 
+## Verify open PR set
+
+Before adopting an existing PR or pushing, list **all** open PRs from the exact
+external repository and task head ref across all target branches. Use the
+briefed `EXTERNAL_REPO` and `EXTERNAL_HEAD_BRANCH`, with no base filter:
+
+```sh
+GH_HOST=github.com gh api --hostname github.com --method GET --paginate --slurp \
+  "repos/$EXTERNAL_REPO/pulls" -f state=open \
+  -f head="${EXTERNAL_REPO%/*}:$EXTERNAL_HEAD_BRANCH" -F per_page=100
+```
+
+Require a successful complete listing. Across all pages, match
+`head.repo.full_name` and `head.ref` to the briefed repo and branch. Accept
+zero matches before creating a PR, or exactly the one named PR (check URL,
+target branch and head SHA) for existing work. Stop and ask Main on incomplete
+evidence or any other result: a push would update every PR that uses that
+head branch. Do not use the branch for PRs targeting a different repository.
+
 ## Verify manual state
 
-Main verifies this before briefing adoption of an existing PR. Keep the PR
-unarmed and unqueued throughout the manual assignment; no maintainer should
-arm or enqueue it. Use both read-only GitHub.com lookups:
+Main verifies this after the open PR set check and before briefing adoption
+of an existing PR. Keep the PR unarmed and unqueued throughout the manual
+assignment. Use both read-only GitHub.com lookups in this order:
 
 ```sh
 GH_HOST=github.com gh api --hostname github.com "repos/$EXTERNAL_REPO/pulls/$PR_NUMBER" \
@@ -81,17 +99,23 @@ GH_HOST=github.com gh api graphql --hostname github.com \
   -f owner="${EXTERNAL_REPO%/*}" -f name="${EXTERNAL_REPO#*/}" -F pr="$PR_NUMBER" -f query='
   query($owner: String!, $name: String!, $pr: Int!) {
     repository(owner: $owner, name: $name) {
-      pullRequest(number: $pr) { url headRefOid mergeQueueEntry { id } }
+      pullRequest(number: $pr) {
+        url headRefOid autoMergeRequest { enabledAt } mergeQueueEntry { id }
+      }
     }
   }'
 ```
 
-Require both responses to identify the briefed PR and the same expected head;
-REST `auto_merge` and GraphQL `mergeQueueEntry` must both be explicitly `null`.
-Missing fields, errors, mismatched heads, or armed/queued state mean stop and
-ask Main before any further push or publication. Never auto-disarm. Use the
-same checks before pushing to an existing PR, just after opening a new PR,
-at watch checkpoints and just before the guarded merge.
+Require both responses to identify the briefed PR and the same expected head.
+REST `auto_merge` must be explicitly `null` as a precheck; the final GraphQL
+observation must show both `autoMergeRequest` and `mergeQueueEntry` explicitly
+`null` together. Missing fields, errors, mismatched heads, or armed/queued
+state mean stop and ask Main before any further push or publication. Never
+auto-disarm. Use the same checks before pushing to an existing PR, just after
+opening a new PR, at watch checkpoints and just before the guarded merge.
+These observations do not lock GitHub. Concurrent PR/head/publication
+mutations during a builder's check-and-push or check-and-merge step are out of
+contract; do not make or allow other such writes in that step.
 
 ## Review, approve and merge
 
