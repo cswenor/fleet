@@ -5,10 +5,12 @@ Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](ret
 ## Before either write
 
 Read this file from the clean Fleet source checkout the project supervisor
-actually runs. Use that same checkout and its Python environment for every
-Fleet step; do not use a copy of this procedure, another revision, or `fleet`
-from `PATH`. Keep the checkout and environment unchanged throughout recovery.
-If you cannot identify the installed checkout and read this procedure there,
+actually runs. For a non-editable install, stop and refer the lane to Fleet Main,
+which must confirm a source checkout matching the deployed Fleet revision before
+performing any owner-approved recovery. Use that same checkout and its Python
+environment for every Fleet step; do not use a copy of this procedure, another
+revision, or `fleet` from `PATH`. Keep the checkout and environment unchanged
+throughout recovery. If the checkout or runbook cannot be verified locally,
 **STOP; keep the lane occupied**.
 
 1. Record affirmative owner approval on the launch-bound Pad item **before** acting. Name the slot, worktree ID, launch ID, phase, sequence, session and exact terminal/incarnation, and identify the positive outside-close witness. Preserve the checkout, journals and thread receipts. Resolve pending or ambiguous thread messages and record custody of outstanding steering and readiness decisions. Unfinished work or unresolved evidence: **STOP; keep the lane occupied**.

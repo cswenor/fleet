@@ -143,8 +143,9 @@ Never type `/exit` into a log-mode builder by hand. For a positively witnessed
 outside exit, Run-bound Main reads `docs/main/outside-exit.md` from the
 [installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout),
 never from GitHub or a vendored copy. Run every Fleet step from that same
-absolute checkout. If the checkout or runbook is missing, **stop and keep the
-lane occupied**. Prior owner approval on Pad, fresh exit and vacancy proofs,
+absolute checkout. For a non-editable install, or if the checkout or runbook
+cannot be verified, **stop, keep the lane occupied and ask Fleet Main**.
+Prior owner approval on Pad, fresh exit and vacancy proofs,
 quiescent publication and exact launch completion are still required.
 
 ### Disposable builder stopped with an error

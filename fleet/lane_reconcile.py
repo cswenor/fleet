@@ -65,7 +65,7 @@ def reconcile(c, slot, launch_id, seq):
         if lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == _OUTSIDE_EXIT_SOURCE:
             raise ValueError('reconcile withheld for an outside-exit settlement; refresh the owner-approved '
                              'checklist and resume release with the reference script: '
-                             'https://github.com/cswenor/fleet/blob/main/docs/main/outside-exit.md')
+                             'docs/main/outside-exit.md in the installed Fleet source checkout')
         if lane.phase == 'RESERVED':
             updated = log.append('cancel_reservation', {'launch_id': launch_id,
                                  'reason': 'no committed dispatch intent'}, expected_seq=seq)

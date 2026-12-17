@@ -23,7 +23,11 @@ session started inside the project: ask a workflow question without naming the
 skill and retain its `SKILL.md` read, the routed reference read, and the answer.
 File existence alone is not proof.
 
-1. Install Fleet with `pipx install /path/to/fleet` (or a venv + `pip install`).
+1. For a recovery-capable supervisor, keep a clean Fleet source checkout and
+   install it with `pipx install --editable /absolute/path/to/fleet` (or run
+   `pip install --editable /absolute/path/to/fleet` in the supervisor's venv).
+   Configure the supervisor to use that installation. Non-editable installs
+   can run Fleet but cannot use the source-checkout recovery procedure directly.
    Adopt the [Fleet decision-rights template](https://github.com/cswenor/fleet/blob/main/templates/AGENTS.decision-rights.md),
    filling project/Main/review/CI/approval bindings; point `builder.rules_file`
    at those project instructions. Have the target's `.github/review-policy.md`
@@ -77,5 +81,8 @@ Find it from the supervisor unit's `WorkingDirectory` or `ExecStart` (follow
 any launcher to its source), or the project's documented installation path.
 Read the named runbook there and run Fleet steps with that checkout's code by
 absolute path. Keep the clean checkout unchanged during the procedure. If the
-checkout or named runbook cannot be verified locally, **stop**; do not use a
-consumer checkout, a downloaded runbook, or a separately installed executable.
+checkout or named runbook cannot be verified locally, **stop and ask Fleet Main**.
+For a non-editable install, Fleet Main must confirm a source checkout matching
+the deployed Fleet revision and use its runbook and code for any owner-approved
+recovery. Do not substitute a consumer checkout, a downloaded runbook, or a
+different Fleet revision.
