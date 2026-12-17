@@ -139,11 +139,18 @@ afterward may be submitted.
 
 ### Builder exited outside Fleet
 
-Never type `/exit` into a log-mode builder by hand. For a positively witnessed
-outside exit, Run-bound Main uses the [owner-approved recovery procedure](https://github.com/cswenor/fleet/blob/main/docs/main/outside-exit.md)
-only with prior owner approval on Pad, fresh local exit and vacancy proofs,
-quiescent publication and exact launch completion. Unknown or unfinished work
-stays occupied; preserve the checkout, journals and thread receipts.
+Never type `/exit` into a log-mode builder by hand. For completed work and a
+positively witnessed outside exit, **stop and ask Fleet Main via your Run**.
+Do not release the lane, run internal recovery steps, or edit Fleet state.
+Keep the checkout, journals and thread receipts intact. Unknown or unfinished
+work stays occupied; a merge alone is not completion.
+
+Collect the exact slot and launch ID, canonical settled result, PR or merge
+proof (or explicit no-PR outcome), Pad resume note if available, and fresh
+idle, exit and vacancy evidence. Report whether publication is quiescent.
+Identify any missing or conflicting evidence; do not infer exit from a blank
+screen or missing process. Only Fleet Main performs recovery with its own
+installed Fleet after obtaining owner approval on Pad.
 
 ### Disposable builder stopped with an error
 
@@ -198,25 +205,15 @@ for a fresh session on the clean same-task branch, subject to all launch gates.
 
 ### Legacy builder stopped with an error
 
-Fleet Main's interim guidance below refers to the
-[Fleet runbook](https://github.com/cswenor/fleet/blob/main/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
-not a file required in a consumer checkout. This records incident guidance,
-not a retirement authorization. An error is not completion. Leave the lane
-occupied and escalate to Main if any input, work, or steering is in flight,
-unaccounted for, or could change before exit. Do not retry ambiguous input.
+After `agent_prompt_blocked`, **stop and ask Fleet Main via your Run**. An
+error is not completion. Leave the lane occupied, preserve unpublished work
+and do not update a task branch or PR head, retry ambiguous input, or run local
+exit or reconciliation steps.
 
-1. Keep unpublished commits on a durable local ref, or push them only to a
-   separate backup ref such as `refs/heads/fleet-backup/<TASK>-<launch-id>`.
-   Do not update the remote task branch or any PR head as part of recovery,
-   whether or not a PR is open, armed or queued. Record the backup ref (and
-   where to find it), full commit SHA, outstanding steering and next step in
-   the Pad resume note. A successor uses the normal
-   [review and publication procedure](review-and-publication.md) to update the
-   PR branch: verify disarm/dequeue first if armed or queued, then require
-   fresh exact-head review, CI and any required Main GO before merge.
-2. For a finished builder, Main follows steps 1–3 of the linked runbook.
-   `/exit` is a local command, not a model turn. Do not use `thread stop`
-   or `restart` for this recovery. After verified exit and clean shell,
-   include the Pad resume note reference with that proof when reconciling.
+Collect the [same launch and publication evidence](#builder-exited-outside-fleet)
+and include the Pad resume note with any backup ref, full commit SHA,
+outstanding steering and concrete next step. Report whether the builder is
+positively idle, positively exited, or unknown. Only Fleet Main performs
+owner-approved recovery using its own installed Fleet.
 
 For a shared service restart, use [Orca restart and recovery](orca-restart.md).
