@@ -76,20 +76,22 @@ On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
 ## Find the installed Fleet checkout
 
-Use the absolute Fleet source checkout the project supervisor actually runs.
-Trace the running supervisor's `ExecStart` through its launcher and Python
-environment; the interpreter must resolve `fleet` inside that clean Git
-checkout. `WorkingDirectory` is the consumer project root, not Fleet source
-evidence. The running process must have started **after** the checkout's last
-HEAD change. On systemd compare `systemctl --user show -p ExecMainStartTimestamp UNIT`
-with `git -C CHECKOUT reflog -1 --date=iso HEAD`, accounting for time zones.
-An equal, newer or unknown HEAD-change timestamp, or an unverified checkout
-or runbook, means **stop and ask Fleet Main**. Read the runbook in the verified
-checkout and run Fleet steps with that checkout's code by absolute path.
-Keep the checkout unchanged throughout the procedure.
-Repointing an editable install without restarting its supervisor is an
-out-of-band deployment change and is outside this procedure's contract.
-For a non-editable install, Fleet Main must confirm a source checkout matching
-the deployed Fleet revision and use its runbook and code for any owner-approved
-recovery. Do not substitute a consumer checkout, a downloaded runbook, or a
+Use the private `deployment.json` in the running supervisor's Fleet state
+directory (next to `snapshot.json`). On Linux get the live service's `MainPID`
+with `systemctl --user show -p MainPID --value UNIT`. Take `INTERPRETER` from
+the record's absolute `interpreter` field. Verify locally with:
+`INTERPRETER -IB -m fleet.deployment STATE_DIR MAIN_PID` (use the actual values).
+It prints the verified checkout only when the PID, Linux boot ID and process
+start ticks match the startup record, the interpreter resolves the recorded
+Fleet package, and the checkout was clean at startup, is still clean and has
+the same HEAD. Confirm the unit still reports that MainPID before proceeding.
+`WorkingDirectory` is the consumer project root, not Fleet source evidence.
+
+Read the named runbook in that checkout and run its steps with that same
+interpreter and code by absolute path. Keep the checkout and deployment
+unchanged throughout the procedure. If proof or the runbook is missing
+(including old supervisors without a record, non-editable installs, and hosts
+without Linux process identity), **stop and ask Fleet Main**. Only an authorized
+supervisor restart can establish fresh startup evidence; this is not restart
+approval. Do not substitute a consumer checkout, a downloaded runbook, or a
 different Fleet revision.

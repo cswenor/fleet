@@ -10,7 +10,7 @@ import shlex
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, legacy_pad, snapshot, state, governor
+from . import critical_path, deployment, dispatcher, github, github_idle, health, legacy_pad, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt, terminal_send_with_receipt
@@ -1414,6 +1414,8 @@ def serve(c, deliver=True, once=False, *, push_status=False):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with state.lock(c, 'supervisor'):
+        if not once:
+            deployment.record(c)
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
             _, report = cycle(c, deliver, github_scheduler=github_scheduler, push_status=push_status)

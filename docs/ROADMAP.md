@@ -134,11 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-502:** The vendored skill directs Main to the
+**TASK-502 / TASK-506:** The vendored skill directs Main to the
 [outside-exit procedure](main/outside-exit.md) in the installed Fleet checkout.
-Use the procedure and Fleet code from that same checkout, or stop if it
-cannot be identified. Owner approval, completion, vacancy and publication
-requirements are unchanged.
+On Linux, use the supervisor's startup deployment record to verify the running
+process and matching clean checkout before using its runbook and code. Stop
+and ask Main if proof is unavailable. Owner approval, completion, vacancy
+and publication requirements are unchanged. Rollout is separate.
 
 **TASK-500:** GitHub returned create errors for TASK-234 on both REST and
 GraphQL, but the same builder session later created non-draft #254. No persistent
