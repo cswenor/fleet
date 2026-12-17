@@ -101,8 +101,10 @@ owner working if a handoff would strand the PR. For finished work, use the norma
 FRESH-READY path; neither route waives idle, admission, or publication gates.
 
 Main liveness is monitored read-only each cycle (TASK-68).
-`coordinator.liveness_minutes` defaults to 5 for observed bare shell/crash UI;
-missing/disconnected/orphaned terminals alert immediately as urgent `main_down`.
+`coordinator.liveness_minutes` defaults to 5 for observed bare shell/crash UI
+or a retained omp UI with no omp process on its pane in complete Orca inventory.
+Missing/disconnected/orphaned terminals alert immediately as urgent `main_down`.
+An omp UI counts as up only with a matching omp process and terminal identity.
 Unknown observations emit ordinary `main_unknown` after
 `coordinator.unknown_alert_cycles` consecutive cycles (positive integer, default 3).
 Configure `coordinator.escalation_run` with another attended Run's bare ID so a dead Main's
