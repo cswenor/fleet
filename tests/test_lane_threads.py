@@ -714,6 +714,12 @@ class LaneThreadTests(unittest.TestCase):
         self.native.assert_not_called()
 
     def test_overlapping_wait_recovers_same_reply_write_with_lost_response(self):
+        self.check_overlapping_wait(use_baseline_writer=False)
+
+    def test_overlapping_pre_upgrade_wait_recovers_its_committed_reply(self):
+        self.check_overlapping_wait(use_baseline_writer=True)
+
+    def check_overlapping_wait(self, *, use_baseline_writer):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)
         old = {'id': 'msg_old', 'thread_id': q['thread_id'], 'body': 'Proceed',
@@ -734,10 +740,18 @@ class LaneThreadTests(unittest.TestCase):
             if len(comments) == 1:
                 raise OSError('Pad response lost')
 
+        attempted = self.pad.call_args.args[-1]
+
         def inbox(*args, **kwargs):
             self.native.side_effect = None
             with self.assertRaisesRegex(OSError, 'Pad response lost'):
-                self.thread('wait', timeout=1)
+                if use_baseline_writer:
+                    # Pre-upgrade wait wrote the cached ruling under the lease
+                    # without changing its local receipt before the Pad call.
+                    with lanelog.locked(self.c, self.slot, existing=True):
+                        self.pad(self.c, 'TASK-1', attempted)
+                else:
+                    self.thread('wait', timeout=1)
             return {'messages': [fresh, old], 'count': 2}
 
         self.pad.side_effect = pad_write

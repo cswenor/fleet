@@ -571,10 +571,13 @@ An existing comment recovers the committed ruling without another write.
 If it is absent, the wait prefers the newest authorized reply and uses the
 cached reply if native history no longer has it. A failed Pad read leaves the
 decision pending. Successful recording fixes the ruling; later replies do not
-replace it. Pad read and write are not atomic: a prior write that lands after
-the absence check is outside this guarantee. Retrying the same ruling in that
-window can duplicate its comment. Native replies may wake the builder, but
-enqueue does not prove wake. Keep a bounded asynchronous decision wait armed.
+replace it. Run only one `thread wait` per attempt at a time, including across
+upgrades. As a safeguard, the wait checks Pad again under the write lease before
+superseding a cached ruling, but overlapping waits are not supported. Pad read
+and write are not atomic: a prior write that lands after the absence check is
+outside this guarantee. Retrying the same ruling in that window can duplicate
+its comment. Native replies may wake the builder, but enqueue does not prove
+wake. Keep a bounded asynchronous decision wait armed.
 Main can use `thread send` for normal steering. `thread check` lists exact-attempt
 steering receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`

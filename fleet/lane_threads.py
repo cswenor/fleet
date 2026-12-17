@@ -488,6 +488,18 @@ def _decision_comment(attempt, lane, question, reply):
             f'Reply: {reply["id"]}\nNative subthread: {question["thread_id"]}\nDecision: {reply["body"]}')
 
 
+def _recover_cached_decision(c, lane, attempt, question, cached, save, timeout):
+    # A prior write may have succeeded despite a lost response.
+    comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
+                         lane.ref, '--format', 'json'], c['root'], timeout=timeout())
+    body = _decision_comment(attempt, lane, question, cached)
+    if any(comment['body'] == body for comment in comments):
+        question['reply_recorded'] = True
+        save()
+        return True
+    return False
+
+
 def _reply_order(reply):
     # Native timestamps have second precision; sequence orders same-second replies.
     return reply.get('created_at', ''), reply.get('sequence', 0)
@@ -511,18 +523,9 @@ def _wait_until(c, args, caller, timeout, result):
             elif scope != attempt['scope'] or token != question.get('thread_id'):
                 raise ValueError('launch or question changed; re-run thread wait')
             cached = question.get('reply')
-            write_attempt = question.get('reply_write_attempt', 0)
-            if question.get('reply_recorded'):
+            if question.get('reply_recorded') or (cached is not None and
+                    _recover_cached_decision(c, lane, attempt, question, cached, save, timeout)):
                 return {**result, 'event': 'reply', 'reply': cached}
-            if cached is not None:
-                # A prior write may have succeeded despite a lost response.
-                comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'comments',
-                                     lane.ref, '--format', 'json'], c['root'], timeout=timeout())
-                body = _decision_comment(attempt, lane, question, cached)
-                if any(comment['body'] == body for comment in comments):
-                    question['reply_recorded'] = True
-                    save()
-                    return {**result, 'event': 'reply', 'reply': cached}
 
         history = request(c, 'inbox', '--terminal', caller, '--limit', '1000', timeout=timeout())
         messages = history.get('messages')
@@ -537,17 +540,21 @@ def _wait_until(c, args, caller, timeout, result):
                 raise ValueError('launch or question changed; re-run thread wait')
             if question.get('reply_recorded'):
                 return {**result, 'event': 'reply', 'reply': question['reply']}
-            if question.get('reply_write_attempt', 0) != write_attempt:
-                continue  # Another wait tried Pad; reconcile its outcome first.
+            if question.get('reply') != cached:
+                continue  # Another wait staged a reply; check its Pad outcome first.
             if cached is not None and (reply is None or _reply_order(cached) >= _reply_order(reply)):
                 reply = cached
             if reply is not None:
                 _live(c, lane, slot, timeout=timeout)
                 timeout()
-                question['reply'] = reply
-                # Fence overlapping waits even when retrying the same cached ruling.
-                question['reply_write_attempt'] = write_attempt + 1
-                save()
+                if reply is not cached:
+                    # An overlapping (possibly older) wait may have committed the
+                    # cached reply while the lease was released for native I/O.
+                    if cached is not None and _recover_cached_decision(
+                            c, lane, attempt, question, cached, save, timeout):
+                        return {**result, 'event': 'reply', 'reply': cached}
+                    question['reply'] = reply
+                    save()
                 threads.pad(c, lane.ref, _decision_comment(attempt, lane, question, reply), timeout=timeout())
                 question['reply_recorded'] = True
                 save()
