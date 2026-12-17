@@ -225,6 +225,49 @@ class LogServiceTests(unittest.TestCase):
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
 
+    def test_legacy_install_refuses_a_name_collision_without_touching_the_owner(self):
+        self.config.update(repo='team-a/widget', lane_log='legacy')
+        self.name = 'fleet-team-a-widget.service'
+        self.fragment = self.units / self.name
+        service.install(self.config)
+        service.install(self.config, deliver=True)
+        self.assertEqual(self.calls.count('restart'), 2)
+        original = self.fragment.read_bytes()
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, r'Description=Agent fleet supervisor \(team/a-widget\)'):
+            service.install({**self.config, 'repo': 'team/a-widget', '_path': '/private/other.yml'})
+        self.assertEqual(self.fragment.read_bytes(), original)
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_install_refuses_a_unit_without_an_unambiguous_description(self):
+        self.config.pop('lane_log')
+        self.units.mkdir(parents=True)
+        expected = 'Description=Agent fleet supervisor (owner/project)\n'
+        for text in ('[Unit]\nDescription=Hand-written service\n',
+                     '[Service]\n' + expected,
+                     '[Unit]\n' + expected + 'Description=Other service\n',
+                     '[Unit]\nDocumentation=https://example.com/\\\n' + expected):
+            with self.subTest(unit=text):
+                self.fragment.write_text(text)
+                with self.assertRaisesRegex(ValueError, 'matching Fleet'):
+                    service.install(self.config)
+                self.assertEqual(self.fragment.read_text(), text)
+                self.assertEqual(self.calls, [])
+
+    def test_legacy_first_install_creates_the_unit_exclusively(self):
+        self.config.pop('lane_log')
+
+        def unit_appears():
+            self.units.mkdir(parents=True)
+            self.fragment.write_text('other installer owns the unit')
+            return '/bin'
+
+        with patch.object(service, 'service_path', side_effect=unit_appears):
+            with self.assertRaises(FileExistsError):
+                service.install(self.config)
+        self.assertEqual(self.fragment.read_text(), 'other installer owns the unit')
+        self.assertEqual(self.calls, [])
+
     def test_log_install_refuses_older_systemd_before_publishing(self):
         self.version = 'systemd 254 (254.7)\n'
         with self.assertRaisesRegex(ValueError, 'requires systemd 255 or later'):

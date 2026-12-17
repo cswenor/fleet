@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-512:** [Linux legacy supervisor installation](../README.md#supervisor-and-launch)
+refuses to replace a destination unit file whose description does not identify
+the configured repository. Existing unit names and same-owner reinstalls are
+unchanged.
+
 **TASK-516:** [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
 unsets an exported-empty `XDG_STATE_HOME` before resolving the project state path
 with Fleet. Existing project state resolution is unchanged.
