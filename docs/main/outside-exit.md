@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fleet import lane_retirement as retirement, lanelog, steering
 from fleet.commands import orca
+from fleet.lane_reconcile import _OUTSIDE_EXIT_SOURCE
 
 
 def require(ok, message):
@@ -56,7 +57,7 @@ def vacancy(c, slot, lane):
                         'Unknown terminal path or a pane in the slot')
         require(tree != lane.request['worktree'] and handle != lane.terminal
                 and incarnation != lane.incarnation, 'Slot or recorded pane still present')
-    return {'source': 'owner_approved_outside_close_and_local_roster', 'worktree': matches[0]['id']}
+    return {'source': _OUTSIDE_EXIT_SOURCE, 'worktree': matches[0]['id']}
 
 
 def completion(c, started, pr):
@@ -90,7 +91,7 @@ def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
         else:
             proof = lane.evidence['proof']
             require(lane.last_event == 'settled_outcome' and lane.evidence['disposition'] == 'EXITED'
-                    and proof['source'] == 'owner_approved_outside_close_and_local_roster'
+                    and proof['source'] == _OUTSIDE_EXIT_SOURCE
                     and proof['owner_approval'] == approval and proof['worktree'] == lane.request['worktree'],
                     'Not this procedure’s recorded EXITED receipt')
             # The settlement was the only event after STARTED; thread receipts
@@ -106,6 +107,6 @@ def record_outside_exit(c, slot, launch, phase, seq, approval, *, pr=None):
         }}, expected_seq=settled.seq)
 ```
 
-Record both committed sequence numbers and the resulting phase on Pad. If interrupted after settlement, inspect the log read-only and escalate to Main and the owner. `SETTLED` is occupied; do not use stock `reconcile` (it needs the disconnected pane present), launch, or append settlement again. With owner confirmation and the same checklist refreshed, pass `SETTLED` and its current sequence to resume only release against the original approval and completion. `FREE` is not launch approval. The lease serializes Fleet's log, not replacement journal inodes, Pad edits or authorized publication. Do not write without operator quiescence.
+Record both committed sequence numbers and the resulting phase on Pad. If interrupted after settlement, inspect the log read-only and escalate to Main and the owner. `SETTLED` is occupied; stock `reconcile` refuses this receipt. Do not launch or append settlement again. With owner confirmation and the same checklist refreshed, pass `SETTLED` and its current sequence to resume only release against the original approval and completion. `FREE` is not launch approval. The lease serializes Fleet's log, not replacement journal inodes, Pad edits or authorized publication. Do not write without operator quiescence.
 
 **Worked precedent:** fleet `TASK-489` records the owner approval and observed Email Sherpa release separately. Main verified the exact `STARTED` launch at sequence 5 and merged PR #967, appended `EXITED` at 6, re-observed closure and vacancy, then appended `WITNESSED-CLOSED` at 7. It became `FREE`; no pane input or remote write was used. This is historical evidence, not permission to repeat it. `TASK-495` tracks automated abandonment of unfinished attempts and new-slot enrollment separately.
