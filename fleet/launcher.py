@@ -472,6 +472,15 @@ def _require_clean_tracked(slot, env):
         raise ValueError('launch withheld: slot has uncommitted tracked work')
 
 
+def _require_ordinary_clean_tracked(slot, env, *, keep_uncommitted=False):
+    if keep_uncommitted:
+        return
+    index = run(['git', 'ls-files', '-v', '-z'], slot, env=env, text=False)
+    if re.search(rb'(?:^|\x00)[a-zS] ', index):
+        raise ValueError('launch withheld: cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
+    _require_clean_tracked(slot, env)
+
+
 def _check_branch_git_context(slot, env, *, switching):
     local = run(['git', 'rev-parse', '--local-env-vars'], slot, env=env).split()
     overrides = sorted(key for key in (*local, 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM') if key in os.environ)
@@ -509,11 +518,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
     _check_lane_git_paths(slot, env)
     if run(['git', 'branch', '--show-current'], slot, env=env).removesuffix('\n') != branch:
         raise ValueError(f'launch withheld: prepared checkout no longer has expected branch {branch}')
-    if not keep_uncommitted:
-        index = run(['git', 'ls-files', '-v', '-z'], slot, env=env, text=False)
-        if re.search(rb'(?:^|\x00)[a-zS] ', index):
-            raise ValueError('launch withheld: cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-        _require_clean_tracked(slot, env)
+    _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
@@ -523,10 +528,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
-
-    def require_clean(status_env=env):
-        if not keep_uncommitted:
-            _require_clean_tracked(slot, status_env)
 
     # An inherited Git override must not select the no-switch route for another checkout.
     current = git('branch', '--show-current').strip()
@@ -550,7 +551,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
     if next_piece_branch:
-        require_clean(None)
+        if not keep_uncommitted:
+            _require_clean_tracked(slot, None)
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         for proof in next_piece_candidates:
@@ -564,7 +566,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                 next_piece_candidates[0]['main_repo_id'])
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
-        require_clean()
+        _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
                 if not (Path(slot) / c['builder']['rules_file']).is_file():
@@ -576,7 +578,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     disk = os.fsencode(slot)
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
     _check_occupied_gitlinks(disk, head_tree)
-    require_clean()
+    _require_ordinary_clean_tracked(slot, env)
     transport = {key: os.environ[key] for key in (
         'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
         'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT',

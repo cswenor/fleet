@@ -737,6 +737,20 @@ class RestartTests(unittest.TestCase):
 
         hook.unlink()
         git('restore', '--staged', '--worktree', 'RULES.md')
+        git('switch', 'main')
+        hook.write_text('#!/bin/sh\nset -e\ngit update-index --assume-unchanged RULES.md\nprintf hidden > RULES.md\n')
+        hook.chmod(0o755)
+        code, _, error = launch_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn('cannot prove tracked cleanliness', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(rules.read_text(), 'hidden')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+        hook.unlink()
+        git('update-index', '--no-assume-unchanged', 'RULES.md')
+        git('restore', '--worktree', 'RULES.md')
         for flag in ('assume-unchanged', 'skip-worktree'):
             with self.subTest(flag=flag):
                 git('update-index', '--' + flag, 'RULES.md')

@@ -423,6 +423,30 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(rules.read_text(), 'unstaged work')
         self.assertEqual(git('show', ':RULES.md'), before_index)
 
+    def test_relaunch_refuses_hidden_tracked_work_before_exit(self):
+        git = self.relaunch_repo()
+        rules = Path(self.slot) / 'RULES.md'
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                git('update-index', '--' + flag, 'RULES.md')
+                rules.write_text('hidden tracked edit')
+                self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), b'')
+                with self.assertRaisesRegex(ValueError, 'cannot prove tracked cleanliness.*old session untouched'):
+                    self.run_relaunch()
+                self.assertEqual(self.sent, [])
+                self.assertFalse(self.exited)
+                self.launch.assert_not_called()
+                self.assertEqual(state.read(self.c, 'retirements', {}), {})
+                self.assertEqual(rules.read_text(), 'hidden tracked edit')
+                git('update-index', '--no-' + flag, 'RULES.md')
+                git('restore', 'RULES.md')
+
+        git('update-index', '--assume-unchanged', 'RULES.md')
+        rules.write_text('explicitly kept')
+        result = self.run_relaunch(keep_uncommitted=True)
+        self.assertEqual(result['retirement']['stage'], 'launched')
+        self.assertEqual(rules.read_text(), 'explicitly kept')
+
     def test_relaunch_stopped_session_requires_matching_completed_stop_journal(self):
         self.relaunch_repo()
         process = restart._foreground(self.c, self.record, self.slot, 'target')

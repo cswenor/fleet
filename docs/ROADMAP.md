@@ -140,7 +140,9 @@ recheck the configured lane root, linked-checkout backlink, expected branch and
 tracked cleanliness before builder input. A successful hook that leaves tracked
 edits or a stale backlink on no-switch recovery withholds launch. So do
 `assume-unchanged` and `skip-worktree` entries, which can hide tracked edits.
-Fleet leaves the branch, index and files intact; reconcile them before retrying.
+Fleet checks for those entries before checkout or legacy retirement as well, so
+a pre-existing flag cannot strand a relaunch after exit. Fleet leaves the branch,
+index and files intact; reconcile them before retrying.
 Git config redirection (including conditional worktree settings and URL rewrites),
 concurrent changes to refs or checkout state during a Fleet command, and
 deliberate tampering are unsupported. Legacy `--keep-uncommitted`, fresh-piece
