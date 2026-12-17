@@ -5,13 +5,17 @@ Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](ret
 ## Before either write
 
 Identify the absolute Fleet source checkout actually used by the installed
-Fleet command, not the consumer checkout or another clone. Use the same Python
-interpreter as that install. A wheel-only install without a verifiable source
-checkout is not supported by this procedure. The reference script below
-requires the compatible helper baseline in the checkout's history, unchanged
-source files for the private helper contract, and successful imports from that
-checkout. Unverifiable or incompatible install: **STOP; keep the lane occupied**.
-Do not bypass the preflight. Keep the installation unchanged throughout recovery.
+Fleet command, not the consumer checkout or another clone. The `fleet` on
+`PATH` must be a Python entry point with a direct absolute interpreter
+shebang. Use that exact interpreter path, including any virtualenv prefix.
+The script checks where the actual entry point imports Fleet during `--help`,
+without forcing the supplied checkout onto the import path. A non-editable
+package installed into `site-packages` does not qualify, even if its original
+checkout is still present. The checkout must contain the compatible helper
+baseline, with unchanged private helper sources and successful imports.
+Unverifiable or incompatible install: **STOP; keep the lane occupied**.
+Keep `PATH`, the Python environment and the installation unchanged throughout
+recovery.
 
 1. Record affirmative owner approval on the launch-bound Pad item **before** acting. Name the slot, worktree ID, launch ID, phase, sequence, session and exact terminal/incarnation, and identify the positive outside-close witness. Preserve the checkout, journals and thread receipts. Resolve pending or ambiguous thread messages and record custody of outstanding steering and readiness decisions. Unfinished work or unresolved evidence: **STOP; keep the lane occupied**.
 2. Keep the project and Pad quiescent through both appends. Pause launches, retirement, pane/worktree changes and journal access for this lane. Coordinate with Pad editors: no changes to the task, approval or completion evidence during recovery. Resolve any outstanding GO or arm permission and confirm no publication or merge is in flight. Obtain agreement from each actor who could publish; an unarmed snapshot is not a freeze. Do not send input or change GitHub state.
@@ -21,7 +25,7 @@ Do not bypass the preflight. Keep the installation unchanged throughout recovery
 ## Reference append sequence
 
 Save the Python block to a private script. Run it unmodified first with the
-Fleet interpreter as `python -IB /private/outside-exit.py /absolute/installed-fleet`.
+Fleet interpreter as `/absolute/python -B /private/outside-exit.py /absolute/installed-fleet`.
 Exit 0 means the compatibility preflight passed; without a call at the end it
 does not read or write a lane. After the checklist, append the reviewed call to
 `record_outside_exit` and rerun the same command in the configured Main terminal.
@@ -34,6 +38,10 @@ calling, verify it and record fresh process/journal proofs on the same item.
 reviewed operator inputs, not evidence inferred from strings.
 
 ```python
+import contextlib
+import io
+import runpy
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -46,8 +54,8 @@ def require(ok, message):
 
 
 def preflight():
-    require(sys.flags.isolated and len(sys.argv) == 2,
-            'Use python -IB SCRIPT /absolute/installed-fleet')
+    require(not sys.flags.isolated and len(sys.argv) == 2,
+            'Use the installed Fleet interpreter with -B SCRIPT /absolute/installed-fleet')
     checkout = Path(sys.argv[1])
     require(checkout.is_absolute(), 'Installed Fleet checkout must be absolute')
     checkout = checkout.resolve(strict=True)
@@ -67,11 +75,32 @@ def preflight():
     return checkout
 
 
-checkout = preflight()
-sys.path.insert(0, str(checkout))
-import fleet
-require(Path(fleet.__file__).resolve().parent == checkout / 'fleet',
-        'Fleet modules must come from the verified checkout')
+def verify_entry_point(checkout):
+    entry = shutil.which('fleet')
+    require(entry, 'No installed Fleet entry point on PATH')
+    entry = Path(entry).resolve(strict=True)
+    with entry.open('rb') as script:
+        require(script.readline(4096).rstrip() == b'#!' + bytes(Path(sys.executable)),
+                'Use the exact Python interpreter from the Fleet entry-point shebang')
+    require('fleet' not in sys.modules, 'Fleet was loaded before entry-point verification')
+    # Match the entry point's script-directory import path; never prepend checkout.
+    if not sys.flags.safe_path:
+        sys.path[0] = str(entry.parent)
+    saved_argv = sys.argv
+    sys.argv = [str(entry), '--help']
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            runpy.run_path(str(entry), run_name='__main__')
+    except SystemExit as exc:
+        require(exc.code == 0, 'Installed Fleet --help failed')
+    finally:
+        sys.argv = saved_argv
+    cli = sys.modules.get('fleet.cli')
+    require(cli and Path(cli.__file__).resolve() == checkout / 'fleet' / 'cli.py',
+            'Installed Fleet entry point did not load from the verified checkout')
+
+
+verify_entry_point(preflight())
 from fleet.commands import orca
 from fleet.lane_reconcile import _OUTSIDE_EXIT_SOURCE
 from fleet.lane_retirement import _completion, _exact, _require_publication_quiescent
