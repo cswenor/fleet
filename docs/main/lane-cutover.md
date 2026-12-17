@@ -16,15 +16,16 @@ stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
    deliveries](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
-   Inventory [historical decisions and steering](#disposition-historical-mail)
-   separately. Resolve any active governor PARK and verify the legacy supervisor
-   consumed the reconciliation before stopping it. Only a
+   Resolve any active governor PARK and verify the legacy supervisor consumed
+   the reconciliation before stopping it. Only a
    [receiptless orphan PARK](#repair-an-orphaned-governor-park) uses the offline
    repair below. Keep the coordinator Run and Orca running.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
    state privately. Keep `lane_log: legacy` or its default throughout cleanup
    and use only the repository's canonical private config for live legacy state.
+   Take the [historical mail inventory](#disposition-historical-mail) after
+   writers and native actions settle, while frozen and before closing any pane.
 2. Do not use `restart` for this: it launches a replacement. For each finished
    or durably parked builder, prove its exact launch/terminal/incarnation,
    positive idle empty composer and foreground OMP/session lease. Follow the
@@ -140,18 +141,21 @@ legacy authoritative, and withhold attestation, import and switch.
 
 ### Disposition historical mail
 
-Main only: on private read-only copies of `threads-*.json` and launch receipts,
-inspect current and archived attempts, settled or not. Separate live ownership
-from historical attempts. List questions without `reply_recorded` and `sent`
-steering without `acknowledged_at`; flag ambiguous sends too. Record ref,
-launch/attempt, original message ID and native subthread (attempt thread for
-steering), marking missing IDs unknown.
+Main only: use quiescent private read-only copies of `threads-*.json`,
+`needs-next.json` and launch receipts. Separate live from historical attempts;
+inspect both current and archived entries, settled or not. List questions
+without `reply_recorded`, sent steering without `acknowledged_at`, and unresolved
+FRESH-READY and NEEDS-NEXT-REF requests. Include ambiguous sends, even if an
+intent only exists in `needs-next.json`. Record ref, launch/attempt, original
+message ID and native subthread (attempt thread for steering and readiness),
+marking missing IDs unknown.
 
 Match Pad comments, cached replies and non-consuming Orca inbox history to the
 exact attempt/message/subthread. Verify reply ID, original question, author,
-recipient and ruling. Delivery/read is not steering processing. On the cutover
-Pad item cite proof or record Main's explicit work disposition, with owner
-approval where required. If unresolved, record **HOLD** with owner and next
+recipient and ruling. A send receipt is not a decision; delivery/read is not
+steering processing. On the cutover Pad item cite proof or record Main's
+explicit work disposition, with owner approval where required. If unresolved,
+record **HOLD** with owner and next
 action; hold affected work and cutover. No reopening, resending, invented acks,
 ledger edits or broad inbox ack. The native delivery drain remains separate.
 
