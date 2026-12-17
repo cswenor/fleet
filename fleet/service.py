@@ -72,13 +72,14 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
-    if supervisor_unit:
-        state_home = (Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
-                      if new_log_unit else None)
+    if new_log_unit:
+        version = re.match(r'systemd (\d+)(?=[.\s~+-]|$)', run(['systemctl', '--version']))
+        if not version or int(version[1]) < 255:
+            raise ValueError('log-mode installation requires systemd 255 or later')
+        state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
         _require_matching_homes(config_home, state_home)
-        if state_home is not None:
-            # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
-            arguments = [*arguments, '--state-home', str(state_home.resolve())]
+        # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
+        arguments = [*arguments, '--state-home', str(state_home.resolve())]
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -152,9 +153,8 @@ def _systemctl(*args, **kwargs):
 
 
 def _require_matching_homes(config_home, state_home):
-    homes = {'XDG_CONFIG_HOME': (config_home, '.config')}
-    if state_home is not None:
-        homes['XDG_STATE_HOME'] = (state_home, '.local/state')
+    homes = {'XDG_CONFIG_HOME': (config_home, '.config'),
+             'XDG_STATE_HOME': (state_home, '.local/state')}
     manager = {}
     for line in _systemctl('show-environment', '--no-pager').split('\n'):
         key, sep, value = line.partition('=')
@@ -234,7 +234,7 @@ def _require_unused_name(fragment):
     if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
         raise ValueError('could not verify the systemd user unit search path')
     for directory in paths:
-        for suffix in ('', '.d', '.wants', '.requires'):
+        for suffix in ('', '.d', '.wants', '.requires', '.upholds'):
             path = Path(directory) / (fragment.name + suffix)
             try:
                 path.lstat()  # A dangling symlink also owns the name.

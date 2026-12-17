@@ -183,7 +183,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    `.lane_log.lane_capacity_available == true`. File-only FREE is not enough.
    The invoking shell and systemd user manager must resolve the same
    `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins the verified state root.
-   For a brand-new Linux unit, run `fleet --config "$CONFIG" install-service`
+   For a brand-new Linux unit on systemd 255 or later, run
+   `fleet --config "$CONFIG" install-service`
    without `--deliver`. Require a fresh matching supervisor snapshot before
    starting Main. If the service already exists, use the
    [cutover runbook](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch)

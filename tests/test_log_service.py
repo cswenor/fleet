@@ -17,6 +17,7 @@ class LogServiceTests(unittest.TestCase):
         self.root.mkdir()
         self.state_home = self.root / "state's storage"
         self.manager = {'XDG_CONFIG_HOME': str(self.root), 'XDG_STATE_HOME': str(self.state_home)}
+        self.version = 'systemd 255 (255.4)\n'
         self.units = self.root / 'systemd/user'
         self.vendor = self.root / 'vendor'
         self.vendor.mkdir()
@@ -46,6 +47,8 @@ class LogServiceTests(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def systemctl(self, argv, **kwargs):
+        if argv == ['systemctl', '--version']:
+            return self.version
         self.assertEqual(argv[:2], ['systemctl', '--user'])
         verb = argv[2]
         if verb == 'show-environment':
@@ -141,7 +144,7 @@ class LogServiceTests(unittest.TestCase):
     def test_refuses_all_existing_unit_paths_including_dangling_links(self):
         for directory in (self.units, self.vendor):
             directory.mkdir(parents=True, exist_ok=True)
-            for suffix in ('', '.d', '.wants', '.requires'):
+            for suffix in ('', '.d', '.wants', '.requires', '.upholds'):
                 with self.subTest(directory=directory, suffix=suffix):
                     path = directory / (self.name + suffix)
                     path.symlink_to(self.root / 'missing')
@@ -197,8 +200,10 @@ class LogServiceTests(unittest.TestCase):
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
 
-    def test_legacy_reinstall_uses_per_service_state_home(self):
+    def test_legacy_reinstall_uses_per_service_state_home_on_older_systemd(self):
         self.config.pop('lane_log')
+        self.version = 'systemd 249 (249.11)\n'
+        self.manager['XDG_CONFIG_HOME'] = str(self.root / 'manager-config')
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
         environment = self.root / 'legacy.env'
         environment.write_text(f'XDG_STATE_HOME="{self.state_home}"\n')
@@ -207,18 +212,20 @@ class LogServiceTests(unittest.TestCase):
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
 
-    def test_legacy_reinstall_refuses_a_different_config_home(self):
-        service.install(self.config)
-        fragment = self.fragment.read_bytes()
-        self.config.pop('lane_log')
+    def test_log_install_refuses_older_systemd_before_publishing(self):
+        self.version = 'systemd 254 (254.7)\n'
+        with self.assertRaisesRegex(ValueError, 'requires systemd 255 or later'):
+            service.install(self.config)
+        self.assertFalse(self.fragment.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_log_install_refuses_a_different_config_home(self):
         other = self.root / 'other-config'
-        calls = self.calls[:]
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(other)}):
             with self.assertRaisesRegex(ValueError, 'XDG_CONFIG_HOME must match'):
-                service.install(self.config, deliver=True)
+                service.install(self.config)
         self.assertFalse(other.exists())
-        self.assertEqual(self.fragment.read_bytes(), fragment)
-        self.assertEqual(self.calls, calls)
+        self.assertEqual(self.calls, [])
 
     def test_rejects_mismatched_manager_state_home_before_publishing(self):
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
