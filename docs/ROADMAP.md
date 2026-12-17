@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-494:** Log-mode `may-start`, `next` and `launch` use a live GitHub
+repository identity check instead of collecting PR and queue inventory.
+Configured read Apps must verify the repository without stock fallback;
+unknown identity and budget deferral still withhold admission. Status and
+supervisor visibility are unchanged.
+
 **TASK-485:** Both review recipes give Git-less reviewers the runner's verified
 ancestry result for the pinned target and head. Acceptance and publication
 still recheck ancestry. Consumer re-sync is Main-owned.
