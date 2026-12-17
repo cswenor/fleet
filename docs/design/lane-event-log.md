@@ -111,6 +111,7 @@ environments.
 | `DISPATCHED` | `startup_unconfirmed` | `UNCONFIRMED` | `reason`; retains accepted identity |
 | `DISPATCHED`, `UNCONFIRMED` | `reconcile_started` | `STARTED` | `proof` established by reconciliation |
 | `STARTED` | `parked` | `PARKED` | `resume_note` confirmed durable, with pushed WIP |
+| `STARTED`, `UNCONFIRMED` | `abandon` | `ABANDONED` | `evidence`: exact identity, `ABANDONED`, non-empty proof of witnessed outside close, publication drain and Pad custody; no completion |
 | `STARTED`, `PARKED` | `retire_intent` | `RETIRING` | `intent`: guarded exit on the exact active attempt |
 | `DISPATCHED`, `UNCONFIRMED`, `STARTED`, `PARKED`, `RETIRING` | `settled_outcome` | `SETTLED` | `evidence`: `EXITED`; `NEVER-STARTED` only from `DISPATCHED` or `UNCONFIRMED` |
 | `RETIRING` | `reconcile_retirement_aborted` | previous `STARTED` or `PARKED` | `evidence`: `EXIT-NOT-APPLIED` |
@@ -153,6 +154,13 @@ one of these `state` values:
 - `CLEAN`: the exact shell is positively clean.
 - `WITNESSED-CLOSED`: positive proof that the exact terminal closed, not merely
   absent from inventory.
+
+`ABANDONED` is terminal. [Outside-exit replacement](../main/replace-slot.md)
+retains the old log and checkout and withholds admission while that key stays
+configured. Create-only enrollment records `import_free` at sequence one
+on a different, vacant key, binding its worktree and abandoned predecessor.
+Only an explicit config replacement followed by ordinary admission permits a
+new launch. The old OMP directory is forensic, not successor input.
 
 `SETTLED` remains occupied whether the invocation exited or never started.
 Commit it before obtaining shell proof, even if a recent shell observation

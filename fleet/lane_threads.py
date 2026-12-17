@@ -315,6 +315,22 @@ def _inspect_git(slot, args, *, text=True):
     return run([*_GIT, *args], slot, text=text, require_silent_stderr=True)
 
 
+def _backup_checkout(lane, slot, note_lines, *, operation):
+    backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
+
+    def verify_backup(head):
+        line = f'{backup} {head}'
+        refs = _inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
+        if line + ' ' not in refs.splitlines() or line not in note_lines:
+            raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
+
+    branch, head = _clean_checkout(
+        lane, slot, verify_backup, operation=operation,
+        dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
+    )
+    return branch, head, backup
+
+
 def _clean_checkout(lane, slot, verify_head, *, operation, dirty_error):
     launch = lane.request
 

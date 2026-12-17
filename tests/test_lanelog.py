@@ -89,6 +89,7 @@ PREFIXES = {
     'DISPATCHED': ('reserve', 'dispatch_intent', 'dispatch_accepted'),
     'UNCONFIRMED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'startup_unconfirmed'),
     'STARTED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started'),
+    'ABANDONED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'abandon'),
     'PARKED': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked'),
     'RETIRING': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'retire_intent'),
     'parked-retiring': ('reserve', 'dispatch_intent', 'dispatch_accepted', 'started', 'parked',
@@ -123,6 +124,7 @@ CASES = {
                             {'DISPATCHED': 'UNCONFIRMED'}),
     'reconcile_started': (PROVEN, {'DISPATCHED': 'STARTED', 'UNCONFIRMED': 'STARTED'}),
     'parked': (PARK, {'STARTED': 'PARKED'}),
+    'abandon': (outcome('ABANDONED'), {'STARTED': 'ABANDONED', 'UNCONFIRMED': 'ABANDONED'}),
     'retire_intent': ({'launch_id': 'A', 'intent': {
         'mode': 'exit', 'terminal': 'pane', 'incarnation': 'incarnation'}},
                       {'STARTED': 'RETIRING', 'PARKED': 'RETIRING'}),

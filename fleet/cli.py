@@ -49,6 +49,15 @@ def main():
                     help='Run-bound Main retires a proven terminal error; requires --resume-note and --evidence')
     p.add_argument('--resume-note', help='exact Pad resume comment ID for --error-ended')
     p.add_argument('--evidence', help='non-secret evidence for --attest-pr, --attest-no-pr or --error-ended')
+    p = sub.add_parser('abandon-slot', help='Run-bound Main permanently fences an exact outside-exit log-mode slot')
+    p.add_argument('--slot', required=True)
+    p.add_argument('--launch', required=True)
+    p.add_argument('--seq', type=int, required=True)
+    p.add_argument('--approval', required=True, help='exact Pad owner approval and outside-close witness comment ID')
+    p.add_argument('--custody', required=True, help='exact Pad Main custody and publication drain comment ID')
+    p = sub.add_parser('enroll-slot', help='Run-bound Main enrolls a different vacant log-mode worktree, create-only')
+    p.add_argument('--slot', required=True)
+    p.add_argument('--replaces', required=True, help='canonical path of the configured ABANDONED slot')
     p = sub.add_parser('restart', description='A merge-based same-ref restart requires a Pad comment '
                        'starting with "TASK-N handoff: Next-Action: <action>" after the merge.')
     p.add_argument('ref')
@@ -234,7 +243,7 @@ def main():
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
-                                    'relays', 'critical-path', 'review-bot'):
+                                    'relays', 'critical-path', 'review-bot', 'abandon-slot', 'enroll-slot'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')
@@ -248,6 +257,14 @@ def main():
             from . import lane_cutover
             result = (lane_cutover.claims(c, pad_ref=args.pad_ref) if args.cutover_command == 'claims'
                       else lane_cutover.attest(c, args.digest, args.evidence, pad_ref=args.pad_ref))
+            print(json.dumps(result, indent=2))
+            return 0
+        if args.command in ('abandon-slot', 'enroll-slot'):
+            from . import lane_replacement
+            result = (lane_replacement.abandon(c, args.slot, args.launch, args.seq,
+                                               args.approval, args.custody)
+                      if args.command == 'abandon-slot'
+                      else lane_replacement.enroll(c, args.slot, args.replaces))
             print(json.dumps(result, indent=2))
             return 0
         if args.command == 'retire':

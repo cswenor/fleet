@@ -213,18 +213,7 @@ def _error_ended(c, lane, slot, resume_note, attestation):
         if missing:
             raise ValueError(f'{operation} requires a dedicated "MESSAGE_ID: disposition" line in the Pad note for: '
                              + ', '.join(missing))
-    backup = f'refs/heads/fleet-backup/{lane.ref}-{lane.launch_id}'
-
-    def verify_backup(head):
-        line = f'{backup} {head}'
-        refs = lane_threads._inspect_git(slot, ('for-each-ref', '--format=%(refname) %(objectname) %(symref)', backup))
-        if line + ' ' not in refs.splitlines() or line not in note_lines:
-            raise ValueError(f'{operation} requires a direct local backup at HEAD and a matching Pad line: {line}')
-
-    branch, head = lane_threads._clean_checkout(
-        lane, slot, verify_backup, operation=operation,
-        dirty_error=f'{operation} requires a clean tracked worktree; preserve tracked WIP locally first',
-    )
+    branch, head, backup = lane_threads._backup_checkout(lane, slot, note_lines, operation=operation)
     return {'launch_id': lane.launch_id, 'ref': lane.ref, 'branch': branch, 'head': head,
             'backup_ref': backup, 'resume_note': resume_note, 'outstanding_steering': outstanding,
             'attestation': attestation}

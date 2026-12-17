@@ -52,6 +52,18 @@ def _cutover_workspace_error(c, lane):
     return None
 
 
+_ENROLLMENT_SOURCE = 'outside_exit_enrollment'
+
+
+def _recorded_worktree(lane):
+    if lane.request:
+        return lane.request.get('worktree')
+    proof = (lane.evidence or {}).get('proof', {})
+    if proof.get('source') == _ENROLLMENT_SOURCE:
+        return proof['worktree']
+    return None
+
+
 def _launch_observation(current):
     return {'launch_id': current.launch_id, 'observed_slot': current.slot,
             'observed_seq': current.seq, 'observed_session_id': current.session_id}
@@ -143,6 +155,7 @@ _TRANSITIONS = {
     'startup_unconfirmed': (('DISPATCHED',), 'UNCONFIRMED', 'launch_id reason'),
     'reconcile_started': (('DISPATCHED', 'UNCONFIRMED'), 'STARTED', 'launch_id proof'),
     'parked': (('STARTED',), 'PARKED', 'launch_id resume_note'),
+    'abandon': (('STARTED', 'UNCONFIRMED'), 'ABANDONED', 'launch_id evidence'),
     'retire_intent': (('STARTED', 'PARKED'), 'RETIRING', 'launch_id intent'),
     'settled_outcome': (_POST_DISPATCH, 'SETTLED', 'launch_id evidence'),
     'reconcile_retirement_aborted': (('RETIRING',), None, 'launch_id evidence'),
@@ -320,6 +333,12 @@ def _apply(current, event):
             cutover_pad_workspace = evidence['proof'].get('pad_workspace')
             if not _text(cutover_pad_workspace):
                 raise LaneLogError('LEGACY-RELEASED requires an attested Pad workspace')
+        elif evidence['proof'].get('source') == _ENROLLMENT_SOURCE:
+            proof = evidence['proof']
+            if (not all(_text(proof.get(key)) for key in ('worktree', 'actor', 'run', 'replaces', 'abandoned_launch'))
+                    or proof['replaces'] == slot
+                    or type(proof.get('abandoned_seq')) is not int or proof['abandoned_seq'] < 1):
+                raise LaneLogError('slot enrollment requires an exact, different abandoned predecessor')
     if kind == 'resolve_legacy_input':
         evidence = payload['evidence']
         if (evidence.get('disposition') not in ('not_applied', 'applied_and_settled')
@@ -327,6 +346,12 @@ def _apply(current, event):
             raise LaneLogError('legacy native input requires a settled disposition and proof')
         _validate_import_resolution(current, evidence, slot)
         return replace(current, seq=seq, phase=destination, input_resolution=evidence, last_event=kind)
+    if kind == 'abandon':
+        evidence = payload['evidence']
+        _validate_exact(current, evidence)
+        if (evidence.keys() != {'session_id', 'terminal', 'incarnation', 'disposition', 'proof'}
+                or evidence['disposition'] != 'ABANDONED'):
+            raise LaneLogError('abandon requires an ABANDONED observation, not completion')
     if kind in ('settled_outcome', 'reconcile_retirement_aborted'):
         evidence = payload['evidence']
         _validate_exact(current, evidence)
@@ -513,3 +538,19 @@ def locked(c, slot, wait_seconds=0, *, existing=False):
               os.open(path, flags | os.O_CREAT, 0o600))
         with os.fdopen(fd, 'a+b', buffering=0) as file:
             yield _LockedLog(file, key)
+
+
+def _enroll(c, slot, observe):
+    """Observe vacancy under the slot lease, then create the log exclusively."""
+    with state.slot_lock(c, slot, wait_seconds=15, track_holder=False):
+        key = state.slot_key(slot)
+        path = state.directory(c) / (key + '.jsonl')
+        if os.path.lexists(path):
+            raise ValueError('slot already has a Fleet log; enrollment never overwrites it')
+        proof = observe()
+        fd = os.open(path, os.O_APPEND | os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'a+b', buffering=0) as file:
+            return _LockedLog(file, key).append('import_free', {
+                'observed_slot': key, 'observed_seq': 0,
+                'evidence': {'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': proof},
+            }, expected_seq=0)

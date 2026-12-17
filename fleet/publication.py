@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 
+from . import state
 from .review_bot_api import APIError, GitHub, app_client
 from .review_bot_apps import verify_app, verify_installation
 from .review_bot_ruleset import (RepositoryMergeMethodUnavailable, RulesetMergeMethodUnavailable,
@@ -135,12 +136,23 @@ def _observed(c, pr, head, pull):
     return receipt
 
 
+def _outside_exit_lock(c):
+    return state.lock(c, 'outside-exit-publication', track_holder=False)
+
+
 def arm(c, pr, head):
     """Reverify protection and live PR, then arm using a separate Builder token.
 
     Independent verdict / exact-head Main RELEASE remain builder/Main governance,
     not fabricated receipts. Pending CI and App approval are enforced by GitHub.
     """
+    if c.get('lane_log') == 'log':
+        with _outside_exit_lock(c):
+            return _arm(c, pr, head)
+    return _arm(c, pr, head)
+
+
+def _arm(c, pr, head):
     if type(pr) is not int or pr < 1:
         raise ValueError('PR must be a positive integer')
     if not isinstance(head, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', head):

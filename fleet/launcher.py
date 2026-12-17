@@ -518,6 +518,8 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
                     folds[path] = _imported_lane(c, other, path)
         except FileNotFoundError:
             raise ValueError(f'launch withheld: slot {path} has no complete lane import') from None
+        if folds[path].phase == 'ABANDONED':
+            raise ValueError(f'launch withheld: remove permanently ABANDONED slot {path} from builder.slots')
     if requested is not None and folds[requested].phase != 'FREE':
         raise ValueError(f'launch withheld: slot {requested} is {folds[requested].phase}')
     if any(f.phase in ('LEGACY_UNRESOLVED', 'LEGACY_INPUT_PENDING', 'DISPATCHING', 'RETIRING')
@@ -620,11 +622,19 @@ def _log_slot_admission(c, inventory, folds, requested):
                                 if lane.phase == 'FREE' and Path(path).is_dir()), None)
     if not chosen or not Path(chosen).is_dir():
         raise ValueError('log mode requires an existing Orca worktree in the configured slot')
-    _exact_tree(inventory, chosen)
-    if folds[chosen].released_completion is not None:
+    lane = folds[chosen]
+    _log_tree(inventory, chosen, lane)
+    if lane.released_completion is not None:
         from .steering import _main_terminal
         _main_terminal(c, operation='launch into a retired slot')
     return chosen
+
+
+def _log_tree(inventory, path, lane):
+    tree = _exact_tree(inventory, path)
+    if (worktree := lanelog._recorded_worktree(lane)) and worktree != tree['id']:
+        raise ValueError('launch withheld: registered worktree differs from the enrollment')
+    return tree
 
 
 def log_proposal_preflight(c):
@@ -650,7 +660,7 @@ def log_proposal_lanes(c):
             reasons.append('slot directory is missing')
         else:
             try:
-                _exact_tree(inventory, path)
+                _log_tree(inventory, path, lane)
             except ValueError as error:
                 reasons.append(str(error))
         slots.append({'path': path, 'reasons': reasons})

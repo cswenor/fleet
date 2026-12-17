@@ -5,7 +5,8 @@ from . import lanelog, state
 
 
 _LABEL = 'lane-log capacity preview (partial; full admission unchanged)'
-_UNCLASSIFIED = {'LEGACY_INPUT_PENDING': 'legacy native input is unresolved',
+_UNCLASSIFIED = {'ABANDONED': 'remove this permanently abandoned path from builder.slots',
+                 'LEGACY_INPUT_PENDING': 'legacy native input is unresolved',
                  'LEGACY_UNRESOLVED': 'legacy ownership is unresolved',
                  'DISPATCHING': 'dispatch input is unresolved',
                  'RETIRING': 'retirement input is unresolved'}
@@ -32,7 +33,7 @@ def supervise(c, inventory):
         trees = [w['id'] for w in inventory['worktrees'] if w['path'] == path]
         if len(trees) != 1 or not trees[0]:
             return 'slot has no unique registered Orca worktree'
-        worktree = (lane.request or {}).get('worktree')
+        worktree = lanelog._recorded_worktree(lane)
         if worktree and trees[0] != worktree:
             return 'registered Orca worktree differs from the lane log'
         panes = [p for p in inventory['panes'] if p['path'] == path]

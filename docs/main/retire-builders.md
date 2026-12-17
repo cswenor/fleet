@@ -161,8 +161,9 @@ observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
 Never `/exit` a log-mode builder by hand. Escalate a proven outside exit to
-Main for [owner-approved completed-lane recovery](outside-exit.md). Unknown
-or unfinished lanes stay occupied. Any **owner-approved per-project rollback**
+Main for [completed-lane recovery](outside-exit.md) or
+[permanent abandonment](replace-slot.md). Unknown lanes stay occupied.
+Any **owner-approved per-project rollback**
 must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
 before legacy admission resumes. The switch alone does not settle a pending
 action or make legacy files current.

@@ -153,8 +153,14 @@ supervisor visibility are unchanged.
 **TASK-497 (following TASK-489):** [Owner-approved recovery after an outside exit](main/outside-exit.md)
 requires the exact attempt's canonical settled result and guarded retirement's
 completion proof before both settlement and release. A merge alone cannot
-free the lane. Unfinished, PARK and uncertain launches stay on their existing
-paths. TASK-495 tracks automation; rollout is separate.
+free the lane. PARK keeps its existing path; uncertain exit still holds.
+Rollout is separate.
+
+**TASK-495:** [Permanent outside-exit slot replacement](main/replace-slot.md)
+preserves unfinished work and ends the old lane without releasing it.
+Run-bound Main can enroll a different vacant path only after owner-approved
+abandonment. The successor never reads the old OMP journal. Publication
+drain and affirmative Pad custody are required; rollout is separate.
 
 **TASK-485:** Both review recipes give Git-less reviewers the runner's verified
 ancestry result for the pinned target and head. Acceptance and publication
