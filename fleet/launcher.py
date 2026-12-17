@@ -510,6 +510,9 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
     if run(['git', 'branch', '--show-current'], slot, env=env).removesuffix('\n') != branch:
         raise ValueError(f'launch withheld: prepared checkout no longer has expected branch {branch}')
     if not keep_uncommitted:
+        index = run(['git', 'ls-files', '-v', '-z'], slot, env=env, text=False)
+        if re.search(rb'(?:^|\x00)[a-zS] ', index):
+            raise ValueError('launch withheld: cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
         _require_clean_tracked(slot, env)
 
 

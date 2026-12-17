@@ -737,6 +737,21 @@ class RestartTests(unittest.TestCase):
 
         hook.unlink()
         git('restore', '--staged', '--worktree', 'RULES.md')
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            with self.subTest(flag=flag):
+                git('update-index', '--' + flag, 'RULES.md')
+                rules.write_text('hidden')
+                self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+                code, _, error = launch_cli()
+                self.assertEqual(code, 2, error)
+                self.assertIn('cannot prove tracked cleanliness', error)
+                self.assertEqual(git('branch', '--show-current'), branch)
+                self.assertEqual(rules.read_text(), 'hidden')
+                self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+                self.assertEqual(journal.read_bytes(), seed)
+                self.assertEqual((self.sent, self.created), ([], 0))
+                git('update-index', '--no-' + flag, 'RULES.md')
+                git('restore', '--worktree', 'RULES.md')
         admin = link_scratch_git_directory(slot, slot.parent)
         backlink = admin / 'gitdir'
         backlink.write_text(str(slot.parent / 'sibling' / '.git') + '\n')
