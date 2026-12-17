@@ -134,6 +134,11 @@ class MainObservationTests(unittest.TestCase):
         self.assertEqual(observe(screen={'tail': ['garbled']})['state'], 'unknown')
         self.assertEqual(observe(screen={'tail': ['dev@host:~/project$']})['state'], 'suspect')
 
+    def test_shell_prompt_after_narrow_footer_reports_suspect(self):
+        screen = ' ⠋ 31h > 📁 …ters ▶─────────49%┃─────1M ×21─\n╰─\n   dev@host:~/project$'
+        result = self.observe(screen)
+        self.assertEqual((result['state'], result['reason']), ('suspect', 'bare shell prompt'))
+
     def test_shell_crash_and_healthy_ui(self):
         self.assertEqual(self.observe('dev@host:~/project$')['state'], 'suspect')
         crash = '[Uncaught Exception] Error: Native shell returned an invalid execution trace'
