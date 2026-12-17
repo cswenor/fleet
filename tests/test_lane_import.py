@@ -129,6 +129,11 @@ class LaneImportTests(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         guide = repo / '.omp/skills/fleet/references/onboarding.md'
         seed = dedent(guide.read_text().split('   ```bash\n   umask 077\n', 1)[1].split('   ```', 1)[0])
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        wrong_python = bin_dir / 'python3'
+        wrong_python.write_text('#!/bin/sh\nprintf "wrong python interpreter\\n" >&2\nexit 98\n')
+        wrong_python.chmod(0o700)
         config = self.root / 'fleet.yml'
         config.write_text(json.dumps({
             'version': 1, 'repo': 'team/fleet', 'root': str(self.root), 'lane_log': 'log',
@@ -151,8 +156,9 @@ for slot in c['builder']['slots']:
             with self.subTest(name=name):
                 home = self.root / name
                 home.mkdir()
-                env = {**os.environ, 'HOME': str(home), 'CONFIG': str(config),
-                       'REPO': 'team/fleet', 'TMPDIR': str(home), 'PYTHONPATH': str(repo)}
+                env = {**os.environ, 'HOME': str(home), 'CONFIG': str(config), 'FLEET_PYTHON': sys.executable,
+                       'REPO': 'team/fleet', 'TMPDIR': str(home), 'PYTHONPATH': str(repo),
+                       'PATH': os.pathsep.join((str(bin_dir), os.environ['PATH']))}
                 if value is None:
                     env.pop('XDG_STATE_HOME', None)
                 else:
