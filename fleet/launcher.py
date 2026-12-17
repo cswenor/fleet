@@ -194,8 +194,8 @@ def _checkout_target_conflicts(slot, entries, tracked):
         if not entry:
             continue
         metadata, path = entry.split(b'\t', 1)
-        if path in tracked:
-            continue  # Clean tracked leaves are not user-path collisions.
+        if path in tracked or metadata.startswith(b'160000 '):
+            continue  # Tracked leaves and separately checked gitlinks are not collisions.
         parent = path.rpartition(b'/')[0]
         if parent not in parents:
             continue
@@ -226,17 +226,49 @@ def _checkout_target_conflicts(slot, entries, tracked):
     return leaves, collapsed, inspect
 
 
+def _check_occupied_gitlinks(slot, paths):
+    for path in sorted(paths):
+        disk = slot
+        parts = path.split(b'/')
+        try:
+            for part in parts[:-1]:
+                disk = os.path.join(disk, part)
+                if not stat.S_ISDIR(os.lstat(disk).st_mode):
+                    break  # Never follow a symlink outside the lane.
+            else:
+                disk = os.path.join(disk, parts[-1])
+                if _checkout_path_occupied(disk):
+                    raise ValueError(f'task branch checkout withheld: occupied submodule path '
+                                     f'{os.fsdecode(path)!r}; move it aside and retry')
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ValueError(f'task branch checkout withheld: cannot inspect submodule path '
+                             f'{os.fsdecode(path)!r}; clear or move it aside and retry') from exc
+
+
+def _checkout_path_occupied(path):
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
+        return True
+    with os.scandir(path) as entries:
+        return next(entries, None) is not None
+
+
 def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_piece=False):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
-    tracked = set()
+    tracked, gitlinks = set(), set()
     for tree in ('HEAD', destination):
         args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
         entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
-        if next_piece and re.search(rb'(?:^|\x00)160000 ', entries):
-            raise ValueError(reason)
+        for match in re.finditer(rb'(?:^|\x00)160000 [^\x00\t]+\t([^\x00]+)', entries):
+            if next_piece:
+                raise ValueError(reason)
+            gitlinks.add(match[1])
         if check_collisions and tree == 'HEAD':
             tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
     slot = os.fsencode(slot)
+    if gitlinks:
+        _check_occupied_gitlinks(slot, gitlinks)
     leaves, collapsed, inspect = (_checkout_target_conflicts(slot, entries, tracked)
                                   if check_collisions else (set(), set(), set()))
     if not next_piece and not inspect:

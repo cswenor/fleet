@@ -1844,6 +1844,52 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), target)
         self.assertTrue((self.root / 'saved-cache/user-pipe').is_fifo())
 
+    def test_ordinary_checkout_refuses_occupied_gitlinks_in_either_branch(self):
+        vendor = self.slot / 'vendor'
+        branch = 'task-123-fix-branch'
+        commit = self.git('rev-parse', 'HEAD').strip()
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{commit},vendor')
+        self.git('commit', '-m', 'track an uninitialized gitlink')
+        gitlink_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '-c', branch)
+        self.git('rm', '--cached', 'vendor')
+        if vendor.is_dir():
+            vendor.rmdir()
+        vendor.write_text('replacement file')
+        self.git('add', 'vendor')
+        self.git('commit', '-m', 'replace gitlink with file')
+        replacement_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+
+        if not vendor.exists():
+            vendor.mkdir()
+        (vendor / 'local').write_text('kept')
+        os.mkfifo(vendor / 'pipe')
+        (vendor / 'empty').mkdir()
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), gitlink_head)
+                self.assertEqual((vendor / 'local').read_text(), 'kept')
+                self.assertTrue((vendor / 'pipe').is_fifo())
+                self.assertTrue((vendor / 'empty').is_dir())
+
+        vendor.rename(self.root / 'saved-vendor')
+        vendor.mkdir()
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+        self.assertEqual(vendor.read_text(), 'replacement file')
+        self.git('branch', 'task-124-fix-branch', 'main')
+        for dry_run in (True, False):
+            with self.subTest(destination_gitlink=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    launcher._prepare_branch(self.c, 'TASK-124', self.pad_item, str(self.slot), dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+                self.assertEqual(vendor.read_text(), 'replacement file')
+
     def test_ordinary_checkout_does_not_read_unrelated_ignored_directory(self):
         cache = self.slot / 'cache'
         cache.mkdir()

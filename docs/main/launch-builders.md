@@ -51,10 +51,10 @@ current task-branch ref matches) keeps the exact branch and committed/unpushed W
 without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
-and protected by a fixed builder-prompt instruction. A checkout can refuse
-at an existing populated directory where the target records a submodule,
-even if Git itself would leave that directory in place. Move the conflicting
-path aside without discarding user data, then retry.
+and protected by a fixed builder-prompt instruction. A branch switch refuses
+a submodule path in either branch if it holds a file, symlink, special file,
+or any directory entries. Move the conflicting path aside without discarding
+user data, then retry.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
