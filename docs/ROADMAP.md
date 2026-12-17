@@ -156,6 +156,13 @@ concurrent changes to refs or checkout state during a Fleet command, and
 deliberate tampering are unsupported. Legacy `--keep-uncommitted`, fresh-piece
 and PARK behavior are unchanged.
 
+**TASK-509:** [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+defaults to ship-first decision rights, real CI and an Evermore-shaped
+instruction pack. Linux bring-up pins saved resets off before any agent starts,
+then proves two vacant log-mode lanes with observation-only supervision.
+The Clear Intent setup is the precedent; existing projects keep their policies.
+Hardened activation for a brand-new systemd unit is tracked in TASK-514.
+
 **TASK-505:** [Manual log-mode cross-repo builders](main/cross-repo-bot.md)
 can PARK pushed bot WIP with a Pad-pinned branch and head. Fleet verifies
 clean tracked files and inventories untracked files in both checkouts. Main

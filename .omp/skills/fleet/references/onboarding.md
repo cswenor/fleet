@@ -1,8 +1,10 @@
 # Onboard / update a project
 
-Owner chooses the project and rollout. No public registry publication without
-owner approval. Use the Fleet source checkout and a clean target project; inspect
-existing target files and preserve local customization before copying updates:
+For a brand-new Linux project, use [ship-first setup](#setting-up-a-new-project).
+For an existing project, preserve its decision rights, local customization and
+lane history. Owner chooses the project and rollout. No public registry
+publication without owner approval. Use the Fleet source checkout and a clean
+target project:
 
 ```sh
 mkdir -p /path/to/project/.omp/skills/fleet
@@ -58,7 +60,7 @@ File existence alone is not proof.
    every configured `autoRedeem*` to be `no`. Arrange authorized corrections
    before starting sessions; see [saved reset policy](quota-and-park.md)
    for processes still running a replaced binary.
-6. Run `fleet status`, `fleet may-start --json`, then approved
+6. **Legacy only:** Run `fleet status`, `fleet may-start --json`, then approved
    `fleet install-service` (delivery off). On Linux verify
    `systemctl --user is-active fleet-owner-project.service`; on macOS use the
    [LaunchAgent running-state and PID check](macos-onboarding.md). On both,
@@ -69,3 +71,132 @@ File existence alone is not proof.
    central outage must not stop local supervision.
 
 On macOS also apply the [platform-specific steps](macos-onboarding.md).
+
+## Setting up a new project
+
+One operator (Fleet Main) sets up a project; never run two setups for the same repository at once.
+
+Ask the owner only for the GitHub organization, visibility and what the
+product is (including any stated non-negotiables). Derive the repo slug and
+record those answers as scope. Default everything within that scope: Main
+chooses stack, integrations, deployment and scope within the plan. No
+owner questionnaire or launch hold for Main-owned decisions. If later work
+actually requires spending, accounts/credentials or a change to a product
+non-negotiable, get that approval for the affected work only. This is not
+permission for paid resources, a shared-runtime restart or a cross-project rollout.
+
+1. **Seed Pad and instructions before any project agent session.** Bootstrap
+   the project's Pad workspace with a plan, process lessons and an actionable
+   first task; set `workspace` in the repo's `.pad.toml`. Install Fleet from the
+   pinned source checkout as above. Copy the
+   contents of [`templates/new-project`](../templates/new-project/) to the
+   new repository root, including dot directories, and install the skill and
+   unchanged unadvised overlay as above. Render the `{{…}}` bindings: project
+   slug, Pad workspace, private Fleet config path, plan/lessons refs, threat
+   model and CI check names. Main writes `docs/design-brief.md` from the
+   product answer and chooses the concrete stack, toolchain and verification.
+   Name actors and protected assets in the threat model; do not inherit another
+   project's assumptions. Keep the root instructions, OMP router and separate
+   decision-rights doc. Before **any** agent session (even a discovery probe),
+   verify the checked-in `.omp/config.yml` pins `autoRedeem`, `autoRedeem5h`,
+   `autoRedeemWeekly` and `autoRedeemFable` to quoted `'no'` for both
+   `codexResets` and `claudeResets`, and `codexResets.expirySalvage: false`.
+   Check the effective settings and raw legacy keys as above; do not start if
+   an override can spend. Keep `composer.predictions: false`.
+2. **Seed GitHub.** Create the repo in the confirmed organization and
+   visibility, with `main` and the rendered policy as the target.
+   Bring up CI with the real stack build/test
+   commands; no speculative keyword greps. For a docs-only seed with no
+   stack yet, check committed changes for whitespace, not a pretend build.
+   On PRs check out the PR head (`github.event.pull_request.head.sha` in
+   GitHub Actions) with full history and set `CI_BASE` to the PR's base SHA
+   (`github.event.pull_request.base.sha`). Run
+   `git diff --check "${CI_BASE:?missing PR base SHA}"...HEAD`; a missing
+   or unfetched base fails CI. On `main` pushes check the committed tree with
+   `git diff --check "$(git hash-object -t tree /dev/null)" HEAD`.
+   Protect `main` with squash-only PRs, strict required CI
+   using the actual check producer, and no force push, deletion or bypass.
+   Verify the live rules and check names. Default to manual publication:
+   independent review, required CI and exact-head Main GO; no Review Bot
+   or automatic arming. Only P0/P1 findings block; log smaller issues as
+   Pad follow-ups. An independent WITHHOLD still blocks until Main resolves
+   it; severity labels don't waive it. Required gates and product invariants still apply.
+3. **Register only the project's two lanes.** Use the stock Orca CLI guide.
+   Register the checkout with `orca repo add --path "$ROOT" --json`. From a
+   dedicated Main shell at that root, create and bind one project Run with
+   `orca orchestration run-create --objective "$PRODUCT" --json`. Use the
+   observed repo ID, Main terminal and Run, not IDs copied from another project.
+   Run `orca worktree create --repo "id:$REPO_ID" --no-parent --name "$LANE1" --json`
+   once for the first lane and once with `"$LANE2"` for the second, without an
+   agent. Record the exact paths. Close the shells Orca auto-creates in those
+   lanes with `orca terminal close --terminal HANDLE --json` only after verifying
+   the exact pane is a clean unused Run-unbound shell with no child or jobs.
+   Re-list with `orca worktree list --repo "id:$REPO_ID" --json` and
+   `orca terminal list --limit 1000 --json`; require a complete roster with
+   one exact worktree and no panes in each lane. Keep the Main shell.
+4. **Create the new project's private config and empty lane history.** Fill
+   the sample's project/Pad/Orca bindings, set `lane_log: log`,
+   `publication.mode: manual`, `builder.max: 2`,
+   `builder.rules_file: .omp/AGENTS.md`, and the two exact slot paths.
+   Keep the default Sol medium builder and no Review Bot or Central by
+   default. Use the log-mode builder prompt rather than copying a legacy
+   footer with wake, reopen or restart instructions; remove the example
+   `builder.footer` and keep Fleet's generated log-mode directions. Keep the
+   live config outside Git at mode 0600 and credentials out of config files.
+   For a genuinely new project, with no legacy state or running supervisor,
+   seed from an **empty** private scratch directory on the same host. For a
+   project with prior state use the approved migration path; never seed empty
+   logs over existing state. Run from the pinned Fleet source checkout using
+   the Python interpreter for that Fleet install:
+
+   ```bash
+   umask 077
+    STATE="${XDG_STATE_HOME:-$HOME/.local/state}/fleet/${REPO/\//--}"
+    mkdir -m 0700 -p "$(dirname "$STATE")" &&
+    python3 -c 'from pathlib import Path
+   import sys
+   dest = Path(sys.argv[1])
+   if any(p.name.casefold() == dest.name.casefold() for p in dest.parent.iterdir()):
+       sys.exit("Fleet state name already exists; stop and follow Repository name reuse")' "$STATE" &&
+    mkdir -m 0700 "$STATE" &&
+    SCRATCH=$(mktemp -d) &&
+    python3 -c 'import json, sys
+   from fleet.config import load
+   from fleet.lane_import import import_legacy
+   c = load(sys.argv[1], require_orca=False)
+   rows = import_legacy(c, sys.argv[2])
+   print(json.dumps(rows, indent=2))
+   sys.exit(not rows or any(r != {"phase": "FREE", "seq": 1} for r in rows.values()))' \
+     "$CONFIG" "$SCRATCH" &&
+   install -m 0600 "$SCRATCH"/slot-*.jsonl "$SCRATCH"/slot-*.lock "$STATE/"
+   ```
+
+   `CONFIG` is absolute and `REPO` is exactly the configured `owner/project`.
+   Reject any existing exact or case-only state name, even a dangling symlink;
+   follow [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
+   instead of seeding. The final `mkdir` also refuses an exact path that
+   appeared after the check. Verify both log/lock pairs; stop on partial setup
+   and reconcile before starting a writer.
+5. **Verify lane vacancy and hand off activation.** Run plain
+   `fleet --config "$CONFIG" status --json`. Require both `.lane_log.lanes[]`
+   to be `FREE` at sequence 1, no lane errors, and
+   `.lane_log.lane_capacity_available == true`. File-only FREE is not enough;
+   native FREE proves lane vacancy, not supervisor activation.
+
+   **On a clean host, stop here.** Fleet Main provisions the project's
+   log-mode unit before the supervisor or Main starts. Hardened activation
+   for a brand-new unit is tracked in TASK-514.
+
+   Only for a separately provisioned unit whose repository identity has
+   been verified, follow the service step of
+   [Import, verify, then switch](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch):
+   use `lane-log.conf` with `serve --no-deliver`; never run `install-service`
+   in log mode. Require a fresh matching supervisor snapshot before moving on.
+6. **Start Main in its bound terminal.** Run omp at the project root with
+   `--model anthropic/claude-opus-5-5 --thinking high`; do not use agy as
+   orchestrator. Retain the actual startup model/effort and prove the installed
+   skill is discovered as above. Log mode is observation-only: Main uses
+   native inbox waits and builders arm `watch-pr`; no supervisor wake or
+   PR relays. Main confirms each `fleet launch` only after normal admission
+   and watch-readiness checks pass; no further owner setup decision is needed
+   for eligible work within the plan.
