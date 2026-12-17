@@ -193,6 +193,13 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertIn('requires --no-deliver' if args[0] == 'serve' else
                               'command unavailable in disposable log mode', err)
 
+    def test_log_mode_installer_refuses_delivery_without_systemd_mutations(self):
+        with patch('fleet.service.run') as command:
+            code, _, err = self.run_cli('install-service', '--deliver')
+        self.assertEqual(code, 2)
+        self.assertIn('does not allow --deliver', err)
+        command.assert_not_called()
+
     def proposal_cli(self, tasks, *, list_error=None):
         def pad(_, group, verb, *args):
             if (group, verb) == ('item', 'list'):

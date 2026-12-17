@@ -359,6 +359,17 @@ An explicit `PATH` in `--environment-file` overrides the filtered service PATH; 
 The service survives terminal exit; host reboot requires a user manager at boot
 (ask the host administrator to enable lingering if necessary).
 
+On Linux, `fleet install-service` with `lane_log: log` provisions **only a
+new** observation-only user service; `--deliver` is refused. Install Fleet
+on PATH first. Fleet checks for existing unit files, drop-ins and dependency
+directories, refreshes the manager while the name is absent, and refuses
+unexpected dependencies or a different effective unit. It starts and verifies
+the service before enabling it. Check for a fresh matching supervisor snapshot
+before launching builders. If provisioning fails after creating files, reconcile
+that unit before retrying; the command never overwrites it. Do not edit units
+or reload the manager concurrently with provisioning. For existing services
+use the [cutover runbook](docs/main/lane-cutover.md#import-verify-then-switch).
+
 ### macOS host (TASK-36)
 
 macOS installation and actual Mac/Orca runtime acceptance are complete; see

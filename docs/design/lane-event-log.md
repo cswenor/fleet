@@ -737,8 +737,9 @@ verification or rollout requirements. Auto-merge projects use the
 This does not change `review-bot init`: in log mode it bootstraps Apps and
 labels without switching the project's publication policy.
 
-Normal service installation remains legacy-only. Main coordinates an
-owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)
+On Linux, [`install-service`](../../README.md#supervisor-and-launch) provisions
+a new observation-only log-mode unit. For an existing service, Main coordinates
+an owner-approved project flip using the [live cutover runbook](../main/lane-cutover.md)
 after the [disposable rehearsal](../main/installation.md#rehearse-lane-log-migration-and-rollback).
 Never run old writers alongside log authority. Task-thread and delivery
 receipts are separate protocols, not lane authority.

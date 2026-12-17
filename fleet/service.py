@@ -12,9 +12,13 @@ from .service_env import service_path
 
 
 def install(c, deliver=False, environment_file=None):
+    log_mode = c.get('lane_log') == 'log'
+    if log_mode and (deliver or not sys.platform.startswith('linux')):
+        raise ValueError('log-mode installation requires Linux systemd and does not allow --deliver')
     name = 'fleet-' + re.sub(r'[^a-zA-Z0-9_.-]', '-', c['repo']) + '.service'
     result = _install(name, ['--config', c['_path'], 'serve'] + ([] if deliver else ['--no-deliver']),
-                      c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file)
+                      c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file,
+                      new_log_unit=log_mode)
     return {**result, 'delivery_enabled': deliver, 'config': c['_path']}
 
 
@@ -43,28 +47,32 @@ def install_central(c, environment_file):
     raise ValueError('central service did not become ready; inspect fleet-central.service')
 
 
-def _install(unit_name, arguments, directory, description, environment_file=None):
+def _install(unit_name, arguments, directory, description, environment_file=None, *, new_log_unit=False):
     if sys.platform == 'darwin':
         return launchd.install(unit_name, arguments, directory, environment_file)
     if not sys.platform.startswith('linux'):
         raise ValueError('service installation unsupported on this platform')
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
-    units.mkdir(parents=True, exist_ok=True)
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
     if executable is None:
+        if new_log_unit:
+            raise ValueError('install Fleet on PATH before provisioning a log-mode service')
         # Source checkout install: keep code at this stable path. No system Python mutation.
         executable = str(Path.home() / '.local/bin/fleet')
         Path(executable).parent.mkdir(parents=True, exist_ok=True)
         package_root = str(Path(__file__).resolve().parent.parent)
         Path(executable).write_text(f'#!{sys.executable}\nimport sys\nsys.path.insert(0, {package_root!r})\nfrom fleet.cli import main\nsys.exit(main())\n')
         Path(executable).chmod(0o755)
-    def quote(s, expand_dollars=False):
+    def literal(s):
         if any(ch in s for ch in ('\n', '\r', '\0')):
             raise ValueError('service values must not contain control characters')
-        result = s.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+        return s.replace('%', '%%')
+
+    def quote(s, expand_dollars=False):
+        result = literal(s).replace('\\', '\\\\').replace('"', '\\"')
         return '"' + (result.replace('$', '$$') if expand_dollars else result) + '"'
     args = [executable] + arguments
     working_directory = directory.replace('%', '%%')
@@ -76,14 +84,21 @@ def _install(unit_name, arguments, directory, description, environment_file=None
             raise ValueError('invalid service EnvironmentFile path')
         # EnvironmentFile is one literal path, not an ExecStart argv or Environment assignment.
         environment_directive = 'EnvironmentFile=' + environment_file.replace('%', '%%')
+    exec_start = ' '.join(quote(arg, expand_dollars=True) for arg in args)
+    fragment = units / unit_name
+    gate = units / (unit_name + '.d') / 'activation-approved'
+    condition = ''
+    if new_log_unit:
+        # A separate marker releases the condition without editing or reloading the verified unit.
+        condition = f'ConditionPathExists={literal(str(gate))}\n'
     unit = f'''[Unit]
 Description={description}
 After=default.target
-
+{condition}
 [Service]
 Type=simple
 WorkingDirectory={working_directory}
-ExecStart={' '.join(quote(a, expand_dollars=True) for a in args)}
+ExecStart={exec_start}
 Environment={quote('PATH=' + paths)}
 {environment_directive}
 Restart=on-failure
@@ -94,9 +109,108 @@ NoNewPrivileges=true
 [Install]
 WantedBy=default.target
 '''
-    (units / unit_name).write_text(unit)
-    run(['systemctl', '--user', 'daemon-reload'])
-    run(['systemctl', '--user', 'enable', unit_name])
-    run(['systemctl', '--user', 'restart', unit_name])
-    run(['systemctl', '--user', 'is-active', '--quiet', unit_name])
+    if new_log_unit:
+        _install_new_log(fragment, gate, unit, exec_start, args, directory)
+    else:
+        units.mkdir(parents=True, exist_ok=True)
+        fragment.write_text(unit)
+        _systemctl('daemon-reload')
+        _systemctl('enable', unit_name)
+        _systemctl('restart', unit_name)
+        _systemctl('is-active', '--quiet', unit_name)
     return {'unit': unit_name}
+
+
+def _systemctl(*args):
+    return run(['systemctl', '--user', *args])
+
+
+# Any dependency on the absent name is outside the new-unit contract.
+_REVERSE = ('RequiredBy', 'RequisiteOf', 'WantedBy', 'BoundBy', 'UpheldBy',
+            'ConflictedBy', 'ConsistsOf', 'TriggeredBy', 'OnSuccessOf', 'OnFailureOf',
+            'StopPropagatedFrom', 'ReloadPropagatedFrom')
+_EMPTY = (*_REVERSE, 'Wants', 'Requisite', 'BindsTo', 'PartOf', 'Upholds', 'Triggers',
+          'OnSuccess', 'OnFailure', 'PropagatesStopTo', 'PropagatesReloadTo', 'JoinsNamespaceOf')
+_INACTIVE = {'ActiveState': 'inactive', 'Job': ''}
+_ABSENT = {**_INACTIVE, 'LoadState': 'not-found', 'FragmentPath': '', 'DropInPaths': '',
+           'Transient': 'no', **dict.fromkeys(_EMPTY, ''), 'Conflicts': '', 'Before': '', 'After': ''}
+
+
+def _show(name, *properties):
+    return dict(line.split('=', 1) for line in
+                _systemctl('show', '--all', '--full', '--property=' + ','.join(properties), name).splitlines()
+                if '=' in line)
+
+
+def _require(name, observed, expected):
+    for prop, value in expected.items():
+        if observed.get(prop) != value:
+            raise ValueError(f'{name}: unexpected systemd {prop}; reconcile the unit before retrying')
+
+
+def _require_unused_name(fragment):
+    paths = _systemctl('show', '--property=UnitPath', '--value').split()
+    if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
+        raise ValueError('could not verify the systemd user unit search path')
+    for directory in paths:
+        for suffix in ('', '.d', '.wants', '.requires'):
+            path = Path(directory) / (fragment.name + suffix)
+            try:
+                path.lstat()  # A dangling symlink also owns the name.
+            except FileNotFoundError:
+                continue
+            raise ValueError(f'not a new systemd unit: {path} already exists')
+
+
+def _install_new_log(fragment, gate, unit, exec_start, args, directory):
+    name = fragment.name
+    _require_unused_name(fragment)
+    # A condition prevents execution, not dependency jobs. Reload before exposing
+    # a startable definition, so stale Upholds/Conflicts cannot stop an incumbent.
+    _systemctl('daemon-reload')
+    _require_unused_name(fragment)
+    _require(name, _show(name, *_ABSENT), _ABSENT)
+
+    fragment.parent.mkdir(parents=True, exist_ok=True)
+    gate.parent.mkdir()
+    drop_in = gate.parent / 'lane-log.conf'
+    with drop_in.open('x') as out:
+        out.write(f'[Service]\nExecStart=\nExecStart={exec_start}\n')
+    with fragment.open('x') as out:
+        out.write(unit)
+
+    expected = {**_INACTIVE, 'LoadState': 'loaded', 'Id': name, 'Names': name,
+                'FragmentPath': str(fragment), 'DropInPaths': str(drop_in),
+                'Transient': 'no', 'NeedDaemonReload': 'no', 'UnitFileState': 'disabled',
+                'DefaultDependencies': 'yes', 'WorkingDirectory': directory,
+                'RequiresMountsFor': directory, 'Type': 'simple', 'Slice': 'app.slice',
+                **dict.fromkeys(_EMPTY, ''), 'Conflicts': 'shutdown.target', 'Before': 'shutdown.target'}
+    properties = (*expected, 'ExecStart', 'Requires', 'After')
+    observed = _show(name, *properties)
+    if observed.get('LoadState') == 'not-found':
+        # Some managers keep the negative name cache until another reload.
+        _systemctl('daemon-reload')
+        observed = _show(name, *properties)
+    _require(name, observed, expected)
+
+    # WorkingDirectory can add ordering edges to mounted ancestors. No other
+    # edges are allowed beyond the user service defaults and After=default.target.
+    default_after = {'app.slice', 'basic.target', 'default.target'}
+    after = set(observed.get('After', '').split())
+    if not default_after <= after or set(observed.get('Requires', '').split()) != {'app.slice', 'basic.target'}:
+        raise ValueError(f'{name}: unexpected systemd default dependencies')
+    mounts = after - default_after
+    if mounts:
+        ancestors = run(['systemd-escape', '--path', '--suffix=mount',
+                         *(str(path) for path in (Path(directory), *Path(directory).parents))])
+        if not mounts <= set(ancestors.split()):
+            raise ValueError(f'{name}: unexpected systemd After dependencies')
+    argv = ' '.join(arg.replace('$', '$$') for arg in args)
+    prefix = f'{{ path={args[0]} ; argv[]={argv} ; ignore_errors=no ; '
+    if not re.fullmatch(re.escape(prefix) + r'[^{}]* \}', observed.get('ExecStart', '')):
+        raise ValueError(f'{name}: unexpected systemd ExecStart; refusing to start')
+
+    gate.touch(exist_ok=False)
+    _systemctl('start', name)
+    _systemctl('is-active', '--quiet', name)
+    _systemctl('enable', name)

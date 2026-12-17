@@ -170,7 +170,7 @@ def main():
     t.add_argument('--reason', required=True)
     t.add_argument('--timeout', type=int, default=120, help='bounded idle wait, 1–600 seconds')
     p = sub.add_parser('install-service')
-    p.add_argument('--deliver', action='store_true', help='enable durable inbox messages')
+    p.add_argument('--deliver', action='store_true', help='enable durable inbox messages (legacy only)')
     p.add_argument('--environment-file', help='private service token file (macOS: literal KEY=value)')
     sub.add_parser('central-serve')
     p = sub.add_parser('central-install-service')
@@ -241,7 +241,7 @@ def main():
                 raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
-                                    'relays', 'critical-path', 'review-bot'):
+                                    'relays', 'critical-path', 'review-bot', 'install-service'):
                 raise ValueError('command unavailable in disposable log mode until full cutover')
         elif args.command == 'thread' and args.thread_command in ('ready', 'needs-next') and args.pr is not None:
             raise ValueError('thread ready/needs-next --pr is available only in disposable log mode')

@@ -221,7 +221,7 @@ taking another copy. Never edit receipts to manufacture vacancy.
    drop-in that clears `ExecStart=` and repeats the installed command with
    `serve --no-deliver`. For live Central publishing, append `--push-status`
    to the `ExecStart` in the `lane-log.conf` drop-in. Do not run
-   `install-service` in log mode. Preserve the existing environment-file drop-in. Reload
+   `install-service` on this existing unit. Preserve the existing environment-file drop-in. Reload
    and start only this project's unit. Verify the effective arguments, fresh
    snapshot, and inventory-checked FREE at the live path before unfreezing.
 4. From bound Main, select an eligible fresh task manually. Run plain

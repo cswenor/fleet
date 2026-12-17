@@ -1,0 +1,126 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fleet import service
+from fleet.commands import CommandError
+
+
+class LogServiceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.units = self.root / 'systemd/user'
+        self.vendor = self.root / 'vendor'
+        self.vendor.mkdir()
+        self.name = 'fleet-owner-project.service'
+        self.fragment = self.units / self.name
+        self.drop_in = self.units / (self.name + '.d') / 'lane-log.conf'
+        self.marker = self.drop_in.with_name('activation-approved')
+        self.config = {'repo': 'owner/project', 'root': '/project', '_path': '/private/fleet.yml', 'lane_log': 'log'}
+        self.calls = []
+        self.absent = {}
+        self.effective = {}
+        self.cache_miss = False
+        self.active = True
+        for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
+                     patch.object(service.sys, 'platform', 'linux'),
+                     patch.object(service.shutil, 'which', return_value='/bin/fleet'),
+                     patch.object(service, 'run', side_effect=self.systemctl)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def systemctl(self, argv):
+        self.assertEqual(argv[:2], ['systemctl', '--user'])
+        verb = argv[2]
+        if '--property=UnitPath' in argv:
+            return f'{self.units} {self.vendor}\n'
+        if verb == 'daemon-reload':
+            self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
+        elif verb == 'show':
+            keys = argv[5].split('=', 1)[1].split(',')
+            data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no'}
+            if self.fragment.exists() and not (self.cache_miss and 'reload-staged' not in self.calls):
+                self.assertFalse(self.marker.exists())
+                self.calls.append('verify')
+                data.update(LoadState='loaded', Id=self.name, Names=self.name,
+                            FragmentPath=str(self.fragment), DropInPaths=str(self.drop_in),
+                            UnitFileState='disabled', NeedDaemonReload='no', DefaultDependencies='yes',
+                            WorkingDirectory='/project', RequiresMountsFor='/project', Type='simple',
+                            Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
+                            Before='shutdown.target', After='app.slice basic.target default.target',
+                            ExecStart=('{ path=/bin/fleet ; argv[]=/bin/fleet --config /private/fleet.yml '
+                                       'serve --no-deliver ; ignore_errors=no ; start_time=[n/a] ; '
+                                       'stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'))
+                data.update(self.effective)
+            elif not self.fragment.exists():
+                self.calls.append('check-absent')
+                data.update(self.absent)
+            return '\n'.join(f'{key}={data.get(key, "")}' for key in keys)
+        else:
+            self.calls.append(verb)
+            if verb == 'start':
+                self.assertTrue(self.marker.is_file())
+                self.assertIn(f'ConditionPathExists={self.marker}\n', self.fragment.read_text())
+                self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
+                                 'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" "--no-deliver"\n')
+            elif verb == 'is-active' and not self.active:
+                raise CommandError('systemctl exited 3')
+        return ''
+
+    def test_verifies_before_start_and_enables_only_after_active(self):
+        self.assertFalse(service.install(self.config)['delivery_enabled'])
+        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify', 'start', 'is-active', 'enable'])
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            service.install(self.config)
+        self.assertEqual(self.calls.count('start'), 1)
+
+    def test_refuses_all_existing_unit_paths_including_dangling_links(self):
+        for directory in (self.units, self.vendor):
+            directory.mkdir(parents=True, exist_ok=True)
+            for suffix in ('', '.d', '.wants', '.requires'):
+                with self.subTest(directory=directory, suffix=suffix):
+                    path = directory / (self.name + suffix)
+                    path.symlink_to(self.root / 'missing')
+                    with self.assertRaisesRegex(ValueError, 'already exists'):
+                        service.install(self.config)
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(self.calls, [])
+                    path.unlink()
+
+    def test_refuses_reverse_dependencies_while_name_is_still_absent(self):
+        for prop in ('UpheldBy', 'ConflictedBy', 'WantedBy', 'RequiredBy', 'TriggeredBy'):
+            with self.subTest(prop=prop):
+                self.absent = {prop: 'incumbent.service'}
+                self.calls.clear()
+                with self.assertRaisesRegex(ValueError, prop):
+                    service.install(self.config)
+                self.assertEqual(self.calls, ['reload-absent', 'check-absent'])
+                self.assertFalse(self.fragment.exists())
+
+    def test_refuses_effective_unit_mismatch_before_releasing_gate(self):
+        for props in ({'FragmentPath': '/other/unit'}, {'DropInPaths': '/other/override.conf'},
+                      {'ExecStart': '/bin/fleet serve'}, {'Conflicts': 'incumbent.service shutdown.target'},
+                      {'ConflictedBy': 'incumbent.service'}, {'After': 'incumbent.service'},
+                      {'Requires': 'basic.target app.slice incumbent.service'}):
+            with self.subTest(props=props), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                self.units = Path(tmp) / 'systemd/user'
+                self.fragment = self.units / self.name
+                self.drop_in = self.units / (self.name + '.d') / 'lane-log.conf'
+                self.marker = self.drop_in.with_name('activation-approved')
+                self.effective = props
+                self.calls.clear()
+                with patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp}), self.assertRaises(ValueError):
+                    service.install(self.config)
+                self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify'])
+                self.assertFalse(self.marker.exists())
+
+    def test_negative_cache_fallback_does_not_skip_verification(self):
+        self.cache_miss = True
+        self.active = False
+        with self.assertRaises(CommandError):
+            service.install(self.config)
+        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'reload-staged', 'verify', 'start', 'is-active'])
