@@ -15,6 +15,8 @@ checkout is still present. The checkout must contain the compatible helper
 baseline, with unchanged private helper sources and successful imports.
 If an upgrade changes a required helper, re-vendor a compatible Fleet skill.
 Unverifiable or incompatible install: **STOP; keep the lane occupied**.
+The preflight guards against version drift in a normally operated installation,
+not deliberate tampering with checkout metadata, timestamps or bytecode.
 Keep `PATH`, the Python environment and the installation unchanged throughout
 recovery.
 
@@ -45,6 +47,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -101,6 +104,10 @@ def verify_entry_point(checkout):
             'Installed Fleet entry point did not load from the verified checkout')
 
 
+# Do not read stale bytecode from the installed checkout or write new caches.
+bytecode_cache = tempfile.TemporaryDirectory(prefix='fleet-outside-exit-')
+sys.pycache_prefix = bytecode_cache.name
+sys.dont_write_bytecode = True
 verify_entry_point(preflight())
 from fleet.commands import orca
 from fleet.lane_reconcile import _OUTSIDE_EXIT_SOURCE
