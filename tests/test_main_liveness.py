@@ -139,6 +139,15 @@ class MainObservationTests(unittest.TestCase):
         result = self.observe(screen)
         self.assertEqual((result['state'], result['reason']), ('suspect', 'bare shell prompt'))
 
+    def test_pasted_shell_prompt_in_nonempty_draft_keeps_main_up(self):
+        screen = ' π > ◑ Sol > idle\n╰─ queued one\n   dev@host:~/project$'
+        self.assertEqual(health.omp_ui(screen), 'draft')
+        self.assertEqual(self.observe(screen)['state'], 'up')
+
+    def test_shell_shaped_continuation_after_blank_composer_is_unknown(self):
+        screen = ' π > 📁 …ters ▶──49%\n╰─   \n   dev@host:~/project$'
+        self.assertEqual(health.omp_ui(screen), 'unknown')
+
     def test_shell_crash_and_healthy_ui(self):
         self.assertEqual(self.observe('dev@host:~/project$')['state'], 'suspect')
         crash = '[Uncaught Exception] Error: Native shell returned an invalid execution trace'
