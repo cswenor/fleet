@@ -69,3 +69,13 @@ File existence alone is not proof.
    central outage must not stop local supervision.
 
 On macOS also apply the [platform-specific steps](macos-onboarding.md).
+
+## Find the installed Fleet checkout
+
+Use the absolute Fleet source checkout the project supervisor actually runs.
+Find it from the supervisor unit's `WorkingDirectory` or `ExecStart` (follow
+any launcher to its source), or the project's documented installation path.
+Read the named runbook there and run Fleet steps with that checkout's code by
+absolute path. Keep the clean checkout unchanged during the procedure. If the
+checkout or named runbook cannot be verified locally, **stop**; do not use a
+consumer checkout, a downloaded runbook, or a separately installed executable.

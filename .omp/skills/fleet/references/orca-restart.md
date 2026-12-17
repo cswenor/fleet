@@ -2,9 +2,10 @@
 
 Distinct from `fleet restart` (one builder). Builders never restart Orca.
 TASK-13's 2026-11-10 live service restart preserved terminal handles and omp
-processes: PTYs run outside the service. Consult Fleet's
-[restart-and-verify runbook](https://github.com/cswenor/fleet/blob/b304ddb707e05c6f3b4405644c3f9d61bfad7534/docs/orca-feature-map.md#task-80-restart-runbook-restart-verify-report)
-and owner-approved host procedure; a different host/version still requires its
+processes: PTYs run outside the service. Read “TASK-80 restart runbook” in
+`docs/orca-feature-map.md` from the
+[installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout),
+plus the owner-approved host procedure. A different host/version requires its
 own evidence.
 
 1. Main obtains owner approval and gives every affected project Main notice.

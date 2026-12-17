@@ -140,10 +140,12 @@ afterward may be submitted.
 ### Builder exited outside Fleet
 
 Never type `/exit` into a log-mode builder by hand. For a positively witnessed
-outside exit, Run-bound Main uses the [bundled owner-approved recovery procedure](outside-exit.md)
-only with prior owner approval on Pad, fresh local exit and vacancy proofs,
-quiescent publication and exact launch completion. Unknown or unfinished work
-stays occupied; preserve the checkout, journals and thread receipts.
+outside exit, Run-bound Main reads `docs/main/outside-exit.md` from the
+[installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout),
+never from GitHub or a vendored copy. Run every Fleet step from that same
+absolute checkout. If the checkout or runbook is missing, **stop and keep the
+lane occupied**. Prior owner approval on Pad, fresh exit and vacancy proofs,
+quiescent publication and exact launch completion are still required.
 
 ### Disposable builder stopped with an error
 
@@ -198,12 +200,12 @@ for a fresh session on the clean same-task branch, subject to all launch gates.
 
 ### Legacy builder stopped with an error
 
-Fleet Main's interim guidance below refers to the
-[Fleet runbook](https://github.com/cswenor/fleet/blob/922d84c73618403ceda0fefe29773f4ec0665f3d/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
-not a file required in a consumer checkout. This records incident guidance,
-not a retirement authorization. An error is not completion. Leave the lane
-occupied and escalate to Main if any input, work, or steering is in flight,
-unaccounted for, or could change before exit. Do not retry ambiguous input.
+Read “Manual recovery after agent_prompt_blocked” in `docs/main/retire-builders.md`
+from the [installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout).
+This is incident guidance, not retirement authorization. An error is not
+completion. Leave the lane occupied and escalate to Main if any input, work, or
+steering is in flight, unaccounted for, or could change before exit. Do not retry
+ambiguous input.
 
 1. Keep unpublished commits on a durable local ref, or push them only to a
    separate backup ref such as `refs/heads/fleet-backup/<TASK>-<launch-id>`.

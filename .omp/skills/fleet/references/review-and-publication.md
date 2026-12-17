@@ -249,8 +249,8 @@ trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflo
 Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
 queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
 merge method from `publication.merge_method`. Dry-run exposes effective values;
-live protection must match. See the [Main runbook](https://github.com/cswenor/fleet/blob/89df0109a4b87ac2f0811fed8660c73c1983c659/docs/main/auto-merge.md#native-merge-queue)
-for API ranges.
+live protection must match. For API ranges see `docs/main/auto-merge.md` in the
+[installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout).
 Main rollback disarms/dequeues with verified removal, sets false and reviews/reapplies
 the ruleset, restoring `codex-review`. Only the selected Fleet-owned ruleset is migrated.
 Plan human approval count 0:

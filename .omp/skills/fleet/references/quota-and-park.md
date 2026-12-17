@@ -14,7 +14,8 @@ log mode. Push that branch before PARK. If you cannot do this without losing or
 overwriting work, ask Main through the task thread before parking. Name the
 intended resume branch and its full pushed SHA in the Pad note. The note does
 not select Fleet's checkout; Main confirms the intended checkout and completion
-path in the [next handoff](https://github.com/cswenor/fleet/blob/f87c533f2bf2ef09e803c134a906fd5e56037869/docs/main/launch-builders.md#brief-and-launch-builders).
+path in `docs/main/launch-builders.md` from the
+[installed Fleet checkout](onboarding.md#find-the-installed-fleet-checkout).
 PARK records completion and settles the attempt without a merged PR. PARKED
 attempts cannot send FRESH-READY.
 Then end the turn with a final message and do nothing else: no further tool calls,
