@@ -160,8 +160,9 @@ result for any next step; exit settlement and vacancy are separate
 observations. Missing or conflicting evidence keeps the lane occupied.
 Do not retry `launch` or `retire` to obtain another native receipt.
 
-There is no override for an inconclusive native outcome. If the lane is stuck,
-retain its log and escalate to Main. Any **owner-approved per-project rollback**
+Never `/exit` a log-mode builder by hand. Escalate a proven outside exit to
+Main for [owner-approved completed-lane recovery](outside-exit.md). Unknown
+or unfinished lanes stay occupied. Any **owner-approved per-project rollback**
 must meet the [quiescence and reconciliation barrier](installation.md#rehearse-lane-log-migration-and-rollback)
 before legacy admission resumes. The switch alone does not settle a pending
 action or make legacy files current.
@@ -189,9 +190,9 @@ assistant message or a thread result does not prove an empty omitted composer.
    Do not guess a pts, use sudo, or send a terminal query as input.
    Native `tail` length is not frame height; `tailRows.trailingSpaces` is not
    right-edge padding. The installed CLI exposes no authoritative frame geometry.
-3. **Recovery A — Main-only, owner-approved finished-builder exception.**
-   Main's TASK-88 ruling `msg_a0b4555866e0` records four manual recoveries and
-   permits this path only for finished builders. Verify the current launch's
+3. **Recovery A — legacy only, Main-only, owner-approved.**
+   Log mode: never send input; hold and escalate. TASK-88's exception is
+   for finished legacy builders only. Verify the current launch's
    settled completion receipt (or matching merged PR plus finished Pad task),
    canonical final assistant stop, live session lease, exact foreground OMP
    PID/starttime/pts and terminal incarnation. The exact pane must be done/idle,

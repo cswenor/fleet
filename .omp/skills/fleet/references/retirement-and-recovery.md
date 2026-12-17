@@ -129,6 +129,14 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+### Builder exited outside Fleet
+
+Never type `/exit` into a log-mode builder by hand. For a positively witnessed
+outside exit, Run-bound Main uses the [owner-approved recovery procedure](https://github.com/cswenor/fleet/blob/main/docs/main/outside-exit.md)
+only with prior owner approval on Pad, fresh local exit and vacancy proofs,
+quiescent publication and exact launch completion. Unknown or unfinished work
+stays occupied; preserve the checkout, journals and thread receipts.
+
 ### Disposable builder stopped with an error
 
 Use durable steering and cooperative PARK if the builder can still act.
