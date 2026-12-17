@@ -212,13 +212,26 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
         raise ValueError(f'{name}: unexpected systemd ExecStart; refusing to start')
 
     gate.touch(exist_ok=False)
+    enabling = False
     try:
         # Keep ordering, but don't enqueue dependency jobs for this one start.
-        # An incumbent can load with Conflicts= after show without any file edits.
         _systemctl('start', '--job-mode=ignore-requirements', name)
         _systemctl('is-active', '--quiet', name)
         _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
-    except (CommandError, OSError, ValueError):
-        gate.unlink()
-        raise
-    _systemctl('enable', '--no-reload', name)
+        enabling = True
+        _systemctl('enable', '--no-reload', name)
+    except (CommandError, OSError, ValueError) as error:
+        try:
+            gate.unlink()
+            _systemctl('stop', '--job-mode=ignore-dependencies', name)
+            if enabling:
+                # The enable command may have created links before it reported failure.
+                _systemctl('disable', '--no-reload', name)
+            observed = _show(name, *_INACTIVE)
+            if observed.get('ActiveState') == 'failed':
+                _systemctl('reset-failed', name)
+                observed = _show(name, *_INACTIVE)
+            _require(name, observed, _INACTIVE)
+        except (CommandError, OSError, ValueError) as cleanup:
+            raise ValueError(f'{name}: activation refused ({error}); cleanup unverified ({cleanup})') from cleanup
+        raise ValueError(f'{name}: activation refused ({error}); unit stopped and disabled; files retained') from error

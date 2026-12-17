@@ -29,6 +29,8 @@ class LogServiceTests(unittest.TestCase):
         self.exec_ok = True
         self.late_conflict = False
         self.incumbent_active = True
+        self.candidate_active = self.candidate_enabled = False
+        self.enable_ok = True
         for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
                      patch.object(service.sys, 'platform', 'linux'),
                      patch.object(service.shutil, 'which', return_value='/bin/fleet'),
@@ -46,7 +48,10 @@ class LogServiceTests(unittest.TestCase):
         elif verb == 'show':
             keys = argv[5].split('=', 1)[1].split(',')
             data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no'}
-            if self.marker.exists():
+            if 'stop' in self.calls:
+                self.calls.append('check-stopped')
+                data['ActiveState'] = 'active' if self.candidate_active else 'inactive'
+            elif self.marker.exists():
                 self.calls.append('check-started')
                 if self.late_conflict:
                     data['ConflictedBy'] = 'incumbent.service'
@@ -76,12 +81,23 @@ class LogServiceTests(unittest.TestCase):
                     self.incumbent_active = False
                 if not self.exec_ok and '\nType=exec\n' in text:
                     raise CommandError('systemctl exited 1')
+                self.candidate_active = True
                 self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
                                  'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" "--no-deliver"\n')
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
-            elif verb == 'enable' and '--no-reload' not in argv:
-                self.calls.append('implicit-reload')
+            elif verb == 'enable':
+                self.candidate_enabled = True
+                if '--no-reload' not in argv:
+                    self.calls.append('implicit-reload')
+                if not self.enable_ok:
+                    raise CommandError('systemctl exited 1 after creating a link')
+            elif verb == 'stop':
+                self.candidate_active = False
+                if self.late_conflict and '--job-mode=ignore-dependencies' not in argv:
+                    self.incumbent_active = False
+            elif verb == 'disable':
+                self.candidate_enabled = False
         return ''
 
     def test_verifies_before_start_and_enables_only_after_active(self):
@@ -134,22 +150,33 @@ class LogServiceTests(unittest.TestCase):
 
     def test_late_conflict_does_not_stop_incumbent_or_enable_candidate(self):
         self.late_conflict = True
-        with self.assertRaisesRegex(ValueError, 'ConflictedBy'):
+        with self.assertRaisesRegex(ValueError, 'ConflictedBy.*stopped and disabled'):
             service.install(self.config)
         self.assertTrue(self.incumbent_active)
-        self.assertNotIn('enable', self.calls)
+        self.assertFalse(self.candidate_active)
+        self.assertFalse(self.candidate_enabled)
         self.assertFalse(self.marker.exists())
+        self.assertTrue(self.fragment.is_file())
 
     def test_exec_failure_never_enables(self):
         self.exec_ok = False
-        with self.assertRaises(CommandError):
+        with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
             service.install(self.config)
         self.assertNotIn('enable', self.calls)
+        self.assertFalse(self.marker.exists())
+
+    def test_partial_enable_failure_stops_and_disables_candidate(self):
+        self.enable_ok = False
+        with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
+            service.install(self.config)
+        self.assertFalse(self.candidate_active)
+        self.assertFalse(self.candidate_enabled)
         self.assertFalse(self.marker.exists())
 
     def test_negative_cache_fallback_does_not_skip_verification(self):
         self.cache_miss = True
         self.active = False
-        with self.assertRaises(CommandError):
+        with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
             service.install(self.config)
-        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'reload-staged', 'verify', 'start', 'is-active'])
+        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'reload-staged', 'verify', 'start',
+                                      'is-active', 'stop', 'check-stopped'])
