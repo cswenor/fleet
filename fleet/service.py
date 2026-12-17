@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 import time
-from .commands import run
+from .commands import CommandError, run
 from . import launchd
 from .service_env import service_path
 
@@ -91,12 +91,13 @@ def _install(unit_name, arguments, directory, description, environment_file=None
     if new_log_unit:
         # A separate marker releases the condition without editing or reloading the verified unit.
         condition = f'ConditionPathExists={literal(str(gate))}\n'
+    service_type = 'exec' if new_log_unit else 'simple'
     unit = f'''[Unit]
 Description={description}
 After=default.target
 {condition}
 [Service]
-Type=simple
+Type={service_type}
 WorkingDirectory={working_directory}
 ExecStart={exec_start}
 Environment={quote('PATH=' + paths)}
@@ -183,7 +184,7 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
                 'FragmentPath': str(fragment), 'DropInPaths': str(drop_in),
                 'Transient': 'no', 'NeedDaemonReload': 'no', 'UnitFileState': 'disabled',
                 'DefaultDependencies': 'yes', 'WorkingDirectory': directory,
-                'RequiresMountsFor': directory, 'Type': 'simple', 'Slice': 'app.slice',
+                'RequiresMountsFor': directory, 'Type': 'exec', 'Slice': 'app.slice',
                 **dict.fromkeys(_EMPTY, ''), 'Conflicts': 'shutdown.target', 'Before': 'shutdown.target'}
     properties = (*expected, 'ExecStart', 'Requires', 'After')
     observed = _show(name, *properties)
@@ -211,6 +212,13 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
         raise ValueError(f'{name}: unexpected systemd ExecStart; refusing to start')
 
     gate.touch(exist_ok=False)
-    _systemctl('start', name)
-    _systemctl('is-active', '--quiet', name)
-    _systemctl('enable', name)
+    try:
+        # Keep ordering, but don't enqueue dependency jobs for this one start.
+        # An incumbent can load with Conflicts= after show without any file edits.
+        _systemctl('start', '--job-mode=ignore-requirements', name)
+        _systemctl('is-active', '--quiet', name)
+        _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
+    except (CommandError, OSError, ValueError):
+        gate.unlink()
+        raise
+    _systemctl('enable', '--no-reload', name)

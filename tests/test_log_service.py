@@ -26,6 +26,9 @@ class LogServiceTests(unittest.TestCase):
         self.effective = {}
         self.cache_miss = False
         self.active = True
+        self.exec_ok = True
+        self.late_conflict = False
+        self.incumbent_active = True
         for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
                      patch.object(service.sys, 'platform', 'linux'),
                      patch.object(service.shutil, 'which', return_value='/bin/fleet'),
@@ -43,13 +46,16 @@ class LogServiceTests(unittest.TestCase):
         elif verb == 'show':
             keys = argv[5].split('=', 1)[1].split(',')
             data = {'LoadState': 'not-found', 'ActiveState': 'inactive', 'Transient': 'no'}
-            if self.fragment.exists() and not (self.cache_miss and 'reload-staged' not in self.calls):
-                self.assertFalse(self.marker.exists())
+            if self.marker.exists():
+                self.calls.append('check-started')
+                if self.late_conflict:
+                    data['ConflictedBy'] = 'incumbent.service'
+            elif self.fragment.exists() and not (self.cache_miss and 'reload-staged' not in self.calls):
                 self.calls.append('verify')
                 data.update(LoadState='loaded', Id=self.name, Names=self.name,
                             FragmentPath=str(self.fragment), DropInPaths=str(self.drop_in),
                             UnitFileState='disabled', NeedDaemonReload='no', DefaultDependencies='yes',
-                            WorkingDirectory='/project', RequiresMountsFor='/project', Type='simple',
+                            WorkingDirectory='/project', RequiresMountsFor='/project', Type='exec',
                             Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
                             Before='shutdown.target', After='app.slice basic.target default.target',
                             ExecStart=('{ path=/bin/fleet ; argv[]=/bin/fleet --config /private/fleet.yml '
@@ -64,16 +70,24 @@ class LogServiceTests(unittest.TestCase):
             self.calls.append(verb)
             if verb == 'start':
                 self.assertTrue(self.marker.is_file())
-                self.assertIn(f'ConditionPathExists={self.marker}\n', self.fragment.read_text())
+                text = self.fragment.read_text()
+                self.assertIn(f'ConditionPathExists={self.marker}\n', text)
+                if self.late_conflict and '--job-mode=ignore-requirements' not in argv:
+                    self.incumbent_active = False
+                if not self.exec_ok and '\nType=exec\n' in text:
+                    raise CommandError('systemctl exited 1')
                 self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
                                  'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" "--no-deliver"\n')
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
+            elif verb == 'enable' and '--no-reload' not in argv:
+                self.calls.append('implicit-reload')
         return ''
 
     def test_verifies_before_start_and_enables_only_after_active(self):
         self.assertFalse(service.install(self.config)['delivery_enabled'])
-        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify', 'start', 'is-active', 'enable'])
+        self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify', 'start', 'is-active',
+                                      'check-started', 'enable'])
         with self.assertRaisesRegex(ValueError, 'already exists'):
             service.install(self.config)
         self.assertEqual(self.calls.count('start'), 1)
@@ -117,6 +131,21 @@ class LogServiceTests(unittest.TestCase):
                     service.install(self.config)
                 self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify'])
                 self.assertFalse(self.marker.exists())
+
+    def test_late_conflict_does_not_stop_incumbent_or_enable_candidate(self):
+        self.late_conflict = True
+        with self.assertRaisesRegex(ValueError, 'ConflictedBy'):
+            service.install(self.config)
+        self.assertTrue(self.incumbent_active)
+        self.assertNotIn('enable', self.calls)
+        self.assertFalse(self.marker.exists())
+
+    def test_exec_failure_never_enables(self):
+        self.exec_ok = False
+        with self.assertRaises(CommandError):
+            service.install(self.config)
+        self.assertNotIn('enable', self.calls)
+        self.assertFalse(self.marker.exists())
 
     def test_negative_cache_fallback_does_not_skip_verification(self):
         self.cache_miss = True
