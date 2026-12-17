@@ -365,6 +365,8 @@ start if its config no longer specifies log mode. A legacy reinstall refuses
 to overwrite a unit with the log-mode drop-in. Install Fleet on PATH first.
 For a supervisor install, the shell and user manager must agree on the effective
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. The log service pins that state root.
+Fleet does not support a custom user manager unit search path or changes to its
+lookup environment outside Fleet, including via `import-environment` or `set-environment`.
 Fleet checks for existing unit files, drop-ins and dependency
 directories, refreshes the manager while the name is absent, and refuses
 unexpected dependencies or a different effective unit. It starts and verifies

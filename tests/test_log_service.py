@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import signal
@@ -15,7 +14,7 @@ class LogServiceTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.state_home = self.root / 'state storage'
+        self.state_home = self.root / "state's storage"
         self.manager = {'XDG_CONFIG_HOME': str(self.root), 'XDG_STATE_HOME': str(self.state_home)}
         self.units = self.root / 'systemd/user'
         self.vendor = self.root / 'vendor'
@@ -49,7 +48,11 @@ class LogServiceTests(unittest.TestCase):
         self.assertEqual(argv[:2], ['systemctl', '--user'])
         verb = argv[2]
         if verb == 'show-environment':
-            return json.dumps(self.manager)
+            assignments = []
+            for key, path in self.manager.items():
+                quoted = path.replace('\\', '\\\\').replace("'", "\\'")
+                assignments.append(f"{key}=$'{quoted}'")
+            return '\n'.join(assignments)
         if '--property=UnitPath' in argv:
             return f'{self.units} {self.vendor}\n'
         if verb == 'daemon-reload':

@@ -1,7 +1,6 @@
 """Install one non-privileged foreground supervisor per configured project."""
 from pathlib import Path
 import http.client
-import json
 import os
 import re
 import shutil
@@ -151,9 +150,14 @@ def _systemctl(*args, **kwargs):
 
 
 def _matching_service_homes(config_home):
-    manager = json.loads(_systemctl('show-environment', '--output=json', '--no-pager'))
-    if not isinstance(manager, dict):
-        raise ValueError('could not verify the systemd user environment')
+    manager = {}
+    for line in _systemctl('show-environment', '--no-pager').split('\n'):
+        key, sep, value = line.partition('=')
+        if sep and key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'):
+            path = _systemd_word(value)
+            if path is None:
+                raise ValueError(f'could not decode {key} from the systemd user environment')
+            manager[key] = path
     state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     defaults = {'XDG_CONFIG_HOME': '.config', 'XDG_STATE_HOME': '.local/state'}
     for key, shell_home in (('XDG_CONFIG_HOME', config_home), ('XDG_STATE_HOME', state_home)):
@@ -187,14 +191,17 @@ def _require(name, observed, expected):
             raise ValueError(f'{name}: unexpected systemd {prop}; reconcile the unit before retrying')
 
 
-def _single_mount_path(value):
-    # systemd's shell_maybe_quote encodes each array element independently.
-    # Require exactly one complete word; don't fold an extra mount into a path.
-    if re.fullmatch(r'[^"\\\s]+', value):
+def _systemd_word(value):
+    # shell_maybe_quote renders show-environment in POSIX ($'…') form and
+    # string-array elements in double quotes. Decode one word, never shell code.
+    if re.fullmatch(r"""[^'"\\\s]+""", value) or value == '':
         return value
-    quoted = re.fullmatch(r'"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"', value)
+    if value.startswith("$'"):
+        quoted = re.fullmatch(r"\$'((?:[^'\\]|\\[abfnrtv'\\]|\\[0-3][0-7]{2})*)'", value)
+    else:
+        quoted = re.fullmatch(r'"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"', value)
     if quoted:
-        escapes = dict(zip('abfnrtv"\\`$', '\a\b\f\n\r\t\v"\\`$'))
+        escapes = dict(zip('abfnrtv"\'\\`$', '\a\b\f\n\r\t\v"\'\\`$'))
         return re.sub(r'\\([0-3][0-7]{2}|.)',
                       lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else escapes[m[1]],
                       quoted[1])
@@ -245,7 +252,7 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
         _systemctl('daemon-reload')
         observed = _show(name, *properties)
     _require(name, observed, expected)
-    if _single_mount_path(observed.get('RequiresMountsFor', '')) != directory:
+    if _systemd_word(observed.get('RequiresMountsFor', '')) != directory:
         raise ValueError(f'{name}: unexpected systemd RequiresMountsFor; reconcile the unit before retrying')
 
     # WorkingDirectory can add ordering edges to mounted ancestors. No other
