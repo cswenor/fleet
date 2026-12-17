@@ -1353,7 +1353,10 @@ same-ref next piece planned by `restart`. Tracked modifications and staged
 changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
-moving or deleting them. A target checkout that conflicts with them refuses.
+moving or deleting them. An ordinary branch switch refuses pre-existing ignored
+or untracked paths in its way, including FIFOs and empty directories. Shared
+directories with disjoint paths are allowed. Move any reported local path aside
+and retry; do not edit the lane during checkout.
 For different-ref launches the launcher fetches origin and refuses
 detached or unpushed current work before switching. It creates
 `task-<n>-<title-slug>` from the exact `refs/remotes/origin/main` ref, or

@@ -1808,12 +1808,185 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         (self.slot / 'conflict').write_text('user content')
         before = self.git('write-tree')
-        with self.assertRaises(CommandError):
-            launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                     str(self.slot), dry_run=True)
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'conflict'"):
+            self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('write-tree'), before)
         self.assertEqual((self.slot / 'conflict').read_text(), 'user content')
+
+    def test_log_task_checkout_preserves_special_files_in_replaced_directory(self):
+        self.c['lane_log'] = 'log'
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        cache = self.slot / 'cache'
+        cache.write_text('target content')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache as a file')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('cache/\n')
+        cache.mkdir()
+        pipe = cache / 'user-pipe'
+        os.mkfifo(pipe)
+        empty = cache / 'empty'
+        empty.mkdir()
+
+        for path in (pipe, empty):
+            for dry_run in (True, False):
+                with self.subTest(path=path.name, dry_run=dry_run):
+                    with self.assertRaisesRegex(ValueError, f"would overwrite.*'cache/{path.name}'"):
+                        self.prepare(dry_run=dry_run)
+                    self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                    self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+                    self.assertTrue(path.is_fifo() if path == pipe else path.is_dir())
+            path.rename(self.root / path.name)
+        cache.rmdir()
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertTrue((self.root / pipe.name).is_fifo())
+        self.assertTrue((self.root / empty.name).is_dir())
+
+    def test_ordinary_checkout_refuses_occupied_gitlinks_in_either_branch(self):
+        vendor = self.slot / 'vendor'
+        branch = 'task-123-fix-branch'
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{self.base},vendor')
+        self.git('commit', '-m', 'track an uninitialized gitlink')
+        gitlink_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '-c', branch)
+        self.git('rm', '--cached', 'vendor')
+        if vendor.is_dir():
+            vendor.rmdir()
+        vendor.write_text('replacement file')
+        self.git('add', 'vendor')
+        self.git('commit', '-m', 'replace gitlink with file')
+        replacement_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+
+        vendor.mkdir(exist_ok=True)
+        (vendor / 'local').write_text('kept')
+        os.mkfifo(vendor / 'pipe')
+        (vendor / 'empty').mkdir()
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), gitlink_head)
+                self.assertEqual((vendor / 'local').read_text(), 'kept')
+                self.assertTrue((vendor / 'pipe').is_fifo())
+                self.assertTrue((vendor / 'empty').is_dir())
+
+        vendor.rename(self.root / 'saved-vendor')
+        vendor.write_text('user file at HEAD gitlink path')
+        for dry_run in (True, False):
+            with self.subTest(head_gitlink_file=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), gitlink_head)
+                self.assertEqual(vendor.read_text(), 'user file at HEAD gitlink path')
+        vendor.rename(self.root / 'saved-file')
+
+        vendor.mkdir()
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+        self.assertEqual(vendor.read_text(), 'replacement file')
+        self.git('branch', 'task-124-fix-branch', 'main')
+        for dry_run in (True, False):
+            with self.subTest(destination_gitlink=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    launcher._prepare_branch(self.c, 'TASK-124', self.pad_item, str(self.slot), dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+                self.assertEqual(vendor.read_text(), 'replacement file')
+
+    def test_ordinary_checkout_refuses_git_context_redirection_before_dirty_status(self):
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        (other / 'file').write_text('uncommitted elsewhere')
+        for dry_run in (True, False):
+            for key, value in (('GIT_WORK_TREE', other), ('GIT_DIR', other / '.git')):
+                with self.subTest(key=key, dry_run=dry_run), patch.dict(os.environ, {key: str(value)}):
+                    with self.assertRaisesRegex(ValueError, 'Git environment overrides.*' + key):
+                        self.prepare(dry_run=dry_run)
+        self.git('config', 'core.worktree', str(other))
+        for dry_run in (True, False):
+            with self.subTest(core_worktree=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, 'refuses configured core.worktree'):
+                    self.prepare(dry_run=dry_run)
+        self.git('config', '--unset', 'core.worktree')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('branch', '--list', 'task-123-fix-branch'), '')
+        self.assertEqual((other / 'file').read_text(), 'uncommitted elsewhere')
+        self.assertEqual((self.slot / 'file').read_text(), 'base')
+
+    def test_ordinary_checkout_does_not_read_unrelated_ignored_directory(self):
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        (cache / 'tracked').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache directory')
+        self.git('push', 'origin', 'main')
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.git('rm', 'cache/tracked')
+        cache.write_text('replacement file')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'replace cache directory')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        ignored = self.slot / 'private-cache'
+        (self.slot / '.git/info/exclude').write_text('private-cache/\n')
+        ignored.mkdir()
+        (ignored / 'local').write_text('untouched')
+        ignored.chmod(0)
+        self.addCleanup(ignored.chmod, 0o700)
+
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(cache.read_text(), 'replacement file')
+        ignored.chmod(0o700)
+        self.assertEqual((ignored / 'local').read_text(), 'untouched')
+
+    def test_ordinary_checkout_preserves_disjoint_entries_in_shared_directory(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        (cache / 'published').write_text('target')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'add target path within cache')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        cache.mkdir()
+        pipe = cache / 'pipe'
+        os.mkfifo(pipe)
+        (cache / 'empty').mkdir()
+
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual((cache / 'published').read_text(), 'target')
+        self.assertTrue(pipe.is_fifo())
+        self.assertTrue((cache / 'empty').is_dir())
+
+    def test_ordinary_checkout_preserves_ignored_file_saved_after_preflight(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        local = self.slot / 'user.env'
+        local.write_text('published')
+        self.git('add', 'user.env')
+        self.git('commit', '-m', 'track environment example')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('user.env\n')
+        run = launcher.run
+
+        def save_before_switch(args, *rest, **kwargs):
+            if args[:2] == ['git', 'switch']:
+                local.write_text('local bytes')
+            return run(args, *rest, **kwargs)
+
+        with patch.object(launcher, 'run', side_effect=save_before_switch), self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+        self.assertEqual(local.read_text(), 'local bytes')
 
     def test_rules_preflight_preserves_untracked_ignored_and_absolute_files(self):
         (self.slot / '.git/info/exclude').write_text('ignored-rules\n')
@@ -2161,7 +2334,7 @@ class BranchPreparationTests(unittest.TestCase):
         other = self.root / 'other'
         self.git('clone', '--branch', 'main', str(self.remote), str(other))
         self.git('config', 'core.worktree', str(other))
-        self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
+        self.assert_piece_refuses(piece, 'refuses configured core.worktree')
 
     def test_next_piece_rechecks_collisions_if_main_advances_after_preflight(self):
         piece = self.plan_piece(retired=True)
