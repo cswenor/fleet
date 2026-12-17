@@ -158,6 +158,25 @@ class MainObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(screen, process_inventory_truncated=True)['state'],
                          'unknown')
 
+    def test_captured_retained_omp_frame_after_exit_is_suspect(self):
+        # /exit left the identical frame in an isolated pane whose shell waited
+        # silently in read. IDs and screen text are masked; unrelated inventory
+        # rows are omitted, retaining every agent from the matching worktree.
+        captured = json.loads((Path(__file__).parent / 'fixtures' /
+                               'orca-retained-omp-frame.json').read_text())
+        handle = captured['terminal_show']['terminal']['handle']
+        responses = {
+            ('terminal', 'list'): captured['terminal_list'],
+            ('terminal', 'read', '--terminal', handle, '--screen'): captured['screen'],
+            ('worktree', 'ps'): captured['process_inventory'],
+            ('terminal', 'show', '--terminal', handle): captured['terminal_show'],
+        }
+        with patch.object(health, 'orca', side_effect=lambda _, *args: responses[args]):
+            result = health.coordinator({'coordinator': {'terminal': handle}})
+
+        self.assertEqual((result['state'], result['reason']),
+                         ('suspect', 'omp UI on screen but no omp process'))
+
     def test_pasted_shell_prompt_in_multiline_draft_keeps_main_up(self):
         for border in ('╰─', '╰─ queued one'):
             with self.subTest(border=border):
