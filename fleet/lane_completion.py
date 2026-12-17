@@ -14,18 +14,10 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
-_ACTION_TOKEN = re.compile(r'(?<!`)(`+)(?!`)(?P<code>.+?)(?<!`)\1(?!`)|[<>]')
-_ACTION_WRAPPER = re.compile(r'[_*~]+')
-_ACTION_ACRONYMS = ('tbd', 'tba', 'tbc', 'todo')
-_ACTION_ACRONYM_GAPS = re.compile(r'[.\s]+')
-_ACTION_PHRASE = r'placeholder|next\s+step|to\s+be\s+(?:determined|announced|decided|confirmed)'
-_ACTION_CODE_PHRASE = re.compile(_ACTION_PHRASE, re.I)
-# Match whole markers, not parts of underscored identifiers left after unwrapping.
+_ACTION_SEPARATOR = re.compile(r'[\W_]+')
 _ACTION_PLACEHOLDER = re.compile(
-    r'(?<![^\W_])(?<!_)(?:'
-    + '|'.join(r'[.\s]*'.join(marker) for marker in _ACTION_ACRONYMS)
-    + '|' + _ACTION_PHRASE + r')(?![^\W_]|_)',
-    re.I,
+    r'\b(?:t ?b ?[dac]|t ?o ?d ?o|placeholder|next step|'
+    r'to be (?:determined|announced|decided|confirmed))\b',
 )
 
 
@@ -186,48 +178,13 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
 
 def _has_concrete_action(action):
     # Only the declaration line counts; context below it cannot supply the action.
-    lines = action.splitlines()
-    if not lines:
+    first = next(iter(action.splitlines()), '')
+    if not any(char.isalpha() for char in first):
         return False
-    first = lines[0]
-    end = 0
-    openers, outside = [], []
-    for token in _ACTION_TOKEN.finditer(first):
-        outside.append(first[end:token.start()])
-        end = token.end()
-        if (code := token['code']) is not None:
-            # Code spans are atomic. None denotes actionable code, not prose.
-            outside.append(None if _has_code_action(code) else ' ')
-        elif token[0] == '<':
-            openers.append(len(outside))
-            outside.append('<')
-        elif openers:
-            del outside[openers.pop():]
-            outside.append(' ')
-        else:
-            outside.append('>')
-    if None in outside:
-        return True
-    outside.append(first[end:])
-    prose = _ACTION_WRAPPER.sub(_prose_delimiter, ''.join(outside))
-    # Numbered list markers are not an action.
-    return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', prose))
-
-
-def _has_code_action(code):
-    code = code.strip()
-    return (any(char.isalpha() for char in code)
-            and _ACTION_ACRONYM_GAPS.sub('', code).casefold() not in _ACTION_ACRONYMS
-            and not _ACTION_CODE_PHRASE.fullmatch(code))
-
-
-def _prose_delimiter(match):
-    start, end = match.span()
-    # An intraword underscore belongs to the identifier, not the markup.
-    if (match[0] == '_' and start and end < len(match.string)
-            and match.string[start - 1].isalnum() and match.string[end].isalnum()):
-        return '_'
-    return ' '
+    # Treat punctuation, including markup, as word separators. Any listed
+    # marker vetoes the line, even when it also contains real action text.
+    normalized = _ACTION_SEPARATOR.sub(' ', first.casefold())
+    return not _ACTION_PLACEHOLDER.search(normalized)
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):

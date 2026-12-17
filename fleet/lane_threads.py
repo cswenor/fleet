@@ -270,6 +270,18 @@ def _require_pushed(c, launch, head):
         raise ValueError('park requires HEAD pushed to the exact GitHub task branch')
 
 
+def _has_action_outside_placeholders(action):
+    depth = 0
+    for char in action:
+        if char == '<':
+            depth += 1
+        elif char == '>' and depth:
+            depth -= 1
+        elif depth == 0 and char.isalnum():
+            return True
+    return False
+
+
 def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=False):
     launch = lane.request
     workspace_id, item_id = launch.get('pad_workspace_id'), launch.get('pad_item_id')
@@ -292,8 +304,10 @@ def _resume_note(c, lane, resume_note, *, operation, require_concrete_action=Fal
     if (not any(ch.isalnum() for ch in action) or action.upper() == 'TBD'
             or re.fullmatch(r'<[^<>]+>', action)):
         raise ValueError(f'{operation} resume note must start with "{prefix} <next step>"')
-    if require_concrete_action and not lane_completion._has_concrete_action(action):
-        raise ValueError(f'{operation} resume note needs concrete Next-Action text outside placeholders')
+    if require_concrete_action and not (
+            _has_action_outside_placeholders(action) and lane_completion._has_concrete_action(action)):
+        raise ValueError(f'{operation} resume note needs a concrete Next-Action without listed markers '
+                         'and with text outside angle fields')
     if restart._timestamp(note['created_at']).timestamp() < lane.accepted_at + lane_completion._MARGIN:
         raise ValueError(f'{operation} resume note must be written at least 60 seconds after launch')
     return note['body']

@@ -50,9 +50,10 @@ log-mode proof, attest on line one with
 60 seconds after the merge or investigation handoff boundary. In disposable
 log mode, pass `--pr N` to `thread ready` or `thread needs-next` for merged work;
 omit it for a settled Pad-done investigation. Log-mode `ready` refuses a
-first-line action made only of template fields, numeric list markers, or common
-placeholders like `TBD` (including `T.B.D.`) and `to be confirmed`. This is a
-lexical check; Main still judges whether the action is real and in scope.
+first-line action with no letters or with a listed marker like `TBD`
+(including `T.B.D.`) or `to be confirmed`, even inside otherwise valid prose.
+Rephrase actions that mention a marker. Main still judges whether the action
+is real and in scope.
 For disposable PARK use the
 [log-mode resume note and receipt procedure](quota-and-park.md#disposable-log-mode-park).
 Pad done alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use

@@ -213,16 +213,18 @@ class LaneCompletionTests(unittest.TestCase):
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
 
-    def test_ready_refuses_placeholder_only_actions(self):
+    def test_ready_refuses_actions_containing_markers_or_no_letters(self):
         prefix = 'TASK-12 handoff: Next-Action: '
         actions = (
             '', 'TBD\u2028Context: awaiting Main', 'tOdO: <test>', 'TBA / To Be Determined.',
-            '<outer <inner>> + <checks>', '<next piece>\nRun tests on the following line',
-            'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>', '1) <test> / 2. <branch>',
+            '<next step>\nRun tests on the following line', '1) 23',
+            'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>',
             'To be  determined', 'TBC', 'T.B.C. / to be\tconfirmed',
             '_TBC_', '*TBD*', '`TODO`', '~~TBA~~', "'_To be  determined_'",
             '**T.** **B.** **D.**', '`T.B.D.`', '`T. B. D .`', '`T B D`',
-            '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`', '<outer `sample` <inner>>',
+            '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`', r'<name with \` suffix> / `TODO`',
+            'Fix the TODO in the parser', 'TODO_handler', 'TODO_TBD', '`_todo`', '``_todo``',
+            'Run the suite <placeholder>', 'Compare T.B D to the baseline', 'Check the next-step notes',
         )
         for action in actions:
             with self.subTest(action=action):
@@ -230,12 +232,12 @@ class LaneCompletionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'no structured handoff with a concrete Next-Action'):
                     self.select(next_ref='TASK-13')
 
-    def test_ready_accepts_action_with_parameters_literal_openers_or_identifiers(self):
+    def test_ready_accepts_action_without_listed_markers(self):
         prefix = 'TASK-12 handoff: Next-Action: '
-        for action in ('TODO: verify <branch> after <CI>',
+        for action in ('Verify <branch> after <CI>',
                        '`<` should be escaped in rendered Pad comments',
-                       'TODO: < should render literally after <label>',
-                       '`TODO_handler`', 'TODO_TBD', '`_todo`', '``_todo``'):
+                       'Check that < renders literally after <label>',
+                       'Inspect TODOish and tbd2 in the parser'):
             with self.subTest(action=action):
                 self.comments = [
                     self.handoff(prefix + '_TBC_'),

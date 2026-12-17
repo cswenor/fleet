@@ -140,9 +140,9 @@ An exact existing Pad comment recovers the committed decision without rewriting
 it. Legacy mode is unchanged.
 
 **TASK-279:** [Log-mode `thread ready`](main/task-threads.md#builder-task-threads)
-rejects empty or placeholder-only first-line actions. Error-ended retirement
-uses the same lexical check. Main still checks whether the action is real and
-in scope. Legacy and PARK are unchanged.
+refuses marker-bearing first-line actions, even when they also name real work.
+Error-ended retirement uses the same lexical check and retains its angle-field
+guard. Main still checks scope. Legacy and PARK are unchanged.
 
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative

@@ -75,18 +75,15 @@ not qualify; an explicit open PR is still refused. In legacy mode, omit `--pr`;
 the same no-PR result and Pad status qualify without a merge. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or the investigation handoff boundary. Log-mode
-`ready` requires a letter on the declaration line outside balanced
-prose angle-bracketed fields and these markers: `TBD`, `TODO`, `TBA`, `TBC`,
-`placeholder`, `next step`, and `to be` followed by `determined`, `announced`,
-`decided`, or `confirmed`. Nested fields are ignored; an unmatched `<` is
-literal text. The check ignores dots and whitespace in acronyms, extra
-whitespace between words in phrase markers, and Markdown emphasis or
-strikethrough around prose markers. Angle glyphs inside inline code are
-literal; inline code counts as a marker only if the whole span matches after
-normalization. The check fails closed: it may also refuse actions that
-resemble markers, such as bare `_todo` or `TODO_`. If refused, rephrase the
-action or put the identifier in backticks. Numeric list markers alone do not
-count. Main still checks the action before restart.
+`ready` requires a letter on the declaration line and refuses any occurrence
+of a listed marker: `TBD`, `TODO`, `TBA`, `TBC`, `placeholder`, `next step`,
+or `to be` followed by `determined`, `announced`, `decided`, or `confirmed`.
+Case does not matter. Whitespace and punctuation separate words, including
+the letters of an acronym such as `T.B.D.`. Markdown, inline code and angle
+brackets do not exempt a marker. Rephrase actions containing markers, even
+legitimate prose such as `Fix the TODO` or identifiers such as `TODO_handler`.
+Error-ended retirement makes the same check in addition to its existing
+angle-field guard. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.
 The same receipt lookup applies to the four scoped sends. Publication rules
 are unchanged.
