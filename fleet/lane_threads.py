@@ -439,7 +439,7 @@ def _untracked(checkout, *, label=None):
 
 def _park_evidence(c, lane, slot, resume_note, repo_checkout=None):
     note = _resume_note(c, lane, resume_note, operation='park')
-    wip_lines = [line for line in note.splitlines() if line.startswith('GitHub WIP:')]
+    wip_lines = [line for line in note.splitlines() if 'github wip' in line.casefold()]
     dirty = 'park requires a clean tracked worktree; commit and push WIP first'
     proof, repo_files = None, ''
     verify_head = None

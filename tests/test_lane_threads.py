@@ -404,9 +404,11 @@ class LaneThreadTests(unittest.TestCase):
 
     def test_cross_repo_note_cannot_park_only_the_pushed_fleet_checkout(self):
         _, _, note = self.park_checkout()
-        note['body'] += f'\nGitHub WIP: owner/bot task-1-bot {"a" * 40}'
-        with self.assertRaisesRegex(ValueError, 'requires --repo-checkout'):
-            self.park()
+        for marker in ('GitHub WIP:', '  GitHub WIP:', '- github wip:', 'Inline GitHub WIP'):
+            body = f'{note["body"]}\n{marker} owner/bot task-1-bot {"a" * 40}'
+            with (self.subTest(marker=marker), patch.dict(note, {'body': body}),
+                  self.assertRaisesRegex(ValueError, 'requires --repo-checkout')):
+                self.park()
         self.assertEqual(lanelog.read_snapshot(self.c, self.slot).phase, 'STARTED')
         self.native.assert_not_called()
 
@@ -473,8 +475,11 @@ class LaneThreadTests(unittest.TestCase):
             invoke(*cross, error='only in manual disposable log mode')
         with patch.dict(self.c, {'publication': {'mode': 'auto_merge'}}):
             invoke(*cross, error='requires manual publication')
-        with patch.dict(note, {'body': note['body'].splitlines()[0]}):
-            invoke(*cross, error='GitHub WIP')
+        action, wip = note['body'].splitlines()
+        for malformed in (action, f'{action}\n {wip}', f'{action}\n{wip}\n{wip}',
+                          f'{action}\n{wip}\n- github wip missing branch'):
+            with self.subTest(note=malformed), patch.dict(note, {'body': malformed}):
+                invoke(*cross, error='GitHub WIP')
         name, attempt = lane_threads._read_attempt(self.c, self.lane)
         for override, error in (
             ({'question': {'message_id': 'pending'}}, 'pending decision'),

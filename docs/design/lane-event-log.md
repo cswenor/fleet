@@ -627,7 +627,9 @@ For a Main-briefed [manual cross-repository task](../main/cross-repo-bot.md),
 `--repo-checkout PATH` additionally verifies the external Git checkout named
 by the caller. A separate `GitHub WIP: OWNER/REPO BRANCH FULL_SHA` line in the
 same Pad note binds its origin, task branch and HEAD to the pushed GitHub.com
-ref. Both checkouts must have clean tracked files; the Fleet branch need not be
+ref. Ordinary PARK refuses any case-insensitive occurrence of `GitHub WIP`;
+the cross-repo form requires exactly one occurrence on the exact tuple line.
+Both checkouts must have clean tracked files; the Fleet branch need not be
 pushed. Each untracked inventory has its own bounds. The same receipt and
 retirement path apply, including when a recorded, settled cross-repo pause
 without a `No-PR:` marker already exists; neither a pending decision nor a next
