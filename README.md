@@ -370,8 +370,9 @@ before launching builders. On a refusal after startup, Fleet stops and disables
 the new unit, reports any unverified cleanup, and retains its files for
 reconciliation. The installer handles one SIGINT or SIGTERM during activation;
 repeated interruptions or interruption during cleanup are out of scope.
-Do not change the unit's dependency graph during provisioning, including by
-starting an incumbent that would add a dependency on the new name.
+During provisioning, do not edit or reload the unit's definition or change its
+dependency graph, including by starting an incumbent that would add a dependency
+on the new name.
 For existing services use the
 [cutover runbook](docs/main/lane-cutover.md#import-verify-then-switch).
 

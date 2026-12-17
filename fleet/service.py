@@ -154,6 +154,20 @@ def _require(name, observed, expected):
             raise ValueError(f'{name}: unexpected systemd {prop}; reconcile the unit before retrying')
 
 
+def _single_mount_path(value):
+    # systemd's shell_maybe_quote encodes each array element independently.
+    # Require exactly one complete word; don't fold an extra mount into a path.
+    if re.fullmatch(r'[^"\\\s]+', value):
+        return value
+    quoted = re.fullmatch(r'"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"', value)
+    if quoted:
+        escapes = dict(zip('abfnrtv"\\`$', '\a\b\f\n\r\t\v"\\`$'))
+        return re.sub(r'\\([0-3][0-7]{2}|.)',
+                      lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else escapes[m[1]],
+                      quoted[1])
+    return None
+
+
 def _require_unused_name(fragment):
     paths = _systemctl('show', '--property=UnitPath', '--value').split()
     if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
@@ -189,15 +203,17 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
                 'FragmentPath': str(fragment), 'DropInPaths': str(drop_in),
                 'Transient': 'no', 'NeedDaemonReload': 'no', 'UnitFileState': 'disabled',
                 'DefaultDependencies': 'yes', 'WorkingDirectory': directory,
-                'RequiresMountsFor': directory, 'Type': 'exec', 'Slice': 'app.slice',
+                'Type': 'exec', 'Slice': 'app.slice',
                 **dict.fromkeys(_EMPTY, ''), 'Conflicts': 'shutdown.target', 'Before': 'shutdown.target'}
-    properties = (*expected, 'ExecStart', 'Requires', 'After')
+    properties = (*expected, 'ExecStart', 'Requires', 'After', 'RequiresMountsFor')
     observed = _show(name, *properties)
     if observed.get('LoadState') == 'not-found':
         # Some managers keep the negative name cache until another reload.
         _systemctl('daemon-reload')
         observed = _show(name, *properties)
     _require(name, observed, expected)
+    if _single_mount_path(observed.get('RequiresMountsFor', '')) != directory:
+        raise ValueError(f'{name}: unexpected systemd RequiresMountsFor; reconcile the unit before retrying')
 
     # WorkingDirectory can add ordering edges to mounted ancestors. No other
     # edges are allowed beyond the user service defaults and After=default.target.

@@ -64,7 +64,7 @@ class LogServiceTests(unittest.TestCase):
                 data.update(LoadState='loaded', Id=self.name, Names=self.name,
                             FragmentPath=str(self.fragment), DropInPaths=str(self.drop_in),
                             UnitFileState='disabled', NeedDaemonReload='no', DefaultDependencies='yes',
-                            WorkingDirectory='/project', RequiresMountsFor='/project', Type='exec',
+                            WorkingDirectory=self.config['root'], RequiresMountsFor='/project', Type='exec',
                             Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
                             Before='shutdown.target', After='app.slice basic.target default.target',
                             ExecStart=('{ path=/bin/fleet ; argv[]=/bin/fleet --config /private/fleet.yml '
@@ -184,6 +184,13 @@ class LogServiceTests(unittest.TestCase):
             service.install(self.config)
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
+
+    def test_extra_mount_path_is_refused_before_start(self):
+        self.config['root'] = '/work projects/fleet'
+        self.effective['RequiresMountsFor'] = '"/work projects/fleet" "/unrelated data"'
+        with self.assertRaisesRegex(ValueError, 'unexpected systemd RequiresMountsFor'):
+            service.install(self.config)
+        self.assertNotIn('start', self.calls)
 
     def test_supervisor_exiting_during_enable_rolls_back(self):
         self.exits_on_enable = True
