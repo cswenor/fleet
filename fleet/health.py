@@ -94,10 +94,6 @@ def omp_ui(text):
     current_footer = (footer is not None and footer + 1 < len(lines) and
                       lines[footer + 1].startswith('╰─') and
                       all(row.startswith('   ') for row in lines[footer + 2:]))
-    if (current_footer and footer + 2 < len(lines) and
-            lines[footer + 1].rstrip() == '╰─' and
-            shell_ready('\n'.join(lines[footer + 2:]))):
-        return 'unknown'
     background = False
     ask_footer = False
     if current_footer:

@@ -135,7 +135,6 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-496:** Fleet recognizes narrow OMP footers without a model label.
-A prompt after an empty composer border is not positive OMP UI evidence.
 Main liveness corroborates a recognized UI with the current pane's Orca
 process inventory; a retained frame without an OMP process is suspect.
 Stable checkout realignment is separate and owner-approved.

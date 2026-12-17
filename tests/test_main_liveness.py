@@ -143,10 +143,11 @@ class MainObservationTests(unittest.TestCase):
         self.assertEqual(observe(screen={'tail': ['garbled']})['state'], 'unknown')
         self.assertEqual(observe(screen={'tail': ['dev@host:~/project$']})['state'], 'suspect')
 
-    def test_shell_prompt_after_narrow_footer_reports_suspect(self):
+    def test_shell_prompt_after_narrow_footer_without_omp_process_is_suspect(self):
         screen = ' ⠋ 31h > 📁 …ters ▶─────────49%┃─────1M ×21─\n╰─\n   dev@host:~/project$'
-        result = self.observe(screen)
-        self.assertEqual((result['state'], result['reason']), ('suspect', 'bare shell prompt'))
+        result = self.observe(screen, pane_agents=())
+        self.assertEqual((result['state'], result['reason']),
+                         ('suspect', 'omp UI on screen but no omp process'))
 
     def test_retained_nonempty_narrow_frame_needs_current_omp_process(self):
         screen = ' ⠋ 31h > 📁 …ters ▶──49%\n╰─ queued one\n   dev@host:~/project$'
@@ -157,14 +158,12 @@ class MainObservationTests(unittest.TestCase):
         self.assertEqual(self.observe(screen, process_inventory_truncated=True)['state'],
                          'unknown')
 
-    def test_pasted_shell_prompt_in_nonempty_draft_keeps_main_up(self):
-        screen = ' π > ◑ Sol > idle\n╰─ queued one\n   dev@host:~/project$'
-        self.assertEqual(health.omp_ui(screen), 'draft')
-        self.assertEqual(self.observe(screen)['state'], 'up')
-
-    def test_shell_shaped_continuation_after_blank_composer_is_unknown(self):
-        screen = ' π > 📁 …ters ▶──49%\n╰─   \n   dev@host:~/project$'
-        self.assertEqual(health.omp_ui(screen), 'unknown')
+    def test_pasted_shell_prompt_in_multiline_draft_keeps_main_up(self):
+        for border in ('╰─', '╰─ queued one'):
+            with self.subTest(border=border):
+                screen = f' π > ◑ Sol > idle\n{border}\n   dev@host:~/project$'
+                self.assertEqual(health.omp_ui(screen), 'draft')
+                self.assertEqual(self.observe(screen)['state'], 'up')
 
     def test_shell_crash_and_healthy_ui(self):
         self.assertEqual(self.observe('dev@host:~/project$')['state'], 'suspect')
