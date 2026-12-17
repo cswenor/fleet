@@ -11,6 +11,8 @@ Never type `/exit` into a log-mode builder by hand. Use [guarded retirement](ret
 
 ## Reference append sequence
 
+Use `deployment` in `fleet status --json` to corroborate the live supervisor’s startup checkout after matching its PID and start ticks; this records the checkout before service imports, not the loaded bytes, and is not sufficient by itself to select a recovery revision.
+
 Use the Fleet Python modules matching the installed version. In a single Main process, call `record_outside_exit` immediately after collecting the manual host proofs. Pass the canonical configured path and exact current launch, phase and sequence. `approval` is the recorded Pad comment ID for the owner approval and close witness; before calling, verify it and record fresh process/journal proofs on the same item. `pr` is the proven merged PR number or `None` for canonical No-PR. These are reviewed operator inputs, not evidence inferred from strings.
 
 ```python

@@ -177,7 +177,7 @@ class BuilderWakeTests(unittest.TestCase):
                     with patch('sys.argv', ['fleet', 'wait', '--timeout', '6', '--loop',
                                            '--wake-on', 'builder', '--auto-ack', '--summary',
                                            '--save', path]), \
-                            patch.object(cli, 'load', return_value=self.c), \
+                            patch('fleet.config.load', return_value=self.c), \
                             patch.object(mailbox, 'request', side_effect=transport), \
                             patch.object(mailbox.time, 'monotonic', side_effect=lambda: self.now), \
                             patch.object(mailbox.time, 'sleep', side_effect=self.sleep), \
@@ -228,7 +228,7 @@ class BuilderWakeTests(unittest.TestCase):
                     receipt.printed({'batches': [{'deliveryId': 'previous'}]})
                 argv = ['fleet', 'wait', '--timeout', '6', '--wake-on',
                         'question,escalation,urgent,builder', *options]
-                with patch('sys.argv', argv), patch.object(cli, 'load', return_value=self.c), \
+                with patch('sys.argv', argv), patch('fleet.config.load', return_value=self.c), \
                         patch.object(mailbox, 'request', side_effect=self.native), \
                         patch.object(mailbox.time, 'monotonic', side_effect=lambda: self.now), \
                         patch.object(mailbox.time, 'sleep', side_effect=self.sleep), \

@@ -62,6 +62,12 @@ def _collection_reason(error):
 
 def shared(c, *, repo_id=None):
     """Read GitHub evidence age, optionally requiring the live GitHub repository ID."""
+    saved, info = _published(c, repo_id=repo_id)
+    return (None if info['source'] == 'unavailable' else saved), info
+
+
+def _published(c, *, repo_id=None):
+    """Return a repo-matched snapshot even if its GitHub evidence is unavailable."""
     try:
         saved = state.read(c, 'snapshot')
         if not isinstance(saved, dict) or saved.get('repo') != c['repo']:
@@ -76,7 +82,7 @@ def shared(c, *, repo_id=None):
                     return None, {'source': 'repo_id_mismatch'}
         timing = saved.get('github_collection', saved.get('collection', {}))
         if timing.get('successful') is False:
-            return None, {'source': 'unavailable'}
+            return saved, {'source': 'unavailable'}
         started = timing.get('started_at', saved['generated_at'])
         finished = timing.get('finished_at')
         if finished is None:
@@ -101,11 +107,13 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
     """Collect local health and GitHub visibility, or live identity for log admission."""
     now = time.time()
     result = {'version': 1, 'repo': c['repo'], 'generated_at': now, 'errors': []}
-    saved, shared_info = shared(c) if shared_github and not admission_only else (None, {})
+    saved, shared_info = _published(c) if shared_github and not admission_only else (None, {})
     reuse = (saved is not None and shared_info['source'] == 'fresh'
              and isinstance(saved.get('github'), dict))
     if shared_github:
         result['github_snapshot'] = shared_info
+        if saved is not None and isinstance(saved.get('deployment'), dict):
+            result['deployment'] = saved['deployment']
     if reuse:
         for key in ('github_auth', 'github_budget'):
             if key in saved:
@@ -266,6 +274,12 @@ def may_start(c, s, *, with_quota=True):
 
 def render(s):
     lines = [f"Fleet {s['repo']}"]
+    if deployment := s.get('deployment'):
+        source = (f"commit={deployment['commit']} dirty={str(deployment['dirty']).lower()}"
+                  if deployment['commit'] else f"source unavailable ({deployment['source_reason']})")
+        lines.append(f"Supervisor deployment (last snapshot): pid={deployment['pid']} "
+                     f"start_ticks={deployment['start_ticks']} interpreter={deployment['interpreter']!r} "
+                     f"package={deployment['package']!r} {source}")
     auth = s.get('github_auth', {})
     budget = s.get('github_budget', {})
     if auth:

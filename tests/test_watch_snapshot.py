@@ -225,7 +225,7 @@ class SharedSnapshotTests(unittest.TestCase):
                         argv, 0, f'HTTP/2 200\n{headers}\n\n{json.dumps(data)}', '')
 
                 stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(cli, 'load', return_value=c), \
+                with patch('fleet.config.load', return_value=c), \
                         patch.object(watcher, 'gh', gh), \
                         patch('fleet.github_auth.resolve', return_value=(
                             {'GH_TOKEN': 'stub'}, {'kind': 'app_installation', 'installation_id': 42})), \

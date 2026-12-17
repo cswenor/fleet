@@ -30,7 +30,7 @@ class WaitOptionsTests(unittest.TestCase):
                 kwargs['before_check']()
             return next(events)
         with patch('sys.argv', ['fleet', 'wait', *options]), \
-                patch.object(cli, 'load', return_value=self.config), \
+                patch('fleet.config.load', return_value=self.config), \
                 patch.object(mailbox, 'wait', side_effect=receive) as wait, \
                 contextlib.redirect_stdout(output):
             code = cli.main()
@@ -226,7 +226,7 @@ def wait(*args, **kwargs):
     print('READY', file=sys.stderr, flush=True)
     sys.stdin.readline()
     return {'event':'timeout','batches':[],'counts':{}}
-with patch.object(cli,'load',return_value={'coordinator':{'run':'test-run'}}), patch.object(mailbox,'wait',side_effect=wait):
+with patch('fleet.config.load',return_value={'coordinator':{'run':'test-run'}}), patch.object(mailbox,'wait',side_effect=wait):
     raise SystemExit(cli.main())
 """
         command = [sys.executable, '-c', script, 'wait']

@@ -280,7 +280,7 @@ class ThreadTests(unittest.TestCase):
         self.open()
         argv = ['fleet', 'thread', 'question', 'TASK-1', '--body', 'approve?']
         output = io.StringIO()
-        with patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv):
+        with patch('fleet.config.load', return_value=self.c), patch('sys.argv', argv):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(), 0)
             receipt = json.loads(output.getvalue())
@@ -347,7 +347,7 @@ class ThreadTests(unittest.TestCase):
         self.addCleanup(git_head.stop)
         argv = ['fleet', 'thread', 'report', 'TASK-1', '--kind', 'release_ready',
                 '--pr', '91', '--head', 'a' * 40, 'Please release this head']
-        with patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv):
+        with patch('fleet.config.load', return_value=self.c), patch('sys.argv', argv):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(), 0)
@@ -516,7 +516,7 @@ class ReadyTests(unittest.TestCase):
     def test_ready_cli_after_settle_is_idempotent_and_records_message_on_pad(self):
         argv = ['fleet', 'thread', 'ready', 'TASK-2', '--body', 'Ready to retire.']
         receipts = []
-        with patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv):
+        with patch('fleet.config.load', return_value=self.c), patch('sys.argv', argv):
             for _ in range(2):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
@@ -725,7 +725,7 @@ class ReadyTests(unittest.TestCase):
             with self.subTest(error=error):
                 state.write(self.c, 'launches', {self.temp.name: launch})
                 with (patch.object(threads, 'json_run', return_value={'workspace_id': 'workspace', 'id': item_id}),
-                      patch.object(cli, 'load', return_value=self.c), patch('sys.argv', argv),
+                      patch('fleet.config.load', return_value=self.c), patch('sys.argv', argv),
                       contextlib.redirect_stderr(io.StringIO()) as err,
                       contextlib.redirect_stdout(io.StringIO())):
                     self.assertEqual(cli.main(), 2, err.getvalue())

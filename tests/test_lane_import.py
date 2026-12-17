@@ -43,7 +43,7 @@ class LaneImportTests(unittest.TestCase):
     def preview(self, command, *args):
         out = StringIO()
         with (patch('sys.argv', ['fleet', command, '--lane-log', *args]),
-              patch.object(cli, 'load', return_value=self.c), redirect_stdout(out)):
+              patch('fleet.config.load', return_value=self.c), redirect_stdout(out)):
             code = cli.main()
         return code, json.loads(out.getvalue()) if '--json' in args else out.getvalue()
 

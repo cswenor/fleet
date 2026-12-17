@@ -1,9 +1,6 @@
 import argparse
 import json
 import sys
-from .config import load
-from .commands import CommandError
-from . import snapshot, state
 
 
 def main():
@@ -200,6 +197,15 @@ def main():
     args = parser.parse_args()
     if getattr(args, 'plan', None) is not None and args.command == 'review-bot' and not args.apply:
         parser.error('review-bot --plan requires --apply')
+    # Sample the source checkout before loading any Fleet service modules.
+    if args.command == 'serve':
+        from .deployment import capture
+        deployment = capture()
+
+    from .config import load
+    from .commands import CommandError
+    from . import snapshot, state
+
     usage_token = None
     try:
         if args.command == 'wait' and args.summary and not args.save:
@@ -343,7 +349,7 @@ def main():
             if args.push_status and c.get('lane_log') != 'log':
                 raise ValueError('--push-status is only needed in log mode')
             from .supervisor import serve
-            serve(c, not args.no_deliver, args.once, push_status=args.push_status)
+            serve(c, not args.no_deliver, args.once, deployment=deployment, push_status=args.push_status)
             return 0
         if args.command == 'next':
             from .dispatcher import propose, render

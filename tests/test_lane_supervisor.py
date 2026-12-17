@@ -4,6 +4,9 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -12,7 +15,7 @@ from unittest.mock import patch
 from test_github_api import budget, response
 
 from fleet import (
-    central, cli, commands, critical_path, dispatcher, github_api, health, lane_import, lanelog, launcher,
+    central, cli, commands, critical_path, deployment, dispatcher, github_api, health, lane_import, lanelog, launcher,
     mailbox, relays, snapshot, state, supervisor,
 )
 from fleet.commands import CommandError
@@ -72,7 +75,7 @@ class LaneSupervisorTests(unittest.TestCase):
 
         out, err = StringIO(), StringIO()
         with (patch('sys.argv', ['fleet', *args]),
-              patch.object(cli, 'load', return_value=self.c),
+              patch('fleet.config.load', return_value=self.c),
               patch.object(health, 'orca', side_effect=native),
               patch.object(launcher, 'orca', side_effect=native),
               patch.object(launcher, 'require_descriptor_exec'),
@@ -401,6 +404,70 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertEqual(status, int(in_flight), err)
                 self.assertEqual(json.loads(output)['lane_log'], view)
 
+    def test_deployment_snapshot_keeps_startup_checkout_across_cycles_and_status(self):
+        checkout = Path(self.c['root']) / 'source'
+        package = checkout / 'fleet'
+        package.mkdir(parents=True)
+        module = package / '__init__.py'
+        module.write_text('# deployed\n')
+
+        def git(*args):
+            return subprocess.check_output(
+                ['git', '-C', checkout, '-c', 'user.name=Fleet',
+                 '-c', 'user.email=fleet@example.invalid', *args], text=True).strip()
+
+        git('init', '-q')
+        git('add', 'fleet/__init__.py')
+        git('commit', '-qm', 'deployed')
+        startup_commit = git('rev-parse', 'HEAD')
+        self.c['interval_seconds'] = 0  # Run both cycles without waiting.
+        handlers = {}
+        snapshots = []
+
+        def github(*args, **kwargs):
+            if signal.SIGTERM in handlers:
+                snapshots.append(state.read(self.c, 'snapshot'))
+                if len(snapshots) == 1:
+                    module.write_text('# updated\n')
+                    git('commit', '-qam', 'updated after startup')
+                    module.write_text('# edited after update\n')
+                else:
+                    handlers.pop(signal.SIGTERM)()
+            return self.github
+
+        self.collect_github = github
+        with (patch.object(deployment, '__file__', str(package / 'deployment.py')),
+              patch.object(supervisor.signal, 'signal', side_effect=handlers.__setitem__)):
+            code, out, err = self.run_cli('serve', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 2)
+        record = state.read(self.c, 'snapshot')['deployment']
+        self.assertEqual(snapshots[1]['deployment'], record)
+        self.assertEqual(record['commit'], startup_commit)
+        self.assertIs(record['dirty'], False)
+        self.assertEqual((record['pid'], record['interpreter'], record['package']),
+                         (os.getpid(), sys.executable, str(package)))
+        if sys.platform.startswith('linux'):
+            self.assertGreater(record['start_ticks'], 0)
+        code, out, err = self.run_cli('status', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['deployment'], record)
+        code, out, err = self.run_cli('status')
+        self.assertEqual(code, 0, err)
+        self.assertIn(f'commit={startup_commit} dirty=false', out)
+
+    def test_package_only_install_reports_no_source_revision(self):
+        package = Path(self.c['root']) / 'fleet'
+        package.mkdir()
+        with patch.object(deployment, '__file__', str(package / 'deployment.py')):
+            code, _, err = self.run_cli('serve', '--once', '--no-deliver')
+        self.assertEqual(code, 0, err)
+        record = state.read(self.c, 'snapshot')['deployment']
+        self.assertEqual(record['package'], str(package))
+        self.assertIsNone(record['commit'])
+        self.assertIsNone(record['dirty'])
+        self.assertIn('not in a Git source checkout', record['source_reason'])
+
     def assertAdmission(self, reason=None):
         code, out, err = self.run_cli('may-start', '--json')
         self.assertEqual(code, int(reason is not None), err)
@@ -627,6 +694,7 @@ class LaneSupervisorTests(unittest.TestCase):
             self.assertEqual((req.method, req.selector), ('POST', '/snapshots'))
             self.assertEqual(req.get_header('Authorization'), 'Bearer test-token')
             payload = json.loads(req.data)
+            self.assertNotIn('deployment', payload)
             self.assertEqual(payload['lane_log'], report['lane_log'])
             projected = central.project(payload, central.SCHEMA)
             row, = projected['inventory']['builders']

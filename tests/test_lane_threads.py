@@ -223,7 +223,7 @@ class LaneThreadTests(unittest.TestCase):
             self.native.side_effect = change_during_preflight
         target = 'TASK-1' if command == 'needs-next' else 'TASK-2'
         with (patch.object(lane_completion, 'gh', return_value=pull) as github,
-              patch.object(cli, 'load', return_value=self.c),
+              patch('fleet.config.load', return_value=self.c),
               patch.object(sys, 'argv', ['fleet', 'thread', command, target, '--pr', '42']),
               redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
             self.assertEqual(cli.main(), 2 if error else 0)
@@ -457,7 +457,7 @@ class LaneThreadTests(unittest.TestCase):
 
         def invoke(*args, error=None):
             stdout, stderr = StringIO(), StringIO()
-            with (patch.object(cli, 'load', return_value=self.c),
+            with (patch('fleet.config.load', return_value=self.c),
                   patch.object(sys, 'argv', ['fleet', *args]),
                   redirect_stdout(stdout), redirect_stderr(stderr)):
                 code = cli.main()
@@ -810,7 +810,7 @@ class LaneThreadTests(unittest.TestCase):
         self.pad.side_effect = None
         with (patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
                            [] if argv[0] == 'pad' else self.lease.return_value),
-              patch.object(cli, 'load', return_value=self.c),
+              patch('fleet.config.load', return_value=self.c),
               patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
               redirect_stdout(StringIO()) as out):
             self.assertEqual(cli.main(), 0)
@@ -1011,7 +1011,7 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.thread('check', ack=None)['messages'], [])
 
     def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
-        with patch.object(cli, 'load', return_value=self.c), redirect_stdout(StringIO()) as out:
+        with patch('fleet.config.load', return_value=self.c), redirect_stdout(StringIO()) as out:
             with patch.object(sys, 'argv', ['fleet', 'thread', 'open', 'TASK-1']):
                 self.assertEqual(cli.main(), 0)
             self.assertTrue(json.loads(out.getvalue())['recorded'])
