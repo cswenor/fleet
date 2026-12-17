@@ -23,15 +23,22 @@ briefed configured-repo PR. Do not repoint Fleet or change the lane's remotes.
 Open the normal task thread from the prepared Fleet lane. Use the same config
 and unbound terminal for Fleet thread commands. Clone the verified external
 repo into a private, task-owned directory outside the lane and shared checkouts.
-Use the briefed branch from the authorized target, or fetch and verify the
-recorded branch and head when resuming. No extra Fleet slot, linked worktree or
-stash. **Before pushing**, check the destination ref against the brief and the
+Use a clean clone: Git configuration that redirects pushes or publishes extra
+refs is out of contract. Use the briefed branch from the authorized target,
+or fetch and verify the recorded branch and head when resuming. No extra Fleet
+slot, linked worktree or stash. **Before pushing**, check the ref against the brief and the
 external repo's publication branches. If it is the authorized target, another
 integration branch, or not demonstrably task-owned, do not push; ask Main to
 correct the brief. Do not rely on GitHub refusing a same-branch PR: that happens
-after the push. Push only the exact task head ref to the external repo and open
-the PR there with the Pad ref and authorized target branch. Do not use a
-same-named branch in a fork.
+after the push. In the verified external clone, set `EXTERNAL_HEAD_BRANCH` to
+the briefed branch and push only that ref:
+ 
+```sh
+git push origin "HEAD:refs/heads/$EXTERNAL_HEAD_BRANCH"
+```
+
+Open the PR in the external repo with the Pad ref and authorized target branch.
+Do not use a same-named branch in a fork.
 
 `fleet watch-pr` resolves numbers in `config.repo`; neither its App, snapshots
 nor relays cover the external PR. Do not borrow another project's credentials.
