@@ -276,7 +276,8 @@ class LaneRetirementTests(unittest.TestCase):
                        'TODO: <test>', 'T.B.D.', '1. <next step>', 'To be  determined', 'TBC',
                        '_TBC_', '**T.** **B.** **D.**', '`T. B. D .`',
                        '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`',
-                       r'<name with \` suffix> / `TODO`', 'Fix the TODO in the parser', '`_todo`'):
+                       r'<name with \` suffix> / `TODO`', 'Fix the TODO in the parser', '`_todo`',
+                       'TODO½ day: verify the parser', 'Review TBDé before retry'):
             with self.subTest(action=action):
                 note['body'] = f'TASK-1 resume: Next-Action: {action}\n{backup_line}'
                 with self.assertRaisesRegex(ValueError, 'concrete Next-Action'):

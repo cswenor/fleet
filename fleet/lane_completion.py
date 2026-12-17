@@ -14,7 +14,8 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
-_ACTION_SEPARATOR = re.compile(r'[\W_]+')
+_ACTION_SEPARATOR = re.compile(r'[^A-Za-z0-9]+')
+_ACTION_LETTER = re.compile('[a-z]')
 _ACTION_PLACEHOLDER = re.compile(
     r'\b(?:t ?b ?[dac]|t ?o ?d ?o|placeholder|next step|'
     r'to be (?:determined|announced|decided|confirmed))\b',
@@ -179,12 +180,10 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
 def _has_concrete_action(action):
     # Only the declaration line counts; context below it cannot supply the action.
     first = next(iter(action.splitlines()), '')
-    if not any(char.isalpha() for char in first):
-        return False
-    # Treat punctuation, including markup, as word separators. Any listed
+    # Non-ASCII characters and markup are word separators. Any listed
     # marker vetoes the line, even when it also contains real action text.
-    normalized = _ACTION_SEPARATOR.sub(' ', first.casefold())
-    return not _ACTION_PLACEHOLDER.search(normalized)
+    normalized = _ACTION_SEPARATOR.sub(' ', first).lower()
+    return _ACTION_LETTER.search(normalized) is not None and not _ACTION_PLACEHOLDER.search(normalized)
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):

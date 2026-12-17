@@ -75,13 +75,13 @@ not qualify; an explicit open PR is still refused. In legacy mode, omit `--pr`;
 the same no-PR result and Pad status qualify without a merge. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or the investigation handoff boundary. Log-mode
-`ready` requires a letter on the declaration line and refuses any occurrence
-of a listed marker: `TBD`, `TODO`, `TBA`, `TBC`, `placeholder`, `next step`,
-or `to be` followed by `determined`, `announced`, `decided`, or `confirmed`.
-Case does not matter. Whitespace and punctuation separate words, including
-the letters of an acronym such as `T.B.D.`. Markdown, inline code and angle
-brackets do not exempt a marker. Rephrase actions containing markers, even
-legitimate prose such as `Fix the TODO` or identifiers such as `TODO_handler`.
+`ready` requires an ASCII letter on the declaration line and refuses any
+occurrence of a listed marker: `TBD`, `TODO`, `TBA`, `TBC`, `placeholder`,
+`next step`, or `to be` followed by `determined`, `announced`, `decided`, or
+`confirmed`. Case does not matter. Anything other than an ASCII letter or
+digit separates words, including the letters of an acronym such as `T.B.D.`.
+Markdown, inline code and angle brackets do not exempt a marker. Rephrase
+actions containing markers, including `Fix the TODO` or `TODO_handler`.
 Error-ended retirement makes the same check in addition to its existing
 angle-field guard. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.

@@ -50,7 +50,7 @@ log-mode proof, attest on line one with
 60 seconds after the merge or investigation handoff boundary. In disposable
 log mode, pass `--pr N` to `thread ready` or `thread needs-next` for merged work;
 omit it for a settled Pad-done investigation. Log-mode `ready` refuses a
-first-line action with no letters or with a listed marker like `TBD`
+first-line action with no ASCII letters or with a listed marker like `TBD`
 (including `T.B.D.`) or `to be confirmed`, even inside otherwise valid prose.
 Rephrase actions that mention a marker. Main still judges whether the action
 is real and in scope.

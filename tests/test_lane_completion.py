@@ -225,6 +225,7 @@ class LaneCompletionTests(unittest.TestCase):
             '**TBD**_TODO_', '`<` > TBD', '`<` > TBD / `TODO`', r'<name with \` suffix> / `TODO`',
             'Fix the TODO in the parser', 'TODO_handler', 'TODO_TBD', '`_todo`', '``_todo``',
             'Run the suite <placeholder>', 'Compare T.B D to the baseline', 'Check the next-step notes',
+            'TODO½ day: verify the parser', 'Review TBDé before retry', 'Review ＡTBC before retry', '検証',
         )
         for action in actions:
             with self.subTest(action=action):
