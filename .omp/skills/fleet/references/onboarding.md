@@ -87,6 +87,8 @@ An equal, newer or unknown HEAD-change timestamp, or an unverified checkout
 or runbook, means **stop and ask Fleet Main**. Read the runbook in the verified
 checkout and run Fleet steps with that checkout's code by absolute path.
 Keep the checkout unchanged throughout the procedure.
+Repointing an editable install without restarting its supervisor is an
+out-of-band deployment change and is outside this procedure's contract.
 For a non-editable install, Fleet Main must confirm a source checkout matching
 the deployed Fleet revision and use its runbook and code for any owner-approved
 recovery. Do not substitute a consumer checkout, a downloaded runbook, or a
