@@ -77,11 +77,13 @@ On macOS also apply the [platform-specific steps](macos-onboarding.md).
 ## Find the installed Fleet checkout
 
 Use the absolute Fleet source checkout the project supervisor actually runs.
-Find it from the supervisor unit's `WorkingDirectory` or `ExecStart` (follow
-any launcher to its source), or the project's documented installation path.
-Read the named runbook there and run Fleet steps with that checkout's code by
-absolute path. Keep the clean checkout unchanged during the procedure. If the
-checkout or named runbook cannot be verified locally, **stop and ask Fleet Main**.
+Trace the running supervisor's `ExecStart` through its launcher and Python
+environment to Fleet's imported package in a Git checkout, or verify the source
+from a deployment record for that running supervisor. `WorkingDirectory` is the
+consumer project root, not evidence of Fleet's source. Read the named runbook
+there and run Fleet steps with that checkout's code by absolute path. Keep the
+clean checkout unchanged during the procedure. If the checkout or named runbook
+cannot be verified locally, **stop and ask Fleet Main**.
 For a non-editable install, Fleet Main must confirm a source checkout matching
 the deployed Fleet revision and use its runbook and code for any owner-approved
 recovery. Do not substitute a consumer checkout, a downloaded runbook, or a
