@@ -1,0 +1,89 @@
+{
+  "capture": {
+    "at": "2026-12-17T15:25:41Z",
+    "orca": "1.4.309",
+    "omp": "19.5.1",
+    "cols": 64
+  },
+  "terminal_list": {
+    "truncated": false,
+    "hostScope": {"omittedHostIds": []},
+    "terminals": [
+      {
+        "handle": "term_scratch",
+        "incarnationId": "scratch-incarnation",
+        "worktreeId": "repo::/tmp/capture",
+        "tabId": "scratch-tab",
+        "leafId": "scratch-leaf",
+        "connected": true,
+        "orphaned": false
+      }
+    ]
+  },
+  "screen": {
+    "terminal": {
+      "handle": "term_scratch",
+      "status": "running",
+      "tail": [
+        "                ████████████",
+        "                   ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄",
+        "                   ██  ██       ▀▄▄▀ █ █ █ █▄▄▀",
+        "                   ▒▒  ██                  █",
+        "                       ██       x00.0.0",
+        "  xxx: xxxxx xxx+x (xx /xxxxxx) xx xxxxxx xxxxxxxx, xxx xxxx+x",
+        "            xx xxxxx xxxx xxxxxx xxxx -> xxxx -> xxx",
+        "────────────────────────────────────────────────────────────────",
+        " xxxxxx xxxxxxxxx",
+        " xxx xxxxxxx 00.0.0 xx xxxxxxxxx. xxx: xxx xxxxxx",
+        "────────────────────────────────────────────────────────────────",
+        " π > ◑ xxx-0.0 xxx > 🗑 …-xxxx-000.xxxx0xxx > (xxx) ▶─0.0%─┃000x─",
+        "╰─                                  ⇧⇥ xx xxxxxx xxxxxxxx xxxxxx"
+      ],
+      "truncated": false,
+      "limited": false,
+      "oldestCursor": "0",
+      "nextCursor": "2",
+      "latestCursor": "2",
+      "returnedLineCount": 13,
+      "tailRows": [
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0},
+        {"wrapped": false, "trailingSpaces": 0}
+      ],
+      "source": "screen"
+    }
+  },
+  "process_inventory": {
+    "truncated": false,
+    "hostScope": {"omittedHostIds": []},
+    "worktrees": [
+      {
+        "worktreeId": "repo::/tmp/capture",
+        "agents": [
+          {"paneKey": "other-tab-1:other-leaf-1", "agentType": "omp", "state": "working"}
+        ]
+      }
+    ]
+  },
+  "terminal_show": {
+    "terminal": {
+      "handle": "term_scratch",
+      "incarnationId": "scratch-incarnation",
+      "worktreeId": "repo::/tmp/capture",
+      "tabId": "scratch-tab",
+      "leafId": "scratch-leaf",
+      "connected": true,
+      "orphaned": false
+    }
+  }
+}
