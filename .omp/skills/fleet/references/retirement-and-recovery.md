@@ -129,6 +129,10 @@ For positively observed manual exit only, Main's configured terminal may run:
 It records evidence, never stops anything; unknown/live/incomplete health refuses.
 Missing terminal, transport loss or a stale shell screen is not exit proof.
 
+For log-mode retirement, never type into the builder's pane during Main's
+retirement. Fleet's empty-composer check is point-in-time; a draft typed
+afterward may be submitted.
+
 ### Builder exited outside Fleet
 
 Never type `/exit` into a log-mode builder by hand. For a positively witnessed

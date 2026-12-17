@@ -148,17 +148,18 @@ Independently confirm OLD's completion, then follow
 
 ### Disposable log-mode reconcile
 
-From the configured Main terminal, inspect the disposable lane log and use the
-exact launch ID and current sequence:
+Never type into a builder's pane during Main's retirement. The empty-composer
+check is point-in-time; later drafts may be submitted.
+
+From Main's terminal, use the exact launch ID and current sequence:
 
 ```sh
 fleet --config CONFIG reconcile --slot SLOT --launch ID --seq N
 ```
 
-Normal recovery never types into or closes a pane. Use the sequence in the
-result for any next step; exit settlement and vacancy are separate
-observations. Missing or conflicting evidence keeps the lane occupied.
-Do not retry `launch` or `retire` to obtain another native receipt.
+Reconcile never types or closes panes. Use its returned sequence. Exit and
+vacancy are separate proofs; missing or conflicting evidence keeps the lane
+occupied. Never retry `launch` or `retire` for another receipt.
 
 Never `/exit` a log-mode builder by hand. Escalate a proven outside exit to
 Main for [owner-approved completed-lane recovery](outside-exit.md). Unknown
