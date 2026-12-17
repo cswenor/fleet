@@ -140,7 +140,7 @@ afterward may be submitted.
 ### Builder exited outside Fleet
 
 Never type `/exit` into a log-mode builder by hand. For a positively witnessed
-outside exit, Run-bound Main uses the [owner-approved recovery procedure](https://github.com/cswenor/fleet/blob/main/docs/main/outside-exit.md)
+outside exit, Run-bound Main uses the [bundled owner-approved recovery procedure](outside-exit.md)
 only with prior owner approval on Pad, fresh local exit and vacancy proofs,
 quiescent publication and exact launch completion. Unknown or unfinished work
 stays occupied; preserve the checkout, journals and thread receipts.
@@ -199,7 +199,7 @@ for a fresh session on the clean same-task branch, subject to all launch gates.
 ### Legacy builder stopped with an error
 
 Fleet Main's interim guidance below refers to the
-[Fleet runbook](https://github.com/cswenor/fleet/blob/main/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
+[Fleet runbook](https://github.com/cswenor/fleet/blob/922d84c73618403ceda0fefe29773f4ec0665f3d/docs/main/retire-builders.md#manual-recovery-after-agent_prompt_blocked),
 not a file required in a consumer checkout. This records incident guidance,
 not a retirement authorization. An error is not completion. Leave the lane
 occupied and escalate to Main if any input, work, or steering is in flight,

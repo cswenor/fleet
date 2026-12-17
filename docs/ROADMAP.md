@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-502:** The vendored skill now carries the [outside-exit procedure](main/outside-exit.md)
+with a read-only compatibility preflight. An older or incompatible Fleet
+checkout cannot use the procedure to settle or release a lane. Owner approval,
+completion, vacancy and publication requirements are unchanged.
+
 **TASK-500:** GitHub returned create errors for TASK-234 on both REST and
 GraphQL, but the same builder session later created non-draft #254. No persistent
 lane auth or wrapper difference was found. The

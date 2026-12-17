@@ -8,7 +8,7 @@ GitHub uses the repository and PR to identify the request and enforces the
 expected head at merge time. The target branch and commit are checked only by
 the preflight immediately before the merge; a retarget or target advance can
 still occur between those steps. Fleet itself uses its
-[project-specific GO and merge procedure](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-manual-publication).
+[project-specific GO and merge procedure](https://github.com/cswenor/fleet/blob/89df0109a4b87ac2f0811fed8660c73c1983c659/docs/main/auto-merge.md#fleet-manual-publication).
 
 In Bash, set `REVIEW_DIR` to the accepted review's private artifact directory.
 Where Main GO is required, take **all** other inputs from that ruling, not
