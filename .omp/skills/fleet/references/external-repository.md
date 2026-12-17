@@ -36,10 +36,19 @@ after the push. Before pushing, verify the [standalone repo and open PR
 set](#verify-open-pr-set) and, if the PR exists, its
 [manual state](#verify-manual-state). For a new PR, verify manual state
 immediately after opening it. In the verified external clone, set
-`EXTERNAL_HEAD_BRANCH` to the briefed branch and push only that ref:
+`EXTERNAL_HEAD_BRANCH` to the briefed branch and `EXTERNAL_PUSH_HEAD` to the
+full SHA of the intended task commits. A detached HEAD, another checkout
+branch, or a different commit means stop; do not push until resolved. This
+also applies to a PARK WIP push.
 
 ```sh
-git push origin "HEAD:refs/heads/$EXTERNAL_HEAD_BRANCH"
+(
+  set -e
+  ref="refs/heads/$EXTERNAL_HEAD_BRANCH"
+  test "$(git symbolic-ref --quiet HEAD)" = "$ref"
+  test "$(git rev-parse --verify "${ref}^{commit}")" = "$EXTERNAL_PUSH_HEAD"
+  git push origin "$ref:$ref"
+)
 ```
 
 Open the PR in the external repo with the Pad ref and authorized target branch.
@@ -55,6 +64,11 @@ GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" 
 GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" \
   --json url,state,headRepository,headRefName,headRefOid,baseRefName,baseRefOid,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
 ```
+
+When adopting an existing PR, the builder must repeat the
+[standalone and open PR set checks](#verify-open-pr-set) and
+[manual-state checks](#verify-manual-state) on the expected existing head
+before the first watch. Main's pre-brief observation is not current evidence.
 
 Run the checks watch asynchronously with an outer timeout of at most 600
 seconds. It watches CI, not PR state. Run `view` at each completion, including
@@ -99,8 +113,9 @@ head branch. Do not use the branch for PRs targeting a different repository.
 ## Verify manual state
 
 Main verifies this after the open PR set check and before briefing adoption
-of an existing PR. Keep the PR unarmed and unqueued throughout the manual
-assignment. Use both read-only GitHub.com lookups in this order:
+of an existing PR. The builder repeats it at adoption, before watching.
+Keep the PR unarmed and unqueued throughout the manual assignment. Use both
+read-only GitHub.com lookups in this order:
 
 ```sh
 GH_HOST=github.com gh api --hostname github.com "repos/$EXTERNAL_REPO/pulls/$PR_NUMBER" \
