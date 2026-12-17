@@ -74,8 +74,9 @@ has a standalone `No-PR: reason` line and Pad is done. A closed PR alone does
 not qualify; an explicit open PR is still refused. In legacy mode, omit `--pr`;
 the same no-PR result and Pad status qualify without a merge. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after the merge or the investigation handoff boundary. The proof
-checks prefix and timing only; Main checks the actual action. Unresolved sends
+60 seconds after the merge or the investigation handoff boundary. In log mode,
+put a concrete action on that first line: `TBD` or angle-bracketed placeholders
+alone do not qualify. Main still checks the action's scope. Unresolved sends
 stay fenced; retry a known message ID only to finish recording. The same receipt
 lookup applies to the four scoped sends. Publication rules are unchanged.
 

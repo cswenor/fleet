@@ -134,13 +134,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-499 / TASK-453:** Ordinary task branch checkout in both lane modes
-checks for pre-existing ignored and untracked paths that would obstruct the
-switch, including special files and empty directories. It also refuses
-occupied submodule paths in either branch. Follow the
-[checkout precautions](main/launch-builders.md#brief-and-launch-builders)
-for concurrent writes. No automatic
-moved-branch PARK resume.
+**TASK-499 / TASK-279:** [Log-mode `thread ready`](main/task-threads.md)
+rejects handoffs whose first-line action is empty or consists only of
+placeholders. Main still decides whether the proposed work is in scope.
 
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative

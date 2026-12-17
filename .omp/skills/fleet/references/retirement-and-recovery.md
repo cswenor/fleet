@@ -49,8 +49,9 @@ log-mode proof, attest on line one with
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
 60 seconds after the merge or investigation handoff boundary. In disposable
 log mode, pass `--pr N` to `thread ready` or `thread needs-next` for merged work;
-omit it for a settled Pad-done investigation. The handoff proof checks
-prefix and time; Main still judges the action. For disposable PARK use the
+omit it for a settled Pad-done investigation. Log-mode `ready` refuses a
+first-line action made only of placeholders like `TBD` or `<next step>`.
+Main still checks the scope. For disposable PARK use the
 [log-mode resume note and receipt procedure](quota-and-park.md#disposable-log-mode-park).
 Pad done alone is insufficient. Never raw `orca send` for FRESH-READY or decisions; use
 `thread question` for decisions. Ordinary progress/PARK reports may still

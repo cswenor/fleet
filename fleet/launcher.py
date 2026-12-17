@@ -184,18 +184,18 @@ def _file_id(info):
     return info.st_dev, info.st_ino
 
 
-def _checkout_target_conflicts(slot, entries, tracked):
+def _next_piece_target_conflicts(slot, entries, tracked):
     """Resolve target spellings on the lane filesystem, one component at a time."""
     parents = {b'': _file_id(os.lstat(slot))}
-    leaves, collapsed, candidate_parents = set(), set(), set()
+    leaves, collapsed = set(), set()
     # ls-tree lists each tree before its children. Only descend on disk
     # through actual directories, never a symlink in place of a target tree.
     for entry in entries.split(b'\0'):
         if not entry:
             continue
         metadata, path = entry.split(b'\t', 1)
-        if path in tracked or metadata.startswith(b'160000 '):
-            continue  # Tracked leaves and separately checked gitlinks are not collisions.
+        if path in tracked:
+            continue  # Clean tracked leaves are not user-path collisions.
         parent = path.rpartition(b'/')[0]
         if parent not in parents:
             continue
@@ -208,106 +208,44 @@ def _checkout_target_conflicts(slot, entries, tracked):
             # A different spelling may name this same entry. Same-directory
             # hard links can conservatively cause a refusal, never a pass.
             leaves.add((parents[parent], identity))
-            candidate_parents.add(parent)
         elif metadata.startswith(b'040000 '):
             parents[path] = identity
         else:
             collapsed.add(identity)
-            candidate_parents.add(parent)
-    # Traverse only colliding subtrees and their ancestors. Use disk identities
-    # so a directory reached through a different spelling still gets checked.
-    inspect = collapsed.copy()
-    for parent in candidate_parents:
-        while parents[parent] not in inspect:
-            inspect.add(parents[parent])
-            if not parent:
-                break
-            parent = parent.rpartition(b'/')[0]
-    return leaves, collapsed, inspect
+    return leaves, collapsed
 
 
-def _check_occupied_gitlinks(slot, paths):
-    for path in sorted(paths):
-        disk = slot
-        parts = path.split(b'/')
-        try:
-            for part in parts[:-1]:
-                disk = os.path.join(disk, part)
-                if not stat.S_ISDIR(os.lstat(disk).st_mode):
-                    break  # Never follow a symlink outside the lane.
-            else:
-                disk = os.path.join(disk, parts[-1])
-                if _checkout_path_occupied(disk):
-                    raise ValueError(f'task branch checkout withheld: occupied submodule path '
-                                     f'{os.fsdecode(path)!r}; move it aside and retry')
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise ValueError(f'task branch checkout withheld: cannot inspect submodule path '
-                             f'{os.fsdecode(path)!r}; clear or move it aside and retry') from exc
-
-
-def _checkout_path_occupied(path):
-    if not stat.S_ISDIR(os.lstat(path).st_mode):
-        return True
-    with os.scandir(path) as entries:
-        return next(entries, None) is not None
-
-
-def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_piece=False):
+def _check_next_piece_worktree(slot, destination, *, check_collisions):
     reason = "next-piece branch preparation doesn't support submodules; reconcile manually"
-    tracked, gitlinks = set(), set()
+    tracked = set()
     for tree in ('HEAD', destination):
         args = ['-r', '-t'] if check_collisions and tree != 'HEAD' else ['-r']
         entries = run(['git', 'ls-tree', *args, '-z', tree], slot, text=False)
-        for match in re.finditer(rb'(?:^|\x00)160000 [^\x00\t]+\t([^\x00]+)', entries):
-            if next_piece:
-                raise ValueError(reason)
-            gitlinks.add(match[1])
+        if re.search(rb'(?:^|\x00)160000 ', entries):
+            raise ValueError(reason)
         if check_collisions and tree == 'HEAD':
             tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
     slot = os.fsencode(slot)
-    if gitlinks:
-        _check_occupied_gitlinks(slot, gitlinks)
-    leaves, collapsed, inspect = (_checkout_target_conflicts(slot, entries, tracked)
-                                  if check_collisions else (set(), set(), set()))
-    if not next_piece and not inspect:
-        return
+    leaves, collapsed = _next_piece_target_conflicts(slot, entries, tracked) if check_collisions else (set(), set())
 
     # A previous checkout can leave a populated submodule behind even when
     # neither tree has its gitlink. In the worktree it is a nested repository.
     def unreadable(exc):
-        context = reason if next_piece else 'launch withheld: cannot prove task branch checkout is safe'
-        raise ValueError(f'{context}: cannot inspect {exc.filename!r}') from exc
+        raise ValueError(f'{reason}: cannot inspect {exc.filename!r}') from exc
 
     collisions, blocked_dirs = [], set()
     for root, directories, files in os.walk(slot, onerror=unreadable):
         if root == slot:
             if b'.git' in directories:
                 directories.remove(b'.git')
-        elif next_piece and (b'.git' in directories or b'.git' in files):
+        elif b'.git' in directories or b'.git' in files:
             raise ValueError(reason)
         if not (leaves or collapsed) or len(collisions) == 50:
-            if not next_piece:
-                directories.clear()
             continue
 
         root_id = _file_id(os.lstat(root))
         blocked = os.path.dirname(root) in blocked_dirs or root_id in collapsed
         relative = root[len(slot) + 1:]
-        if not next_piece and not blocked:
-            descend = []
-            for name in directories:
-                info = os.lstat(os.path.join(root, name))
-                if stat.S_ISLNK(info.st_mode):
-                    if leaves:
-                        files.append(name)
-                elif _file_id(info) in inspect:
-                    descend.append(name)
-            directories[:] = descend
-        else:
-            # os.walk lists symlinks to directories as directories.
-            files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
         if blocked:
             if not directories and not files:
                 # A switch can erase an empty directory and its metadata too.
@@ -316,7 +254,9 @@ def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_p
             blocked_dirs.add(root)
         elif not leaves:
             continue
-        # Include ignored and special files that Git's inventory can omit.
+        # Include ignored and special files (which ls-files can omit), and
+        # symlinks to directories (which os.walk puts in the directory list).
+        files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
         prefix = relative + b'/' if relative else b''
         for name in files:
             path = prefix + name
@@ -327,8 +267,7 @@ def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_p
                 if len(collisions) == 50:
                     break
     if collisions:
-        checkout = 'next-piece' if next_piece else 'task branch'
-        raise ValueError(f'{checkout} checkout would overwrite ignored or untracked paths '
+        raise ValueError('next-piece checkout would overwrite ignored or untracked paths '
                          '(up to 50 shown): ' + ', '.join(collisions) +
                          '; move conflicting paths aside and retry')
 
@@ -420,7 +359,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
                 slot, require_silent_stderr=True)
         except CommandError as exc:
             raise ValueError(unreachable) from exc
-    _check_checkout_worktree(slot, destination, check_collisions=current != branch, next_piece=True)
+    _check_next_piece_worktree(slot, destination, check_collisions=current != branch)
     if current != branch:
         run(['git', 'read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
     if c.get('builder', {}).get('rules_file'):
@@ -540,19 +479,18 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if local in refs and remote in refs:
             if run(['git', 'rev-list', remote, '--not', local], slot).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        _check_checkout_worktree(slot, destination)
         run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
-        switch = ['git', 'switch', '--no-overwrite-ignore']
         if target is None:
-            run([*switch, '--no-track', '-c', branch, destination], slot)
-        elif local in refs:
-            run([*switch, branch], slot)
+            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
+            break
+        if local in refs:
+            run(['git', 'switch', branch], slot)
         else:
-            run([*switch, '--track', '-c', branch, remote], slot)
+            run(['git', 'switch', '--track', '-c', branch, remote], slot)
         break
     return branch, inventory, None
 

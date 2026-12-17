@@ -213,11 +213,15 @@ class LaneCompletionTests(unittest.TestCase):
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
 
-    def test_ready_returns_comment_evidence_without_judging_the_declared_action(self):
-        for action in ('', 'TBD\u2028Context: awaiting Main', '<next piece>'):
-            with self.subTest(action=action):
-                self.comments = [self.handoff('TASK-12 handoff: Next-Action: ' + action)]
-                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'comment')
+    def test_ready_skips_placeholder_only_actions_and_accepts_real_action_with_parameters(self):
+        prefix = 'TASK-12 handoff: Next-Action: '
+        self.comments = [self.handoff(prefix + action) for action in (
+            '', 'TBD\u2028Context: awaiting Main', 'tOdO: <test>', 'TBA / To Be Determined.',
+            '<outer <inner>> + <checks>', '<next piece>\nRun tests on the following line')]
+        with self.assertRaisesRegex(ValueError, 'no structured handoff with a concrete Next-Action'):
+            self.select(next_ref='TASK-13')
+        self.comments.append(dict(self.handoff(prefix + 'TODO: verify <branch> after <CI>'), id='real'))
+        self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'real')
 
     def test_unknown_clock_or_unaccepted_fold_refuses_before_reading_pad(self):
         self.clock.return_value = 'no'
