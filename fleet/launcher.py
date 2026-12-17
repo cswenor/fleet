@@ -234,7 +234,7 @@ def _check_occupied_gitlinks(slot, tree):
                          f'{os.fsdecode(path)!r}; move it aside and retry')
 
 
-def _collapsed_collision(slot, path, tracked):
+def _collapsed_collision(slot, path, is_tracked):
     """Find a nontracked entry below a directory Git would replace."""
     pending = [path]
     while pending:
@@ -246,7 +246,7 @@ def _collapsed_collision(slot, path, tracked):
                 child = path + b'/' + entry.name
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(child)
-                elif child not in tracked:
+                elif not is_tracked(child):
                     return child
             if empty:
                 return path  # Empty directories have no Git tree entry to preserve.
@@ -256,15 +256,38 @@ def _collapsed_collision(slot, path, tracked):
 def _check_task_checkout(slot, head, target):
     tracked = {entry.split(b'\t', 1)[1]: entry[:6] for entry in head.split(b'\0')
                if entry and not entry.startswith(b'040000 ')}
-    for path, mode, info, _ in _checkout_entries_on_disk(slot, target):
+    tracked_ids = None
+
+    def is_tracked(path, info=None, parent=None):
+        nonlocal tracked_ids
+        if path in tracked:
+            return True
+        if tracked_ids is None:
+            tracked_ids = {(parent, _file_id(info))
+                           for _, mode, info, parent in _checkout_entries_on_disk(slot, head)
+                           if mode not in (b'040000', b'160000') and not stat.S_ISDIR(info.st_mode)}
+        directory = os.path.join(slot, os.path.dirname(path))
+        if info is None:
+            info = os.lstat(os.path.join(slot, path))
+            parent = _file_id(os.lstat(directory))
+        if (parent, _file_id(info)) not in tracked_ids:
+            return False
+        # A case-insensitive spelling can resolve to the tracked directory entry.
+        # An untracked hardlink in the same directory has the same inode but
+        # occupies a second entry, so ambiguous matches are not exempt.
+        with os.scandir(directory) as entries:
+            matches = (entry for entry in entries if entry.inode() == info.st_ino)
+            return next(matches, None) is not None and next(matches, None) is None
+
+    for path, mode, info, parent in _checkout_entries_on_disk(slot, target):
         if mode == b'160000' or tracked.get(path) == b'160000':
             continue  # Both trees' gitlink paths have already been checked for occupancy.
         if stat.S_ISDIR(info.st_mode):
             if mode == b'040000':
                 continue  # Shared directory: inspect its target children individually.
-            conflict = _collapsed_collision(slot, path, tracked)
+            conflict = _collapsed_collision(slot, path, is_tracked)
         else:
-            conflict = path if path not in tracked else None
+            conflict = None if is_tracked(path, info, parent) else path
         if conflict is not None:
             raise ValueError('task branch checkout would overwrite ignored or untracked paths: '
                              f'{os.fsdecode(conflict)!r}; move conflicting paths aside and retry')
@@ -448,9 +471,24 @@ def _branch_git_environment(slot):
     keys = run(['git', 'config', '--null', '--name-only', '--list'], slot, env=env, text=False)
     if b'core.worktree' in keys.split(b'\0'):
         raise ValueError('branch preparation refuses configured core.worktree; remove it from the lane Git context')
-    worktree = run(['git', 'rev-parse', '--show-toplevel'], slot, env=env, text=False)
-    if Path(os.fsdecode(worktree.removesuffix(b'\n'))).resolve() != Path(slot).resolve():
+
+    def git_path(option):
+        value = run(['git', 'rev-parse', option], slot, env=env, text=False)
+        return Path(os.fsdecode(value.removesuffix(b'\n')))
+
+    root = Path(slot).resolve()
+    if git_path('--show-toplevel').resolve() != root:
         raise ValueError('branch preparation refuses Git worktree redirection: Git worktree is not the configured lane')
+    marker = root / '.git'
+    gitdir = git_path('--absolute-git-dir').resolve()
+    if gitdir != marker:
+        backlink = gitdir / 'gitdir'
+        try:
+            path = Path(os.fsdecode(backlink.read_bytes().removesuffix(b'\n')))
+        except FileNotFoundError:
+            raise ValueError('branch preparation refuses a redirected Git directory without a lane backlink') from None
+        if (gitdir / path).resolve() != marker:
+            raise ValueError('branch preparation refuses a redirected Git directory: backlink does not name this lane')
     return env
 
 
@@ -559,24 +597,29 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         if local in refs and remote in refs:
             if git('rev-list', remote, '--not', local).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', destination, text=False)
+        # An overlapping launch in a linked lane can advance origin's tracking
+        # refs. Inspect and check out the same commit, not a series of ref reads.
+        commit = git('rev-parse', '--verify', destination + '^{commit}', require_silent_stderr=True).strip()
+        target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)
         _check_occupied_gitlinks(disk, target_tree)
         require_clean()
         _check_task_checkout(disk, head_tree, target_tree)
-        git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', destination)
+        git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', commit)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
-                _rules_after_checkout(c, slot, destination, env=env)
+                _rules_after_checkout(c, slot, commit, env=env)
             return branch, None, None
         # The new branch's ignore rules can hide files from the prompt inventory.
         inventory = _untracked(slot, env=env)
         switch = ('switch', '--no-recurse-submodules', '--no-overwrite-ignore')
-        if target is None:
-            git(*switch, '--no-track', '-c', branch, destination)
-        elif local in refs:
+        if local in refs:
+            # Other task launches fetch remote refs but cannot update this
+            # task's owned local branch. Do not detach or reset that branch.
             git(*switch, branch)
         else:
-            git(*switch, '--track', '-c', branch, remote)
+            git(*switch, '--no-track', '-c', branch, commit)
+            if target:
+                git('branch', '--set-upstream-to=' + remote, branch)
         return branch, inventory, None
 
 

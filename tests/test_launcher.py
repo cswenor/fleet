@@ -1920,6 +1920,100 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((other / 'file').read_text(), 'uncommitted elsewhere')
         self.assertEqual((self.slot / 'file').read_text(), 'base')
 
+    def test_ordinary_checkout_refuses_stale_linked_gitdir_and_accepts_matching_backlink(self):
+        marker = self.slot / '.git'
+        common = self.root / 'common.git'
+        marker.rename(common)
+        admin = common / 'worktrees/scratch'
+        admin.mkdir(parents=True)
+        for name in ('HEAD', 'index'):
+            (admin / name).write_bytes((common / name).read_bytes())
+        (admin / 'commondir').write_text('../..\n')
+        backlink = admin / 'gitdir'
+        backlink.write_text(str(self.root / 'sibling' / '.git') + '\n')
+        marker.write_text(f'gitdir: {admin}\n')
+        # Git discovers the slot root despite the other checkout's admin directory.
+        self.assertEqual(self.git('rev-parse', '--show-toplevel').strip(), str(self.slot))
+        original_index = (admin / 'index').read_bytes()
+        with self.assertRaisesRegex(ValueError, 'backlink does not name this lane'):
+            self.prepare()
+        self.assertEqual((admin / 'HEAD').read_text(), 'ref: refs/heads/main\n')
+        self.assertEqual((admin / 'index').read_bytes(), original_index)
+
+        backlink.write_text(str(marker) + '\n')
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
+    def test_ordinary_checkout_pins_commit_when_a_shared_tracking_ref_advances(self):
+        self.git('switch', '-c', 'later')
+        (self.slot / 'cache').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache as a file')
+        later = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'main')
+        (self.slot / 'cache').mkdir()
+        run = launcher.run
+
+        for ref, branch, remote in (
+            ('TASK-123', 'task-123-fix-branch', 'refs/remotes/origin/main'),
+            ('TASK-124', 'task-124-fix-branch', 'refs/remotes/origin/task-124-fix-branch'),
+        ):
+            with self.subTest(ref=ref):
+                if ref == 'TASK-124':
+                    self.git('push', 'origin', 'main:refs/heads/task-124-fix-branch')
+
+                def advance_after_scan(args, *rest, **kwargs):
+                    if args[:2] == ['git', 'read-tree']:
+                        self.git('update-ref', remote, later)
+                    return run(args, *rest, **kwargs)
+
+                with patch.object(launcher, 'run', side_effect=advance_after_scan):
+                    prepared, _, _ = launcher._prepare_branch(self.c, ref, self.pad_item, str(self.slot))
+                self.assertEqual(prepared, branch)
+                self.assertEqual(self.git('rev-parse', remote).strip(), later)
+                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+                self.assertTrue((self.slot / 'cache').is_dir())
+                if ref == 'TASK-124':
+                    self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{upstream}').strip(), remote)
+                self.git('switch', 'main')
+
+    def test_ordinary_checkout_accepts_tracked_case_rename(self):
+        path = self.slot / 'Guide.md'
+        path.write_text('guide')
+        if not (self.slot / 'guide.md').exists():
+            self.skipTest('scratch worktree filesystem is case-sensitive')
+        self.git('add', 'Guide.md')
+        self.git('commit', '-m', 'track mixed-case guide')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '-c', 'task-123-fix-branch')
+        self.git('mv', 'Guide.md', 'rename-hop')
+        self.git('mv', 'rename-hop', 'guide.md')
+        self.git('commit', '-m', 'change filename case')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertEqual((self.slot / 'guide.md').read_text(), 'guide')
+
+    def test_ordinary_checkout_does_not_exempt_untracked_hardlink_to_a_tracked_file(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        alias = self.slot / 'alias'
+        alias.write_text('published')
+        self.git('add', 'alias')
+        self.git('commit', '-m', 'track target alias')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('alias\n')
+        os.link(self.slot / 'file', alias)
+
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'alias'"):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+        self.assertTrue(alias.samefile(self.slot / 'file'))
+        self.assertEqual(alias.read_text(), 'base')
+
     def test_ordinary_checkout_does_not_read_unrelated_ignored_directory(self):
         cache = self.slot / 'cache'
         cache.mkdir()
