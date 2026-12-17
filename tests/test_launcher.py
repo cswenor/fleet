@@ -1954,49 +1954,43 @@ class BranchPreparationTests(unittest.TestCase):
         (self.slot / 'cache').mkdir()
         run = launcher.run
 
-        for ref, branch, remote in (
-            ('TASK-123', 'task-123-fix-branch', 'refs/remotes/origin/main'),
-            ('TASK-124', 'task-124-fix-branch', 'refs/remotes/origin/task-124-fix-branch'),
-        ):
-            with self.subTest(ref=ref):
-                if ref == 'TASK-124':
-                    self.git('push', 'origin', 'main:refs/heads/task-124-fix-branch')
+        def advance_after_scan(args, *rest, **kwargs):
+            if args[:2] == ['git', 'read-tree']:
+                self.git('update-ref', 'refs/remotes/origin/main', later)
+            return run(args, *rest, **kwargs)
 
-                def advance_after_scan(args, *rest, **kwargs):
-                    if args[:2] == ['git', 'read-tree']:
-                        self.git('update-ref', remote, later)
-                    return run(args, *rest, **kwargs)
-
-                with patch.object(launcher, 'run', side_effect=advance_after_scan):
-                    prepared, _, _ = launcher._prepare_branch(self.c, ref, self.pad_item, str(self.slot))
-                self.assertEqual(prepared, branch)
-                self.assertEqual(self.git('rev-parse', remote).strip(), later)
-                self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
-                self.assertTrue((self.slot / 'cache').is_dir())
-                if ref == 'TASK-124':
-                    self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{upstream}').strip(), remote)
-                self.git('switch', 'main')
-
-    def test_ordinary_checkout_preserves_upstream_when_shared_fetch_prunes_tracking_ref(self):
-        branch = 'task-123-fix-branch'
-        remote = 'refs/remotes/origin/' + branch
-        self.git('push', 'origin', 'main:refs/heads/' + branch)
-        run = launcher.run
-
-        def prune_at_checkout(args, *rest, **kwargs):
-            result = run(args, *rest, **kwargs)
-            if args[:2] == ['git', 'switch']:
-                self.git('--git-dir=' + str(self.remote), 'update-ref', '-d', 'refs/heads/' + branch)
-                self.git('fetch', '--prune', 'origin')
-            return result
-
-        with patch.object(launcher, 'run', side_effect=prune_at_checkout):
-            self.assertEqual(self.prepare(), branch)
-        self.assertEqual(self.git('for-each-ref', '--format=%(refname)', remote), '')
+        with patch.object(launcher, 'run', side_effect=advance_after_scan):
+            self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main').strip(), later)
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertTrue((self.slot / 'cache').is_dir())
+
+    def test_ordinary_checkout_withholds_remote_only_task_without_creating_branch_or_config(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', 'pushed-task')
+        (self.slot / 'extra').write_text('published')
+        self.git('add', 'extra')
+        self.git('commit', '-m', 'publish task change')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', f'HEAD:refs/heads/{branch}')
+        self.git('switch', 'main')
+        before = self.git('config', '--local', '--list')
+
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, f'exists only on origin.*--track origin/{branch}'):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                self.assertEqual(self.git('branch', '--list', branch), '')
+                self.assertEqual(self.git('config', '--local', '--list'), before)
+                self.assertFalse((self.slot / 'extra').exists())
+
+        self.git('switch', '--no-overwrite-ignore', '--track', f'origin/{branch}')
+        self.git('switch', 'main')
         self.assertEqual(self.prepare(), branch)
-        self.assertEqual(self.git('config', '--get', f'branch.{branch}.remote').strip(), 'origin')
-        self.assertEqual(self.git('config', '--get', f'branch.{branch}.merge').strip(), 'refs/heads/' + branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{upstream}').strip(),
+                         f'refs/remotes/origin/{branch}')
 
     def test_ordinary_checkout_accepts_tracked_case_rename(self):
         path = self.slot / 'Guide.md'
@@ -2695,51 +2689,6 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
-
-    def push_remote_only_task_branch(self):
-        branch = 'task-123-fix-branch'
-        self.git('switch', '-c', branch)
-        self.commit()
-        self.git('push', 'origin', 'HEAD')
-        self.git('switch', 'main')
-        self.git('branch', '-D', branch)
-        return branch
-
-    def test_remote_only_task_branch_tracks_origin_despite_short_name_tags(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-        self.git('tag', branch, self.base)
-        self.git('tag', f'origin/{branch}', self.base)
-        self.assertEqual(self.prepare(), branch)
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), f'refs/heads/{branch}')
-        self.assertEqual(self.git('for-each-ref', '--format=%(upstream)', f'refs/heads/{branch}').strip(), remote)
-        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', remote))
-        self.assertEqual((self.slot / 'file').read_text(), 'changed')
-
-    def test_remote_only_task_branch_refuses_ambiguous_full_ref(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-        self.git('tag', remote, self.base)
-        with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
-            self.prepare()
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
-        self.assertEqual(self.git('branch', '--list', branch), '')
-
-    def test_remote_only_task_branch_refuses_missing_ref_after_discovery(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-
-        def history(c, *args):
-            # Lose the discovered ref before reuse; a similarly named tag remains.
-            self.git('update-ref', '-d', remote)
-            self.git('tag', remote, self.base)
-            return []
-
-        with patch.object(launcher, 'gh', side_effect=history):
-            with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
-                self.prepare()
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
-        self.assertEqual(self.git('branch', '--list', branch), '')
 
     def test_merged_exact_name_is_preserved_and_new_suffix_starts_at_main(self):
         self.git('branch', 'task-123-fix-branch')

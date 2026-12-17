@@ -69,7 +69,12 @@ Correct the lane's mapping before launch, when no Fleet command is running.
 These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
 `task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
-a pushed unmerged exact task branch). Merged names are preserved with numeric
+the exact pushed unmerged local branch). A task branch that exists only on
+origin requires manual preparation in a verified idle slot. Check the target
+for collisions with local entries, including ignored files, FIFOs and empty
+directories, and move conflicts aside. Then run
+`git switch --no-overwrite-ignore --track origin/BRANCH` with the reported
+branch name and rerun `fleet launch`. Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,

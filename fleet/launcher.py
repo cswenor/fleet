@@ -566,7 +566,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     while True:
         local = 'refs/heads/' + branch
         remote = 'refs/remotes/origin/' + branch
-        target = local if local in refs else remote if remote in refs else None
+        owned_local = local in refs
         # An unused prepared branch can equal main without ever being published.
         # PR state also recognizes squash/rebase merges without guessing ancestry.
         merged = bool(gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
@@ -575,15 +575,18 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             suffix += 1
             branch = f'{base}-{suffix}'
             continue
-        if local in refs:
+        if owned_local:
             owner = git('for-each-ref', '--format=%(worktreepath)', local).strip()
             if owner and Path(owner).resolve() != Path(slot).resolve():
                 raise ValueError('launch withheld: task branch is checked out in another worktree')
-        destination = target or 'refs/remotes/origin/main'
-        if target != local:
+        elif remote in refs:
+            raise ValueError(f'launch withheld: task branch {branch} exists only on origin; '
+                             'check for local path collisions, then create the local tracking branch '
+                             f'with git switch --no-overwrite-ignore --track origin/{branch} and retry')
+        destination = local if owned_local else 'refs/remotes/origin/main'
+        if not owned_local:
             # Even a fully qualified name can match Git's fallback ref namespaces.
-            kind = 'main tracking ref' if target is None else 'remote task ref'
-            reason = f'launch withheld: {kind} is missing or ambiguous: {destination}'
+            reason = f'launch withheld: main tracking ref is missing or ambiguous: {destination}'
             try:
                 resolved = git('-c', 'core.warnAmbiguousRefs=true', 'rev-parse',
                                '--verify', '--symbolic-full-name', destination,
@@ -592,9 +595,9 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                 raise ValueError(reason) from exc
             if resolved != destination:
                 raise ValueError(reason)
-        if target and git('rev-list', target, '--not', '--remotes=origin').strip():
+        if owned_local and git('rev-list', local, '--not', '--remotes=origin').strip():
             raise ValueError('launch withheld: existing task branch has unpushed work')
-        if local in refs and remote in refs:
+        if owned_local and remote in refs:
             if git('rev-list', remote, '--not', local).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
         # An overlapping launch in a linked lane can advance origin's tracking
@@ -612,16 +615,11 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         # The new branch's ignore rules can hide files from the prompt inventory.
         inventory = _untracked(slot, env=env)
         switch = ('switch', '--no-recurse-submodules', '--no-overwrite-ignore')
-        if local in refs:
+        if owned_local:
             # Other task launches fetch remote refs but cannot update this
             # task's owned local branch. Do not detach or reset that branch.
             git(*switch, branch)
         else:
-            if target:
-                # A sibling fetch can prune the tracking ref. Store the selected
-                # upstream before checkout without resolving that ref again.
-                git('config', '--local', '--replace-all', f'branch.{branch}.remote', 'origin')
-                git('config', '--local', '--replace-all', f'branch.{branch}.merge', local)
             git(*switch, '--no-track', '-c', branch, commit)
         return branch, inventory, None
 
