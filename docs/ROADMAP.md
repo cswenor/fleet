@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-496:** Fleet recognizes narrow OMP footers without a model label.
+Main liveness corroborates a recognized UI with the current pane's Orca
+process inventory; a retained frame without an OMP process is suspect.
+Stable checkout realignment is separate and owner-approved.
+
 **TASK-494:** Log-mode `may-start`, `next` and `launch` use a live GitHub
 repository identity check instead of collecting PR and queue inventory.
 Configured read Apps must verify the repository without stock fallback;

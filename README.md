@@ -510,11 +510,13 @@ security boundary between processes running under the same Unix account.
 
 Each cycle observes `coordinator.terminal` for Main liveness.
 `main_down` is immediate for a missing, disconnected or orphaned terminal.
-A supported bare shell prompt or current `[Uncaught Exception]` / `[Recovery]`
-line must persist for `coordinator.liveness_minutes` (positive finite, default 5).
-A recognized live omp UI takes precedence over old crash text. Main waiting at
-an omp Ask form or booldeck is up, awaiting owner input, not idle. Missing incarnation,
-unrecognized screen, truncated inventory or read failure reports nonurgent
+A supported bare shell prompt, current `[Uncaught Exception]` / `[Recovery]`
+line, or retained omp UI with no omp process must persist for
+`coordinator.liveness_minutes` (positive finite, default 5). A recognized omp UI
+takes precedence over old crash text only when terminal identity and Orca process
+inventory confirm omp on that pane. A corroborated Ask form or booldeck is up,
+awaiting owner input, not idle. Missing incarnation, unrecognized screen,
+unconfirmed process inventory or read failure reports nonurgent
 `main_unknown` after `coordinator.unknown_alert_cycles` consecutive unknown cycles
 (positive integer, default 3), never permission to restart. An up, suspect or down
 observation, or a new Main identity, resets this streak. Unknown observations reset

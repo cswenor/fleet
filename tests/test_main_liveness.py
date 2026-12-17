@@ -13,14 +13,22 @@ from fleet.commands import CommandError
 
 class MainObservationTests(unittest.TestCase):
     def observe(self, text='', terminal=None, truncated=False, current=None,
-                omitted_hosts=None, require_current_agent=False):
-        terminal = terminal or {'handle': 'main', 'connected': True, 'incarnationId': 'one'}
+                omitted_hosts=None, require_current_agent=False,
+                pane_agents=('omp',), process_inventory_truncated=False):
+        terminal = terminal or {'handle': 'main', 'connected': True, 'incarnationId': 'one',
+                                'worktreeId': 'tree', 'tabId': 'tab', 'leafId': 'leaf',
+                                'agentIdentity': 'omp'}
         def native(c, *args):
             if args[:2] == ('terminal', 'list'):
                 return {'terminals': [] if terminal == 'missing' else [terminal], 'truncated': truncated,
                         'hostScope': {'omittedHostIds': omitted_hosts or []}}
             if args[:2] == ('terminal', 'read'):
                 return {'terminal': {'tail': text.splitlines()}}
+            if args[:2] == ('worktree', 'ps'):
+                return {'truncated': process_inventory_truncated,
+                        'worktrees': [{'worktreeId': 'tree',
+                                       'agents': [{'paneKey': 'tab:leaf', 'agentType': kind}
+                                                  for kind in pane_agents]}]}
             if args[:2] == ('terminal', 'show'):
                 return {'terminal': current or terminal}
             self.fail(args)
@@ -33,6 +41,7 @@ class MainObservationTests(unittest.TestCase):
                               'orca-main-ui.json').read_text())
         text = '\n'.join(next(iter(screens.values()))['tail'])
         terminal = {'handle': 'main', 'connected': True, 'incarnationId': 'one',
+                    'worktreeId': 'tree', 'tabId': 'tab', 'leafId': 'leaf',
                     'agentIdentity': 'omp'}
         self.assertEqual(self.observe(text, terminal, require_current_agent=True)['state'], 'up')
         shell = {**terminal, 'agentIdentity': None}
@@ -133,6 +142,28 @@ class MainObservationTests(unittest.TestCase):
         self.assertEqual(observe(current={**terminal, 'leafId': 'replacement'})['state'], 'unknown')
         self.assertEqual(observe(screen={'tail': ['garbled']})['state'], 'unknown')
         self.assertEqual(observe(screen={'tail': ['dev@host:~/project$']})['state'], 'suspect')
+
+    def test_shell_prompt_after_narrow_footer_without_omp_process_is_suspect(self):
+        screen = ' ⠋ 31h > 📁 …ters ▶─────────49%┃─────1M ×21─\n╰─\n   dev@host:~/project$'
+        result = self.observe(screen, pane_agents=())
+        self.assertEqual((result['state'], result['reason']),
+                         ('suspect', 'omp UI on screen but no omp process'))
+
+    def test_retained_nonempty_narrow_frame_needs_current_omp_process(self):
+        screen = ' ⠋ 31h > 📁 …ters ▶──49%\n╰─ queued one\n   dev@host:~/project$'
+        result = self.observe(screen, pane_agents=())
+        self.assertEqual((result['state'], result['reason']),
+                         ('suspect', 'omp UI on screen but no omp process'))
+        self.assertEqual(self.observe(screen)['state'], 'up')
+        self.assertEqual(self.observe(screen, process_inventory_truncated=True)['state'],
+                         'unknown')
+
+    def test_pasted_shell_prompt_in_multiline_draft_keeps_main_up(self):
+        for border in ('╰─', '╰─ queued one'):
+            with self.subTest(border=border):
+                screen = f' π > ◑ Sol > idle\n{border}\n   dev@host:~/project$'
+                self.assertEqual(health.omp_ui(screen), 'draft')
+                self.assertEqual(self.observe(screen)['state'], 'up')
 
     def test_shell_crash_and_healthy_ui(self):
         self.assertEqual(self.observe('dev@host:~/project$')['state'], 'suspect')
