@@ -105,8 +105,14 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    visibility, with `main` and the rendered policy as the target.
    Bring up CI with the real stack build/test
    commands; no speculative keyword greps. For a docs-only seed with no
-   stack yet, use an honest `git diff --check` until the stack lands, not a
-   pretend build. Protect `main` with squash-only PRs, strict required CI
+   stack yet, check committed changes for whitespace, not a pretend build.
+   On PRs check out the PR head (`github.event.pull_request.head.sha` in
+   GitHub Actions) with full history and set `CI_BASE` to the PR's base SHA
+   (`github.event.pull_request.base.sha`). Run
+   `git diff --check "${CI_BASE:?missing PR base SHA}"...HEAD`; a missing
+   or unfetched base fails CI. On `main` pushes check the committed tree with
+   `git diff --check "$(git hash-object -t tree /dev/null)" HEAD`.
+   Protect `main` with squash-only PRs, strict required CI
    using the actual check producer, and no force push, deletion or bypass.
    Verify the live rules and check names. Default to manual publication:
    independent review, required CI and exact-head Main GO; no Review Bot
@@ -161,10 +167,22 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    The state directory must not already exist. Verify both log/lock pairs;
    stop on any partial copy and reconcile before starting a writer.
 5. **Write the user service by hand, not `install-service`.** Use
-   `~/.config/systemd/user/fleet-OWNER-PROJECT.service` and
-   `fleet-OWNER-PROJECT.service.d/lane-log.conf` beneath the same directory.
-   Replace the paths below with absolute paths for this project and pinned
-   executable. The base unit and override both keep delivery off:
+   `fleet-OWNER-PROJECT.service` under
+   `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`, with a sibling
+   `fleet-OWNER-PROJECT.service.d/lane-log.conf`. Before writing either,
+   require `systemctl --user show --property=LoadState --value "$UNIT"` to
+   succeed with `not-found`. Check every directory from
+   `systemd-analyze --user unit-paths` for the exact unit and its `.d`
+   directory, including dangling symlinks. `team-a/widget` and
+   `team/a-widget` would otherwise both use `fleet-team-a-widget.service`.
+   On any collision choose a distinct unused name for the new unit; never
+   replace or restart the incumbent. Create the new `.d` directory with
+   plain `mkdir` (no `-p`) and write both files with shell noclobber
+   (`set -C`). If any write fails, stop and reconcile before reloading.
+   Use absolute paths for this project and pinned executable, and set
+   `PATH` to trusted absolute executable directories that contain the
+   service's tools (including `gh` and `git`). Do not import a shell
+   environment or credentials. The base unit and override both keep delivery off:
 
    ```ini
    [Unit]
@@ -172,9 +190,10 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    After=network-online.target
 
    [Service]
-   WorkingDirectory=/absolute/project/root
-   ExecStart=/absolute/bin/fleet --config /absolute/private/project.yml serve --no-deliver
-   Restart=on-failure
+    WorkingDirectory=/absolute/project/root
+    ExecStart=/absolute/bin/fleet --config /absolute/private/project.yml serve --no-deliver
+    Environment="PATH=/absolute/tools/bin:/usr/local/bin:/usr/bin:/bin"
+    Restart=on-failure
 
    [Install]
    WantedBy=default.target
@@ -190,9 +209,9 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
 
    Keep `XDG_STATE_HOME` the same for CLI and service (add it explicitly to
    the unit if using a nondefault location). `systemctl --user daemon-reload`,
-   then `systemctl --user enable --now fleet-OWNER-PROJECT.service`; touch
-   only this new unit. Verify the effective `ExecStart`, active service and a
-   fresh matching GitHub repository snapshot. Run plain
+   then `systemctl --user enable --now "$UNIT"`; touch only this new unit.
+   Verify the effective `ExecStart`, active service and a fresh matching
+   GitHub repository snapshot (which also proves the service can run `gh`). Run plain
    `fleet --config "$CONFIG" status --json`; require both
    `.lane_log.lanes[]` to be `FREE` at sequence 1, no lane errors, and
    `.lane_log.lane_capacity_available == true`. File-only FREE is not enough.
