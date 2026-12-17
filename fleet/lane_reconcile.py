@@ -9,6 +9,9 @@ from .launcher import _exact_tree, _observe_startup
 from .restart import _foreground
 
 
+_OUTSIDE_EXIT_SOURCE = 'owner_approved_outside_close_and_local_roster'
+
+
 def _startup(c, log, lane, tree, panes):
     if len(panes) != 1:
         raise ValueError('startup reconciliation requires exactly one worktree pane')
@@ -59,6 +62,10 @@ def reconcile(c, slot, launch_id, seq):
             raise ValueError('reconciliation requires a disposable create-only exec-OMP launch')
         if lane.phase == 'STARTED':
             lane_threads.require_no_pending_park(c, lane)
+        if lane.phase == 'SETTLED' and lane.evidence['proof'].get('source') == _OUTSIDE_EXIT_SOURCE:
+            raise ValueError('reconcile withheld for an outside-exit settlement; refresh the owner-approved '
+                             'checklist and resume release with the reference script: '
+                             'https://github.com/cswenor/fleet/blob/main/docs/main/outside-exit.md')
         if lane.phase == 'RESERVED':
             updated = log.append('cancel_reservation', {'launch_id': launch_id,
                                  'reason': 'no committed dispatch intent'}, expected_seq=seq)
