@@ -188,10 +188,12 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    Check the destination paths for the exact unit and its `.d` directory,
    including dangling symlinks. `team-a/widget` and
    `team/a-widget` would otherwise both use `fleet-team-a-widget.service`.
-   If the exact unit file or `.d` path already exists for any reason, stop
-   before writing either. Use [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
-   to resolve the existing identity; never reuse an incumbent unit or orphaned
-   drop-in. Create the new `.d` directory exclusively with plain `mkdir`
+   Also check every directory listed by `systemd-analyze --user unit-paths`
+   for `$UNIT.wants` and `$UNIT.requires`. If the listing fails or any of
+   these paths, the destination unit file or its `.d` path already exists
+   (including dangling symlinks), stop before writing either file. Use
+   [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
+   to resolve the existing identity. Create the new `.d` directory exclusively with plain `mkdir`
    (no `-p`) and both files exclusively with shell noclobber (`set -C`).
    If a write fails, stop and reconcile before reloading. Record the exact
    GitHub `owner/project` in `Description`. Use absolute paths for this
@@ -226,11 +228,15 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    Keep `XDG_STATE_HOME` the same for CLI and service (add it explicitly to
    the unit if using a nondefault location). Run `systemctl --user daemon-reload`.
    **Before starting anything**, query the running manager with
-   `systemctl --user show -p FragmentPath -p DropInPaths -p ExecStart -p ActiveState -p MainPID -p ControlPID -p Job "$UNIT"`.
+   `systemctl --user show -p FragmentPath -p DropInPaths -p ExecStart -p ActiveState -p MainPID -p ControlPID -p Job -p Requires -p Wants -p BindsTo -p Upholds "$UNIT"`.
    Require `FragmentPath` to be exactly the base file you wrote, `DropInPaths`
    to contain only your exact `lane-log.conf`, and effective `ExecStart` to be
    exactly the pinned Fleet executable and project config with `serve --no-deliver`.
-   Require the same inactive, zero-PID, no-job state. If any field is missing
+   Require the same inactive, zero-PID, no-job state. `Requires` may list only
+   systemd's implicit `basic.target` and `app.slice`; `Wants`, `BindsTo` and
+   `Upholds` must be empty. `After=network-online.target` orders startup but
+   does not pull that target in. The manager check is authoritative: `.wants`
+   and `.requires` are not shown in `DropInPaths`. If any field is missing
    or different, stop without enabling or starting the unit. Otherwise run
    `systemctl --user start "$UNIT"` without another reload. Recheck the
    effective `ExecStart`, active service and a fresh matching GitHub
