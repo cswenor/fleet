@@ -7,8 +7,8 @@ Record rulings on the assigned Pad task. The [project review policy](../.github/
 | Decision | Owner |
 |---|---|
 | In-scope implementation, focused evidence and tests, task-local refactors and small-PR splits | Builder |
-| Stack, integrations, deployment within existing authority, public contracts, threat model, scope within the plan and every builder launch | Main |
-| Money and spending, accounts and credentials, changes to the product's non-negotiables | Owner, through Main |
+| Stack, integrations, deployment within existing authority, public contracts, review policy (including the threat model) within the product's non-negotiables, scope within the plan and every builder launch | Main |
+| Money and spending, accounts and credentials, changes to the product's [non-negotiables](design-brief.md) | Owner, through Main |
 
 Saved-reset spend requires recorded owner approval before redemption. Main can plan and deploy the project using existing authorized resources; it cannot infer permission to spend, provision an account, access credentials or restart a shared runtime. Shared Fleet/Orca rollout and restart rules still apply. Neither role can waive independent review or required exact-head CI.
 

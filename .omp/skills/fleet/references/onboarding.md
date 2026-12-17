@@ -92,11 +92,16 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    contents of [`templates/new-project`](../templates/new-project/) to the
    new repository root, including dot directories, and install the skill and
    unchanged unadvised overlay as above. Render the `{{…}}` bindings: project
-   slug, Pad workspace, private Fleet config path, plan/lessons refs, threat
-   model and CI check names. Main writes `docs/design-brief.md` from the
-   product answer and chooses the concrete stack, toolchain and verification.
-   Name actors and protected assets in the threat model; do not inherit another
-   project's assumptions. Keep the root instructions, OMP router and separate
+   slug, Pad workspace, private Fleet config path, plan/lessons refs and CI
+   check names. Main writes `docs/design-brief.md` from the product answer,
+   naming its non-negotiables and choosing the stack, toolchain and verification.
+   From the same product description, Main fills the **Threat model** in
+   [`.github/review-policy.md`](../templates/new-project/.github/review-policy.md)
+   before seeding `main`: name the actors, protected assets and trust boundaries,
+   trusted infrastructure, and out-of-scope compromises. Do not copy another
+   project's assumptions or leave any of the three bindings unfilled. Main owns
+   the declaration; a review-policy edit needs an owner `Gate:` only if it
+   changes a non-negotiable. Keep the root instructions, OMP router and separate
    decision-rights doc. Before **any** agent session (even a discovery probe),
    verify the checked-in `.omp/config.yml` pins `autoRedeem`, `autoRedeem5h`,
    `autoRedeemWeekly` and `autoRedeemFable` to quoted `'no'` for both
