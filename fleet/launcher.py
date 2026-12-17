@@ -462,14 +462,15 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
-def _check_branch_git_context(slot, env):
+def _check_branch_git_context(slot, env, *, switching):
     local = run(['git', 'rev-parse', '--local-env-vars'], slot, env=env).split()
     overrides = sorted(key for key in (*local, 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM') if key in os.environ)
     if overrides:
         raise ValueError('branch preparation refuses Git environment overrides: ' + ', '.join(overrides))
-    keys = run(['git', 'config', '--null', '--name-only', '--list'], slot, env=env, text=False)
-    if b'core.worktree' in keys.split(b'\0'):
-        raise ValueError('branch preparation refuses configured core.worktree; remove it from the lane Git context')
+    if switching:
+        keys = run(['git', 'config', '--null', '--name-only', '--list'], slot, env=env, text=False)
+        if b'core.worktree' in keys.split(b'\0'):
+            raise ValueError('branch preparation refuses configured core.worktree; remove it from the lane Git context')
 
     def git_path(option):
         value = run(['git', 'rev-parse', option], slot, env=env, text=False)
@@ -478,6 +479,8 @@ def _check_branch_git_context(slot, env):
     root = Path(slot).resolve()
     if git_path('--show-toplevel').resolve() != root:
         raise ValueError('branch preparation refuses Git worktree redirection: Git worktree is not the configured lane')
+    if not switching:
+        return
     marker = root / '.git'
     gitdir = git_path('--absolute-git-dir').resolve()
     if gitdir != marker:
@@ -493,18 +496,18 @@ def _check_branch_git_context(slot, env):
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
-    clean_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env = None
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
 
-    def require_clean():
-        if not keep_uncommitted and git('status', '--porcelain', '--untracked-files=no').strip():
+    def require_clean(status_env=env):
+        if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'],
+                                        slot, env=status_env).strip():
             raise ValueError('launch withheld: slot has uncommitted tracked work')
 
     # An inherited Git override must not select the no-switch route for another checkout.
-    current = run(['git', 'branch', '--show-current'], slot, env=clean_env).strip()
+    current = git('branch', '--show-current').strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
     previous = (state.read(c, 'launches', {}).get(slot, {})
@@ -525,7 +528,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
     if next_piece_branch:
-        require_clean()
+        require_clean(None)
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         for proof in next_piece_candidates:
@@ -535,9 +538,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
-        return (next_piece_branch, selected if dry_run else _untracked(slot, env=env),
+        return (next_piece_branch, selected if dry_run else _untracked(slot),
                 next_piece_candidates[0]['main_repo_id'])
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+        _check_branch_git_context(slot, env, switching=False)
         require_clean()
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
@@ -545,9 +549,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
                 _rules_after_checkout(c, slot, 'HEAD', env=env)
-        return current, None if dry_run else _untracked(slot), None
-    env = clean_env
-    _check_branch_git_context(slot, env)
+        return current, None if dry_run else _untracked(slot, env=env), None
+    _check_branch_git_context(slot, env, switching=True)
     disk = os.fsencode(slot)
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
     _check_occupied_gitlinks(disk, head_tree)

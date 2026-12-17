@@ -2452,6 +2452,44 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('config', 'core.worktree', str(other))
         self.assert_piece_refuses(piece, 'next-piece Git worktree is not the configured lane')
 
+    def test_no_switch_refuses_ambient_redirection_even_if_sibling_is_clean(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        (self.slot / 'file').write_text('staged user work')
+        self.git('add', 'file')
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        self.git('-C', str(other), 'switch', '--detach')
+
+        for overrides in ({'GIT_DIR': str(other / '.git'), 'GIT_WORK_TREE': str(other)},
+                          {'GIT_INDEX_FILE': str(other / '.git/index')}):
+            for dry_run in (True, False):
+                with self.subTest(overrides=overrides, dry_run=dry_run), patch.dict(os.environ, overrides):
+                    with self.assertRaisesRegex(ValueError, 'Git environment overrides'):
+                        self.prepare(dry_run=dry_run)
+        with self.assertRaisesRegex(ValueError, 'uncommitted tracked work'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+        self.assertEqual(self.git('show', ':file').strip(), 'staged user work')
+
+    def test_no_switch_allows_worktree_local_core_worktree_only_for_lane(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.link_scratch_git_directory()
+        self.git('config', 'extensions.worktreeConfig', 'true')
+        self.git('config', '--worktree', 'core.worktree', str(self.slot))
+        (self.slot / 'saved-notes').write_text('local only')
+
+        prepared, (paths, _count), _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot))
+        self.assertEqual(prepared, branch)
+        self.assertIn('saved-notes', paths)
+
+        other = self.root / 'other'
+        other.mkdir()
+        self.git('config', '--worktree', 'core.worktree', str(other))
+        with self.assertRaisesRegex(ValueError, 'Git worktree is not the configured lane'):
+            self.prepare()
+
     def test_next_piece_accepts_worktree_local_core_worktree_pointing_to_lane(self):
         piece = self.plan_piece(retired=True)
         self.link_scratch_git_directory()
