@@ -467,18 +467,30 @@ def _ordinary_git_env():
             if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
 
 
-def _require_clean_tracked(slot, env):
-    if run(['git', 'status', '--porcelain', '--untracked-files=no'], slot, env=env).strip():
+def _require_clean_tracked(slot, env, *status_args):
+    if run(['git', 'status', '--porcelain', '--untracked-files=no', *status_args], slot, env=env).strip():
         raise ValueError('launch withheld: slot has uncommitted tracked work')
 
 
 def _require_ordinary_clean_tracked(slot, env, *, keep_uncommitted=False):
     if keep_uncommitted:
         return
-    index = run(['git', 'ls-files', '-v', '-z'], slot, env=env, text=False)
+    index = run(['git', 'ls-files', '-v', '--stage', '-z'], slot, env=env, text=False)
     if re.search(rb'(?:^|\x00)[a-zS] ', index):
         raise ValueError('launch withheld: cannot prove tracked cleanliness with assume-unchanged or skip-worktree files')
-    _require_clean_tracked(slot, env)
+    # Check gitlinks here. Inspect populated submodules separately so their
+    # own status honors neither hidden index flags nor nested ignore settings.
+    _require_clean_tracked(slot, env, '--ignore-submodules=dirty')
+    for entry in re.finditer(rb'(?:^|\x00)H 160000 [^\t]+\t([^\x00]+)', index):
+        submodule = Path(slot) / os.fsdecode(entry[1])
+        try:
+            (submodule / '.git').lstat()
+        except FileNotFoundError:
+            continue  # Uninitialized submodule, with no checked-out commit.
+        root = run(['git', 'rev-parse', '--show-toplevel'], submodule, env=env, text=False)
+        if Path(os.fsdecode(root.removesuffix(b'\n'))).resolve() != submodule.resolve():
+            raise ValueError(f'launch withheld: cannot verify submodule checkout {str(submodule)!r}')
+        _require_ordinary_clean_tracked(submodule, env)
 
 
 def _check_branch_git_context(slot, env, *, switching):
