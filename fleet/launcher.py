@@ -549,6 +549,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     disk = os.fsencode(slot)
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
     _check_occupied_gitlinks(disk, head_tree)
+    require_clean()
     git('fetch', '--prune', 'origin')
     # Untracked user files are allowed, unless the target checkout would overwrite them.
     if git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
@@ -605,7 +606,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         commit = git('rev-parse', '--verify', destination + '^{commit}', require_silent_stderr=True).strip()
         target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)
         _check_occupied_gitlinks(disk, target_tree)
-        require_clean()
         _check_task_checkout(disk, head_tree, target_tree)
         git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', commit)
         if dry_run:

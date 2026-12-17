@@ -87,7 +87,9 @@ Do not run Git commands or edit files in a lane worktree while `fleet launch`,
 classified as FOLLOW-UP in review.
 
 During those commands, keep the lane's remotes and other shared Git
-configuration unchanged from every checkout.
+configuration unchanged from every checkout. If a sibling fetch discovers a
+task branch after branch selection, Fleet may still start the local branch
+from main. A non-fast-forward push is rejected; reconcile without force-pushing.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog

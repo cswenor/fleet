@@ -2683,6 +2683,20 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((self.slot / 'file').read_text(), 'user work')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
+    def test_dirty_preview_preserves_tracking_refs(self):
+        branch = 'obsolete'
+        self.git('push', 'origin', f'main:refs/heads/{branch}')
+        self.git('fetch', 'origin')
+        refs = ('for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/')
+        before = self.git(*refs)
+        self.assertIn(f'refs/remotes/origin/{branch} ', before)
+        self.git('--git-dir=' + str(self.remote), 'update-ref', '-d', f'refs/heads/{branch}')
+        (self.slot / 'file').write_text('user work')
+
+        with self.assertRaisesRegex(ValueError, 'uncommitted'):
+            self.prepare(dry_run=True)
+        self.assertEqual(self.git(*refs), before)
+
     def test_reuses_pushed_unmerged_task_branch_without_repointing(self):
         self.git('switch', '-c', 'task-123-fix-branch')
         self.commit()
