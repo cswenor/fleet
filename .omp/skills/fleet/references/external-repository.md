@@ -32,10 +32,11 @@ slot, linked worktree or stash. **Before pushing**, check the ref against the br
 external repo's publication branches. If it is the authorized target, another
 integration branch, or not demonstrably task-owned, do not push; ask Main to
 correct the brief. Do not rely on GitHub refusing a same-branch PR: that happens
-after the push. Before pushing, verify the [open PR set](#verify-open-pr-set)
-and, if the PR exists, its [manual state](#verify-manual-state). For a new PR,
-verify manual state immediately after opening it. In the verified external
-clone, set `EXTERNAL_HEAD_BRANCH` to the briefed branch and push only that ref:
+after the push. Before pushing, verify the [standalone repo and open PR
+set](#verify-open-pr-set) and, if the PR exists, its
+[manual state](#verify-manual-state). For a new PR, verify manual state
+immediately after opening it. In the verified external clone, set
+`EXTERNAL_HEAD_BRANCH` to the briefed branch and push only that ref:
 
 ```sh
 git push origin "HEAD:refs/heads/$EXTERNAL_HEAD_BRANCH"
@@ -69,11 +70,20 @@ neither exact-head CI nor merge.
 
 ## Verify open PR set
 
-Before adopting an existing PR or pushing, list **all** open PRs from the exact
-external repository and task head ref across all target branches. Use the
-briefed `EXTERNAL_REPO` and `EXTERNAL_HEAD_BRANCH`, with no base filter:
+Before briefing new work, before adopting an existing PR, and before each
+push, verify the external target is **standalone** and list **all** open PRs
+from the exact repository and task head ref across all target branches. The
+REST PR list covers only PRs targeting this repo; a PR into another member
+of a fork network could also receive the push. First use the briefed
+`EXTERNAL_REPO` to verify repository identity (`full_name`) and require all
+three fields as shown: `fork: false`, `forks_count: 0`, `network_count: 0`.
+Missing or uncertain metadata or any fork-network membership means stop and
+ask Main. Only then list PRs using the briefed `EXTERNAL_HEAD_BRANCH`, with
+no base filter:
 
 ```sh
+GH_HOST=github.com gh api --hostname github.com "repos/$EXTERNAL_REPO" \
+  --jq '{full_name, fork, forks_count, network_count}'
 GH_HOST=github.com gh api --hostname github.com --method GET --paginate --slurp \
   "repos/$EXTERNAL_REPO/pulls" -f state=open \
   -f head="${EXTERNAL_REPO%/*}:$EXTERNAL_HEAD_BRANCH" -F per_page=100

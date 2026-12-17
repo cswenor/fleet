@@ -632,16 +632,21 @@ Legacy restart and reconcile instructions do not apply.
 
 Run `fleet --config SCRATCH serve --once --no-deliver` for one observation,
 or omit `--once` for repeated observations. The command reports `lane_log`
-and publishes it in the local snapshot. Before briefing disposable PR work, Main
-verifies the configured repository's `watch-pr` prerequisites:
+and publishes it in the local snapshot. Before briefing disposable PR work in
+the configured repository, Main verifies that repository's `watch-pr` prerequisites:
 - If `github.read_auth` is configured, its App must resolve and successfully
   look up the repository ID. Even a fresh snapshot cannot substitute for this.
 - If no App is configured, stock credentials must successfully look up the
   repository ID and the supervisor must continuously refresh matching snapshots.
   A one-shot observation is not enough.
-If neither case holds, brief investigation only; do not open a PR.
+If neither case holds, brief investigation only for work in the configured
+repository; do not open a configured-repo PR.
 Fleet's [explicit Review Bot exception](../main/launch-builders.md#review-bot-tasks-from-a-fleet-lane)
-does not use this repository's watch or snapshots for the external PR.
+does not use this repository's watch or snapshots for the external PR. Other
+eligible manual external PRs use the
+[external repository preflight and watch](../../.omp/skills/fleet/references/external-repository.md):
+verify the external repository and its watch before briefing. Neither route
+waives ordinary launch admission.
 Each configured slot is folded under its existing lease; logs are not created,
 repaired or appended by the reader.
 The snapshot counts known non-free folds even if a pane vanished. Busy, missing
