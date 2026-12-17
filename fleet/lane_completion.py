@@ -16,11 +16,15 @@ _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
 _ACTION_CODE_SPAN = re.compile(r'(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)')
 _ACTION_WRAPPER = re.compile(r'(?<![\w*~])[_*~]+|[_*~]+(?![\w*~])')
+_ACTION_ACRONYMS = ('tbd', 'tba', 'tbc', 'todo')
+_ACTION_ACRONYM_GAPS = re.compile(r'[.\s]+')
+_ACTION_PHRASE = r'placeholder|next\s+step|to\s+be\s+(?:determined|announced|decided|confirmed)'
+_ACTION_CODE_PHRASE = re.compile(_ACTION_PHRASE, re.I)
 # Match whole markers, not parts of underscored identifiers left after unwrapping.
 _ACTION_PLACEHOLDER = re.compile(
-    r'(?<![^\W_])(?<!_)(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|'
-    r'placeholder|next\s+step|to\s+be\s+(?:determined|announced|decided|confirmed))'
-    r'(?![^\W_]|_)',
+    r'(?<![^\W_])(?<!_)(?:'
+    + '|'.join(r'[.\s]*'.join(marker) for marker in _ACTION_ACRONYMS)
+    + '|' + _ACTION_PHRASE + r')(?![^\W_]|_)',
     re.I,
 )
 
@@ -201,8 +205,10 @@ def _has_concrete_action(action):
     end = 0
     for span in _ACTION_CODE_SPAN.finditer(first):
         code = span[2].strip()
-        if not _ACTION_PLACEHOLDER.fullmatch(code.rstrip('.')) and any(char.isalpha() for char in code):
-            return True
+        if any(char.isalpha() for char in code):
+            acronym = _ACTION_ACRONYM_GAPS.sub('', code).casefold()
+            if acronym not in _ACTION_ACRONYMS and not _ACTION_CODE_PHRASE.fullmatch(code):
+                return True
         if _has_prose_action(first[end:span.start()]):
             return True
         end = span.end()

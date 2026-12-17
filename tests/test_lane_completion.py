@@ -221,7 +221,7 @@ class LaneCompletionTests(unittest.TestCase):
             'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>', '1) <test> / 2. <branch>',
             'To be  determined', 'TBC', 'T.B.C. / to be\tconfirmed',
             '_TBC_', '*TBD*', '`TODO`', '~~TBA~~', "'_To be  determined_'",
-            '**T.** **B.** **D.**', '`T.B.D.`',
+            '**T.** **B.** **D.**', '`T.B.D.`', '`T. B. D .`', '`T B D`',
         )
         for action in actions:
             with self.subTest(action=action):

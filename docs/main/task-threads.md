@@ -79,9 +79,10 @@ the same no-PR result and Pad status qualify without a merge. On NEXT, use
 angle-bracketed fields and these markers: `TBD`, `TODO`, `TBA`, `TBC`,
 `placeholder`, `next step`, and `to be` followed by `determined`, `announced`,
 `decided`, or `confirmed`. Nested fields are ignored; an unmatched `<` is
-literal text. Dots and spaces in acronyms, extra whitespace between words,
-and Markdown emphasis or strikethrough around prose markers do not change
-the result. Inline code counts as a marker only if the whole span matches;
+literal text. The check ignores dots and whitespace in acronyms, extra
+whitespace between words in phrase markers, and Markdown emphasis or
+strikethrough around prose markers. Inline code counts as a marker only if
+the whole span matches after normalization;
 for example, `` `_todo` `` is an identifier, not a marker. Numeric list
 markers alone do not count. Main still checks the action before restart.
 Unresolved sends stay fenced; retry a known message ID only to finish recording.
