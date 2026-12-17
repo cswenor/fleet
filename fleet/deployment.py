@@ -22,10 +22,14 @@ def _source(package):
         if (root.returncode or Path(os.fsdecode(root.stdout.rstrip(b'\n'))).resolve() != checkout
                 or git('ls-files', '--error-unmatch', 'fleet/__init__.py').returncode):
             return {**unavailable, 'source_reason': 'Fleet package is not in a Git source checkout'}
-        head = git('rev-parse', '--verify', 'HEAD')
-        status = git('status', '--porcelain', '--untracked-files=normal')
-        if not head.returncode and not status.returncode:
-            return {'commit': head.stdout.decode('ascii').strip(), 'dirty': bool(status.stdout)}
+        status = git('status', '--porcelain=v2', '--branch', '--untracked-files=normal')
+        if not status.returncode:
+            rows = status.stdout.splitlines()
+            commit = next((row.removeprefix(b'# branch.oid ') for row in rows
+                           if row.startswith(b'# branch.oid ')), b'(initial)')
+            if commit != b'(initial)':
+                return {'commit': commit.decode('ascii'),
+                        'dirty': any(not row.startswith(b'# ') for row in rows)}
     except (OSError, subprocess.TimeoutExpired):
         pass
     return {**unavailable, 'source_reason': 'Git revision or worktree status unavailable'}
