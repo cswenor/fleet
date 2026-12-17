@@ -177,75 +177,16 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    instead of seeding. The final `mkdir` also refuses an exact path that
    appeared after the check. Verify both log/lock pairs; stop on partial setup
    and reconcile before starting a writer.
-5. **Write the user service by hand, not `install-service`.** Use
-   `fleet-OWNER-PROJECT.service` under
-   `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`, with a sibling
-   `fleet-OWNER-PROJECT.service.d/lane-log.conf`. No other operator may
-   write or reload the unit during this setup. Before writing either file,
-   run `systemctl --user show -p LoadState -p ActiveState -p MainPID -p ControlPID -p Job "$UNIT"`.
-   Require `LoadState=not-found`, `ActiveState=inactive`, both PIDs zero and
-   no queued job (`Job=`); a missing file is not proof of process vacancy.
-   Check the destination paths for the exact unit and its `.d` directory,
-   including dangling symlinks. `team-a/widget` and
-   `team/a-widget` would otherwise both use `fleet-team-a-widget.service`.
-   Also check every directory listed by `systemd-analyze --user unit-paths`
-   for `$UNIT.wants` and `$UNIT.requires`. If the listing fails or any of
-   these paths, the destination unit file or its `.d` path already exists
-   (including dangling symlinks), stop before writing either file. Use
-   [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
-   to resolve the existing identity. Create the new `.d` directory exclusively with plain `mkdir`
-   (no `-p`) and both files exclusively with shell noclobber (`set -C`).
-   If a write fails, stop and reconcile before reloading. Record the exact
-   GitHub `owner/project` in `Description`. Use absolute paths for this
-   project and pinned executable, and set
-   `PATH` to trusted absolute executable directories that contain the
-   service's tools (including `gh` and `git`). Do not import a shell
-   environment or credentials. The base unit and override both keep delivery off:
+5. **Use the existing log-mode service procedure.** Follow the service
+   step in [Import, verify, then switch](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch):
+   use the `lane-log.conf` drop-in with `serve --no-deliver`; never run
+   `install-service` in log mode. Hardened activation for a brand-new unit
+   is tracked in TASK-514.
 
-   ```ini
-   [Unit]
-   Description=Fleet supervisor for OWNER/PROJECT
-   After=network-online.target
-
-   [Service]
-    WorkingDirectory=/absolute/project/root
-    ExecStart=/absolute/bin/fleet --config /absolute/private/project.yml serve --no-deliver
-    Environment="PATH=/absolute/tools/bin:/usr/local/bin:/usr/bin:/bin"
-    Restart=on-failure
-
-   [Install]
-   WantedBy=default.target
-   ```
-
-   In `lane-log.conf`:
-
-   ```ini
-   [Service]
-   ExecStart=
-   ExecStart=/absolute/bin/fleet --config /absolute/private/project.yml serve --no-deliver
-   ```
-
-   Keep `XDG_STATE_HOME` the same for CLI and service (add it explicitly to
-   the unit if using a nondefault location). Run `systemctl --user daemon-reload`.
-   **Before starting anything**, query the running manager with
-   `systemctl --user show -p FragmentPath -p DropInPaths -p ExecStart -p ActiveState -p MainPID -p ControlPID -p Job -p Requires -p Wants -p BindsTo -p Upholds "$UNIT"`.
-   Require `FragmentPath` to be exactly the base file you wrote, `DropInPaths`
-   to contain only your exact `lane-log.conf`, and effective `ExecStart` to be
-   exactly the pinned Fleet executable and project config with `serve --no-deliver`.
-   Require the same inactive, zero-PID, no-job state. `Requires` may list only
-   systemd's implicit `basic.target` and `app.slice`; `Wants`, `BindsTo` and
-   `Upholds` must be empty. `After=network-online.target` orders startup but
-   does not pull that target in. The manager check is authoritative: `.wants`
-   and `.requires` are not shown in `DropInPaths`. If any field is missing
-   or different, stop without enabling or starting the unit. Otherwise run
-   `systemctl --user start "$UNIT"` without another reload. Recheck the
-   effective `ExecStart`, active service and a fresh matching GitHub
-   repository snapshot (which also proves the service can run `gh`). Run plain
-   `fleet --config "$CONFIG" status --json`; require both
-   `.lane_log.lanes[]` to be `FREE` at sequence 1, no lane errors, and
-   `.lane_log.lane_capacity_available == true`. File-only FREE is not enough.
-   Only after verification run `systemctl --user --no-reload enable "$UNIT"`;
-   do not combine enabling with starting (`enable --now`).
+   Before starting Main, run plain `fleet --config "$CONFIG" status --json`.
+   Require both `.lane_log.lanes[]` to be `FREE` at sequence 1, no lane
+   errors, and `.lane_log.lane_capacity_available == true`. File-only FREE
+   is not enough.
 6. **Start Main in its bound terminal.** Run omp at the project root with
    `--model anthropic/claude-opus-5-5 --thinking high`; do not use agy as
    orchestrator. Retain the actual startup model/effort and prove the installed
