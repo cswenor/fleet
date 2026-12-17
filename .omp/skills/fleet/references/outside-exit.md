@@ -13,6 +13,7 @@ without forcing the supplied checkout onto the import path. A non-editable
 package installed into `site-packages` does not qualify, even if its original
 checkout is still present. The checkout must contain the compatible helper
 baseline, with unchanged private helper sources and successful imports.
+If an upgrade changes a required helper, re-vendor a compatible Fleet skill.
 Unverifiable or incompatible install: **STOP; keep the lane occupied**.
 Keep `PATH`, the Python environment and the installation unchanged throughout
 recovery.
@@ -67,11 +68,11 @@ def preflight():
     require(subprocess.run(
         [*git, 'merge-base', '--is-ancestor', baseline, 'HEAD']).returncode == 0,
         'Installed Fleet does not contain the outside-exit helper baseline')
-    require(subprocess.run([*git, 'diff', '--quiet', '--no-ext-diff', baseline, '--',
-                           'fleet/commands.py', 'fleet/lane_reconcile.py',
-                           'fleet/lane_retirement.py', 'fleet/lanelog.py',
-                           'fleet/steering.py']).returncode == 0,
-            'Installed Fleet outside-exit helper sources differ from the baseline')
+    for helper in ('commands', 'lane_reconcile', 'lane_retirement', 'lanelog', 'steering'):
+        path = f'fleet/{helper}.py'
+        pinned = subprocess.check_output([*git, 'cat-file', 'blob', f'{baseline}:{path}'])
+        require((checkout / path).read_bytes() == pinned,
+                f'Installed Fleet helper differs from the outside-exit baseline: {path}')
     return checkout
 
 
