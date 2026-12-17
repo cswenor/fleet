@@ -1,0 +1,129 @@
+# Publish a task in another repository
+
+Use this route only from a log-mode lane configured for **manual publication**,
+with a GitHub.com PR targeting a repository other than `config.repo`. Before
+launch, Main records the external `OWNER/REPO`, authorized target branch,
+external head branch, target publication requirements and compatible merge
+method (squash or merge commit) in the Pad brief. Verify access to that repo
+and its checks; link this route in the brief. If target policy requires a queue,
+forbids synchronous merge or requires protection the guard cannot supply,
+withhold and ask Main. This route does not override an auto-merge launch prompt.
+
+For **that external PR only**, the briefed external head branch overrides the
+generated prompt's instruction to publish from the prepared Fleet lane branch.
+Use this route instead of the generated configured-repo watch, PR reporting,
+completion and PARK steps for that PR. The prepared lane branch still owns the
+launch and task thread, and remains the publication branch for any separately
+briefed configured-repo PR. Do not repoint Fleet or change the lane's remotes.
+
+## Open and watch
+
+Open the normal task thread from the prepared Fleet lane. Use the same config
+and unbound terminal for Fleet thread commands. Clone the verified external
+repo into a private, task-owned directory outside the lane and shared checkouts.
+Use the briefed branch from the authorized target, or fetch and verify the
+recorded branch and head when resuming. No extra Fleet slot, linked worktree or
+stash. Explicitly push that branch to the external repo and open the PR there
+with the Pad ref and authorized target branch. This route uses a head branch in
+that repo, not a same-named branch in a fork.
+
+`fleet watch-pr` resolves numbers in `config.repo`; neither its App, snapshots
+nor relays cover the external PR. Do not borrow another project's credentials.
+Set `EXTERNAL_REPO` to the briefed `OWNER/REPO` and `PR_NUMBER` to the external
+PR number for these observations:
+
+```sh
+GH_HOST=github.com gh pr checks "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" --watch --fail-fast
+GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$EXTERNAL_REPO" \
+  --json url,state,headRepository,headRefName,headRefOid,baseRefName,mergeStateStatus,reviewDecision,mergeCommit,mergedAt
+```
+
+Run the checks watch asynchronously with an outer timeout of at most 600
+seconds. It watches CI, not PR state. Run `view` at each completion, including
+on timeout or error. Match the URL, head repo and branch to the brief; act on
+changes to checks, head, target, conflicts or reviews. Check Fleet steering and
+all native inbox types before re-arming; wait 60 seconds inside the next bounded
+async segment to avoid repeat wakes on unchanged checks. Stop on observed
+`MERGED` or `CLOSED`; closure is not publication. Keep the watch armed until
+Main explicitly takes coverage if work must pause. A green watch alone proves
+neither exact-head CI nor merge.
+
+## Review, approve and merge
+
+Use the [portable independent review recipe](review-and-publication.md) from
+the pinned external target. Use that repo as `REVIEW_REPO` and the brief's
+authorized branch as `REVIEW_TARGET_BRANCH`, not the PR's reported base. Verify
+the briefed head repo and branch before review. The pinned external target
+supplies the recipe, overlay, policy and threat model, not the lane repo or
+candidate. Require a fresh eligible independent verdict and green required CI
+on the exact final head, plus all stricter target requirements. If the external
+target lacks the applicable pinned recipe, policy or manual guard, ask Main
+before proceeding; do not substitute the lane repo's copy.
+
+Request **MERGE GO** through the [canonical task thread](builder-threads.md):
+`fleet --config CONFIG thread question REF`. Send the external repo and PR URL,
+head branch and full head SHA, authorized target branch and live target SHA,
+review session/receipt and exact-head CI evidence. Do not use a typed Fleet PR
+report with the external PR number. Main verifies all fields against the live
+external PR and review/CI evidence, then replies in that subthread with the
+approved repo, PR, head branch/SHA, target branch/SHA and reviewer session ID.
+Record the reply via `thread wait` before merging. Main keeps at most one
+outstanding manual GO per external repo.
+
+From the external clone, take the gate inputs from that GO, including
+`REVIEW_REPO` and `PR_NUMBER`. Reconfirm that the live PR is open and its URL,
+head repo and head branch match it and the brief. Immediately run the pinned
+[guarded manual merge](manual-publication.md) unchanged: `check_manual_pr` and
+the synchronous REST `PUT` with `sha=GATED_HEAD` and the approved merge method.
+Require `merged: true`; GitHub enforces that SHA at merge time. Do not substitute
+an unguarded merge, auto-merge, queue or admin bypass. On a refusal or unknown
+result, reconcile the external PR's state before taking further action.
+
+The target branch and tip are checked just before merge, not pinned in the
+REST request (TASK-353). Strict up-to-date required checks, where configured,
+reject a head that is not up to date at merge time; they do not pin the target
+branch or SHA. One outstanding GO limits overlapping approvals; it does not
+lock the target. On a known head or target change, withhold. Restore an
+unauthorized retarget; if the head or authorized target tip changed, update the
+head as needed and obtain fresh review, exact-head CI and a new GO.
+
+## Settle and retire
+
+Confirm `MERGED`, the external PR URL, target, head, merge SHA and timestamp;
+the merge must follow launch and the recorded GO. Fetch the actual merge
+commit in the external clone. For squash, its sole parent must be the reviewed
+target SHA; for merge, its first parent must be that SHA and its second parent
+the approved head. In either case its tree must match the reviewed head tree.
+These are **post-merge detection**, not protection or authorization. If proof
+is missing or does not match, report it to Main and do not mark Pad done or
+settle as clean. Record the PR URL, merge SHA/time, actual parent(s) and tree,
+GO receipt, exact review and CI evidence on Pad.
+
+If the brief also requires a configured-repo PR, keep the thread open until
+that PR finishes under the normal Fleet publication path. For an external-only
+merge, mark Pad done and settle the exact launch with
+`fleet --config CONFIG thread result REF --body TEXT`, including a standalone
+line in this format:
+
+```text
+No-PR: published in OWNER/REPO#N merge MERGE_SHA GO MSG_ID
+```
+
+`No-PR` means no PR in `config.repo`. Use the
+[no-PR completion boundary](retirement-and-recovery.md) for `thread ready` or
+`thread needs-next`, without `--pr`. Main independently verifies the external
+merge and GO on Pad, then uses ordinary log-mode `fleet --config CONFIG retire
+--slot SLOT --launch ID` without a PR flag. If the exact result already settled
+without the marker, Main can use the existing
+[`--attest-no-pr` retirement path](https://github.com/cswenor/fleet/blob/main/docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+only if its checks pass: the launch-bound task is done, publication is quiescent,
+and no qualifying configured-repo merge is found for the recorded lane branch.
+Record the independently verified external evidence on Pad and in `--evidence`.
+Attestation does not make `ready` or `needs-next` accept a missing marker.
+Fleet does not verify the external merge; idle, exit and vacancy proofs remain.
+
+For a pause, including a durable PARK request, do not use `thread parked` to
+prove external WIP: it checks only the lane checkout. Record external branch,
+head and PR state on Pad. Ask Main in the pending subthread, or use `thread
+question` if none is pending. Main coordinates preservation, watch coverage
+and retirement. A pause or PARK is not a completed publication.

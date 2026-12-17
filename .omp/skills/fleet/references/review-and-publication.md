@@ -167,7 +167,8 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    segments. On `snapshot_unavailable`, use `--debug` to diagnose identity or
    freshness before re-arming. Stock auth applies only without an App.
    No CI-only substitute or red merge; fix named failures even if repeated.
-   See the [PR watch runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#waiting-and-inboxes).
+   See [Fleet PR watch](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#waiting-and-inboxes)
+   or the [external PR exception](external-repository.md#open-and-watch).
 
 Follow the shared policy for findings, follow-ups and review rounds.
 
