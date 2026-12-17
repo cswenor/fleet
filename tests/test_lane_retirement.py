@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import tempfile
 import unittest
@@ -29,8 +30,13 @@ class LaneRetirementTests(unittest.TestCase):
         self.terminal = {'handle': 'pane', 'incarnationId': 'inc', 'worktreeId': 'worktree',
                          'worktreePath': self.slot, 'tabId': 'tab', 'leafId': 'leaf',
                          'connected': True, 'writable': True}
-        self.sent = {'send': {'handle': 'pane', 'accepted': True,
-                              'prompt': {'processIncarnation': 'inc'}}}
+        self.sent = {'send': {'handle': 'pane', 'accepted': True, 'bytesWritten': 1}}
+        self.composer = [' π > ◒ Opus 5.5 > 🌳 ──2%─────', '╰─']
+        self.exit_key = ('--text', '\x04')
+        self.overlay = Path(self.slot) / 'omp-launch.yml'
+        self.overlay.write_text('composer: {predictions: false}\n')
+        self.agent_dir = Path(self.slot) / 'agent'
+        self.agent_dir.mkdir()
         self.witness = {'wait': {'handle': 'pane', 'condition': 'exit', 'satisfied': True,
                                  'status': 'exited', 'exitCode': 0,
                                  'exitCause': {'kind': 'exited', 'exitCode': 0}}}
@@ -52,11 +58,21 @@ class LaneRetirementTests(unittest.TestCase):
         }}
         state.write(self.c, name, self.attempt)
         self.process = {'pid': 24, 'start': '12', 'boot_id': 'boot', 'tty': '7', 'pgrp': '24'}
+        proc = Path(self.slot) / 'proc'
+        self.environ = proc / '24' / 'environ'
+        self.environ.parent.mkdir(parents=True)
+        self.binding(version='omp/19.5.1')
+        self.enterContext(patch.object(lane_retirement, 'PROC', proc))
         self.idle = self.enterContext(patch('fleet.lane_retirement._idle', return_value={'process': self.process}))
         self.enterContext(patch('fleet.lane_retirement.sys.platform', 'linux'))
         self.enterContext(patch('fleet.lane_retirement._process_exited', side_effect=self.exited))
         self.enterContext(patch('fleet.lane_retirement.health.collect', side_effect=lambda _: self.inventory))
         self.enterContext(patch('fleet.lane_retirement.orca', side_effect=self.native))
+
+    def binding(self, *, version):
+        proof = {'version': version, 'overlay': str(self.overlay), 'agent_dir': str(self.agent_dir),
+                 'sha256': sha256(self.overlay.read_bytes()).hexdigest()}
+        self.environ.write_bytes(b'FLEET_RETIRE_EXIT=' + json.dumps(proof).encode() + b'\0')
 
     def start(self, bindings):
         key = state.slot_key(self.slot)
@@ -67,7 +83,8 @@ class LaneRetirementTests(unittest.TestCase):
             log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
                        'request': {'worktree': 'worktree', 'journal_dir': str(self.session_dir),
                                    'branch': 'task', **bindings,
-                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
+                                   'argv': ['/bin/omp', '--session-id', 'uuid', '--config', str(self.overlay)],
+                                   'pty_process': 'exec-omp',
                                    'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
                                    }}, expected_seq=1)
             pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
@@ -104,9 +121,14 @@ class LaneRetirementTests(unittest.TestCase):
                 if phase == 'SETTLED' or (phase == 'RETIRING' and not self.inventory['panes']):
                     return {'terminal': self.terminal | {'connected': False, 'writable': False}}
                 return {'terminal': self.terminal}
+            case 'read':
+                self.assertEqual(args[4:], ('--screen',))
+                return {'terminal': {'handle': 'pane', 'source': 'screen', 'tail': self.composer.copy()}}
             case 'send':
                 self.actions.append(args[4:])
-                self.assertEqual(self.fold().phase, 'RETIRING')
+                lane = self.fold()
+                self.assertEqual(lane.phase, 'RETIRING')
+                self.assertEqual((lane.intent['input'], lane.intent['omp_version']), ('ctrl+d', 'omp/19.5.1'))
                 if isinstance(self.sent, Exception):
                     raise self.sent
                 return self.sent
@@ -134,7 +156,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((result['phase'], self.fold().phase), ('FREE', 'FREE'))
         self.assertEqual(self.fold().shell['state'], 'WITNESSED-CLOSED')
         self.assertTrue(self.show_after_exit)
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
 
@@ -186,7 +208,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertIsNone(lane.released_completion)
         self.assertIsNone(lane.park)
         self.assertEqual(git('show-ref'), before)
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assertTrue(self.idle.call_args.kwargs['error_ended'])
         self.c['builder']['max'] = 1
         self.assertEqual(launcher._lane_admission(self.c, 'TASK-1', self.slot)[self.slot].phase, 'FREE')
@@ -204,7 +226,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.reconcile(6)['outcome'], 'ERROR-ENDED')
         self.assertEqual(self.reconcile(7)['outcome'], 'ERROR-ENDED')
         self.assertEqual(self.fold().phase, 'FREE')
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
 
     def test_error_retirement_refuses_bound_or_unverified_target_before_exit_intent(self):
         self.error_checkout()
@@ -505,7 +527,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.c, 'api', '--paginate', '--slurp',
                 'https://api.github.com/repos/test/project/pulls?state=closed&head=test%3Atask&per_page=100',
             )
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assertEqual(self.fold().released_completion['attestation'], expected)
         self.assertEqual(self.fold().released_completion['kind'], 'investigation')
         self.assert_successor_rejects_other_slots()
@@ -587,7 +609,7 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire(pr=42)
         self.assertEqual(self.actions, [])
         self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assertIsNone(self.fold().released_completion)
 
     def assert_successor_rejects_other_slots(self):
@@ -625,7 +647,7 @@ class LaneRetirementTests(unittest.TestCase):
                                                'argv': ['/bin/omp', '--session-id', 'new-uuid']}}, expected_seq=8)
         self.assertEqual(self.reconcile(9, launch='new')['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion, release)
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assert_successor_rejects_other_slots()
 
     def record_park(self, note='note'):
@@ -679,7 +701,7 @@ class LaneRetirementTests(unittest.TestCase):
             self.retire()
         self.assertEqual(self.actions, [])
         self.assertEqual(self.retire(pr=None)['phase'], 'FREE')
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
         self.assertEqual(self.fold().released_completion, {
             'kind': 'park', 'finished_ref': 'TASK-1', 'launch_id': 'launch', 'resume_note': 'note',
         })
@@ -723,20 +745,56 @@ class LaneRetirementTests(unittest.TestCase):
         self.sent = CommandError('timed out')
         with self.assertRaisesRegex(ValueError, 'exit delivery unknown'):
             self.retire()
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
-    def test_wrong_input_incarnation_stays_retiring(self):
-        self.sent['send']['prompt']['processIncarnation'] = 'other'
+    def test_wrong_input_handle_stays_retiring(self):
+        self.sent['send']['handle'] = 'other'
         with self.assertRaisesRegex(ValueError, 'exit reply does not match'):
             self.retire()
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
+
+    def test_late_draft_after_final_read_is_not_submitted(self):
+        def type_after_screen_capture(c, *args):
+            result = self.native(c, *args)
+            if args[1] == 'read':
+                self.composer[-1] = '╰─ synthetic operator draft'
+            return result
+        self.pty_exited = False
+        self.witness = CommandError('timed out because the composer is still open')
+        with patch.object(lane_retirement, 'orca', side_effect=type_after_screen_capture):
+            with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
+                self.retire()
+        self.assertEqual(self.composer[-1], '╰─ synthetic operator draft')
+        self.assert_no_replay('RETIRING', [self.exit_key])
+
+    def test_final_composer_read_refuses_a_visible_draft_before_intent(self):
+        self.composer[-1] = '╰─ synthetic operator draft'
+        with self.assertRaisesRegex(ValueError, 'final OMP composer'):
+            self.retire()
+        self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+
+    def test_unverified_exit_binding_refuses_before_intent(self):
+        keybindings = self.agent_dir / 'keybindings.yaml'
+        for change in (
+                lambda: self.binding(version='omp/19.5.2'),
+                lambda: self.environ.write_bytes(b''),
+                lambda: self.overlay.write_text('input: {confirmExit: confirm}\n'),
+                lambda: keybindings.write_text('app.message.followUp: ctrl+d\n')):
+            with self.subTest(case=change):
+                overlay = self.overlay.read_bytes()
+                change()
+                with self.assertRaisesRegex(ValueError, r'does not prove stock Ctrl\+D'):
+                    self.retire()
+                self.assertEqual((self.fold().phase, self.actions), ('STARTED', []))
+                self.overlay.write_bytes(overlay)
+                self.binding(version='omp/19.5.1')
 
     def test_missing_native_exit_witness_stays_retiring(self):
         self.witness = CommandError('timed out')
         with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
         self.assertFalse(self.show_after_exit)
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
     def test_crash_exit_even_with_an_input_receipt_stays_retiring(self):
         # Stock Orca can report exitCode 0 above a signaled exit cause.
@@ -744,19 +802,19 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
         self.assertFalse(self.show_after_exit)
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
     def test_other_pane_exit_cannot_settle(self):
         self.witness['wait']['handle'] = 'other'
         with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
     def test_native_witness_cannot_settle_a_still_present_omp(self):
         self.pty_exited = False
         with self.assertRaisesRegex(ValueError, 'clean terminal exit unconfirmed'):
             self.retire()
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
     def test_uncommitted_exit_outcome_prevents_closure_observation(self):
         append = lanelog._LockedLog.append
@@ -770,7 +828,7 @@ class LaneRetirementTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'exit outcome append failed'):
                 self.retire()
         self.assertFalse(self.show_after_exit)
-        self.assert_no_replay('RETIRING', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('RETIRING', [self.exit_key])
 
     def test_nonempty_inventory_does_not_release_after_exact_exit(self):
         inventory = self.inventory
@@ -778,7 +836,7 @@ class LaneRetirementTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'slot vacancy unconfirmed'):
                 self.retire()
         self.assertTrue(self.show_after_exit)
-        self.assert_no_replay('SETTLED', [('--text', '/exit', '--enter')])
+        self.assert_no_replay('SETTLED', [self.exit_key])
 
     def reconcile(self, seq, launch='launch'):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
@@ -915,7 +973,7 @@ class LaneRetirementTests(unittest.TestCase):
                 self.reconcile(7)
         self.assertTrue(self.show_after_exit)
         self.assertEqual(self.reconcile(7)['phase'], 'FREE')
-        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+        self.assertEqual(self.actions, [self.exit_key])
 
     def test_empty_inventory_cannot_release_an_unproved_dispatch(self):
         self.cut_journal(3)

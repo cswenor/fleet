@@ -1,4 +1,6 @@
 """Retire a finished or positively error-ended disposable log-mode launch."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 from urllib.parse import urlencode
@@ -7,7 +9,8 @@ from . import health, lane_threads, lanelog, steering, threads
 from .commands import CommandError, gh, orca
 from .lane_completion import _NO_PR, select_attested_merge, select_attested_no_pr, select_merge
 from .launcher import _exact_tree
-from .restart import _idle, _process_exited
+from .restart import PROC, _idle, _process_exited
+from .service_env import _RETIRE_EXIT_ENV, _RETIRE_OMP_VERSION, _stock_exit_bindings
 
 
 def _terminal(c, lane, tree, *, active):
@@ -24,8 +27,40 @@ def _exact(lane):
     return {'session_id': lane.session_id, 'terminal': lane.terminal, 'incarnation': lane.incarnation}
 
 
+def _exit_binding(lane, process):
+    refused = 'retirement withheld: launch does not prove stock Ctrl+D on the verified OMP version and overlay'
+    try:
+        argv = lane.request['argv']
+        overlay = argv[argv.index('--config') + 1]
+        entries = (PROC / str(process['pid']) / 'environ').read_bytes().split(b'\0')
+        prefix = (_RETIRE_EXIT_ENV + '=').encode()
+        raw, = (entry[len(prefix):] for entry in entries if entry.startswith(prefix))
+        proof = json.loads(raw)
+        if (proof['version'] != _RETIRE_OMP_VERSION or proof['overlay'] != overlay
+                or proof['sha256'] != sha256(Path(overlay).read_bytes()).hexdigest()
+                or not _stock_exit_bindings(proof['agent_dir'])):
+            raise ValueError(refused)
+    except (OSError, IndexError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(refused) from exc
+    return proof['version']
+
+
+def _send_exit_key(c, handle):
+    try:
+        result = orca(c, 'terminal', 'send', '--terminal', handle, '--text', '\x04')
+    except (CommandError, OSError) as exc:
+        raise ValueError('exit delivery unknown; do not resend the exit key; reconcile required') from exc
+    # Raw input acknowledgments do not carry prompt/process metadata. The
+    # exact-incarnation closure and process exit proofs are separate.
+    send = result.get('send') if isinstance(result, dict) else None
+    if (not isinstance(send, dict) or send.get('accepted') is not True
+            or send.get('handle') != handle or type(send.get('bytesWritten')) is not int
+            or send['bytesWritten'] != 1):
+        raise ValueError('exit reply does not match the journaled pane; do not resend the exit key; reconcile required')
+
+
 def _wait_exited(c, lane, process):
-    refusal = 'clean terminal exit unconfirmed; do not resend /exit; reconcile required'
+    refusal = 'clean terminal exit unconfirmed; do not resend the exit key; reconcile required'
     try:
         result = orca(c, 'terminal', 'wait', '--terminal', lane.terminal,
                       '--for', 'exit', '--timeout-ms', '15000')
@@ -286,21 +321,19 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         kwargs = {'error_ended': True} if error_ended else {}
         proof = _idle(c, _process_record(lane), tree, lane.terminal, **kwargs)
         process = proof['process']
-        intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process}
+        version = _exit_binding(lane, process)
+        intent = {**_exact(lane), 'mode': 'exit', 'slot': lane.slot, 'process': process,
+                  'input': 'ctrl+d', 'omp_version': version}
         if error_proof is not None:
             intent['error_ended'] = {**error_proof, 'session_digest': proof['digest']}
         if completion is not None:
             intent['completion'] = completion
+        screen = orca(c, 'terminal', 'read', '--terminal', lane.terminal, '--screen')['terminal']
+        if (screen.get('handle') != lane.terminal or screen.get('source') != 'screen'
+                or health.omp_ui('\n'.join(screen.get('tail', []))) != 'idle'):
+            raise ValueError('final OMP composer is not positively empty and idle; exit input withheld')
         pending = log.append('retire_intent', {'launch_id': launch_id, 'intent': intent}, expected_seq=lane.seq)
-        try:
-            result = orca(c, 'terminal', 'send', '--terminal', lane.terminal, '--text', '/exit', '--enter')
-        except (CommandError, OSError) as exc:
-            raise ValueError('exit delivery unknown; do not resend /exit; reconcile required') from exc
-        send = result.get('send') if isinstance(result, dict) else None
-        prompt = send.get('prompt') if isinstance(send, dict) else None
-        if (not isinstance(prompt, dict) or send.get('accepted') is not True
-                or send.get('handle') != lane.terminal or prompt.get('processIncarnation') != lane.incarnation):
-            raise ValueError('exit reply does not match the journaled pane; do not resend /exit; reconcile required')
+        _send_exit_key(c, lane.terminal)
         witness = _wait_exited(c, pending, process)
         settled = _settle(log, pending, {**witness, 'exit_input': 'orca_terminal_send_accepted'})
         released = _release(c, log, settled, tree, previous=(terminal['tabId'], terminal['leafId']))

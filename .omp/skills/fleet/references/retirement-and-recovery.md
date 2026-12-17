@@ -178,10 +178,12 @@ or background jobs. Existing native auto-merge and queue guards still apply.
 The exact target pane must be positively Run-unbound. Bound, unknown or changed
 targets are refused before intent or input. Main keeps the lane quiescent and
 does not steer the attempt or change either Run binding during retirement.
-Fleet rechecks Main's binding before the final target checks. Preflight reads
-finish before intent; the single send follows without another read.
-
-Fleet journals intent before one `/exit`. If the result is uncertain, use
+Fleet rechecks Main's binding before the final target checks. The launch must
+prove the stock OMP 19.5.1 Ctrl+D binding, unchanged overlay, exit confirmation
+off and no custom keybindings. Keep the profile and keybindings unchanged.
+Fleet re-reads the idle, empty composer, journals intent and sends one Ctrl+D,
+never Enter. A late draft is not submitted, but may lose the character after
+its cursor. If the result is uncertain, use
 `reconcile --slot SLOT --launch LAUNCH_ID --seq N` from Main with the current
 journal sequence; do not retry input or close the pane. Zero exit and confirmed
 vacancy are separate proofs. `ERROR-ENDED` is not completion, PARK or

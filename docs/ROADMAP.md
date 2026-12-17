@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-234:** [Log-mode retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+uses a single OMP Ctrl+D on a verified stock binding and never submits a late
+operator draft. No exit witness leaves the lane fenced for reconciliation.
+Legacy retirement is unchanged.
+
 **TASK-491 / TASK-492 / TASK-493:** The [legacy cutover runbook](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
 distinguishes unused-shell closure from launch retirement, requires affirmative
 exit evidence for former slots, and accounts for historical decisions and

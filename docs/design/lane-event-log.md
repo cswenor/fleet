@@ -374,8 +374,14 @@ builder with a proven terminal error uses [error-ended retirement](../main/retir
 instead. Under the slot
 lease, `retire` reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
-foreground process. No remote completion read intervenes between that proof
-and the single `/exit` submission. Keep the pane quiescent during retirement.
+foreground process. `retire` also requires the launch's own verified OMP
+19.5.1 default-profile binding, exit confirmation off, the unchanged launch
+overlay, and no custom keybindings. Launches without that proof are not
+automatically retired. Keep the pane quiescent and do not change its profile
+or keybindings during the launch. After a final empty-composer read, Fleet
+journals and sends one Ctrl+D, never Enter. OMP checks the draft when it handles
+the key: a late draft is not submitted, though a cursor inside the draft can
+lose the next character.
 Main coordinates with task editors: do not change the Pad status while `retire` runs.
 If the launch recorded `auto_merge` or the current config selects it, Fleet also
 checks every open PR from the recorded task branch into the recorded repository
@@ -444,19 +450,19 @@ to a recorded attempt.
 
 | Boundary | Committed state | After interruption |
 |---|---|---|
-| Completion evidence refused or unavailable | Unchanged; no retirement intent or input | Fix the evidence before trying again |
-| Before one `/exit` | `RETIRING` with exact exit intent | Do not resend; reconcile must settle it |
+| Completion, binding or final idle proof refused or unavailable | Unchanged; no retirement intent or input | Resolve the refusal before trying again |
+| Before one Ctrl+D | `RETIRING` with exact exit intent and OMP version | Do not resend; reconcile must settle it |
 | Correlated input receipt, clean native terminal exit and exact OMP gone | `SETTLED` | No repeat input; closure observation still required |
 | Same pane witnessed disconnected and worktree empty | `FREE` | Main may separately invoke ordinary create-only `launch`; no automatic launch |
 | Successor launch admission overlaps a slot sequence change | Current fold, unchanged by the stale launch | Recheck the slot and invoke a new launch only if authorized |
 
-The stock send reply names the pane handle and process incarnation, not an
-OMP PID. If OMP crashes between the idle proof and delivery, the PTY exits
-instead of returning to a shell. `retire` requires the send receipt plus a
-stock `terminal wait --for exit` witness for the same handle with a normal
-zero exit status, and verifies the recorded OMP process no longer exists on
-the same boot. A crash, lost receipt, or missing witness cannot settle the
-retire. After committing `EXITED`, Fleet verifies the same pane incarnation
+The raw-key receipt confirms one byte written to the named pane, not an OMP
+exit or an incarnation. If OMP crashes between idle proof and delivery, the PTY
+exits instead of returning to a shell. `retire` requires a normal zero exit
+from stock `terminal wait --for exit` for the same handle and verifies the
+recorded OMP process is gone on the same boot. A late draft can leave OMP open;
+a timeout, lost receipt, or missing witness keeps the lane `RETIRING`. Never
+send a second key. After committing `EXITED`, Fleet verifies the same pane incarnation
 is disconnected and confirms the worktree is empty. Absence alone does not
 release a lane. Fleet never closes the terminal or sends Ctrl-U here.
 The reducer retains shell residue and release transitions for manual recovery
