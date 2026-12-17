@@ -1051,7 +1051,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         prompt_path = path / ('prompt-' + nonce + '.txt')
         overlay = path / ('omp-' + nonce + '.yml')
         role_model = f"{b['resolved_model']}:{b['thinking']}"
-        overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
+        overlay_settings = {'autoResume': False, 'extendedContext': False,
             'composer': {'predictions': False},
             'async': {'widgets': False},
             'title': {'refreshOnReplan': False},
@@ -1067,7 +1067,13 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             'retry': {'modelFallback': False, 'usageAwareFallback': False,
                       'usageReservePct': c['quota']['reserve_percent'], 'usageReservePolicy': 'fail-closed',
                       'fallbackChains': {b['resolved_model']: []}},
-            'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
+            'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}
+        if logged:
+            overlay_settings['input'] = {'confirmExit': 'off'}
+            # JSON is a YAML subset the isolated, stdlib-only bootstrap can verify.
+            overlay.write_text(json.dumps(overlay_settings))
+        else:
+            overlay.write_text(yaml.safe_dump(overlay_settings))
         overlay.chmod(0o600)
         # Both invocations run in the lane, where empty and relative entries are unsafe.
         probe_env = builder_environment()

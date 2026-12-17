@@ -375,8 +375,8 @@ instead. Under the slot
 lease, `retire` reads completion evidence before checking the recorded worktree, pane,
 incarnation, final OMP turn, empty idle composer, live session lease and exact
 foreground process. `retire` also requires the launch's own verified OMP
-19.5.1 default-profile binding, exit confirmation off, the unchanged launch
-overlay, and no custom keybindings. Launches without that proof are not
+19.5.1 default-profile binding, an unchanged Fleet overlay that pins exit
+confirmation off, and no custom keybindings. Launches without that proof are not
 automatically retired. Keep the pane quiescent and do not change its profile
 or keybindings during the launch. After a final empty-composer read, Fleet
 journals and sends one Ctrl+D, never Enter. OMP checks the draft when it handles

@@ -71,11 +71,10 @@ class BuilderExitBindingTests(unittest.TestCase):
             executable = root / 'omp'
             executable.write_bytes(b'fixture')
             overlay = root / 'omp.yml'
-            overlay.write_text('composer: {predictions: false}\n')
+            overlay.write_text('{"input":{"confirmExit":"off"}}')
             argv = [str(executable), '--config', str(overlay)]
             identity = json.dumps(service_env._executable_identity(executable))
             env = {'FLEET_RETIRE_EXIT': 'inherited', 'PATH': '/usr/bin'}
-            settings = {'input.confirmExit': {'value': 'off'}}
             version = b'omp/19.5.1\n'
 
             def probe(args, **kwargs):
@@ -85,7 +84,7 @@ class BuilderExitBindingTests(unittest.TestCase):
             bindings = root / 'keybindings.json'
             with (patch.object(service_env, 'builder_environment', side_effect=lambda: dict(env)),
                   patch.object(service_env, 'require_descriptor_exec'),
-                  patch.object(service_env, 'check_saved_resets', return_value=settings),
+                  patch.object(service_env, 'check_saved_resets'),
                   patch.object(service_env, 'run', side_effect=probe),
                   patch.object(service_env.os, 'execve') as execute):
                 service_env._exec_pinned_builder(identity, argv)
@@ -103,9 +102,11 @@ class BuilderExitBindingTests(unittest.TestCase):
                 version = b'omp/19.5.2\n'
                 refuses()
                 version = b'omp/19.5.1\n'
-                settings['input.confirmExit']['value'] = 'confirm'
+                overlay.write_text('{}')
                 refuses()
-                settings['input.confirmExit']['value'] = 'off'
+                overlay.write_text('{"input":{"confirmExit":"confirm"}}')
+                refuses()
+                overlay.write_text('{"input":{"confirmExit":"off"}}')
                 env['OMP_PROFILE'] = 'work'
                 refuses()
 

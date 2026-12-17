@@ -39,7 +39,7 @@ def builder_environment():
 
 
 def check_saved_resets(overlay, *, cwd=None, env, executable='omp', executable_fd=None):
-    """Return effective settings only after proving automatic saved-reset spending is off."""
+    """Prove automatic saved-reset spending is off."""
     prefix = 'launch withheld: saved-reset guard: '
     try:
         response = run([executable, '--config', str(overlay), 'config', 'list', '--json'],
@@ -70,7 +70,6 @@ def check_saved_resets(overlay, *, cwd=None, env, executable='omp', executable_f
     salvage = 'codexResets.expirySalvage'
     if salvage in settings:
         require(salvage, settings[salvage], False)
-    return settings
 
 
 def read_environment(path):
@@ -169,15 +168,19 @@ def _stock_exit_bindings(agent_dir):
     return True
 
 
-def _exit_binding_at_launch(executable, fd, env, overlay, settings):
+def _exit_binding_at_launch(executable, fd, env, overlay):
     # The verified release reads only the default agent directory in the
     # default profile. Named profiles can also inherit another keymap.
     if env.get('OMP_PROFILE') or env.get('PI_PROFILE'):
         return None
-    confirm_exit = settings.get('input.confirmExit')
-    if not isinstance(confirm_exit, dict) or confirm_exit.get('value') != 'off':
-        return None
     try:
+        # Bind the proof to the bytes interactive OMP will load, not a
+        # snapshot of user/project settings taken by a separate process.
+        content = Path(overlay).read_bytes()
+        settings = json.loads(content)
+        if not isinstance(settings, dict) or settings.get('input') != {'confirmExit': 'off'}:
+            return None
+
         def probe(*args):
             return run([executable, *args], env=env, capture_output=True, check=True,
                        timeout=5, **_probe_executable(fd)).stdout.decode().strip()
@@ -187,8 +190,8 @@ def _exit_binding_at_launch(executable, fd, env, overlay, settings):
         agent_dir = probe('config', 'path', '--json')
         if _stock_exit_bindings(agent_dir):
             return json.dumps({'version': _RETIRE_OMP_VERSION, 'agent_dir': agent_dir,
-                               'overlay': overlay, 'sha256': sha256(Path(overlay).read_bytes()).hexdigest()})
-    except (OSError, SubprocessError, UnicodeError):
+                               'overlay': overlay, 'sha256': sha256(content).hexdigest()})
+    except (OSError, SubprocessError, UnicodeError, json.JSONDecodeError):
         # Launch remains available, but this process cannot receive an automated exit key.
         return None
     return None
@@ -200,8 +203,8 @@ def _exec_pinned_builder(expected, argv):
     identity = tuple(json.loads(expected))
     overlay = argv[argv.index('--config') + 1]
     with pin_executable(argv[0], identity) as fd:
-        settings = check_saved_resets(overlay, env=env, executable=argv[0], executable_fd=fd)
-        if binding := _exit_binding_at_launch(argv[0], fd, env, overlay, settings):
+        check_saved_resets(overlay, env=env, executable=argv[0], executable_fd=fd)
+        if binding := _exit_binding_at_launch(argv[0], fd, env, overlay):
             env[_RETIRE_EXIT_ENV] = binding
         if _executable_identity(fd) != identity:
             raise ValueError('launch withheld: omp executable changed during bootstrap checks')

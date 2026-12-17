@@ -418,6 +418,10 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['phase'], 'STARTED')
         records = [json.loads(line) for line in path.read_bytes().splitlines()]
+        with path.open('rb') as journal:
+            argv = lanelog.fold(journal).request['argv']
+        overlay = Path(argv[argv.index('--config') + 1])
+        self.assertEqual(json.loads(overlay.read_bytes())['input']['confirmExit'], 'off')
         self.assertEqual([r['type'] for r in records], [
             'import_free', 'reserve', 'dispatch_intent', 'dispatch_accepted', 'started'])
         self.assertEqual(records[3]['payload']['evidence']['intent_seq'], records[2]['seq'])
@@ -1358,6 +1362,7 @@ class RestartTests(unittest.TestCase):
         settings = yaml.safe_load(overlay.read_text())
         self.assertIs(settings['async']['widgets'], False)
         self.assertIs(settings['title']['refreshOnReplan'], False)
+        self.assertNotIn('input', settings)
 
     def test_plan_and_override_launches_keep_next_launch_default(self):
         self.c['builder'].update(

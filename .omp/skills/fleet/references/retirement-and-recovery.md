@@ -179,8 +179,9 @@ The exact target pane must be positively Run-unbound. Bound, unknown or changed
 targets are refused before intent or input. Main keeps the lane quiescent and
 does not steer the attempt or change either Run binding during retirement.
 Fleet rechecks Main's binding before the final target checks. The launch must
-prove the stock OMP 19.5.1 Ctrl+D binding, unchanged overlay, exit confirmation
-off and no custom keybindings. Keep the profile and keybindings unchanged.
+prove the stock OMP 19.5.1 Ctrl+D binding, an unchanged Fleet overlay that pins
+exit confirmation off, and no custom keybindings. Keep the profile and
+keybindings unchanged.
 Fleet re-reads the idle, empty composer, journals intent and sends one Ctrl+D,
 never Enter. A late draft is not submitted, but may lose the character after
 its cursor. If the result is uncertain, use
