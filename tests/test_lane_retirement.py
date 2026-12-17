@@ -272,7 +272,9 @@ class LaneRetirementTests(unittest.TestCase):
         _, _, _, note = self.error_checkout()
         _, backup_line = note['body'].split('\n', 1)
         before = self.journal.read_bytes()
-        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>'):
+        for action in ('<next step> / <validation>', '<outer <inner>> + <verification>',
+                       'TODO: <test>', 'T.B.D.', '1. <next step>', 'To be  determined', 'TBC',
+                       '_TBC_', '**T.** **B.** **D.**'):
             with self.subTest(action=action):
                 note['body'] = f'TASK-1 resume: Next-Action: {action}\n{backup_line}'
                 with self.assertRaisesRegex(ValueError, 'concrete Next-Action'):

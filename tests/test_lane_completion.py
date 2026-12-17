@@ -213,11 +213,34 @@ class LaneCompletionTests(unittest.TestCase):
         self.assertEqual(proof['handoff'], 'comment')
         self.assertEqual(proof['kind'], 'investigation')
 
-    def test_ready_returns_comment_evidence_without_judging_the_declared_action(self):
-        for action in ('', 'TBD\u2028Context: awaiting Main', '<next piece>'):
+    def test_ready_refuses_placeholder_only_actions(self):
+        prefix = 'TASK-12 handoff: Next-Action: '
+        actions = (
+            '', 'TBD\u2028Context: awaiting Main', 'tOdO: <test>', 'TBA / To Be Determined.',
+            '<outer <inner>> + <checks>', '<next piece>\nRun tests on the following line',
+            'T.B.D.', 'T. B. A.', 'T.O.D.O.: <test>', '1. <next step>', '1) <test> / 2. <branch>',
+            'To be  determined', 'TBC', 'T.B.C. / to be\tconfirmed',
+            '_TBC_', '*TBD*', '`TODO`', '~~TBA~~', "'_To be  determined_'",
+            '**T.** **B.** **D.**',
+        )
+        for action in actions:
             with self.subTest(action=action):
-                self.comments = [self.handoff('TASK-12 handoff: Next-Action: ' + action)]
-                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'comment')
+                self.comments = [self.handoff(prefix + action)]
+                with self.assertRaisesRegex(ValueError, 'no structured handoff with a concrete Next-Action'):
+                    self.select(next_ref='TASK-13')
+
+    def test_ready_accepts_action_with_parameters_literal_openers_or_identifiers(self):
+        prefix = 'TASK-12 handoff: Next-Action: '
+        for action in ('TODO: verify <branch> after <CI>',
+                       '`<` should be escaped in rendered Pad comments',
+                       'TODO: < should render literally after <label>',
+                       '`TODO_handler`', 'TODO_TBD'):
+            with self.subTest(action=action):
+                self.comments = [
+                    self.handoff(prefix + '_TBC_'),
+                    dict(self.handoff(prefix + action), id='real'),
+                ]
+                self.assertEqual(self.select(next_ref='TASK-13')['handoff'], 'real')
 
     def test_unknown_clock_or_unaccepted_fold_refuses_before_reading_pad(self):
         self.clock.return_value = 'no'

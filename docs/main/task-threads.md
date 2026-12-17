@@ -74,10 +74,18 @@ has a standalone `No-PR: reason` line and Pad is done. A closed PR alone does
 not qualify; an explicit open PR is still refused. In legacy mode, omit `--pr`;
 the same no-PR result and Pad status qualify without a merge. On NEXT, use
 `TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after the merge or the investigation handoff boundary. The proof
-checks prefix and timing only; Main checks the actual action. Unresolved sends
-stay fenced; retry a known message ID only to finish recording. The same receipt
-lookup applies to the four scoped sends. Publication rules are unchanged.
+60 seconds after the merge or the investigation handoff boundary. Log-mode
+`ready` requires a letter on the declaration line outside balanced
+angle-bracketed fields and these markers: `TBD`, `TODO`, `TBA`, `TBC`,
+`placeholder`, `next step`, and `to be` followed by `determined`, `announced`,
+`decided`, or `confirmed`. Nested fields are ignored; an unmatched `<` is
+literal text. Dots and spaces in acronyms, extra whitespace between words,
+and Markdown emphasis, strikethrough, or inline code around markers do not
+change the result. Numeric list markers alone do not count. This lexical
+check does not judge other prose; Main checks the action before restart.
+Unresolved sends stay fenced; retry a known message ID only to finish recording.
+The same receipt lookup applies to the four scoped sends. Publication rules
+are unchanged.
 
 Never bind a lane terminal to a Run, even during a scratch proof. Health marks
 known bound slot terminals `owner_delivery_broken` and preserves unknown binding

@@ -534,14 +534,13 @@ select a handoff, or authorize delivery.
 
 With NEXT specified, the selector returns the ID of a Pad comment on NEXT
 that begins with the structured prefix, for example
-`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. It checks only
-the prefix and a timestamp at least 60 seconds after the investigation handoff
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules`. The first
+line must pass the [lexical placeholder check](../main/task-threads.md#builder-task-threads),
+and the timestamp must be at least 60 seconds after the investigation handoff
 boundary. The selector checks the finished item's live `done` status after
 observing the qualifying comment. The operator must not edit or delete the
-handoff during proof selection. The comment shows a timely declaration
-exists, not that it names concrete work. Main checks it before restart and
-withholds restart for a missing action, placeholder or otherwise unapproved
-scope. Without NEXT, no handoff is needed.
+handoff during proof selection. Main still checks the action's scope before
+restart. Without NEXT, no handoff is needed.
 
 ### Task-thread delivery
 

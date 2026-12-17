@@ -14,6 +14,14 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
+_ACTION_WRAPPER = re.compile(r'(?<![\w*~`])[_*~`]+|[_*~`]+(?![\w*~`])')
+# Match whole markers, not parts of underscored identifiers left after unwrapping.
+_ACTION_PLACEHOLDER = re.compile(
+    r'(?<![^\W_])(?<!_)(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|'
+    r'placeholder|next\s+step|to\s+be\s+(?:determined|announced|decided|confirmed))'
+    r'(?![^\W_]|_)',
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -171,6 +179,29 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
     return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}
 
 
+def _has_concrete_action(action):
+    # Only the declaration line counts; context below it cannot supply the action.
+    lines = action.splitlines()
+    if not lines:
+        return False
+    first = lines[0]
+    if '<' in first:
+        openers, outside = [], []
+        for char in first:
+            if char == '<':
+                openers.append(len(outside))
+            elif char == '>' and openers:
+                # Replace only a closed field, preserving literal unmatched openers.
+                del outside[openers.pop():]
+                outside.append(' ')
+                continue
+            outside.append(char)
+        first = ''.join(outside)
+    first = _ACTION_WRAPPER.sub('', first)
+    # Numbered list markers are not an action.
+    return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', first))
+
+
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
     """Check a NEXT declaration in the original Pad workspace after the selected proof."""
     request = lane.request
@@ -183,10 +214,14 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
                          next_ref, '--format', 'json'], c['root'])
     prefix = f'{lane.ref} handoff: Next-Action:'
     for comment in comments:
-        if (comment.get('workspace_id') == workspace_id and comment['body'].startswith(prefix)
+        if comment.get('workspace_id') != workspace_id:
+            continue
+        body = comment['body']
+        if (body.startswith(prefix) and _has_concrete_action(body[len(prefix):])
                 and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
             return comment['id']
-    raise ValueError(f'no structured handoff on {next_ref} at least 60 seconds after completion')
+    raise ValueError(f'no structured handoff with a concrete Next-Action on {next_ref} '
+                     'at least 60 seconds after completion')
 
 
 def require_investigation_done(c, lane: Snapshot):
