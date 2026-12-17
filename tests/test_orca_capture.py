@@ -1,11 +1,13 @@
-import json
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import orca_capture as capture
+from fleet import lanelog, orca_capture as capture, state
+from test_lanelog import IDENTITY, PREFIXES, record
 
 
 class CaptureTests(unittest.TestCase):
@@ -13,6 +15,105 @@ class CaptureTests(unittest.TestCase):
         platform_patch = patch.object(capture.sys, 'platform', 'linux')
         platform_patch.start()
         self.addCleanup(platform_patch.stop)
+
+    def test_log_census_reports_only_current_unmatched_dispatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def journal(name, events):
+                slot = str(root / name)
+                key = state.slot_key(slot)
+                (root / f'{key}.lock').touch()
+                (root / f'{key}.jsonl').write_bytes(b''.join(
+                    record(seq, kind, slot=key) for seq, kind in enumerate(events, 1)))
+                return slot
+
+            dispatching = journal('pending-input', PREFIXES['DISPATCHING'])
+            dispatched = journal('pending-startup', PREFIXES['DISPATCHED'])
+            unconfirmed = journal('unconfirmed', PREFIXES['UNCONFIRMED'])
+            reserved = journal('not-dispatched', PREFIXES['RESERVED'])
+            reconciled = journal('reconciled', (*PREFIXES['UNCONFIRMED'], 'reconcile_started'))
+            no_dispatch = journal('no-dispatch', (*PREFIXES['DISPATCHING'], 'reconcile_no_dispatch'))
+            released = (*PREFIXES['UNCONFIRMED'], 'settled_outcome', 'release')
+            retired = journal('retired', released)
+            superseded = journal('superseded', released)
+            key = state.slot_key(superseded)
+            replacement = {**IDENTITY, 'launch_id': 'B', 'session_id': 'uuid-B',
+                           'request': {**IDENTITY['request'], 'argv': ['omp', '--session-id', 'uuid-B']}}
+            with (root / f'{key}.jsonl').open('ab') as stream:
+                stream.write(record(len(released) + 1, 'reserve', replacement, slot=key))
+            live = journal('live', PREFIXES['DISPATCHED'])
+            starting = journal('starting', PREFIXES['DISPATCHING'])
+            journal('deconfigured', PREFIXES['UNCONFIRMED'])
+            missing = str(root / 'missing')
+            c = {'repo': 'a/b', 'root': tmp, '_state': tmp, 'lane_log': 'log',
+                 'builder': {'slots': [dispatching, dispatched, unconfirmed, reserved, reconciled,
+                                       no_dispatch, retired, superseded, live, starting, missing]},
+                 'coordinator': {'run': 'run'}}
+            session = {'id': 'uuid-A', 'cwd': live, 'complete': True}
+            command = b'\0'.join(os.fsencode(arg) for arg in IDENTITY['request']['argv']) + b'\0'
+            agent = {'kind': 'agent', 'identity_stable': True, 'state': 'S', 'cwd': live,
+                     'argv_sha256': sha256(command).hexdigest(), 'sessions': [session]}
+            processes = [agent, {**agent, 'cwd': starting, 'sessions': []},
+                         {**agent, 'cwd': unconfirmed, 'kind': 'js_eval_process',
+                          'sessions': [{**session, 'cwd': unconfirmed}]},
+                         {**agent, 'cwd': unconfirmed, 'identity_stable': False,
+                          'sessions': [{**session, 'cwd': unconfirmed}]},
+                         {**agent, 'cwd': unconfirmed, 'state': 'Z',
+                          'sessions': [{**session, 'cwd': unconfirmed}]},
+                         {**agent, 'cwd': dispatching, 'argv_shape': ['--resume'],
+                          'argv_sha256': sha256(b'omp\0--resume\0uuid-A\0').hexdigest(),
+                          'sessions': [{**session, 'cwd': dispatching}]}]
+
+            def native(config, *args):
+                if args == ('status',):
+                    return {'runtime': {'runtimeId': 'stable'}}
+                if args[:2] == ('terminal', 'list'):
+                    return {'terminals': []}
+                if args[1] == 'run-show':
+                    return {'run': {'id': 'run', 'coordinator_handle': 'term'}}
+                if args[1] == 'inbox':
+                    return {'messages': []}
+                if args[1] == 'check':
+                    return {'runId': 'run', 'count': 0, 'messages': []}
+                self.fail('unexpected native command')
+
+            out = root / 'capture'
+            proc = root / 'proc'
+            boot = proc / 'sys/kernel/random/boot_id'
+            boot.parent.mkdir(parents=True)
+            boot.write_text('boot\n')
+            files = set(root.iterdir())
+            with patch('sys.argv', ['capture', '--config', 'config', '--out', str(out)]), \
+                    patch.object(capture, 'PROC', proc), \
+                    patch.object(capture, 'load', return_value=c), \
+                    patch.object(capture, 'orca', side_effect=native), \
+                    patch.object(capture, '_processes', return_value=(processes, [], [])), \
+                    patch.object(capture, 'run', return_value='ActiveState=active\n'):
+                self.assertEqual(capture.main(), 0)
+                c['lane_log'] = 'legacy'
+                self.assertNotIn('lane_process_diagnostics', capture.collect(c, []))
+            result = json.loads((out / 'snapshot.json').read_text())
+            self.assertEqual(result['errors'], [])
+            self.assertEqual(result.get('lane_process_diagnostics'), [
+                {'slot': slot, 'status': 'process_not_observed', 'phase': phase,
+                 'launch_id': 'A', 'ref': 'TASK-1', 'session_id': 'uuid-A'}
+                for slot, phase in [(dispatching, 'DISPATCHING'), (dispatched, 'DISPATCHED'),
+                                    (unconfirmed, 'UNCONFIRMED')]
+            ] + [{'slot': missing, 'status': 'lane_log_unavailable', 'reason': 'missing'}])
+            self.assertEqual(set(root.iterdir()), files | {out})
+
+    def test_log_census_does_not_read_through_busy_or_invalid_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = str(Path(tmp) / 'slot')
+            c = {'_state': tmp, 'builder': {'slots': [slot]}}
+            with lanelog.locked(c, slot):
+                self.assertEqual(capture._lane_process_diagnostics(c, []), [
+                    {'slot': slot, 'status': 'lane_log_unavailable', 'reason': 'busy'}])
+            path = Path(tmp) / f'{state.slot_key(slot)}.jsonl'
+            path.write_bytes(b'{}\n')
+            self.assertEqual(capture._lane_process_diagnostics(c, []), [
+                {'slot': slot, 'status': 'lane_log_unavailable', 'reason': 'unreadable_or_invalid'}])
 
     def test_latest_resolved_events_and_partial_log(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -419,6 +419,16 @@ Each host adoption still requires owner-approved actual Mac proof: service
 active/reinstall, status/may-start, fresh launch with actual Sol-medium events,
 safe restart refusal/manual reconciliation, partial capture and real wait delivery.
 
+### Private process capture
+
+In disposable log mode, `python3 -m fleet.orca_capture` includes
+`lane_process_diagnostics` in the private snapshot. It reports current unresolved
+dispatches in configured slots for which it observed no local OMP process with
+the recorded command line and slot. Reopening the same transcript does not
+count as a match. It also distinguishes unreadable, missing or busy lane logs.
+The capture is sequential and read-only; these diagnostics are not exit proof
+or a restart gate and do not change the capture exit code.
+
 
 One service per project, private state under
 `$XDG_STATE_HOME/fleet/owner--project` (default `~/.local/state`). Keep the original
