@@ -88,8 +88,9 @@ the same HEAD. Confirm the unit still reports that MainPID before proceeding.
 `WorkingDirectory` is the consumer project root, not Fleet source evidence.
 
 Read the named runbook in that checkout and run its steps with that same
-interpreter and code by absolute path. Keep the checkout and deployment
-unchanged throughout the procedure. If proof or the runbook is missing
+interpreter and code by absolute path. Update the checkout before restarting
+the supervisor, never during startup or another Fleet command. Keep the
+checkout and deployment unchanged throughout recovery. If proof or the runbook is missing
 (including old supervisors without a record, non-editable installs, and hosts
 without Linux process identity), **stop and ask Fleet Main**. Only an authorized
 supervisor restart can establish fresh startup evidence; this is not restart

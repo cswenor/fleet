@@ -369,11 +369,14 @@ No other sudo, lock recovery, second server or generic signal is authorized.
 
 **Dry run and execution**
 
-Run from the reviewed source checkout, with explicit config and Orca executable:
+Use the verified absolute `CHECKOUT` and `INTERPRETER` from
+[installed-checkout verification](../.omp/skills/fleet/references/onboarding.md#find-the-installed-fleet-checkout).
+The private Fleet config selects the explicit Orca executable.
 
 ```sh
-python3 -m fleet.cli --config /home/dev/.config/fleet/fleet.yml orca-restart \
-  --plan /private/fleet/restart-plan.yml --dry-run
+(cd "$CHECKOUT" && "$INTERPRETER" -IB -m fleet.cli \
+  --config /home/dev/.config/fleet/fleet.yml orca-restart \
+  --plan /private/fleet/restart-plan.yml --dry-run)
 ```
 
 Dry run prints the BEFORE capture, blockers and exact planned actions. It never
