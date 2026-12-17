@@ -14,9 +14,10 @@ _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
 _SHA = re.compile(r'[0-9a-f]{40}')
 _NO_PR = re.compile(r'^No-PR:[ \t]*(\S[^\r\n]*)\r?$', re.M | re.I)
+_ACTION_WRAPPER = re.compile(r'(?<![\w*~`])[_*~`]+(?=[^\W_])|(?<=[^\W_])[_*~`]+(?![\w*~`])')
 _ACTION_PLACEHOLDER = re.compile(
-    r'\b(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|placeholder|next\s+step|'
-    r'to\s+be\s+(?:determined|announced|decided|confirmed))\b',
+    r'(?<![^\W_])(?:t[.\s]*b[.\s]*[dac]|t[.\s]*o[.\s]*d[.\s]*o|placeholder|next\s+step|'
+    r'to\s+be\s+(?:determined|announced|decided|confirmed))(?![^\W_])',
     re.I,
 )
 
@@ -194,6 +195,7 @@ def _has_concrete_action(action):
             elif depth == 0:
                 outside.append(char)
         first = ''.join(outside)
+    first = _ACTION_WRAPPER.sub('', first)
     # Numbered list markers are not an action.
     return any(char.isalpha() for char in _ACTION_PLACEHOLDER.sub('', first))
 
