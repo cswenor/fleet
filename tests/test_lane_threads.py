@@ -639,13 +639,79 @@ class LaneThreadTests(unittest.TestCase):
             self.thread('wait', timeout=1)
         self.assertEqual(self.receipt()['question']['reply'], reply)
         self.pad.side_effect = None
-        self.native.reset_mock()
-        self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
-        self.native.assert_not_called()
+        messages.pop()  # The cached reply has aged out of native history.
+        with patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
+                          [] if argv[0] == 'pad' else self.lease.return_value):
+            self.assertEqual(self.thread('wait', timeout=1)['reply'], reply)
         self.native.side_effect = self.send
         other = self.thread('question', body='Next decision?', subject=None)
         self.assertNotEqual(other['thread_id'], q['thread_id'])
         self.assertEqual(len(self.delivered), 2)
+
+    def test_retry_records_fresh_authorized_reply_instead_of_unrecorded_cache(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        old = {'id': 'msg_old', 'thread_id': q['thread_id'], 'body': 'Proceed',
+               'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+               'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject'],
+               'created_at': '2026-12-17T16:29:48Z', 'sequence': 117340}
+        fresh = dict(old, id='msg_fresh', body='Hold', sequence=117341)
+        messages = [old]
+        self.native.side_effect = lambda *a, **k: {'messages': messages[:], 'count': len(messages)}
+        self.pad.reset_mock()
+        self.pad.side_effect = OSError('Pad unavailable after native reply')
+        with self.assertRaisesRegex(OSError, 'Pad unavailable'):
+            self.thread('wait', timeout=1)
+        self.assertIn('Reply: msg_old\n', self.pad.call_args.args[-1])
+
+        messages.extend([fresh, dict(fresh, id='msg_other', from_handle='other', sequence=117342)])
+        self.pad.side_effect = None
+        with (patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
+                           [] if argv[0] == 'pad' else self.lease.return_value),
+              patch.object(cli, 'load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(cli.main(), 0)
+        self.assertEqual(json.loads(out.getvalue())['reply'], fresh)
+        self.assertIn('Reply: msg_fresh\n', self.pad.call_args.args[-1])
+        self.assertTrue(self.pad.call_args.args[-1].endswith('Decision: Hold'))
+
+    def test_retry_recovers_a_committed_pad_decision_without_recording_a_correction(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        old = {'id': 'msg_old', 'thread_id': q['thread_id'], 'body': 'Proceed',
+               'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+               'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject'],
+               'created_at': '2026-12-17T16:29:48Z', 'sequence': 117340}
+        self.native.side_effect = None
+        self.native.return_value = {'messages': [old], 'count': 1}
+        self.pad.side_effect = OSError('Pad response lost')
+        with self.assertRaisesRegex(OSError, 'Pad response lost'):
+            self.thread('wait', timeout=1)
+        committed = self.pad.call_args.args[-1]
+        self.pad.reset_mock(side_effect=True)
+        self.native.reset_mock()
+        fresh = dict(old, id='msg_fresh', body='Hold', sequence=117341)
+        self.native.return_value = {'messages': [fresh, old], 'count': 2}
+
+        def read_pad(argv, *args, **kwargs):
+            if argv[0] != 'pad':
+                return self.lease.return_value
+            raise OSError('cannot check Pad')
+
+        with patch.object(lane_threads, 'json_run', side_effect=read_pad):
+            with self.assertRaisesRegex(OSError, 'cannot check Pad'):
+                self.thread('wait', timeout=1)
+        self.pad.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'pending decision'):
+            self.thread('result', body='done')
+
+        with patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
+                          [{'body': committed}] if argv[0] == 'pad' else self.lease.return_value):
+            self.assertEqual(self.thread('wait', timeout=1)['reply'], old)
+        self.assertEqual(self.thread('wait', timeout=1)['reply'], old)
+        self.pad.assert_not_called()
+        self.native.assert_not_called()
 
     def test_late_reply_under_slot_contention_returns_timeout_and_can_be_retried(self):
         self.thread('open')
