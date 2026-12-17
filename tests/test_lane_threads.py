@@ -713,6 +713,42 @@ class LaneThreadTests(unittest.TestCase):
         self.pad.assert_not_called()
         self.native.assert_not_called()
 
+    def test_overlapping_wait_recovers_same_reply_write_with_lost_response(self):
+        self.thread('open')
+        q = self.thread('question', body='Change scope?', subject=None)
+        old = {'id': 'msg_old', 'thread_id': q['thread_id'], 'body': 'Proceed',
+               'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+               'run_id': self.c['coordinator']['run'], 'subject': 'Re: ' + q['subject'],
+               'created_at': '2026-12-17T16:29:48Z', 'sequence': 117340}
+        fresh = dict(old, id='msg_fresh', body='Hold', sequence=117341)
+        self.native.side_effect = None
+        self.native.return_value = {'messages': [old], 'count': 1}
+        self.pad.side_effect = OSError('Pad unavailable')
+        with self.assertRaisesRegex(OSError, 'Pad unavailable'):
+            self.thread('wait', timeout=1)
+
+        comments = []
+
+        def pad_write(c, ref, body, **kwargs):
+            comments.append({'body': body})
+            if len(comments) == 1:
+                raise OSError('Pad response lost')
+
+        def inbox(*args, **kwargs):
+            self.native.side_effect = None
+            with self.assertRaisesRegex(OSError, 'Pad response lost'):
+                self.thread('wait', timeout=1)
+            return {'messages': [fresh, old], 'count': 2}
+
+        self.pad.side_effect = pad_write
+        self.native.side_effect = inbox
+        with patch.object(lane_threads, 'json_run', side_effect=lambda argv, *a, **k:
+                          comments[:] if argv[0] == 'pad' else self.lease.return_value):
+            decision = self.thread('wait', timeout=1)
+        self.assertEqual(decision['reply'], old)
+        comment, = comments
+        self.assertTrue(comment['body'].endswith('Decision: Proceed'))
+
     def test_late_reply_under_slot_contention_returns_timeout_and_can_be_retried(self):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)

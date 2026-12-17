@@ -511,6 +511,7 @@ def _wait_until(c, args, caller, timeout, result):
             elif scope != attempt['scope'] or token != question.get('thread_id'):
                 raise ValueError('launch or question changed; re-run thread wait')
             cached = question.get('reply')
+            write_attempt = question.get('reply_write_attempt', 0)
             if question.get('reply_recorded'):
                 return {**result, 'event': 'reply', 'reply': cached}
             if cached is not None:
@@ -536,16 +537,17 @@ def _wait_until(c, args, caller, timeout, result):
                 raise ValueError('launch or question changed; re-run thread wait')
             if question.get('reply_recorded'):
                 return {**result, 'event': 'reply', 'reply': question['reply']}
-            if question.get('reply') != cached:
-                continue  # Another wait staged a reply; check its Pad outcome first.
+            if question.get('reply_write_attempt', 0) != write_attempt:
+                continue  # Another wait tried Pad; reconcile its outcome first.
             if cached is not None and (reply is None or _reply_order(cached) >= _reply_order(reply)):
                 reply = cached
             if reply is not None:
                 _live(c, lane, slot, timeout=timeout)
                 timeout()
-                if reply is not cached:
-                    question['reply'] = reply
-                    save()
+                question['reply'] = reply
+                # Fence overlapping waits even when retrying the same cached ruling.
+                question['reply_write_attempt'] = write_attempt + 1
+                save()
                 threads.pad(c, lane.ref, _decision_comment(attempt, lane, question, reply), timeout=timeout())
                 question['reply_recorded'] = True
                 save()
