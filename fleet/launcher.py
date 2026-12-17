@@ -184,10 +184,10 @@ def _file_id(info):
     return info.st_dev, info.st_ino
 
 
-def _next_piece_target_conflicts(slot, entries, tracked):
+def _checkout_target_conflicts(slot, entries, tracked):
     """Resolve target spellings on the lane filesystem, one component at a time."""
     parents = {b'': _file_id(os.lstat(slot))}
-    leaves, collapsed = set(), set()
+    leaves, collapsed, candidate_parents = set(), set(), set()
     # ls-tree lists each tree before its children. Only descend on disk
     # through actual directories, never a symlink in place of a target tree.
     for entry in entries.split(b'\0'):
@@ -208,11 +208,22 @@ def _next_piece_target_conflicts(slot, entries, tracked):
             # A different spelling may name this same entry. Same-directory
             # hard links can conservatively cause a refusal, never a pass.
             leaves.add((parents[parent], identity))
+            candidate_parents.add(parent)
         elif metadata.startswith(b'040000 '):
             parents[path] = identity
         else:
             collapsed.add(identity)
-    return leaves, collapsed
+            candidate_parents.add(parent)
+    # Traverse only colliding subtrees and their ancestors. Use disk identities
+    # so a directory reached through a different spelling still gets checked.
+    inspect = collapsed.copy()
+    for parent in candidate_parents:
+        while parents[parent] not in inspect:
+            inspect.add(parents[parent])
+            if not parent:
+                break
+            parent = parent.rpartition(b'/')[0]
+    return leaves, collapsed, inspect
 
 
 def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_piece=False):
@@ -226,8 +237,9 @@ def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_p
         if check_collisions and tree == 'HEAD':
             tracked.update(entry.split(b'\t', 1)[1] for entry in entries.split(b'\0') if entry)
     slot = os.fsencode(slot)
-    leaves, collapsed = _next_piece_target_conflicts(slot, entries, tracked) if check_collisions else (set(), set())
-    if not next_piece and not (leaves or collapsed):
+    leaves, collapsed, inspect = (_checkout_target_conflicts(slot, entries, tracked)
+                                  if check_collisions else (set(), set(), set()))
+    if not next_piece and not inspect:
         return
 
     # A previous checkout can leave a populated submodule behind even when
@@ -244,11 +256,26 @@ def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_p
         elif next_piece and (b'.git' in directories or b'.git' in files):
             raise ValueError(reason)
         if not (leaves or collapsed) or len(collisions) == 50:
+            if not next_piece:
+                directories.clear()
             continue
 
         root_id = _file_id(os.lstat(root))
         blocked = os.path.dirname(root) in blocked_dirs or root_id in collapsed
         relative = root[len(slot) + 1:]
+        if not next_piece and not blocked:
+            descend = []
+            for name in directories:
+                info = os.lstat(os.path.join(root, name))
+                if stat.S_ISLNK(info.st_mode):
+                    if leaves:
+                        files.append(name)
+                elif _file_id(info) in inspect:
+                    descend.append(name)
+            directories[:] = descend
+        else:
+            # os.walk lists symlinks to directories as directories.
+            files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
         if blocked:
             if not directories and not files:
                 # A switch can erase an empty directory and its metadata too.
@@ -257,9 +284,7 @@ def _check_checkout_worktree(slot, destination, *, check_collisions=True, next_p
             blocked_dirs.add(root)
         elif not leaves:
             continue
-        # Include ignored and special files (which ls-files can omit), and
-        # symlinks to directories (which os.walk puts in the directory list).
-        files.extend(name for name in directories if os.path.islink(os.path.join(root, name)))
+        # Include ignored and special files that Git's inventory can omit.
         prefix = relative + b'/' if relative else b''
         for name in files:
             path = prefix + name
@@ -489,13 +514,13 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             if c.get('builder', {}).get('rules_file'):
                 _rules_after_checkout(c, slot, destination)
             break
+        switch = ['git', 'switch', '--no-overwrite-ignore']
         if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
-            break
-        if local in refs:
-            run(['git', 'switch', branch], slot)
+            run([*switch, '--no-track', '-c', branch, destination], slot)
+        elif local in refs:
+            run([*switch, branch], slot)
         else:
-            run(['git', 'switch', '--track', '-c', branch, remote], slot)
+            run([*switch, '--track', '-c', branch, remote], slot)
         break
     return branch, inventory, None
 

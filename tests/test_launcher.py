@@ -1844,6 +1844,55 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'HEAD'), target)
         self.assertTrue((self.root / 'saved-cache/user-pipe').is_fifo())
 
+    def test_ordinary_checkout_does_not_read_unrelated_ignored_directory(self):
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        (cache / 'tracked').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache directory')
+        self.git('push', 'origin', 'main')
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.git('rm', 'cache/tracked')
+        cache.write_text('replacement file')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'replace cache directory')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        ignored = self.slot / 'private-cache'
+        (self.slot / '.git/info/exclude').write_text('private-cache/\n')
+        ignored.mkdir()
+        (ignored / 'local').write_text('untouched')
+        ignored.chmod(0)
+        self.addCleanup(ignored.chmod, 0o700)
+
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(cache.read_text(), 'replacement file')
+        ignored.chmod(0o700)
+        self.assertEqual((ignored / 'local').read_text(), 'untouched')
+
+    def test_ordinary_checkout_preserves_ignored_file_saved_after_preflight(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        (self.slot / 'user.env').write_text('published')
+        self.git('add', 'user.env')
+        self.git('commit', '-m', 'track environment example')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('user.env\n')
+        local = self.slot / 'user.env'
+        run = launcher.run
+
+        def save_before_switch(args, *rest, **kwargs):
+            if args[:2] == ['git', 'switch']:
+                local.write_text('local bytes')
+            return run(args, *rest, **kwargs)
+
+        with patch.object(launcher, 'run', side_effect=save_before_switch), self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+        self.assertEqual(local.read_text(), 'local bytes')
+
     def test_rules_preflight_preserves_untracked_ignored_and_absolute_files(self):
         (self.slot / '.git/info/exclude').write_text('ignored-rules\n')
         paths = [self.slot / 'user-rules', self.slot / 'ignored-rules', self.root / 'private-rules']
