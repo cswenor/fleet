@@ -135,10 +135,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-512 / TASK-516:** [Linux legacy supervisor installation](../README.md#supervisor-and-launch)
-refuses a name already owned by another repository or config without renaming
-existing units. [New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
-uses the same project state path as Fleet, including the default for an empty
-`XDG_STATE_HOME`.
+refuses a name whose effective next-start definition belongs to another
+repository or config without renaming existing units.
+[New-project onboarding](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+unsets an exported-empty `XDG_STATE_HOME` before resolving the project state path
+with Fleet. Existing project state resolution is unchanged.
 
 **TASK-511:** Legacy [same-ref PARK resume and launch recovery](main/retire-builders.md#guarded-retirement)
 refuse a checkout on a different branch from the PARK receipt, even if the

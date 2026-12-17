@@ -10,7 +10,6 @@ import time
 from .commands import CommandError, run
 from . import launchd
 from .service_env import service_path
-from .state import state_home
 
 
 _LOG_DROP_IN = 'lane-log.conf'
@@ -65,6 +64,7 @@ def _install(unit_name, arguments, directory, description, environment_file=None
     config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     units = config_home / 'systemd/user'
     fragment = units / unit_name
+    write_mode = 'w'
     if supervisor_unit and not new_log_unit:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
@@ -74,15 +74,15 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         else:
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
-        _require_legacy_supervisor_owner(fragment, description, arguments[1])
+        write_mode = _legacy_supervisor_write_mode(fragment, description, arguments[1])
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
         _require_systemd_version(_systemctl('show', '--property=Version', '--value'), 'user manager')
-        state_root = state_home()
-        _require_matching_homes(config_home, state_root)
+        state_home = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
+        _require_matching_homes(config_home, state_home)
         # ExecStart pins the same state tree even if EnvironmentFile sets XDG_STATE_HOME.
-        arguments = [*arguments, '--state-home', str(state_root.resolve())]
+        arguments = [*arguments, '--state-home', str(state_home.resolve())]
     # Inherit only executable search paths, never the caller environment or provider tokens.
     paths = service_path()
     executable = shutil.which('fleet', path=paths)
@@ -142,7 +142,8 @@ WantedBy=default.target
         _install_new_log(fragment, gate, unit, exec_start, args, directory)
     else:
         units.mkdir(parents=True, exist_ok=True)
-        fragment.write_text(unit)
+        with fragment.open(write_mode) as out:
+            out.write(unit)
         _systemctl('daemon-reload')
         _systemctl('enable', unit_name)
         _systemctl('restart', unit_name)
@@ -172,11 +173,7 @@ def _require_matching_homes(config_home, state_home):
                 raise ValueError(f'could not decode {key} from the systemd user environment')
             manager[key] = path
     for key, (shell_home, default) in homes.items():
-        value = manager.get(key)
-        if value is None or (key == 'XDG_STATE_HOME' and not value):
-            manager_home = Path(manager.get('HOME', '')) / default
-        else:
-            manager_home = Path(value)
+        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / default
         if (not shell_home.is_absolute() or not manager_home.is_absolute()
                 or shell_home.resolve() != manager_home.resolve()):
             raise ValueError(f"{key} must match the systemd user manager before installing a supervisor")
@@ -199,15 +196,14 @@ def _show(name, *properties):
                 if '=' in line)
 
 
-def _require_legacy_supervisor_owner(fragment, description, config_path):
+def _legacy_supervisor_write_mode(fragment, description, config_path):
     name = fragment.name
     observed = _show(name, 'LoadState', 'FragmentPath', 'DropInPaths',
                      'NeedDaemonReload', 'Description', 'ExecStart')
     if (observed.get('LoadState') == 'not-found' and observed.get('FragmentPath') == ''
             and observed.get('DropInPaths') == ''):
-        # A cached miss is not permission to overwrite an on-disk fragment.
-        _require_absent_path(fragment)
-        return
+        # Reserve the name even if another first install also saw an absent unit.
+        return 'x'
     _require(name, observed, {'LoadState': 'loaded', 'FragmentPath': str(fragment),
                               'NeedDaemonReload': 'no', 'Description': description})
     # systemctl show renders argv as a space-joined string, not shell words.
@@ -218,6 +214,7 @@ def _require_legacy_supervisor_owner(fragment, description, config_path):
                         observed.get('ExecStart', '')):
         raise ValueError(f'{name}: effective ExecStart does not match this Fleet config; '
                          'reconcile the unit before retrying')
+    return 'w'
 
 
 def _require(name, observed, expected):

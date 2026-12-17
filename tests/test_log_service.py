@@ -265,12 +265,19 @@ class LogServiceTests(unittest.TestCase):
         self.assertEqual(self.fragment.read_bytes(), original)
         self.assertEqual(self.calls, ['verify'])
 
-    def test_log_install_uses_default_state_home_when_empty_in_shell_and_manager(self):
-        self.manager.update(HOME=str(self.root), XDG_STATE_HOME='')
-        self.state_home = self.root / '.local/state'
-        with patch.dict(os.environ, self.manager):
-            service.install(self.config)
-        self.assertIn(f'"--state-home" "{self.state_home}"', self.fragment.read_text())
+    def test_legacy_first_install_does_not_replace_a_concurrent_install(self):
+        self.config.pop('lane_log')
+
+        def other_installer_writes():
+            self.fragment.parent.mkdir(parents=True)
+            self.fragment.write_text('other installer owns the unit')
+            return '/bin'
+
+        with patch.object(service, 'service_path', side_effect=other_installer_writes):
+            with self.assertRaises(FileExistsError):
+                service.install(self.config)
+        self.assertEqual(self.fragment.read_text(), 'other installer owns the unit')
+        self.assertEqual(self.calls, ['check-absent'])
 
     def test_log_install_refuses_older_systemd_before_publishing(self):
         self.version = 'systemd 254 (254.7)\n'

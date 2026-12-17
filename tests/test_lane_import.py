@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
@@ -123,6 +124,45 @@ class LaneImportTests(unittest.TestCase):
             self.import_scratch()
         self.assertEqual(self.preview('may-start', '--json')[0], 1)
         self.assertFalse(list(self.root.glob('slot-*')))
+
+    def test_published_onboarding_seeds_the_state_root_used_by_later_commands(self):
+        repo = Path(__file__).resolve().parents[1]
+        guide = repo / '.omp/skills/fleet/references/onboarding.md'
+        seed = dedent(guide.read_text().split('   ```bash\n   umask 077\n', 1)[1].split('   ```', 1)[0])
+        config = self.root / 'fleet.yml'
+        config.write_text(json.dumps({
+            'version': 1, 'repo': 'team/fleet', 'root': str(self.root), 'lane_log': 'log',
+            'orca_repo_id': 'repo', 'pad_workspace': 'test',
+            'builder': {'model': 'test', 'resolved_model': 'test/model',
+                        'rules_file': 'rules', 'slots': [self.a, self.b]},
+            'coordinator': {'terminal': 'main', 'run': 'run'},
+        }))
+        inspect_seed = '''
+from fleet.config import load
+from fleet.lanelog import read_snapshot
+import sys
+c = load(sys.argv[1], require_orca=False)
+print(c['_state'])
+for slot in c['builder']['slots']:
+    lane = read_snapshot(c, slot)
+    assert (lane.phase, lane.seq) == ('FREE', 1), lane
+'''
+        for name, value in (('unset', None), ('empty', ''), ('custom', str(self.root / 'custom state'))):
+            with self.subTest(name=name):
+                home = self.root / name
+                home.mkdir()
+                env = {**os.environ, 'HOME': str(home), 'CONFIG': str(config),
+                       'REPO': 'team/fleet', 'TMPDIR': str(home), 'PYTHONPATH': str(repo)}
+                if value is None:
+                    env.pop('XDG_STATE_HOME', None)
+                else:
+                    env['XDG_STATE_HOME'] = value
+                program = 'umask 077\n' + seed.rstrip() + ' &&\n"$1" -c "$2" "$CONFIG"'
+                result = subprocess.run(['bash', '-e', '-c', program, 'seed', sys.executable, inspect_seed],
+                                        cwd=home, env=env, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (Path(value) if value else home / '.local/state') / 'fleet/team--fleet'
+                self.assertEqual(result.stdout.splitlines()[-1], str(expected))
 
     def test_real_preview_needs_no_orca_and_does_not_block_on_pipes(self):
         env = {**os.environ, 'PATH': str(self.root / 'no-bin'), 'XDG_STATE_HOME': str(self.root / 'xdg')}

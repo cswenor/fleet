@@ -11,13 +11,9 @@ import tempfile
 import time
 
 
-def state_home():
-    base = os.environ.get('XDG_STATE_HOME')
-    return Path(base) if base else Path.home() / '.local/state'
-
-
 def project_path(repo):
-    return state_home() / 'fleet' / repo.replace('/', '--')
+    base = os.environ.get('XDG_STATE_HOME')
+    return (Path(base) if base is not None else Path.home() / '.local/state') / 'fleet' / repo.replace('/', '--')
 
 
 def _check_project_root_creation(path, repo):

@@ -147,10 +147,12 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    seed from an **empty** private scratch directory on the same host. For a
    project with prior state use the approved migration path; never seed empty
    logs over existing state. Run from the pinned Fleet source checkout using
-   the Python interpreter for that Fleet install:
+   the Python interpreter for that Fleet install. Run in the setup shell, not a
+   subprocess, to keep the environment for later Fleet commands:
 
    ```bash
    umask 077
+   [ -n "${XDG_STATE_HOME:-}" ] || unset XDG_STATE_HOME
     STATE=$(python3 -c 'import sys
    from fleet.config import load
    print(load(sys.argv[1], require_orca=False)["_state"])' "$CONFIG") &&
@@ -174,7 +176,10 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    ```
 
    `CONFIG` is absolute. Fleet resolves the destination from that config;
-   unset or empty `XDG_STATE_HOME` uses `~/.local/state`.
+   the bootstrap unsets an exported-empty `XDG_STATE_HOME` to use `~/.local/state`.
+   Keep that setting (unset, or the same absolute override) for later Fleet
+   commands and the supervisor. Do not normalize the environment of an existing
+   project as part of this bootstrap.
    Reject any existing exact or case-only state name, even a dangling symlink;
    follow [Repository name reuse](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repository-name-reuse)
    instead of seeding. The final `mkdir` also refuses an exact path that
