@@ -104,19 +104,19 @@ def _preparation_receipt(c, ref):
         raise
 
 
-def _untracked(slot):
-    paths = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False)
+def _untracked(slot, *, env=None):
+    paths = run(['git', 'ls-files', '--others', '--exclude-standard', '-z'], slot, text=False, env=env)
     names = [os.fsdecode(path) for path in paths.split(b'\0') if path]
     return names[:50], len(names)
 
 
-def _rules_after_checkout(c, slot, destination):
+def _rules_after_checkout(c, slot, destination, *, env=None):
     """Resolve the rules file against the target tree plus preserved user files."""
     root = Path(slot).resolve()
     path = root / c['builder']['rules_file']
 
     def entry(tree, relative):
-        data = run(['git', 'ls-tree', '-z', tree, '--', str(relative)], slot, text=False)
+        data = run(['git', 'ls-tree', '-z', tree, '--', str(relative)], slot, text=False, env=env)
         return data.split(b'\t', 1)[0].split() if data else None
 
     pending = deque(path.parts[1:])
@@ -138,7 +138,7 @@ def _rules_after_checkout(c, slot, destination):
             mode, kind, oid = target
             if mode == b'120000':
                 link = os.fsdecode(run(['git', 'cat-file', 'blob', oid.decode('ascii')],
-                                       slot, text=False))
+                                       slot, text=False, env=env))
             directory, regular = kind == b'tree', kind == b'blob'
         else:
             old = entry('HEAD', relative) if relative and relative.parts else None
@@ -149,7 +149,7 @@ def _rules_after_checkout(c, slot, destination):
             directory, regular = candidate.is_dir(), candidate.is_file()
             if old and directory:
                 directory = bool(run(['git', 'ls-files', '--others', '--directory', '-z',
-                                      '--', str(relative)], slot, text=False))
+                                      '--', str(relative)], slot, text=False, env=env))
         if link is not None:
             links += 1
             if links > 40:
@@ -184,18 +184,15 @@ def _file_id(info):
     return info.st_dev, info.st_ino
 
 
-def _next_piece_target_conflicts(slot, entries, tracked):
-    """Resolve target spellings on the lane filesystem, one component at a time."""
+def _checkout_entries_on_disk(slot, entries):
+    """Probe tree paths without following directory symlinks."""
     parents = {b'': _file_id(os.lstat(slot))}
-    leaves, collapsed = set(), set()
     # ls-tree lists each tree before its children. Only descend on disk
     # through actual directories, never a symlink in place of a target tree.
     for entry in entries.split(b'\0'):
         if not entry:
             continue
         metadata, path = entry.split(b'\t', 1)
-        if path in tracked:
-            continue  # Clean tracked leaves are not user-path collisions.
         parent = path.rpartition(b'/')[0]
         if parent not in parents:
             continue
@@ -203,16 +200,97 @@ def _next_piece_target_conflicts(slot, entries, tracked):
             info = os.lstat(os.path.join(slot, path))
         except FileNotFoundError:
             continue
-        identity = _file_id(info)
+        mode = metadata.split(b' ', 1)[0]
+        if mode == b'040000' and stat.S_ISDIR(info.st_mode):
+            parents[path] = _file_id(info)
+        yield path, mode, info, parents[parent]
+
+
+def _next_piece_target_conflicts(slot, entries, tracked):
+    leaves, collapsed = set(), set()
+    for path, mode, info, parent in _checkout_entries_on_disk(slot, entries):
+        if path in tracked:
+            continue  # Clean tracked leaves are not user-path collisions.
         if not stat.S_ISDIR(info.st_mode):
             # A different spelling may name this same entry. Same-directory
             # hard links can conservatively cause a refusal, never a pass.
-            leaves.add((parents[parent], identity))
-        elif metadata.startswith(b'040000 '):
-            parents[path] = identity
-        else:
-            collapsed.add(identity)
+            leaves.add((parent, _file_id(info)))
+        elif mode != b'040000':
+            collapsed.add(_file_id(info))
     return leaves, collapsed
+
+
+def _check_occupied_gitlinks(slot, tree):
+    if not re.search(rb'(?:^|\x00)160000 ', tree):
+        return
+    for path, mode, info, _ in _checkout_entries_on_disk(slot, tree):
+        if mode != b'160000':
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            with os.scandir(os.path.join(slot, path)) as children:
+                if next(children, None) is None:
+                    continue
+        raise ValueError(f'task branch checkout withheld: occupied submodule path '
+                         f'{os.fsdecode(path)!r}; move it aside and retry')
+
+
+def _collapsed_collision(slot, path, is_tracked):
+    """Find a nontracked entry below a directory Git would replace."""
+    pending = [path]
+    while pending:
+        path = pending.pop()
+        with os.scandir(os.path.join(slot, path)) as entries:
+            empty = True
+            for entry in entries:
+                empty = False
+                child = path + b'/' + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+                elif not is_tracked(child):
+                    return child
+            if empty:
+                return path  # Empty directories have no Git tree entry to preserve.
+    return None
+
+
+def _check_task_checkout(slot, head, target):
+    tracked = {entry.split(b'\t', 1)[1]: entry[:6] for entry in head.split(b'\0')
+               if entry and not entry.startswith(b'040000 ')}
+    tracked_ids = None
+
+    def is_tracked(path, info=None, parent=None):
+        nonlocal tracked_ids
+        if path in tracked:
+            return True
+        if tracked_ids is None:
+            tracked_ids = {(parent, _file_id(info))
+                           for _, mode, info, parent in _checkout_entries_on_disk(slot, head)
+                           if mode not in (b'040000', b'160000') and not stat.S_ISDIR(info.st_mode)}
+        directory = os.path.join(slot, os.path.dirname(path))
+        if info is None:
+            info = os.lstat(os.path.join(slot, path))
+            parent = _file_id(os.lstat(directory))
+        if (parent, _file_id(info)) not in tracked_ids:
+            return False
+        # A case-insensitive spelling can resolve to the tracked directory entry.
+        # An untracked hardlink in the same directory has the same inode but
+        # occupies a second entry, so ambiguous matches are not exempt.
+        with os.scandir(directory) as entries:
+            matches = (entry for entry in entries if entry.inode() == info.st_ino)
+            return next(matches, None) is not None and next(matches, None) is None
+
+    for path, mode, info, parent in _checkout_entries_on_disk(slot, target):
+        if mode == b'160000' or tracked.get(path) == b'160000':
+            continue  # Both trees' gitlink paths have already been checked for occupancy.
+        if stat.S_ISDIR(info.st_mode):
+            if mode == b'040000':
+                continue  # Shared directory: inspect its target children individually.
+            conflict = _collapsed_collision(slot, path, is_tracked)
+        else:
+            conflict = None if is_tracked(path, info, parent) else path
+        if conflict is not None:
+            raise ValueError('task branch checkout would overwrite ignored or untracked paths: '
+                             f'{os.fsdecode(conflict)!r}; move conflicting paths aside and retry')
 
 
 def _check_next_piece_worktree(slot, destination, *, check_collisions):
@@ -384,10 +462,53 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         raise ValueError(f'launch withheld: next-piece checkout changed during preparation: {branch}')
 
 
+def _check_branch_git_context(slot, env, *, switching):
+    local = run(['git', 'rev-parse', '--local-env-vars'], slot, env=env).split()
+    overrides = sorted(key for key in (*local, 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM') if key in os.environ)
+    if overrides:
+        raise ValueError('branch preparation refuses Git environment overrides: ' + ', '.join(overrides))
+    if switching:
+        keys = run(['git', 'config', '--null', '--name-only', '--list'], slot, env=env, text=False)
+        if b'core.worktree' in keys.split(b'\0'):
+            raise ValueError('branch preparation refuses configured core.worktree; remove it from the lane Git context')
+
+    def git_path(option):
+        value = run(['git', 'rev-parse', option], slot, env=env, text=False)
+        return Path(os.fsdecode(value.removesuffix(b'\n')))
+
+    root = Path(slot).resolve()
+    if git_path('--show-toplevel').resolve() != root:
+        raise ValueError('branch preparation refuses Git worktree redirection: Git worktree is not the configured lane')
+    if not switching:
+        return
+    marker = root / '.git'
+    gitdir = git_path('--absolute-git-dir').resolve()
+    if gitdir != marker:
+        backlink = gitdir / 'gitdir'
+        try:
+            path = Path(os.fsdecode(backlink.read_bytes().removesuffix(b'\n')))
+        except FileNotFoundError:
+            raise ValueError('branch preparation refuses a redirected Git directory without a lane backlink') from None
+        if (gitdir / path).resolve() != marker:
+            raise ValueError('branch preparation refuses a redirected Git directory: backlink does not name this lane')
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=()):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
-    current = run(['git', 'branch', '--show-current'], slot).strip()
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith('GIT_') and key != 'SSH_ASKPASS'}
+
+    def git(*args, **kwargs):
+        return run(['git', *args], slot, env=env, **kwargs)
+
+    def require_clean(status_env=env):
+        if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'],
+                                        slot, env=status_env).strip():
+            raise ValueError('launch withheld: slot has uncommitted tracked work')
+
+    # An inherited Git override must not select the no-switch route for another checkout.
+    current = git('branch', '--show-current').strip()
     if not current:
         raise ValueError('launch withheld: slot has detached HEAD')
     previous = (state.read(c, 'launches', {}).get(slot, {})
@@ -395,8 +516,6 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     same_ref = previous.get('ref') == ref
     if keep_uncommitted and not same_ref:
         raise ValueError('uncommitted work can only be kept for the current launch ref')
-    if not keep_uncommitted and run(['git', 'status', '--porcelain', '--untracked-files=no'], slot).strip():
-        raise ValueError('launch withheld: slot has uncommitted tracked work')
     if same_ref and not dry_run:
         # Launch admission already proved the old session no longer owns the
         # slot, including recovery through an exact Main reconciliation.
@@ -410,6 +529,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                         and resolution.get('abandoned_fresh_plan', {}).get('branch') == next_piece_branch):
                     next_piece_branch = None
     if next_piece_branch:
+        require_clean(None)
         if previous['id'] in state.read(c, 'parks', {}):
             raise ValueError('stale fresh-piece plan plus PARK record; Main reconciles')
         for proof in next_piece_candidates:
@@ -419,36 +539,45 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         selected = _prepare_next_piece(c, slot, current, previous, next_piece_branch,
                                        next_piece_candidates, dry_run=dry_run)
         # Published ignore rules determine what the fresh builder can see.
-        return next_piece_branch, selected if dry_run else _untracked(slot), next_piece_candidates[0]['main_repo_id']
-    # Ordinary launches retain the inventory from before preparation can hide files.
-    inventory = None if dry_run else _untracked(slot)
+        return (next_piece_branch, selected if dry_run else _untracked(slot),
+                next_piece_candidates[0]['main_repo_id'])
     if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+        _check_branch_git_context(slot, env, switching=False)
+        require_clean()
         if dry_run and c.get('builder', {}).get('rules_file'):
             if keep_uncommitted:
                 if not (Path(slot) / c['builder']['rules_file']).is_file():
                     raise ValueError('configured project rules_file is absent in preserved worktree')
             else:
-                _rules_after_checkout(c, slot, 'HEAD')
-        return current, inventory, None
-    run(['git', 'fetch', '--prune', 'origin'], slot)
+                _rules_after_checkout(c, slot, 'HEAD', env=env)
+        return current, None if dry_run else _untracked(slot, env=env), None
+    _check_branch_git_context(slot, env, switching=True)
+    disk = os.fsencode(slot)
+    head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
+    _check_occupied_gitlinks(disk, head_tree)
+    require_clean()
+    transport = {key: os.environ[key] for key in (
+        'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
+        'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT',
+    ) if key in os.environ}
+    run(['git', 'fetch', '--prune', 'origin'], slot, env=env | transport if transport else env)
     # Untracked user files are allowed, unless the target checkout would overwrite them.
-    if run(['git', 'rev-list', 'HEAD', '--not', '--remotes=origin'], slot).strip():
+    if git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
         # Squash/rebase publication may outlive the deleted origin task ref.
-        head = run(['git', 'rev-parse', 'HEAD'], slot).strip()
+        head = git('rev-parse', 'HEAD').strip()
         published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if not published or published[0].get('headRefOid') != head:
             raise ValueError('launch withheld: current branch has unpushed work')
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
-    refs = set(run(['git', 'for-each-ref', '--format=%(refname)',
-                    'refs/heads/', 'refs/remotes/origin/'], slot).splitlines())
+    refs = set(git('for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/origin/').splitlines())
     branch = base
     suffix = 1
     while True:
         local = 'refs/heads/' + branch
         remote = 'refs/remotes/origin/' + branch
-        target = local if local in refs else remote if remote in refs else None
+        owned_local = local in refs
         # An unused prepared branch can equal main without ever being published.
         # PR state also recognizes squash/rebase merges without guessing ancestry.
         merged = bool(gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
@@ -457,42 +586,52 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             suffix += 1
             branch = f'{base}-{suffix}'
             continue
-        if local in refs:
-            owner = run(['git', 'for-each-ref', '--format=%(worktreepath)', local], slot).strip()
+        if owned_local:
+            owner = git('for-each-ref', '--format=%(worktreepath)', local).strip()
             if owner and Path(owner).resolve() != Path(slot).resolve():
                 raise ValueError('launch withheld: task branch is checked out in another worktree')
-        destination = target or 'refs/remotes/origin/main'
-        if target != local:
+        elif remote in refs:
+            raise ValueError(f'launch withheld: task branch {branch} exists only on origin; '
+                             'check for local path collisions, then create the local tracking branch '
+                             f'with git switch --no-overwrite-ignore -c {branch} --track {remote} and retry')
+        destination = local if owned_local else 'refs/remotes/origin/main'
+        if not owned_local:
             # Even a fully qualified name can match Git's fallback ref namespaces.
-            kind = 'main tracking ref' if target is None else 'remote task ref'
-            reason = f'launch withheld: {kind} is missing or ambiguous: {destination}'
+            reason = f'launch withheld: main tracking ref is missing or ambiguous: {destination}'
             try:
-                resolved = run(['git', '-c', 'core.warnAmbiguousRefs=true', 'rev-parse',
-                                '--verify', '--symbolic-full-name', destination],
-                               slot, require_silent_stderr=True).strip()
+                resolved = git('-c', 'core.warnAmbiguousRefs=true', 'rev-parse',
+                               '--verify', '--symbolic-full-name', destination,
+                               require_silent_stderr=True).strip()
             except CommandError as exc:
                 raise ValueError(reason) from exc
             if resolved != destination:
                 raise ValueError(reason)
-        if target and run(['git', 'rev-list', target, '--not', '--remotes=origin'], slot).strip():
+        if owned_local and git('rev-list', local, '--not', '--remotes=origin').strip():
             raise ValueError('launch withheld: existing task branch has unpushed work')
-        if local in refs and remote in refs:
-            if run(['git', 'rev-list', remote, '--not', local], slot).strip():
+        if owned_local and remote in refs:
+            if git('rev-list', remote, '--not', local).strip():
                 raise ValueError('launch withheld: existing task branch is behind or diverged from origin')
-        run(['git', 'read-tree', '--dry-run', '-m', '-u', 'HEAD', destination], slot)
+        # An overlapping launch in a linked lane can advance origin's tracking
+        # refs. Inspect and check out the same commit, not a series of ref reads.
+        commit = git('rev-parse', '--verify', destination + '^{commit}', require_silent_stderr=True).strip()
+        target_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', commit, text=False)
+        _check_occupied_gitlinks(disk, target_tree)
+        _check_task_checkout(disk, head_tree, target_tree)
+        git('read-tree', '--no-recurse-submodules', '--dry-run', '-m', '-u', 'HEAD', commit)
         if dry_run:
             if c.get('builder', {}).get('rules_file'):
-                _rules_after_checkout(c, slot, destination)
-            break
-        if target is None:
-            run(['git', 'switch', '--no-track', '-c', branch, destination], slot)
-            break
-        if local in refs:
-            run(['git', 'switch', branch], slot)
+                _rules_after_checkout(c, slot, commit, env=env)
+            return branch, None, None
+        # The new branch's ignore rules can hide files from the prompt inventory.
+        inventory = _untracked(slot, env=env)
+        switch = ('switch', '--no-recurse-submodules', '--no-overwrite-ignore')
+        if owned_local:
+            # Other task launches fetch remote refs but cannot update this
+            # task's owned local branch. Do not detach or reset that branch.
+            git(*switch, branch)
         else:
-            run(['git', 'switch', '--track', '-c', branch, remote], slot)
-        break
-    return branch, inventory, None
+            git(*switch, '--no-track', '-c', branch, commit)
+        return branch, inventory, None
 
 
 def _imported_lane(c, log, path):

@@ -1353,13 +1353,17 @@ same-ref next piece planned by `restart`. Tracked modifications and staged
 changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
-moving or deleting them. A target checkout that conflicts with them refuses.
+moving or deleting them. An ordinary branch switch refuses pre-existing ignored
+or untracked paths in its way, including FIFOs and empty directories. Shared
+directories with disjoint paths are allowed. Move any reported local path aside
+and retry; do not edit the lane during checkout.
 For different-ref launches the launcher fetches origin and refuses
 detached or unpushed current work before switching. It creates
 `task-<n>-<title-slug>` from the exact `refs/remotes/origin/main` ref, or
-reuses that exact unmerged, pushed task branch. A remote-only task branch
-tracks `refs/remotes/origin/<branch>`. Short-name tags cannot shadow these
-refs; if the required ref is missing or ambiguous, launch refuses.
+reuses that exact unmerged, pushed local task branch. If it exists only on
+origin, Fleet refuses the switch; [prepare the local tracking branch manually](docs/main/launch-builders.md#brief-and-launch-builders).
+Short-name tags cannot shadow the exact main tracking ref; if it is missing or
+ambiguous, launch refuses.
 Behind/diverged local task branches refuse for manual reconciliation.
 Merged names (including GitHub squash/rebase merges) are preserved and skipped
 with numeric suffixes (`-2`, `-3`, …). No stash, reset or clean is used.

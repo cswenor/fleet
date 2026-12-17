@@ -145,6 +145,11 @@ The exact backend trigger is unknown; no runtime or credential changes.
 unmatched unresolved log-mode dispatches in configured slots. The observations
 are advisory; restart and legacy capture are unchanged.
 
+**TASK-453 (checkout slice):** [Ordinary task branch switches](main/launch-builders.md#brief-and-launch-builders)
+refuse conflicting pre-existing local paths, occupied submodule paths and Git
+worktree redirection. Remote-only task branches require manual tracking-branch
+preparation. Explicit moved-branch PARK resume remains separate.
+
 **TASK-350:** Disposable [decision waits](design/lane-event-log.md#task-thread-delivery)
 prefer a newer authorized reply when the earlier one did not reach Pad.
 An exact existing Pad comment recovers the committed decision without rewriting

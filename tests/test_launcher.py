@@ -1808,12 +1808,322 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         (self.slot / 'conflict').write_text('user content')
         before = self.git('write-tree')
-        with self.assertRaises(CommandError):
-            launcher._prepare_branch(self.c, 'TASK-123', {'title': 'Fix branch!'},
-                                     str(self.slot), dry_run=True)
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'conflict'"):
+            self.prepare(dry_run=True)
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
         self.assertEqual(self.git('write-tree'), before)
         self.assertEqual((self.slot / 'conflict').read_text(), 'user content')
+
+    def test_log_task_checkout_preserves_special_files_in_replaced_directory(self):
+        self.c['lane_log'] = 'log'
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        cache = self.slot / 'cache'
+        cache.write_text('target content')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache as a file')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('cache/\n')
+        cache.mkdir()
+        pipe = cache / 'user-pipe'
+        os.mkfifo(pipe)
+        empty = cache / 'empty'
+        empty.mkdir()
+
+        for path in (pipe, empty):
+            for dry_run in (True, False):
+                with self.subTest(path=path.name, dry_run=dry_run):
+                    with self.assertRaisesRegex(ValueError, f"would overwrite.*'cache/{path.name}'"):
+                        self.prepare(dry_run=dry_run)
+                    self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                    self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+                    self.assertTrue(path.is_fifo() if path == pipe else path.is_dir())
+            path.rename(self.root / path.name)
+        cache.rmdir()
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertTrue((self.root / pipe.name).is_fifo())
+        self.assertTrue((self.root / empty.name).is_dir())
+
+    def test_ordinary_checkout_refuses_occupied_gitlinks_in_either_branch(self):
+        vendor = self.slot / 'vendor'
+        branch = 'task-123-fix-branch'
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{self.base},vendor')
+        self.git('commit', '-m', 'track an uninitialized gitlink')
+        gitlink_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '-c', branch)
+        self.git('rm', '--cached', 'vendor')
+        if vendor.is_dir():
+            vendor.rmdir()
+        vendor.write_text('replacement file')
+        self.git('add', 'vendor')
+        self.git('commit', '-m', 'replace gitlink with file')
+        replacement_head = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+
+        vendor.mkdir(exist_ok=True)
+        (vendor / 'local').write_text('kept')
+        os.mkfifo(vendor / 'pipe')
+        (vendor / 'empty').mkdir()
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), gitlink_head)
+                self.assertEqual((vendor / 'local').read_text(), 'kept')
+                self.assertTrue((vendor / 'pipe').is_fifo())
+                self.assertTrue((vendor / 'empty').is_dir())
+
+        vendor.rename(self.root / 'saved-vendor')
+        vendor.write_text('user file at HEAD gitlink path')
+        for dry_run in (True, False):
+            with self.subTest(head_gitlink_file=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), gitlink_head)
+                self.assertEqual(vendor.read_text(), 'user file at HEAD gitlink path')
+        vendor.rename(self.root / 'saved-file')
+
+        vendor.mkdir()
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+        self.assertEqual(vendor.read_text(), 'replacement file')
+        self.git('branch', 'task-124-fix-branch', 'main')
+        for dry_run in (True, False):
+            with self.subTest(destination_gitlink=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "occupied submodule path 'vendor'; move"):
+                    launcher._prepare_branch(self.c, 'TASK-124', self.pad_item, str(self.slot), dry_run=dry_run)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), replacement_head)
+                self.assertEqual(vendor.read_text(), 'replacement file')
+
+    def test_ordinary_checkout_refuses_git_context_redirection_before_dirty_status(self):
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        (other / 'file').write_text('uncommitted elsewhere')
+        for dry_run in (True, False):
+            for key, value in (('GIT_WORK_TREE', other), ('GIT_DIR', other / '.git')):
+                with self.subTest(key=key, dry_run=dry_run), patch.dict(os.environ, {key: str(value)}):
+                    with self.assertRaisesRegex(ValueError, 'Git environment overrides.*' + key):
+                        self.prepare(dry_run=dry_run)
+        self.git('config', 'core.worktree', str(other))
+        for dry_run in (True, False):
+            with self.subTest(core_worktree=True, dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, 'refuses configured core.worktree'):
+                    self.prepare(dry_run=dry_run)
+        self.git('config', '--unset', 'core.worktree')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertEqual(self.git('branch', '--list', 'task-123-fix-branch'), '')
+        self.assertEqual((other / 'file').read_text(), 'uncommitted elsewhere')
+        self.assertEqual((self.slot / 'file').read_text(), 'base')
+
+    def test_ordinary_fetch_keeps_ssh_command_but_refuses_repository_override(self):
+        default_ssh = self.root / 'ssh'
+        default_ssh.write_text('#!/bin/sh\nexit 97\n')
+        default_ssh.chmod(0o755)
+        custom_ssh = self.root / 'custom-ssh'
+        custom_ssh.write_text('#!/bin/sh\nexec git-upload-pack ' + shlex.quote(str(self.remote)) + '\n')
+        custom_ssh.chmod(0o755)
+        tracking = 'refs/remotes/origin/main'
+        self.git('remote', 'set-url', 'origin', 'ssh://fixture.invalid/repo')
+        self.git('update-ref', '-d', tracking)
+
+        with patch.dict(os.environ, PATH=f'{self.root}{os.pathsep}{os.environ["PATH"]}',
+                        GIT_SSH_COMMAND=shlex.quote(str(custom_ssh)), GIT_SSH_VARIANT='simple'):
+            with patch.dict(os.environ, GIT_DIR=str(self.remote)):
+                with self.assertRaisesRegex(ValueError, 'Git environment overrides.*GIT_DIR'):
+                    self.prepare(dry_run=True)
+            self.assertEqual(self.git('for-each-ref', '--format=%(refname)', tracking), '')
+            self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', tracking).strip(), self.base)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
+    def link_scratch_git_directory(self):
+        marker = self.slot / '.git'
+        common = self.root / 'common.git'
+        marker.rename(common)
+        admin = common / 'worktrees/scratch'
+        admin.mkdir(parents=True)
+        for name in ('HEAD', 'index'):
+            (admin / name).write_bytes((common / name).read_bytes())
+        (admin / 'commondir').write_text('../..\n')
+        (admin / 'gitdir').write_text(str(marker) + '\n')
+        marker.write_text(f'gitdir: {admin}\n')
+        return admin
+
+    def test_ordinary_checkout_refuses_stale_linked_gitdir_and_accepts_matching_backlink(self):
+        admin = self.link_scratch_git_directory()
+        backlink = admin / 'gitdir'
+        backlink.write_text(str(self.root / 'sibling' / '.git') + '\n')
+        # Git discovers the slot root despite the other checkout's admin directory.
+        self.assertEqual(self.git('rev-parse', '--show-toplevel').strip(), str(self.slot))
+        original_index = (admin / 'index').read_bytes()
+        with self.assertRaisesRegex(ValueError, 'backlink does not name this lane'):
+            self.prepare()
+        self.assertEqual((admin / 'HEAD').read_text(), 'ref: refs/heads/main\n')
+        self.assertEqual((admin / 'index').read_bytes(), original_index)
+
+        backlink.write_text(str(self.slot / '.git') + '\n')
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+
+    def test_ordinary_checkout_pins_commit_when_a_shared_tracking_ref_advances(self):
+        self.git('switch', '-c', 'later')
+        (self.slot / 'cache').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache as a file')
+        later = self.git('rev-parse', 'HEAD').strip()
+        self.git('switch', 'main')
+        (self.slot / 'cache').mkdir()
+        run = launcher.run
+
+        def advance_after_scan(args, *rest, **kwargs):
+            if args[:2] == ['git', 'read-tree']:
+                self.git('update-ref', 'refs/remotes/origin/main', later)
+            return run(args, *rest, **kwargs)
+
+        with patch.object(launcher, 'run', side_effect=advance_after_scan):
+            self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main').strip(), later)
+        self.assertEqual(self.git('rev-parse', 'HEAD').strip(), self.base)
+        self.assertTrue((self.slot / 'cache').is_dir())
+
+    def test_ordinary_checkout_withholds_remote_only_task_without_creating_branch_or_config(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', 'pushed-task')
+        (self.slot / 'extra').write_text('published')
+        self.git('add', 'extra')
+        self.git('commit', '-m', 'publish task change')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', f'HEAD:refs/heads/{branch}')
+        self.git('switch', 'main')
+        self.git('tag', f'origin/{branch}', self.base)
+        before = self.git('config', '--local', '--list')
+        recovery = f'git switch --no-overwrite-ignore -c {branch} --track refs/remotes/origin/{branch}'
+
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, f'exists only on origin.*{recovery}'):
+                    self.prepare(dry_run=dry_run)
+                self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+                self.assertEqual(self.git('branch', '--list', branch), '')
+                self.assertEqual(self.git('config', '--local', '--list'), before)
+                self.assertFalse((self.slot / 'extra').exists())
+
+        self.git(*recovery.split()[1:])
+        self.git('switch', 'main')
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertEqual(self.git('rev-parse', '--symbolic-full-name', '@{upstream}').strip(),
+                         f'refs/remotes/origin/{branch}')
+
+    def test_ordinary_checkout_accepts_tracked_case_rename(self):
+        path = self.slot / 'Guide.md'
+        path.write_text('guide')
+        if not (self.slot / 'guide.md').exists():
+            self.skipTest('scratch worktree filesystem is case-sensitive')
+        self.git('add', 'Guide.md')
+        self.git('commit', '-m', 'track mixed-case guide')
+        self.git('push', 'origin', 'main')
+        self.git('switch', '-c', 'task-123-fix-branch')
+        self.git('mv', 'Guide.md', 'rename-hop')
+        self.git('mv', 'rename-hop', 'guide.md')
+        self.git('commit', '-m', 'change filename case')
+        target = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        self.assertEqual(self.prepare(dry_run=True), 'task-123-fix-branch')
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), target)
+        self.assertEqual((self.slot / 'guide.md').read_text(), 'guide')
+
+    def test_ordinary_checkout_does_not_exempt_untracked_hardlink_to_a_tracked_file(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        alias = self.slot / 'alias'
+        alias.write_text('published')
+        self.git('add', 'alias')
+        self.git('commit', '-m', 'track target alias')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('alias\n')
+        os.link(self.slot / 'file', alias)
+
+        with self.assertRaisesRegex(ValueError, "would overwrite.*'alias'"):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+        self.assertTrue(alias.samefile(self.slot / 'file'))
+        self.assertEqual(alias.read_text(), 'base')
+
+    def test_ordinary_checkout_does_not_read_unrelated_ignored_directory(self):
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        (cache / 'tracked').write_text('published')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'track cache directory')
+        self.git('push', 'origin', 'main')
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.git('rm', 'cache/tracked')
+        cache.write_text('replacement file')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'replace cache directory')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        ignored = self.slot / 'private-cache'
+        (self.slot / '.git/info/exclude').write_text('private-cache/\n')
+        ignored.mkdir()
+        (ignored / 'local').write_text('untouched')
+        ignored.chmod(0)
+        self.addCleanup(ignored.chmod, 0o700)
+
+        self.assertEqual(self.prepare(), branch)
+        self.assertEqual(cache.read_text(), 'replacement file')
+        ignored.chmod(0o700)
+        self.assertEqual((ignored / 'local').read_text(), 'untouched')
+
+    def test_ordinary_checkout_preserves_disjoint_entries_in_shared_directory(self):
+        self.git('switch', '-c', 'task-123-fix-branch')
+        cache = self.slot / 'cache'
+        cache.mkdir()
+        (cache / 'published').write_text('target')
+        self.git('add', 'cache')
+        self.git('commit', '-m', 'add target path within cache')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        cache.mkdir()
+        pipe = cache / 'pipe'
+        os.mkfifo(pipe)
+        (cache / 'empty').mkdir()
+
+        self.assertEqual(self.prepare(), 'task-123-fix-branch')
+        self.assertEqual((cache / 'published').read_text(), 'target')
+        self.assertTrue(pipe.is_fifo())
+        self.assertTrue((cache / 'empty').is_dir())
+
+    def test_ordinary_checkout_preserves_ignored_file_saved_after_preflight(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        local = self.slot / 'user.env'
+        local.write_text('published')
+        self.git('add', 'user.env')
+        self.git('commit', '-m', 'track environment example')
+        self.git('push', 'origin', 'HEAD')
+        self.git('switch', 'main')
+        (self.slot / '.git/info/exclude').write_text('user.env\n')
+        run = launcher.run
+
+        def save_before_switch(args, *rest, **kwargs):
+            if args[:2] == ['git', 'switch']:
+                local.write_text('local bytes')
+            return run(args, *rest, **kwargs)
+
+        with patch.object(launcher, 'run', side_effect=save_before_switch), self.assertRaises(CommandError):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
+        self.assertEqual(local.read_text(), 'local bytes')
 
     def test_rules_preflight_preserves_untracked_ignored_and_absolute_files(self):
         (self.slot / '.git/info/exclude').write_text('ignored-rules\n')
@@ -2161,7 +2471,56 @@ class BranchPreparationTests(unittest.TestCase):
         other = self.root / 'other'
         self.git('clone', '--branch', 'main', str(self.remote), str(other))
         self.git('config', 'core.worktree', str(other))
-        self.assert_piece_refuses(piece, 'Git worktree is not the configured lane')
+        self.assert_piece_refuses(piece, 'next-piece Git worktree is not the configured lane')
+
+    def test_no_switch_refuses_ambient_redirection_even_if_sibling_is_clean(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        (self.slot / 'file').write_text('staged user work')
+        self.git('add', 'file')
+        other = self.root / 'other'
+        self.git('clone', '--branch', 'main', str(self.remote), str(other))
+        self.git('-C', str(other), 'switch', '--detach')
+
+        for overrides in ({'GIT_DIR': str(other / '.git'), 'GIT_WORK_TREE': str(other)},
+                          {'GIT_INDEX_FILE': str(other / '.git/index')}):
+            for dry_run in (True, False):
+                with self.subTest(overrides=overrides, dry_run=dry_run), patch.dict(os.environ, overrides):
+                    with self.assertRaisesRegex(ValueError, 'Git environment overrides'):
+                        self.prepare(dry_run=dry_run)
+        with self.assertRaisesRegex(ValueError, 'uncommitted tracked work'):
+            self.prepare()
+        self.assertEqual(self.git('branch', '--show-current').strip(), branch)
+        self.assertEqual(self.git('show', ':file').strip(), 'staged user work')
+
+    def test_no_switch_allows_worktree_local_core_worktree_only_for_lane(self):
+        branch = 'task-123-fix-branch'
+        self.git('switch', '-c', branch)
+        self.link_scratch_git_directory()
+        self.git('config', 'extensions.worktreeConfig', 'true')
+        self.git('config', '--worktree', 'core.worktree', str(self.slot))
+        (self.slot / 'saved-notes').write_text('local only')
+
+        prepared, (paths, _count), _ = launcher._prepare_branch(self.c, 'TASK-123', self.pad_item, str(self.slot))
+        self.assertEqual(prepared, branch)
+        self.assertIn('saved-notes', paths)
+
+        other = self.root / 'other'
+        other.mkdir()
+        self.git('config', '--worktree', 'core.worktree', str(other))
+        with self.assertRaisesRegex(ValueError, 'Git worktree is not the configured lane'):
+            self.prepare()
+
+    def test_next_piece_accepts_worktree_local_core_worktree_pointing_to_lane(self):
+        piece = self.plan_piece(retired=True)
+        self.link_scratch_git_directory()
+        self.git('config', 'extensions.worktreeConfig', 'true')
+        self.git('config', '--worktree', 'core.worktree', str(self.slot))
+        self.assertEqual(self.prepare(dry_run=True, next_piece_branch=piece,
+                                      next_piece_candidates=(self.piece_proof(),)), piece)
+        self.assertEqual(self.git('branch', '--show-current').strip(), 'task-123-previous')
+        self.assertEqual(self.prepare(), piece)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', 'origin/main'))
 
     def test_next_piece_rechecks_collisions_if_main_advances_after_preflight(self):
         piece = self.plan_piece(retired=True)
@@ -2399,6 +2758,20 @@ class BranchPreparationTests(unittest.TestCase):
         self.assertEqual((self.slot / 'file').read_text(), 'user work')
         self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
 
+    def test_dirty_preview_preserves_tracking_refs(self):
+        branch = 'obsolete'
+        self.git('push', 'origin', f'main:refs/heads/{branch}')
+        self.git('fetch', 'origin')
+        refs = ('for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/')
+        before = self.git(*refs)
+        self.assertIn(f'refs/remotes/origin/{branch} ', before)
+        self.git('--git-dir=' + str(self.remote), 'update-ref', '-d', f'refs/heads/{branch}')
+        (self.slot / 'file').write_text('user work')
+
+        with self.assertRaisesRegex(ValueError, 'uncommitted'):
+            self.prepare(dry_run=True)
+        self.assertEqual(self.git(*refs), before)
+
     def test_reuses_pushed_unmerged_task_branch_without_repointing(self):
         self.git('switch', '-c', 'task-123-fix-branch')
         self.commit()
@@ -2407,51 +2780,6 @@ class BranchPreparationTests(unittest.TestCase):
         self.git('switch', 'main')
         self.assertEqual(self.prepare(), 'task-123-fix-branch')
         self.assertEqual(self.git('rev-parse', 'HEAD').strip(), expected)
-
-    def push_remote_only_task_branch(self):
-        branch = 'task-123-fix-branch'
-        self.git('switch', '-c', branch)
-        self.commit()
-        self.git('push', 'origin', 'HEAD')
-        self.git('switch', 'main')
-        self.git('branch', '-D', branch)
-        return branch
-
-    def test_remote_only_task_branch_tracks_origin_despite_short_name_tags(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-        self.git('tag', branch, self.base)
-        self.git('tag', f'origin/{branch}', self.base)
-        self.assertEqual(self.prepare(), branch)
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), f'refs/heads/{branch}')
-        self.assertEqual(self.git('for-each-ref', '--format=%(upstream)', f'refs/heads/{branch}').strip(), remote)
-        self.assertEqual(self.git('rev-parse', 'HEAD'), self.git('rev-parse', remote))
-        self.assertEqual((self.slot / 'file').read_text(), 'changed')
-
-    def test_remote_only_task_branch_refuses_ambiguous_full_ref(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-        self.git('tag', remote, self.base)
-        with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
-            self.prepare()
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
-        self.assertEqual(self.git('branch', '--list', branch), '')
-
-    def test_remote_only_task_branch_refuses_missing_ref_after_discovery(self):
-        branch = self.push_remote_only_task_branch()
-        remote = f'refs/remotes/origin/{branch}'
-
-        def history(c, *args):
-            # Lose the discovered ref before reuse; a similarly named tag remains.
-            self.git('update-ref', '-d', remote)
-            self.git('tag', remote, self.base)
-            return []
-
-        with patch.object(launcher, 'gh', side_effect=history):
-            with self.assertRaisesRegex(ValueError, f'missing or ambiguous: {remote}'):
-                self.prepare()
-        self.assertEqual(self.git('symbolic-ref', 'HEAD').strip(), 'refs/heads/main')
-        self.assertEqual(self.git('branch', '--list', branch), '')
 
     def test_merged_exact_name_is_preserved_and_new_suffix_starts_at_main(self):
         self.git('branch', 'task-123-fix-branch')

@@ -51,7 +51,16 @@ current task-branch ref matches) keeps the exact branch and committed/unpushed W
 without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
 Tracked/staged changes withhold launch. Untracked user
 files are preserved, listed (first 50 paths plus total count) in the launch receipt
-and protected by a fixed builder-prompt instruction. Conflicting checkouts refuse.
+and protected by a fixed builder-prompt instruction. Ordinary branch switches
+refuse conflicts with pre-existing local entries and occupied submodule paths in
+either branch. Move the reported path aside without discarding it and retry.
+Fleet fails closed: use the configured linked worktree, not a clone with
+`--separate-git-dir`. If tracked hardlinks obstruct a case-only rename, replace
+the extra link with a separate file of identical contents and retry.
+Ordinary checkout and no-switch recovery refuse inherited Git repository/index
+overrides. No-switch recovery allows `core.worktree` only when it resolves to
+the configured lane; ordinary checkout requires it unset.
+Fetch-only Git environment allowlist: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_TERMINAL_PROMPT`.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
 URL (`git remote get-url origin`) must name the configured GitHub.com
 repository. Do not define a fetch group named `origin` (`remotes.origin`):
@@ -65,7 +74,13 @@ Correct the lane's mapping before launch, when no Fleet command is running.
 These are operator requirements, not launcher checks.
 Different-ref launch fetches origin, refuses detached or unpushed work, and prepares
 `task-<n>-<title-slug>` from `refs/remotes/origin/main` (or reuses
-a pushed unmerged exact task branch). Merged names are preserved with numeric
+the exact pushed unmerged local branch). A task branch that exists only on
+origin requires manual preparation in a verified idle slot. Check the target
+for collisions with local entries, including ignored files, FIFOs and empty
+directories, and move conflicts aside. Then run
+`git switch --no-overwrite-ignore -c BRANCH --track refs/remotes/origin/BRANCH`
+with the reported branch name in both places, then rerun `fleet launch`.
+Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,
@@ -73,7 +88,9 @@ Do not run Git commands or edit files in a lane worktree while `fleet launch`,
 classified as FOLLOW-UP in review.
 
 During those commands, keep the lane's remotes and other shared Git
-configuration unchanged from every checkout.
+configuration unchanged from every checkout. If a sibling fetch discovers a
+task branch after branch selection, Fleet may still start the local branch
+from main. A non-fast-forward push is rejected; reconcile without force-pushing.
 For a finished idle builder, prefer [guarded `fleet restart`](retire-builders.md#guarded-retirement) over manual
 `/exit`: it verifies publication, exact session binding and idle evidence before
 one exit, then verifies the shell before fresh launch. Unknown/working/dialog
