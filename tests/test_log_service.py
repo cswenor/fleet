@@ -32,6 +32,7 @@ class LogServiceTests(unittest.TestCase):
         self.incumbent_active = True
         self.candidate_active = self.candidate_enabled = False
         self.enable_ok = True
+        self.exits_on_enable = False
         self.stop_ok = True
         self.interrupt_at = None
         for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
@@ -67,7 +68,7 @@ class LogServiceTests(unittest.TestCase):
                             Slice='app.slice', Requires='basic.target app.slice', Conflicts='shutdown.target',
                             Before='shutdown.target', After='app.slice basic.target default.target',
                             ExecStart=('{ path=/bin/fleet ; argv[]=/bin/fleet --config /private/fleet.yml '
-                                       'serve --no-deliver ; ignore_errors=no ; start_time=[n/a] ; '
+                                       'serve --no-deliver --require-log-mode ; ignore_errors=no ; start_time=[n/a] ; '
                                        'stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'))
                 data.update(self.effective)
             elif not self.fragment.exists():
@@ -88,11 +89,14 @@ class LogServiceTests(unittest.TestCase):
                 if self.interrupt_at == 'start':
                     signal.raise_signal(signal.SIGINT)
                 self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
-                                 'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" "--no-deliver"\n')
+                                 'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" '
+                                 '"--no-deliver" "--require-log-mode"\n')
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
             elif verb == 'enable':
                 self.candidate_enabled = True
+                if self.exits_on_enable:
+                    self.active = self.candidate_active = False
                 if self.interrupt_at == 'enable':
                     signal.raise_signal(signal.SIGINT)
                 if self.interrupt_at == 'terminate':
@@ -102,6 +106,8 @@ class LogServiceTests(unittest.TestCase):
                 if not self.enable_ok:
                     raise CommandError('systemctl exited 1 after creating a link')
             elif verb == 'stop':
+                if self.interrupt_at == 'cleanup':
+                    signal.raise_signal(signal.SIGINT)
                 if not self.stop_ok:
                     raise CommandError('systemctl unavailable or timed out')
                 self.candidate_active = False
@@ -117,7 +123,7 @@ class LogServiceTests(unittest.TestCase):
     def test_verifies_before_start_and_enables_only_after_active(self):
         self.assertFalse(service.install(self.config)['delivery_enabled'])
         self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'verify', 'start', 'is-active',
-                                      'check-started', 'enable'])
+                                      'check-started', 'enable', 'is-active'])
         with self.assertRaisesRegex(ValueError, 'already exists'):
             service.install(self.config)
         self.assertEqual(self.calls.count('start'), 1)
@@ -178,6 +184,18 @@ class LogServiceTests(unittest.TestCase):
             service.install(self.config)
         self.assertNotIn('enable', self.calls)
         self.assertFalse(self.marker.exists())
+
+    def test_supervisor_exiting_during_enable_rolls_back(self):
+        self.exits_on_enable = True
+        with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
+            service.install(self.config)
+        self.assertFalse(self.candidate_enabled)
+        self.assertFalse(self.marker.exists())
+
+    def test_first_signal_during_rollback_does_not_skip_cleanup(self):
+        self.enable_ok = False
+        self.interrupt_at = 'cleanup'
+        self.assert_interrupt_cleanup('SIGINT')
 
     def test_partial_enable_failure_stops_and_disables_candidate(self):
         self.enable_ok = False

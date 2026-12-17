@@ -17,8 +17,12 @@ def install(c, deliver=False, environment_file=None):
     if log_mode and (deliver or not sys.platform.startswith('linux')):
         raise ValueError('log-mode installation requires Linux systemd and does not allow --deliver')
     name = 'fleet-' + re.sub(r'[^a-zA-Z0-9_.-]', '-', c['repo']) + '.service'
-    result = _install(name, ['--config', c['_path'], 'serve'] + ([] if deliver else ['--no-deliver']),
-                      c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file,
+    arguments = ['--config', c['_path'], 'serve']
+    if not deliver:
+        arguments.append('--no-deliver')
+    if log_mode:
+        arguments.append('--require-log-mode')
+    result = _install(name, arguments, c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file,
                       new_log_unit=log_mode)
     return {**result, 'delivery_enabled': deliver, 'config': c['_path']}
 
@@ -228,28 +232,30 @@ def _activate_new_log(name, gate):
         for signum in (signal.SIGINT, signal.SIGTERM):
             handlers[signum] = signal.getsignal(signum)
             signal.signal(signum, request_interrupt)
-        if interrupted is None:
-            gate.touch(exist_ok=False)
-            # Keep ordering, but don't enqueue dependency jobs for this one start.
-            _systemctl('start', '--job-mode=ignore-requirements', name)
-            _systemctl('is-active', '--quiet', name)
-            _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
+        try:
             if interrupted is None:
-                _systemctl('enable', '--no-reload', name)
-    except (CommandError, OSError, ValueError, KeyboardInterrupt) as error:
-        failure = error
+                gate.touch(exist_ok=False)
+                # Keep ordering, but don't enqueue dependency jobs for this one start.
+                _systemctl('start', '--job-mode=ignore-requirements', name)
+                _systemctl('is-active', '--quiet', name)
+                _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
+                if interrupted is None:
+                    _systemctl('enable', '--no-reload', name)
+                    _systemctl('is-active', '--quiet', name)
+        except (CommandError, OSError, ValueError) as error:
+            failure = error
+
+        # Don't raise from the signal handler: systemctl may still be submitting
+        # its write. Keep the handlers installed until the rollback is finished.
+        if interrupted is None and failure is None:
+            return
+        cleanup = _undo_log_activation(name, gate)
+        result = '; '.join(cleanup) if cleanup else 'unit stopped and disabled; files retained'
+        reason = f'interrupted by {interrupted.name}' if interrupted is not None else str(failure)
+        raise ValueError(f'{name}: activation refused ({reason}); {result}') from failure
     finally:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
-
-    # Defer cleanup until systemctl has returned. Raising from a signal handler
-    # could leave the client in the middle of spawning or submitting its write.
-    if interrupted is not None:
-        failure = ValueError(f'interrupted by {interrupted.name}')
-    if failure is not None:
-        cleanup = _undo_log_activation(name, gate)
-        result = '; '.join(cleanup) if cleanup else 'unit stopped and disabled; files retained'
-        raise ValueError(f'{name}: activation refused ({failure}); {result}') from failure
 
 
 def _undo_log_activation(name, gate):

@@ -16,6 +16,8 @@ def main():
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
     p.add_argument('--no-deliver', action='store_true')
+    p.add_argument('--require-log-mode', action='store_true',
+                   help='refuse to serve if the config is not in disposable log mode')
     p.add_argument('--push-status', action='store_true',
                    help='opt in to configured Central pushes in log mode (requires --no-deliver)')
     p.add_argument('--drill-usage-file', help='test-only quota fixture; disables central push')
@@ -227,6 +229,8 @@ def main():
                 return 0 if result['lane_capacity_available'] else 1
             return 1 if result['lane_log']['errors'] else 0
         c = load(args.config)
+        if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
+            raise ValueError('serve --require-log-mode requires lane_log: log')
         if c.get('lane_log') == 'log':
             if args.command == 'thread':
                 from . import lane_threads
