@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import signal
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,6 +32,8 @@ class LogServiceTests(unittest.TestCase):
         self.incumbent_active = True
         self.candidate_active = self.candidate_enabled = False
         self.enable_ok = True
+        self.stop_ok = True
+        self.interrupt_at = None
         for mock in (patch.dict(os.environ, {'XDG_CONFIG_HOME': tmp.name}),
                      patch.object(service.sys, 'platform', 'linux'),
                      patch.object(service.shutil, 'which', return_value='/bin/fleet'),
@@ -38,7 +41,7 @@ class LogServiceTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def systemctl(self, argv):
+    def systemctl(self, argv, **kwargs):
         self.assertEqual(argv[:2], ['systemctl', '--user'])
         verb = argv[2]
         if '--property=UnitPath' in argv:
@@ -82,22 +85,33 @@ class LogServiceTests(unittest.TestCase):
                 if not self.exec_ok and '\nType=exec\n' in text:
                     raise CommandError('systemctl exited 1')
                 self.candidate_active = True
+                if self.interrupt_at == 'start':
+                    signal.raise_signal(signal.SIGINT)
                 self.assertEqual(self.drop_in.read_text(), '[Service]\nExecStart=\n'
                                  'ExecStart="/bin/fleet" "--config" "/private/fleet.yml" "serve" "--no-deliver"\n')
             elif verb == 'is-active' and not self.active:
                 raise CommandError('systemctl exited 3')
             elif verb == 'enable':
                 self.candidate_enabled = True
+                if self.interrupt_at == 'enable':
+                    signal.raise_signal(signal.SIGINT)
+                if self.interrupt_at == 'terminate':
+                    signal.raise_signal(signal.SIGTERM)
                 if '--no-reload' not in argv:
                     self.calls.append('implicit-reload')
                 if not self.enable_ok:
                     raise CommandError('systemctl exited 1 after creating a link')
             elif verb == 'stop':
+                if not self.stop_ok:
+                    raise CommandError('systemctl unavailable or timed out')
                 self.candidate_active = False
                 if self.late_conflict and '--job-mode=ignore-dependencies' not in argv:
                     self.incumbent_active = False
             elif verb == 'disable':
                 self.candidate_enabled = False
+            elif verb == 'list-unit-files':
+                state = 'enabled' if self.candidate_enabled else 'disabled'
+                return f'{self.name} {state} enabled\n'
         return ''
 
     def test_verifies_before_start_and_enables_only_after_active(self):
@@ -173,10 +187,36 @@ class LogServiceTests(unittest.TestCase):
         self.assertFalse(self.candidate_enabled)
         self.assertFalse(self.marker.exists())
 
+    def test_sigint_after_accepted_start_rolls_back(self):
+        self.interrupt_at = 'start'
+        self.assert_interrupt_cleanup('SIGINT')
+
+    def test_sigint_after_partial_enable_rolls_back(self):
+        self.interrupt_at = 'enable'
+        self.assert_interrupt_cleanup('SIGINT')
+
+    def test_sigterm_after_partial_enable_rolls_back(self):
+        self.interrupt_at = 'terminate'
+        self.assert_interrupt_cleanup('SIGTERM')
+
+    def assert_interrupt_cleanup(self, signal_name):
+        with self.assertRaisesRegex(ValueError, f'{signal_name}.*stopped and disabled'):
+            service.install(self.config)
+        self.assertFalse(self.candidate_active)
+        self.assertFalse(self.candidate_enabled)
+        self.assertFalse(self.marker.exists())
+
+    def test_stop_timeout_does_not_skip_disable_after_partial_enable(self):
+        self.enable_ok = self.stop_ok = False
+        with self.assertRaisesRegex(ValueError, 'stop failed: .*inactive state unverified'):
+            service.install(self.config)
+        self.assertFalse(self.candidate_enabled)
+        self.assertFalse(self.marker.exists())
+
     def test_negative_cache_fallback_does_not_skip_verification(self):
         self.cache_miss = True
         self.active = False
         with self.assertRaisesRegex(ValueError, 'stopped and disabled'):
             service.install(self.config)
         self.assertEqual(self.calls, ['reload-absent', 'check-absent', 'reload-staged', 'verify', 'start',
-                                      'is-active', 'stop', 'check-stopped'])
+                                      'is-active', 'stop', 'disable', 'check-stopped', 'list-unit-files'])

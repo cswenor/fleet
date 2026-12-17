@@ -4,6 +4,7 @@ import http.client
 import os
 import re
 import shutil
+import signal
 import sys
 import time
 from .commands import CommandError, run
@@ -122,8 +123,8 @@ WantedBy=default.target
     return {'unit': unit_name}
 
 
-def _systemctl(*args):
-    return run(['systemctl', '--user', *args])
+def _systemctl(*args, **kwargs):
+    return run(['systemctl', '--user', *args], **kwargs)
 
 
 # Any dependency on the absent name is outside the new-unit contract.
@@ -211,27 +212,71 @@ def _install_new_log(fragment, gate, unit, exec_start, args, directory):
     if not re.fullmatch(re.escape(prefix) + r'[^{}]* \}', observed.get('ExecStart', '')):
         raise ValueError(f'{name}: unexpected systemd ExecStart; refusing to start')
 
-    gate.touch(exist_ok=False)
-    enabling = False
+    _activate_new_log(name, gate)
+
+
+def _activate_new_log(name, gate):
+    handlers = {}
+    interrupted = None
+    failure = None
+
+    def request_interrupt(signum, _frame):
+        nonlocal interrupted
+        interrupted = signal.Signals(signum)
+
     try:
-        # Keep ordering, but don't enqueue dependency jobs for this one start.
-        _systemctl('start', '--job-mode=ignore-requirements', name)
-        _systemctl('is-active', '--quiet', name)
-        _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
-        enabling = True
-        _systemctl('enable', '--no-reload', name)
-    except (CommandError, OSError, ValueError) as error:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, request_interrupt)
+        if interrupted is None:
+            gate.touch(exist_ok=False)
+            # Keep ordering, but don't enqueue dependency jobs for this one start.
+            _systemctl('start', '--job-mode=ignore-requirements', name)
+            _systemctl('is-active', '--quiet', name)
+            _require(name, _show(name, *_REVERSE), dict.fromkeys(_REVERSE, ''))
+            if interrupted is None:
+                _systemctl('enable', '--no-reload', name)
+    except (CommandError, OSError, ValueError, KeyboardInterrupt) as error:
+        failure = error
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+    # Defer cleanup until systemctl has returned. Raising from a signal handler
+    # could leave the client in the middle of spawning or submitting its write.
+    if interrupted is not None:
+        failure = ValueError(f'interrupted by {interrupted.name}')
+    if failure is not None:
+        cleanup = _undo_log_activation(name, gate)
+        result = '; '.join(cleanup) if cleanup else 'unit stopped and disabled; files retained'
+        raise ValueError(f'{name}: activation refused ({failure}); {result}') from failure
+
+
+def _undo_log_activation(name, gate):
+    errors = []
+
+    def attempt(label, action):
         try:
-            gate.unlink()
-            _systemctl('stop', '--job-mode=ignore-dependencies', name)
-            if enabling:
-                # The enable command may have created links before it reported failure.
-                _systemctl('disable', '--no-reload', name)
+            action()
+        except (CommandError, OSError, ValueError) as error:
+            errors.append(f'{label}: {error}')
+
+    def verify_inactive():
+        observed = _show(name, *_INACTIVE)
+        if observed.get('ActiveState') == 'failed':
+            _systemctl('reset-failed', name, timeout=15)
             observed = _show(name, *_INACTIVE)
-            if observed.get('ActiveState') == 'failed':
-                _systemctl('reset-failed', name)
-                observed = _show(name, *_INACTIVE)
-            _require(name, observed, _INACTIVE)
-        except (CommandError, OSError, ValueError) as cleanup:
-            raise ValueError(f'{name}: activation refused ({error}); cleanup unverified ({cleanup})') from cleanup
-        raise ValueError(f'{name}: activation refused ({error}); unit stopped and disabled; files retained') from error
+        _require(name, observed, _INACTIVE)
+
+    def verify_disabled():
+        # The unit object's UnitFileState is cached after enable --no-reload.
+        fields = _systemctl('list-unit-files', '--no-legend', '--no-pager', '--full', name).split()
+        if fields[:2] != [name, 'disabled']:
+            raise ValueError('systemd did not report the unit file disabled')
+
+    attempt('could not close activation gate', lambda: gate.unlink(missing_ok=True))
+    attempt('stop failed', lambda: _systemctl('stop', '--job-mode=ignore-dependencies', name, timeout=15))
+    attempt('disable failed', lambda: _systemctl('disable', '--no-reload', name, timeout=15))
+    attempt('inactive state unverified', verify_inactive)
+    attempt('disabled state unverified', verify_disabled)
+    return errors
