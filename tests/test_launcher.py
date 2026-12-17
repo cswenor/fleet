@@ -1974,18 +1974,20 @@ class BranchPreparationTests(unittest.TestCase):
         target = self.git('rev-parse', 'HEAD')
         self.git('push', 'origin', f'HEAD:refs/heads/{branch}')
         self.git('switch', 'main')
+        self.git('tag', f'origin/{branch}', self.base)
         before = self.git('config', '--local', '--list')
+        recovery = f'git switch --no-overwrite-ignore -c {branch} --track refs/remotes/origin/{branch}'
 
         for dry_run in (True, False):
             with self.subTest(dry_run=dry_run):
-                with self.assertRaisesRegex(ValueError, f'exists only on origin.*--track origin/{branch}'):
+                with self.assertRaisesRegex(ValueError, f'exists only on origin.*{recovery}'):
                     self.prepare(dry_run=dry_run)
                 self.assertEqual(self.git('branch', '--show-current').strip(), 'main')
                 self.assertEqual(self.git('branch', '--list', branch), '')
                 self.assertEqual(self.git('config', '--local', '--list'), before)
                 self.assertFalse((self.slot / 'extra').exists())
 
-        self.git('switch', '--no-overwrite-ignore', '--track', f'origin/{branch}')
+        self.git(*recovery.split()[1:])
         self.git('switch', 'main')
         self.assertEqual(self.prepare(), branch)
         self.assertEqual(self.git('rev-parse', 'HEAD'), target)

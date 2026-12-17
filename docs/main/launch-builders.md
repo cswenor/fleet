@@ -54,6 +54,10 @@ files are preserved, listed (first 50 paths plus total count) in the launch rece
 and protected by a fixed builder-prompt instruction. Ordinary branch switches
 refuse conflicts with pre-existing local entries and occupied submodule paths in
 either branch. Move the reported path aside without discarding it and retry.
+Fleet fails closed: a clone made with `--separate-git-dir` can be refused; use
+the configured linked worktree instead. Multiple tracked hardlinks can make a
+case-only rename look like a collision; replace the extra link with a separate
+file of the same contents before retrying.
 Branch preparation refuses `core.worktree` and inherited Git repository/index
 overrides; run from the configured lane with those overrides unset.
 Use a full, nonsparse Git clone for each lane. The effective `origin` fetch
@@ -73,8 +77,9 @@ the exact pushed unmerged local branch). A task branch that exists only on
 origin requires manual preparation in a verified idle slot. Check the target
 for collisions with local entries, including ignored files, FIFOs and empty
 directories, and move conflicts aside. Then run
-`git switch --no-overwrite-ignore --track origin/BRANCH` with the reported
-branch name and rerun `fleet launch`. Merged names are preserved with numeric
+`git switch --no-overwrite-ignore -c BRANCH --track refs/remotes/origin/BRANCH`
+with the reported branch name in both places, then rerun `fleet launch`.
+Merged names are preserved with numeric
 suffixes for new pieces. No stash/reset/clean. Branch, prompt and launch receipt
 agree before builder input. Keep OLD's branch intact until restart verifies exit.
 Do not run Git commands or edit files in a lane worktree while `fleet launch`,

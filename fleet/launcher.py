@@ -582,7 +582,7 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         elif remote in refs:
             raise ValueError(f'launch withheld: task branch {branch} exists only on origin; '
                              'check for local path collisions, then create the local tracking branch '
-                             f'with git switch --no-overwrite-ignore --track origin/{branch} and retry')
+                             f'with git switch --no-overwrite-ignore -c {branch} --track {remote} and retry')
         destination = local if owned_local else 'refs/remotes/origin/main'
         if not owned_local:
             # Even a fully qualified name can match Git's fallback ref namespaces.
