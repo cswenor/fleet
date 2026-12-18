@@ -71,9 +71,11 @@ investigation. `needs-next` also accepts `--pr N` for a PR from the exact task
 branch that closed without merging after launch, if the exact settled result
 has a standalone `No-PR: reason` line and Pad is done. A closed PR alone does
 not qualify; an explicit open PR is still refused. In legacy mode, omit `--pr`;
-the same no-PR result and Pad status qualify without a merge. On NEXT, use
-`TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after the merge or the investigation handoff boundary. Log-mode
+the same no-PR result and Pad status qualify without a merge. For log-mode
+`ready`, post the comment on NEXT with
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules` on line one.
+Use the finished launch's ref in the prefix, not NEXT if it differs. Write
+the comment at least 60 seconds after the merge or investigation handoff boundary.
 `ready` requires an ASCII letter on the declaration line and refuses any
 occurrence of a listed marker: `TBD`, `TODO`, `TBA`, `TBC`, `placeholder`,
 `next step`, or `to be` followed by `determined`, `announced`, `decided`, or
