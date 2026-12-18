@@ -780,6 +780,26 @@ class UrgentRelayTests(unittest.TestCase):
                     expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
                 self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
+    def test_verified_pause_drops_stuck_retry_even_when_snapshot_write_fails(self):
+        self.cycle(0)
+        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
+            self.cycle(2700)
+        self.s['github']['prs'][0]['labels'] = ['parked']
+        write = state.write
+
+        def fail_snapshot(c, key, value):
+            if key == 'snapshot':
+                raise OSError('snapshot write failed')
+            return write(c, key, value)
+
+        with (patch.object(state, 'write', side_effect=fail_snapshot),
+              self.assertRaisesRegex(OSError, 'snapshot write failed')):
+            self.cycle(2701)
+
+        del self.s['github']
+        self.cycle(2702)
+        self.assertEqual(self.calls, [])
+
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):

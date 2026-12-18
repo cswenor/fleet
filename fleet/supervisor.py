@@ -962,10 +962,18 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
+    paused_prs = ({p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
+                  if current_g is not None else set())
     if repo_id is not None:
-        # Persist these removals with the cycle's first ledger write, before delivery.
-        pending[:] = [event for event in pending if not (
-            event['key'].startswith('pr_stuck:') and event.get('repo_id') not in (None, repo_id))]
+        current_pending = [event for event in pending if not (
+            event['key'].startswith('pr_stuck:') and (
+                event.get('repo_id') not in (None, repo_id) or
+                event.get('repo_id') == repo_id and event.get('pr') in paused_prs))]
+        if len(current_pending) != len(pending):
+            # A failed snapshot write must not revive these retries on a later
+            # cycle without GitHub evidence. Checkpoint before staging new events.
+            pending[:] = current_pending
+            state.write(c, 'supervisor', ledger)
     budget = s.get('github_budget', {})
     if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
         reset = budget['reset']
@@ -975,14 +983,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         ledger['github_budget_window'] = reset
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
-    paused_prs = set()
     if current_g is not None:
-        paused_prs = {p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
-        if paused_prs and repo_id is not None:
-            # Only a verified same-repository pause can drop a retry before wake journaling.
-            pending[:] = [event for event in pending if not (
-                event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs
-                and event.get('repo_id') == repo_id)]
         if (current_g.get('merge_group_unknown')
                 and current_g.get('repo_id') == ledger['github'].get('repo_id')):
             # Keep same-repository failures when permissions go away, not history
