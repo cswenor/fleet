@@ -340,18 +340,13 @@ After verifying the fresh supervisor snapshot, bound Main confirms each
 
 Fleet supervisors only observe. For a one-shot snapshot, run
 `fleet --config "$CONFIG" serve --once --no-deliver`. Omitting `--no-deliver`
-is refused, as is `install-service --deliver`. Legacy observation and service
-installation still work with an observation-only legacy config (no builder
-slots); use the [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
-for live legacy builder or delivery operations during cutover.
+is refused, as is `install-service --deliver`. Project configs must specify
+`lane_log: log`. Legacy runtime, including observation and service installation,
+requires a [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
 
-From source, `python3 -m fleet.cli --config /absolute/project/fleet.yml
-install-service` also installs `~/.local/bin/fleet` pointing at this checkout.
-Keep that checkout at a stable path and install system PyYAML first. Service name:
-`fleet-owner-project.service`. Inspect with `systemctl --user status` and
-`journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
-arguments by restarting only this supervisor, never its builders.
-On Linux, legacy installation compares the shell's `XDG_CONFIG_HOME` with the
+On Linux, inspect `fleet-owner-project.service` with `systemctl --user status`
+and `journalctl --user -u fleet-owner-project.service`. The historical legacy
+installer compares the shell's `XDG_CONFIG_HOME` with the
 user manager's service environment (if unset, `$HOME/.config`). It refuses
 before writing if they disagree, if systemd resolves the name to a different
 unit file, or if the destination unit's `[Unit]` description does not identify
@@ -1529,8 +1524,8 @@ retain historical configs for offline import and cutover.
 
 Snapshot push is optional. `status.url` must be HTTPS and `token_env` names an
 environment variable, never a token in YAML. Unset URL/token silently skips it;
-endpoint failure leaves local supervision running. Legacy observation uses any
-configured push; log mode requires `serve --push-status`. Both use a separate
+endpoint failure leaves local supervision running. To enable pushes, add
+`--push-status` to `serve --no-deliver`. Fleet keeps a separate
 `snapshot-push.json` receipt. Push on snapshot change and at least every
 `push_seconds`; redirects are refused to protect Authorization.
 For a user service, set the token through a private systemd `EnvironmentFile`

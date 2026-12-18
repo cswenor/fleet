@@ -127,7 +127,7 @@ def require_observation_hooks(c):
         raise ValueError('hooks.event is retired; remove it from the supervisor config')
 
 
-def load(path, *, require_orca=True, legacy_observation=False):
+def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
     if not isinstance(c, dict) or c.get('version') != 1:
@@ -136,9 +136,7 @@ def load(path, *, require_orca=True, legacy_observation=False):
     if lane_log not in ('legacy', 'log'):
         raise ValueError('lane_log must be legacy or log')
     builder = c.get('builder')
-    no_legacy_slots = (legacy_observation and lane_log == 'legacy'
-                       and isinstance(builder, dict) and builder.get('slots') == [])
-    if isinstance(builder, dict) and lane_log == 'legacy' and not no_legacy_slots:
+    if isinstance(builder, dict) and builder.get('slots') and lane_log == 'legacy':
         raise LegacyLaneConfigError()
     for key in ('repo', 'root', 'orca_repo_id', 'pad_workspace', 'builder', 'coordinator'):
         if not c.get(key):
@@ -154,15 +152,13 @@ def load(path, *, require_orca=True, legacy_observation=False):
     if 'statuses' in pad:
         validate_statuses(pad['statuses'])
     b = c['builder']
-    for key in ('model', 'resolved_model', 'rules_file'):
+    for key in ('model', 'resolved_model', 'rules_file', 'slots'):
         if not b.get(key):
             raise ValueError(f'missing builder.{key}')
-    if not b.get('slots') and not no_legacy_slots:
-        raise ValueError('missing builder.slots')
     if '/' not in b['resolved_model']:
         raise ValueError('builder.resolved_model must include provider/model')
     b.setdefault('thinking', 'medium')
-    b.setdefault('max', max(1, len(b['slots'])))
+    b.setdefault('max', len(b['slots']))
     b.setdefault('orca_status_extension', os.environ.get('ORCA_OMP_STATUS_EXTENSION'))
     extension = b['orca_status_extension']
     if extension is not None and (not isinstance(extension, str) or not Path(extension).is_absolute()):

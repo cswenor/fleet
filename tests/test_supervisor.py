@@ -14,7 +14,7 @@ def pr(state_name='open'):
 
 
 def sample(p):
-    return {'version': 1, 'repo': 'owner/project', 'errors': [],
+    return {'version': 1, 'repo': 'owner/project', 'errors': [], 'lane_log': {'lanes': []},
             'github': {'prs': [p], 'merge_group_runs': []},
             'inventory': {'errors': [], 'stray_worktrees': [], 'worktrees': [{'id': 'w', 'branch': 'feature'}],
                           'builders': [{'terminal': 'builder', 'worktree': 'w', 'connected': True, 'flags': []}]},
@@ -57,11 +57,11 @@ class ObservationTests(unittest.TestCase):
             with patch.object(supervisor.snapshot, 'collect',
                               side_effect=[before, changed]), \
                     patch.object(supervisor, 'push', return_value={}) as push:
-                supervisor.cycle(c)
+                supervisor.cycle(c, push_status=True)
                 with patch.object(watcher, 'gh', return_value={'id': 1234}), \
                         patch.object(watcher, 'time', wraps=time) as clock:
                     clock.monotonic.side_effect = (0, 0, 0, 0, 0, 1)
-                    clock.sleep.side_effect = lambda _: supervisor.cycle(c)
+                    clock.sleep.side_effect = lambda _: supervisor.cycle(c, push_status=True)
                     watched = watcher.watch(c, 1, timeout=1, interval=0, terminal='builder')
                 self.assertEqual(push.call_args.args[1]['github'], changed['github'])
                 self.assertEqual(state.read(c, 'snapshot')['github'], changed['github'])
@@ -95,8 +95,6 @@ class ObservationTests(unittest.TestCase):
                 s = sample(pr())
                 s.update(coordinator={'terminal': 'main', 'state': 'down', 'reason': 'missing'},
                          quota={'known': False, 'may_start': False, 'reason': 'usage stale'},
-                         quota_by_provider={'other': {'known': True, 'may_start': False,
-                                                      'reason': 'reserve'}},
                          disk={'low': True}, errors=['quota collection unavailable'],
                          error_details={'quota collection unavailable': 'usage stale'})
                 s['github']['unavailable'] = ['optional data unknown']
@@ -106,7 +104,7 @@ class ObservationTests(unittest.TestCase):
                 self.assertEqual(ledger.read_bytes(), contents)
                 self.assertFalse((Path(directory) / 'needs-next.json').exists())
                 saved = state.read(c, 'snapshot')
-                for field in ('coordinator', 'quota', 'quota_by_provider',
+                for field in ('coordinator', 'quota',
                               'disk', 'errors', 'error_details', 'github', 'inventory'):
                     self.assertEqual(saved[field], s[field])
                 self.assertEqual(snapshot.may_start(c, saved), {

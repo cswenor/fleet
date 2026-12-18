@@ -20,7 +20,7 @@ class ConfigStateTests(unittest.TestCase):
         self.path = self.root / 'fleet.yml'
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state.parent)}))
 
-    def load(self, repo, mode='log', *, with_slot=True, legacy_observation=False):
+    def load(self, repo, mode='log', *, with_slot=True):
         raw = {
             'version': 1, 'repo': repo, 'root': str(self.root),
             'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
@@ -31,7 +31,7 @@ class ConfigStateTests(unittest.TestCase):
         if mode is not None:
             raw['lane_log'] = mode
         self.path.write_text(yaml.safe_dump(raw))
-        return config.load(self.path, require_orca=False, legacy_observation=legacy_observation)
+        return config.load(self.path, require_orca=False)
 
     def test_project_configs_require_explicit_log_mode(self):
         for mode in ('legacy', None):
@@ -42,18 +42,10 @@ class ConfigStateTests(unittest.TestCase):
                              'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
         self.assertEqual(self.load('owner/project')['lane_log'], 'log')
 
-    def test_legacy_observation_requires_an_explicit_empty_slot_list(self):
+    def test_empty_slots_do_not_admit_a_legacy_config(self):
         for mode in ('legacy', None):
-            with self.subTest(mode=mode):
-                loaded = self.load('owner/project', mode, with_slot=False, legacy_observation=True)
-                self.assertEqual(loaded['builder']['slots'], [])
-                self.assertNotEqual(loaded.get('lane_log'), 'log')
-                with self.assertRaises(config.LegacyLaneConfigError):
-                    self.load('owner/project', mode, legacy_observation=True)
-                with self.assertRaises(config.LegacyLaneConfigError):
-                    self.load('owner/project', mode, with_slot=False)
-        with self.assertRaisesRegex(ValueError, 'missing builder.slots'):
-            self.load('owner/project', with_slot=False, legacy_observation=True)
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'missing builder.slots'):
+                self.load('owner/project', mode, with_slot=False)
 
     def test_log_config_imports_legacy_launch_receipt(self):
         loaded = self.load('owner/project')

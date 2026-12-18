@@ -761,19 +761,17 @@ class LaneSupervisorTests(unittest.TestCase):
 
     def test_delivery_and_event_hook_are_refused_before_any_supervisor_state(self):
         from fleet import service
-        for mode in ('log', 'legacy'):
-            self.c['lane_log'] = mode
-            for args, hooks, diagnostic in (
-                (('serve', '--once'), {}, 'requires --no-deliver'),
-                (('serve', '--once', '--push-status'), {}, 'requires --no-deliver'),
-                (('serve', '--once', '--no-deliver'), {'event': ['hook']}, 'hooks.event is retired'),
-                (('install-service',), {'event': ['hook']}, 'hooks.event is retired'),
-            ):
-                with self.subTest(mode=mode, args=args), patch.object(service, '_install') as install:
-                    self.c['hooks'] = hooks
-                    code, _, err = self.run_cli(*args)
-                    self.assertEqual(code, 2)
-                    self.assertIn(diagnostic, err)
-                    self.assertFalse((self.directory / 'snapshot.json').exists())
-                    self.assertFalse((self.directory / 'supervisor.lock').exists())
-                    install.assert_not_called()
+        for args, hooks, diagnostic in (
+            (('serve', '--once'), {}, 'requires --no-deliver'),
+            (('serve', '--once', '--push-status'), {}, 'requires --no-deliver'),
+            (('serve', '--once', '--no-deliver'), {'event': ['hook']}, 'hooks.event is retired'),
+            (('install-service',), {'event': ['hook']}, 'hooks.event is retired'),
+        ):
+            with self.subTest(args=args), patch.object(service, '_install') as install:
+                self.c['hooks'] = hooks
+                code, _, err = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertIn(diagnostic, err)
+                self.assertFalse((self.directory / 'snapshot.json').exists())
+                self.assertFalse((self.directory / 'supervisor.lock').exists())
+                install.assert_not_called()

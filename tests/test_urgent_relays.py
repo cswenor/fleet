@@ -13,7 +13,7 @@ from fleet.commands import CommandError
 
 
 def snapshot():
-    return {'errors': [], 'github': {'prs': [
+    return {'errors': [], 'lane_log': {'lanes': []}, 'github': {'prs': [
         {'number': 1, 'url': 'https://example/pr/1', 'branch': 'feature', 'head': 'sha',
          'state': 'open', 'checks': [], 'comments': [], 'reviews': []}],
         'merge_group_runs': [], 'repo_id': 123},

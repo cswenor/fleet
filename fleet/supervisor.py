@@ -9,9 +9,6 @@ from . import github_idle, snapshot, state
 from .config import require_observation_hooks
 
 
-_GROUP_HISTORY = '_legacy_merge_group_history'
-
-
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -27,9 +24,9 @@ def push(c, s, receipt):
     # Only send credentials over TLS; never follow redirects carrying Authorization.
     if not url.startswith('https://'):
         raise ValueError('status.url must use https')
-    # Deployment identity and cached merge-group history are local only.
-    if 'deployment' in s or _GROUP_HISTORY in s:
-        s = {key: value for key, value in s.items() if key not in ('deployment', _GROUP_HISTORY)}
+    # Paths and process identity are private to the supervisor host.
+    if 'deployment' in s:
+        s = {key: value for key, value in s.items() if key != 'deployment'}
     github_view = s.get('github') or {}
     prs = github_view.get('prs', [])
     if any('churn' in p for p in prs):
@@ -65,7 +62,7 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def _central_log_projection(s):
+def _push_logged(c, s):
     # Central renders inventory.builders, not lane_log. Include unreadable lanes
     # so contention is not shown as zero builders. This projection reports
     # lane state, not branch details or PR links.
@@ -81,43 +78,25 @@ def _central_log_projection(s):
         if 'reason' in lane:
             row['flags'] = [lane['reason']]
         builders.append(row)
-    return {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
-
-
-def _retain_legacy_merge_groups(s, previous_snapshot):
-    previous = previous_snapshot.get('github') or previous_snapshot.get(_GROUP_HISTORY, {})
-    current = s.get('github')
-    repo_id = previous.get('repo_id')
-    runs = previous.get('merge_group_runs')
-    if repo_id is None or not runs:
-        return
-    if current is None:
-        # Keep last-known groups across a full outage without publishing stale GitHub data.
-        s[_GROUP_HISTORY] = {'repo_id': repo_id, 'merge_group_runs': runs}
-    elif current.get('merge_group_unknown') and current.get('repo_id') == repo_id:
-        current['merge_group_runs'] = runs
+    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
+    previous = state.read(c, 'snapshot-push', {})
+    receipt = push(c, outgoing, previous)
+    if receipt is not previous:
+        state.write(c, 'snapshot-push', receipt)
 
 
 def cycle(c, *, deployment=None, github_scheduler=None, push_status=False):
-    logged = c.get('lane_log') == 'log'
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
-    s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=logged)
-    if not logged:
-        _retain_legacy_merge_groups(s, previous_snapshot)
+    s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
     _collection_timing(c, s, previous_snapshot, collection_started)
     if deployment is not None:
         s['deployment'] = deployment
     state.write(c, 'snapshot', s)
-    report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False}
-    if logged:
-        report['lane_log'] = s['lane_log']
-    if not logged or push_status:
+    report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False, 'lane_log': s['lane_log']}
+    if push_status:
         try:
-            previous = state.read(c, 'snapshot-push', {})
-            receipt = push(c, _central_log_projection(s) if logged else s, previous)
-            if receipt is not previous:
-                state.write(c, 'snapshot-push', receipt)
+            _push_logged(c, s)
         except Exception:
             # Preserve the local snapshot; do not expose URL, token or transport details.
             report['delivery_failures'].append('snapshot push unavailable')

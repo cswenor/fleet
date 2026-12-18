@@ -84,7 +84,7 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    `XDG_STATE_HOME`. Copy every existing receipt named below from the
    quiescent source; preserve intentional absences. Never copy a live tree
    under an alias, copy existing slot logs, or omit a claim to get `FREE`.
-   Run from the checkout of the exact Fleet revision being rehearsed, with
+   Run the copy command on the pinned legacy build, with
    `CONFIG` the absolute disposable legacy config and `SOURCE` its existing,
    canonical quiescent state directory. Use the source's original
    `XDG_STATE_HOME` (leave it unset if that source used the default).
@@ -115,8 +115,10 @@ and the [Main-only live cutover runbook](lane-cutover.md).
        shutil.copy2(receipt, dest)' "$CONFIG" "$SOURCE" "$COPY"
    ```
 
-   Stop on any copy error or incomplete source. Still using the original
-   `XDG_STATE_HOME`, run the importer below. It writes to `COPY`, not `SOURCE`.
+   Stop on any copy error or incomplete source. Make a private `LOG_CONFIG`
+   copy of `CONFIG` with `lane_log: log`, retaining the same source bindings.
+   Still using the original `XDG_STATE_HOME`, run the candidate importer below.
+   It writes to `COPY`, not `SOURCE`.
    Do not use `COPY` as the configured state directory for the import itself.
    Configured-only import remains file-only. With former slots, the importer
    requires both existing canonical supervisor and launcher leases, matching
@@ -131,7 +133,7 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    from fleet.lane_import import import_legacy
    rows = import_legacy(load(sys.argv[1], require_orca=False), sys.argv[2])
    print(json.dumps(rows, indent=2))
-   sys.exit(any(row["phase"] == "UNAVAILABLE" for row in rows.values()))' "$CONFIG" "$COPY"
+   sys.exit(any(row["phase"] == "UNAVAILABLE" for row in rows.values()))' "$LOG_CONFIG" "$COPY"
    ```
 
    On any failed or partial import, keep the artifacts and use a fresh copy.
@@ -139,8 +141,8 @@ and the [Main-only live cutover runbook](lane-cutover.md).
 3. **Compare file and native evidence before changing authority.**
 
    ```bash
-   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" status --lane-log --json
-   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" may-start --lane-log --json
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$LOG_CONFIG" status --lane-log --json
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$LOG_CONFIG" may-start --lane-log --json
    ```
 
    Record each command's exit code and each slot's phase, last event and
@@ -158,18 +160,17 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    Log-mode `reconcile` cannot resolve them. If claims remain, keep legacy
    authority and escalate to Main; do not delete, rewrite or bypass them.
 4. **Exercise observation, then switch back before any lifecycle write.**
-   Only on the verified disposable copy, keep the legacy config as a backup
-   while using a temporary config with `lane_log: log`. Against the same
-   `DRILL/xdg`, compare plain `status --json` with the preview, including its
-   inventory-checked lane projection. Keep launch, retire, reconcile,
+   Only on the verified disposable copy, use `LOG_CONFIG` with the same
+   `DRILL/xdg`. Compare the candidate's plain `status --json` with the preview,
+   including its inventory-checked lane projection. Keep launch, retire, reconcile,
    thread writes, native sends/acknowledgements and delivery disabled.
    This rehearses authority selection, not admission. Before returning to
    the original legacy config, verify again that writers are stopped,
    the copied legacy receipts and imported sequences are unchanged, and
    fresh native observations show the same worktrees and no new pane,
-   pending input or delivery. Run plain `status --json` with the original
-   config against the same disposable state root; it no longer projects
-   lane logs. Retain both histories and record the mode, sequence, inventory
+   pending input or delivery. On the pinned legacy build, run plain
+   `status --json` with the original config against the same disposable state
+   root. Retain both histories and record the mode, sequence, inventory
    evidence and any refusal. Neither status path authorizes launch.
 
 For a later **owner-approved** rollback, apply the same quiescence and native

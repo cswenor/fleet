@@ -10,8 +10,10 @@ the tools, and use actual Mac project/lane paths. Explicit `orca:` or
 Reusable zsh lanes need a supported explicit prompt such as
 `PROMPT='%n@%m:%~%% '`; unknown prompts stay occupied.
 
-Use `fleet ... install-service --environment-file /absolute/private/project.env`
-(observation only). Only PATH enters the plist; tokens are read
+macOS project supervisors require a pinned historical build; the current
+log-mode project supervisor installer requires Linux systemd. On the pinned
+build, use `fleet ... install-service --environment-file /absolute/private/project.env`.
+Only PATH enters the plist; tokens are read
 at process startup from the private file. Strict literal `KEY=value`, optional
 matching outer quotes, full-line comments/blank lines; no escaping, shell
 expansion/execution or multiline values. File must be owned, regular, exactly
@@ -35,7 +37,7 @@ but returns explicit partial process/boot evidence, null boot ID, exit 1;
 missing procfs is not a crash, an empty inventory is never exit proof.
 Actual-host acceptance on the pinned legacy builder release covered service
 active/reinstall, status/may-start, fresh Sol-medium launch events, restart
-refusal/reconciliation, partial capture and actual wake delivery. Current
-macOS service installation is observation-only. Runner CI is not runtime proof.
+refusal/reconciliation, partial capture and actual wake delivery. Runner CI is
+not runtime proof.
 
 Apply the [common adoption steps](onboarding.md) as well.

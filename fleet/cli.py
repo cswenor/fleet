@@ -240,10 +240,7 @@ def main():
             if not os.path.isabs(args.state_home):
                 raise ValueError('serve --state-home requires an absolute path')
             os.environ['XDG_STATE_HOME'] = args.state_home
-        if args.command in ('serve', 'install-service', 'status'):
-            c = load(args.config, legacy_observation=True)
-        else:
-            c = load(args.config)
+        c = load(args.config)
         if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
             raise ValueError('serve --require-log-mode requires lane_log: log')
         if c.get('lane_log') == 'log':

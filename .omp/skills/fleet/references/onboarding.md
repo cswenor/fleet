@@ -60,16 +60,11 @@ File existence alone is not proof.
    every configured `autoRedeem*` to be `no`. Arrange authorized corrections
    before starting sessions; see [saved reset policy](quota-and-park.md)
    for processes still running a replaced binary.
-6. **Legacy observation only:** Run `fleet status`, then approved
-   `fleet install-service`. Refuse supervisor delivery; remove a retired
-   `hooks.event` from the active config before installing. On Linux verify
-   `systemctl --user is-active fleet-owner-project.service`; on macOS use the
-   [LaunchAgent running-state and PID check](macos-onboarding.md).
-   Verify a fresh snapshot and real CLI state, not just unit creation.
-   Installation restarts only that supervisor, not Orca or builders.
-   Optional Central ingestion proof is separate; an outage must not stop local
-   supervision. For live legacy cutover operations, use the
-   [pinned historical build](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
+6. Current Fleet requires `lane_log: log`. Use the
+   [pinned historical build](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
+   for legacy observation and other legacy runtime operations. Before running or
+   installing the current supervisor, remove the retired `hooks.event` from the
+   active config. Keep the saved legacy config for cutover and rollback.
 
 On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
