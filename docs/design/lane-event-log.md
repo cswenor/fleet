@@ -443,7 +443,9 @@ blocks the old ref. For a merged piece, Main can explicitly use
 FRESH-READY for that exact PR and its concrete post-merge Pad handoff. Fleet
 fetches and verifies GitHub `main`, checks that it contains the PR's merge
 commit, and pins the base of a separate `task-N-piece-<retired-launch-id>`
-branch. A retry accepts that branch only at its pinned base. Investigation,
+branch. The outgoing HEAD must match the retired PR head or be an ancestor
+of the pinned base; stale remote-tracking refs do not count. A retry accepts
+the prepared branch only at its pinned base. Investigation,
 attestation and PARK do not qualify. Configured launch hooks withhold this
 path. For a completed PARK, Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
