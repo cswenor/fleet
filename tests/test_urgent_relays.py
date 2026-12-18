@@ -70,14 +70,14 @@ class UrgentRelayTests(unittest.TestCase):
             'github': {}, 'sent': {}, 'active_alerts': {},
             'pending': [
                 {'key': 'pr_churn:1', 'subject': 'Old churn notice', 'body': 'retry', 'pr': 1},
-                {'key': 'disk:123', 'subject': 'Disk reserve reached', 'body': 'unrelated retry'},
+                {'key': 'health:w:wrong_model:123', 'subject': 'Builder wrong model', 'body': 'unrelated retry'},
             ],
         })
 
         self.cycle(0)
 
         self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('Disk reserve reached', 'run:r')])
+                         [('Builder wrong model', 'run:r')])
         self.assertEqual(state.read(self.c, 'snapshot')['github']['prs'][0]['churn'], churn)
 
     def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
@@ -416,7 +416,7 @@ class CompletedIdleTests(unittest.TestCase):
                 {'key': 'missing_ready:old', 'type': 'status', 'branch': None,
                  'subject': 'Old missing-ready notice', 'body': 'retry',
                  'missing_ready': {**self.launch, 'slot': '/slot', 'attempt_id': 'attempt'}},
-                {'key': 'disk:123', 'subject': 'Disk reserve reached', 'body': 'unrelated retry'},
+                {'key': 'health:w:wrong_model:123', 'subject': 'Builder wrong model', 'body': 'unrelated retry'},
             ],
         })
 
@@ -424,7 +424,7 @@ class CompletedIdleTests(unittest.TestCase):
             _, report = self.cycle(self.attempt['settled_at'] + 1000)
 
         self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('Disk reserve reached', 'run:r')])
+                         [('Builder wrong model', 'run:r')])
         self.assertEqual(report['pending'], 0)
 
 

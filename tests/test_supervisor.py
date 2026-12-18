@@ -145,43 +145,6 @@ class DeliveryTests(unittest.TestCase):
                 with patch.object(supervisor, 'orca', side_effect=AssertionError('must not resend')):
                     self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
 
-    def test_alert_recovery_allows_a_new_warning(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            s = sample(pr())
-            s['inventory']['builders'] = []
-            calls = []
-            with patch.object(supervisor.snapshot, 'collect', return_value=s), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(e['subject'])):
-                s['quota'] = {'known': True, 'may_start': False, 'reason': 'reserve'}
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-                s['quota'] = {'known': True, 'may_start': True}
-                supervisor.cycle(c)
-                s['quota'] = {'known': True, 'may_start': False, 'reason': 'reserve'}
-                supervisor.cycle(c)
-            self.assertEqual([subject for subject in calls if subject == 'Fleet quota reserve: new builders withheld'],
-                             ['Fleet quota reserve: new builders withheld'] * 2)
-
-    def test_alert_content_change_notifies_without_repeating_identical_content(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            s = sample(pr())
-            s['disk'] = {'low': True, 'available': 10}
-            calls = []
-            with patch.object(supervisor.snapshot, 'collect', return_value=s), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(e['body'])):
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-                s['disk']['available'] = 5
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-                s['disk']['low'] = False
-                supervisor.cycle(c)
-                s['disk']['low'] = True
-                supervisor.cycle(c)
-            self.assertEqual(len(calls), 3)
-            self.assertNotEqual(calls[0], calls[1])
-            self.assertEqual(calls[1], calls[2])
-
     def test_pr_transitions_stay_visible_to_watch_and_snapshot_consumers(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
@@ -262,7 +225,7 @@ class DeliveryTests(unittest.TestCase):
                     {'key': key + ':timeout'},
                     {'key': 'quota:12345:recovery'},
                     {'key': 'park-reconciliation:receipt-id'},
-                    {'key': 'quota:reserve: ordinary health alert'},
+                    {'key': 'health:w:wrong_model:100'},
                 ],
             })
             with patch.object(supervisor.snapshot, 'collect', return_value=current), \
@@ -270,7 +233,7 @@ class DeliveryTests(unittest.TestCase):
                 saved, report = supervisor.cycle(c)
             self.assertEqual([(event['key'], recipient) for _, event, recipient in
                               (call.args for call in enqueue.call_args_list)],
-                             [('quota:reserve: ordinary health alert', 'run:r')])
+                             [('health:w:wrong_model:100', 'run:r')])
             self.assertEqual(report['pending'], 0)
             self.assertNotIn('governor', saved)
             ledger = state.read(c, 'supervisor')
@@ -414,162 +377,43 @@ class StartupAlertTests(unittest.TestCase):
             self.assertNotEqual(supervisor.event_signature(old), supervisor.event_signature(new))
 
 
-class CollectionAlertTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.c = {'_state': directory.name, 'coordinator': {'run': 'r'},
-                  'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-        self.s = sample(pr())
-        self.s['inventory']['builders'] = []
-        self.calls = []
-        collect = patch.object(supervisor.snapshot, 'collect', return_value=self.s)
-        collect.start()
-        self.addCleanup(collect.stop)
-        enqueue = patch.object(supervisor, 'enqueue',
-                               side_effect=lambda c, event, recipient: self.calls.append(event))
-        enqueue.start()
-        self.addCleanup(enqueue.stop)
-
-    def test_two_failures_persist_and_relay_latest_reason_once(self):
-        for key in ('github', 'inventory', 'coordinator', 'disk', 'quota'):
-            with self.subTest(key=key):
-                state.write(self.c, 'supervisor', {
-                    'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}})
-                self.calls.clear()
-                label = key + ' collection unavailable'
-                self.s['errors'] = [label]
-                self.s['error_details'] = {label: 'CommandError: first failure'}
-                supervisor.cycle(self.c)
-                self.assertEqual(self.calls, [])
-                self.assertEqual(state.read(self.c, 'supervisor')['collection_failure_streaks'],
-                                 {label: 1})
-                self.s['error_details'][label] = 'CommandError: latest failure'
-                supervisor.cycle(self.c)
-                supervisor.cycle(self.c)
-                self.assertEqual([e['body'] for e in self.calls],
-                                 [label + ': CommandError: latest failure'])
-
-    def test_recovery_and_different_key_break_consecutive_failures(self):
-        for errors in (['github collection unavailable'], [],
-                       ['github collection unavailable'], ['disk collection unavailable']):
-            self.s['errors'] = errors
-            supervisor.cycle(self.c)
-        self.assertEqual(self.calls, [])
-        self.s['errors'] = ['disk collection unavailable']
-        supervisor.cycle(self.c)
-        self.assertEqual([e['body'] for e in self.calls], ['disk collection unavailable'])
-
-
-
-class QuotaAlertTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.c = {'_state': directory.name, 'coordinator': {'run': 'r'}, 'hooks': {},
-                  'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3}}
-        self.s = sample(pr())
-        self.s['quota'] = {'known': False, 'may_start': False, 'reason': 'usage unavailable or stale'}
-        self.calls = []
-        self.collect = patch.object(supervisor.snapshot, 'collect', return_value=self.s)
-        self.collect.start()
-        self.addCleanup(self.collect.stop)
-        enqueue = patch.object(supervisor, 'enqueue',
-                               side_effect=lambda c, event, recipient: self.calls.append(event))
-        enqueue.start()
-        self.addCleanup(enqueue.stop)
-
-    def test_transient_unknown_withholds_starts_without_alerting(self):
-        supervisor.cycle(self.c)
-        self.assertFalse(supervisor.snapshot.may_start(self.c, self.s)['may_start'])
-        self.assertEqual(self.calls, [])
-        self.assertEqual(state.read(self.c, 'supervisor')['quota_unknown_cycles'], 1)
-        self.s['quota'] = {'known': True, 'may_start': True}
-        supervisor.cycle(self.c)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(state.read(self.c, 'supervisor')['quota_unknown_cycles'], 0)
-
-    def test_default_threshold_persists_and_deduplicates(self):
-        for _ in range(2):
-            supervisor.cycle(self.c)
-            self.assertEqual(self.calls, [])
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
-        self.assertTrue(self.calls[0]['key'].startswith('quota:'))
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
-
-    def test_quota_retry_details_do_not_realert_during_one_unknown_episode(self):
-        primary = self.s['quota']
-        alternate = {'provider': 'alternate', **primary}
-        self.s['quota_by_provider'] = {'primary': primary, 'alternate': alternate}
-        for _ in range(3):
-            supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 2)
-        for reason in ('usage refresh backed off', 'usage unavailable or stale'):
-            primary['reason'] = alternate['reason'] = reason
-            supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 2)
-
-    def test_recovery_resets_configurable_threshold_and_recurrence(self):
-        self.c['quota'] = {'unknown_alert_cycles': 2}
-        supervisor.cycle(self.c)
-        self.s['quota'] = {'known': True, 'may_start': True}
-        supervisor.cycle(self.c)
-        self.s['quota'] = {'known': False, 'may_start': False, 'reason': 'unknown'}
-        supervisor.cycle(self.c)
-        self.assertEqual(self.calls, [])
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
-        self.s['quota'] = {'known': True, 'may_start': True}
-        supervisor.cycle(self.c)
-        self.s['quota'] = {'known': False, 'may_start': False, 'reason': 'unknown'}
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 2)
-
-    def test_known_reserve_alerts_immediately_and_resets_unknown_streak(self):
-        self.s['inventory']['builders'] = []
-        supervisor.cycle(self.c)
-        self.s['quota'] = {'known': True, 'may_start': False, 'reason': 'reserve'}
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
-        self.assertTrue(self.calls[0]['key'].startswith('quota:reserve:'))
-        self.assertEqual(state.read(self.c, 'supervisor')['quota_unknown_cycles'], 0)
-
-    def test_quota_collection_exception_uses_same_debounce(self):
-        self.collect.stop()
-        self.c.update(root=self.c['_state'], repo='owner/project',
-                      quota={}, disk={'path': self.c['_state'], 'min_free_gb': 0})
-        with patch.object(supervisor.snapshot.quota, 'collect', side_effect=CommandError('unavailable')), \
-                patch.object(supervisor.snapshot.health, 'collect', return_value=self.s['inventory']), \
-                patch.object(supervisor.snapshot.health, 'coordinator', return_value={
-                    'terminal': 'main', 'state': 'up'}), \
-                patch.object(supervisor.snapshot.github, 'collect', return_value=self.s['github']):
-            for _ in range(2):
-                s, _ = supervisor.cycle(self.c)
-                self.assertIn('quota collection unavailable', s['errors'])
-                self.assertFalse(supervisor.snapshot.may_start(self.c, s)['may_start'])
-                self.assertEqual(self.calls, [])
-            supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 2)
-        self.assertEqual({e['subject'] for e in self.calls},
-                         {'Fleet collection error', 'Fleet quota reserve: new builders withheld'})
-
-    def test_unrelated_errors_do_not_wait_for_quota_threshold(self):
-        self.s['errors'] = ['github collection unavailable']
-        self.s['inventory']['errors'] = ['terminal collection unavailable']
-        supervisor.cycle(self.c)
-        self.assertEqual([e['body'] for e in self.calls], ['terminal collection unavailable'])
-        supervisor.cycle(self.c)
-        self.assertEqual([e['body'] for e in self.calls],
-                         ['terminal collection unavailable', 'github collection unavailable'])
-
-    def test_threshold_one_alerts_on_first_unknown(self):
-        self.c['quota'] = {'unknown_alert_cycles': 1}
-        supervisor.cycle(self.c)
-        self.assertEqual(len(self.calls), 1)
+class ObservationTests(unittest.TestCase):
+    def test_retired_alerts_neither_send_nor_hide_observations(self):
+        for deliver in (False, True):
+            with self.subTest(deliver=deliver), tempfile.TemporaryDirectory() as directory:
+                c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
+                     'status': {'url': '', 'token_env': ''}, 'builder': {'max': 3}}
+                s = sample(pr())
+                s.update(coordinator={'terminal': 'main', 'state': 'down', 'reason': 'missing'},
+                         quota={'known': False, 'may_start': False, 'reason': 'usage stale'},
+                         quota_by_provider={'other': {'known': True, 'may_start': False,
+                                                      'reason': 'reserve'}},
+                         disk={'low': True}, errors=['quota collection unavailable'],
+                         error_details={'quota collection unavailable': 'usage stale'})
+                s['github']['unavailable'] = ['optional data unknown']
+                s['inventory'].update(builders=[], errors=['terminal collection unavailable'])
+                keys = ('main:main_down:1', 'main:main_unknown:2', 'quota:unknown:3',
+                        'quota:reserve:4', 'quota-provider:other:5', 'disk:6',
+                        'error:quota collection unavailable:7', 'github-unknown:digest:8')
+                state.write(c, 'supervisor', {
+                    'github': {}, 'active_alerts': {}, 'sent': {},
+                    'pending': [{'key': key, 'recipients': ['run:r', 'run:safety']} for key in keys],
+                })
+                with patch.object(supervisor.snapshot, 'collect', return_value=s), \
+                        patch.object(supervisor, 'enqueue', return_value={}) as enqueue:
+                    for _ in range(3):
+                        _, report = supervisor.cycle(c, deliver=deliver)
+                        self.assertEqual(report['pending'], 0)
+                    enqueue.assert_not_called()
+                saved = state.read(c, 'snapshot')
+                for field in ('coordinator', 'quota', 'quota_by_provider',
+                              'disk', 'errors', 'error_details', 'github', 'inventory'):
+                    self.assertEqual(saved[field], s[field])
+                self.assertEqual(snapshot.may_start(c, saved), {
+                    'may_start': False,
+                    'reasons': ['quota collection unavailable', 'usage stale',
+                                'disk reserve reached or unavailable', 'terminal health incomplete'],
+                })
 
 
 class WakeConfigTests(unittest.TestCase):
@@ -590,27 +434,20 @@ class WakeConfigTests(unittest.TestCase):
                     config.load(path)
 
 
-class QuotaConfigTests(unittest.TestCase):
-    def test_unknown_alert_cycles_default_and_positive_integer_validation(self):
+class RetiredAlertConfigTests(unittest.TestCase):
+    def test_existing_alert_settings_do_not_prevent_config_load(self):
         with tempfile.TemporaryDirectory() as directory:
+            candidate = yaml.safe_load(Path('fleet.example.yml').read_text())
+            root = str(Path(directory).resolve())
+            candidate.update(root=root, lane_log='log')
+            candidate['builder']['slots'] = [root]
+            candidate['quota']['unknown_alert_cycles'] = 3
+            candidate['coordinator'].update(liveness_minutes=5, unknown_alert_cycles=3,
+                                            escalation_run='run_safety')
+            candidate['urgent']['events'].extend(['main_down', 'pr_churn'])
             path = Path(directory) / 'fleet.yml'
-            c = {'version': 1, 'repo': 'owner/project', 'root': directory, 'lane_log': 'log',
-                 'orca_repo_id': 'repo', 'pad_workspace': 'workspace', 'orca': '/orca',
-                 'builder': {'model': 'model', 'resolved_model': 'provider/model',
-                             'rules_file': 'rules', 'slots': [str(Path(directory).resolve())]},
-                 'coordinator': {'run': 'r', 'terminal': 'main'}}
-            path.write_text(yaml.safe_dump(c))
-            self.assertEqual(config.load(path)['quota']['unknown_alert_cycles'], 3)
-            for value in (1, 5):
-                c['quota'] = {'unknown_alert_cycles': value}
-                path.write_text(yaml.safe_dump(c))
-                self.assertEqual(config.load(path)['quota']['unknown_alert_cycles'], value)
-            for value in (0, -1, True, False, 1.5, '3', None):
-                with self.subTest(value=value):
-                    c['quota'] = {'unknown_alert_cycles': value}
-                    path.write_text(yaml.safe_dump(c))
-                    with self.assertRaisesRegex(ValueError, 'unknown_alert_cycles'):
-                        config.load(path)
+            path.write_text(yaml.safe_dump(candidate))
+            self.assertEqual(config.load(path, require_orca=False)['root'], root)
 
 
 if __name__ == '__main__':

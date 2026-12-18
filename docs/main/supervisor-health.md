@@ -90,20 +90,16 @@ and check fresh admission before asking for a cooperative PARK. Keep the current
 owner working if a handoff would strand the PR. For finished work, use the normal
 FRESH-READY path; neither route waives idle, admission, or publication gates.
 
-Main liveness is monitored read-only each cycle (TASK-68).
-`coordinator.liveness_minutes` defaults to 5 for observed bare shell/crash UI
-or a retained omp UI with no omp process on its pane in complete Orca inventory.
-Missing/disconnected/orphaned terminals alert immediately as urgent `main_down`.
-An omp UI counts as up only with a matching omp process and terminal identity.
-Unknown observations emit ordinary `main_unknown` after
-`coordinator.unknown_alert_cycles` consecutive cycles (positive integer, default 3).
-Configure `coordinator.escalation_run` with another attended Run's bare ID so a dead Main's
-own inbox is not the only destination. Recovery clears liveness dedupe; no automatic
-restart is authorized. Scratch CLI proof and deployment boundaries are recorded
-in the roadmap; shared deployment remains Main-owned.
-
+Use `fleet status --json` or the supervisor snapshot for Main liveness and
+collection diagnostics. Missing, disconnected or orphaned terminals are down;
+a recognized omp UI counts as up only with a matching process and terminal
+identity. A corroborated Ask form or booldeck is up, awaiting owner input, not
+idle. Unknown liveness is not permission to restart.
+The supervisor no longer sends Main liveness, collection, quota or disk alerts.
+Existing `coordinator.liveness_minutes`, `coordinator.unknown_alert_cycles`,
+`coordinator.escalation_run`, `quota.unknown_alert_cycles` and the `main_down`
+entry in `urgent.events` no longer control supervision.
 Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-wait).
-Supervisor liveness alerts do not submit input to Main.
 
 Fleet does not send decision reminders to builders. Use the bounded
 [task-thread wait](task-threads.md#builder-task-threads) for native replies.

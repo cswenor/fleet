@@ -15,10 +15,9 @@ from .config import URGENT_EVENTS
 from .mailbox import send_with_receipt
 
 
-_RESET_CONSENT = ('Saved resets require explicit owner approval recorded as a Pad DECISION comment '
-                  'BEFORE spend; Fleet never spends resets.')
 _RETIRED_RELAY = re.compile(
-    r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|quota:[0-9]+:)')
+    r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|'
+    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:)')
 
 
 def digest(value):
@@ -272,10 +271,6 @@ def alerts(s, c, lane_free=None):
     result = []
     def add(key, subject, body):
         result.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
-    for error in s.get('errors', []) + s.get('inventory', {}).get('errors', []):
-        add('error:' + error, 'Fleet collection error', error)
-    for message in (s.get('github') or {}).get('unavailable', []):
-        add('github-unknown:' + digest(message), 'GitHub optional data unknown', message)
     for b in s.get('inventory', {}).get('builders', []):
         observed_at = s.get('generated_at')
         starting = _startup_grace(c, b, observed_at)
@@ -314,75 +309,7 @@ def alerts(s, c, lane_free=None):
             add('expected:' + path, 'expected scratch worktree: ' + path, path)
         else:
             add('stray:' + path, 'Stray project worktree', path)
-    if not s.get('quota', {}).get('may_start', False):
-        q = s.get('quota', {})
-        key = 'quota:' + q.get('reason', 'unavailable') if q.get('known') else 'quota:unknown'
-        add(key, 'Fleet quota reserve: new builders withheld',
-            json.dumps(q, sort_keys=True) + ' ' + _RESET_CONSENT)
-        if not q.get('known'):
-            result[-1]['occurrence'] = 'unknown'
-    for provider, q in s.get('quota_by_provider', {}).items():
-        if q is s.get('quota') or q == s.get('quota'):
-            continue
-        if not q.get('may_start', False):
-            add('quota-provider:' + provider, 'Fleet quota reserve: ' + provider + ' builders withheld',
-                json.dumps(q, sort_keys=True) + ' ' + _RESET_CONSENT)
-            if not q.get('known'):
-                result[-1]['occurrence'] = 'unknown'
-    if s.get('disk', {}).get('low'):
-        add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
     return result
-
-
-def main_alerts(c, s, ledger, now):
-    observation = s.get('coordinator')
-    if observation is None:
-        return []
-    previous = ledger.get('main_liveness', {})
-    identity = [observation['terminal'], observation.get('incarnation_id')]
-    status = observation['state']
-    if status == 'up':
-        ledger.pop('main_liveness', None)
-        return []
-    if status == 'unknown' and identity[1] is None and previous.get('identity', [None])[0] == identity[0]:
-        identity = previous['identity']
-    same = previous.get('identity') == identity
-    since = previous.get('since', now) if same else now
-    # Unknown reads are not recovery. Before an alert, restart the threshold
-    # rather than treating an observation gap as continuous shell/crash evidence.
-    if status == 'unknown':
-        if not previous.get('alerted'):
-            since = now
-        ledger['main_liveness'] = {**(previous if same else {}),
-                                   'identity': identity, 'since': since,
-                                   'unknown_since': previous.get('unknown_since', now) if same else now}
-        unknown_cycles = previous.get('unknown_cycles', 0) + 1 if same else 1
-        ledger['main_liveness']['unknown_cycles'] = unknown_cycles
-        if not previous.get('alerted') or not same:
-            ledger['main_liveness']['status'] = 'unknown'
-        if unknown_cycles < c['coordinator'].get('unknown_alert_cycles', 3):
-            return []
-        kind = 'main_unknown'
-    else:
-        if not same or previous.get('status') not in ('suspect', 'down'):
-            since = now
-        ledger['main_liveness'] = {'identity': identity, 'since': since, 'status': status}
-        if (status == 'suspect' and not (same and previous.get('alerted')) and
-                now - since < c['coordinator'].get('liveness_minutes', 5) * 60):
-            return []
-        kind = 'main_down'
-        ledger['main_liveness']['alerted'] = True
-    minutes = max(0, now - since) / 60
-    body = (f'{observation["terminal"]}; {observation["reason"]}; minutes down={minutes:.2f}; '
-            f'evidence={observation.get("evidence", "")}; '
-            f'recovery hint={observation.get("recovery_hint", "")}')
-    recipients = ['run:' + c['coordinator']['run']]
-    extra = c['coordinator'].get('escalation_run')
-    if extra and 'run:' + extra not in recipients:
-        recipients.append('run:' + extra)
-    return [{'key': 'main:' + kind, 'subject': 'Main ' + kind, 'body': body,
-             'branch': None, 'recipients': recipients,
-             'occurrence': [identity, ledger['main_liveness'].get('unknown_since', since), kind]}]
 
 
 def urgent_event(c, event):
@@ -391,8 +318,6 @@ def urgent_event(c, event):
     kind = None
     if key.startswith('health:'):
         kind = key.rsplit(':', 1)[-1]
-    elif key.startswith('main:'):
-        kind = key.split(':', 1)[1]
     elif key.startswith('stray:'):
         kind = 'stray_worktree'
     elif key.startswith('builder_turn_limit:'):
@@ -566,8 +491,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
-    # Retired mail must not replay from an old queue. Numeric quota episode
-    # keys belong to the old PARK governor, not quota admission health alerts.
+    # Retired mail (including the old PARK governor's quota keys) must not replay.
     pending[:] = [event for event in pending if not _RETIRED_RELAY.match(event['key'])]
     current_g = s.get('github')
     if current_g is not None:
@@ -582,37 +506,11 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         candidate = _lane_free_candidate(c, builder)
         if candidate:
             lane_free[builder['path']] = candidate[0]
-    failures = {error for error in s.get('errors', [])
-                if error.endswith(' collection unavailable')}
-    previous_failures = ledger.get('collection_failure_streaks', {})
-    streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in failures}
-    ledger['collection_failure_streaks'] = streaks
-    active = alerts(s, c, lane_free) + main_alerts(c, s, ledger, time.time())
-    active = [a for a in active if a['key'].removeprefix('error:') not in streaks
-              or streaks[a['key'].removeprefix('error:')] >= 2]
-    for alert in active:
-        reason = s.get('error_details', {}).get(alert['key'].removeprefix('error:'))
-        if reason:
-            alert['body'] += ': ' + reason
     prior = ledger['active_alerts']
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     next_active = {}
-    if s.get('coordinator', {}).get('state') == 'unknown' and 'main:main_down' in prior:
-        next_active['main:main_down'] = prior['main:main_down']
-    known_quota = s.get('quota', {}).get('known', False)
-    ledger['quota_unknown_cycles'] = 0 if known_quota else ledger.get('quota_unknown_cycles', 0) + 1
-    if not known_quota and ledger['quota_unknown_cycles'] < c.get('quota', {}).get('unknown_alert_cycles', 3):
-        # Keep collection diagnostics in the snapshot/admission gate, but do not
-        # let the quota exception path bypass the unknown-quota alert debounce.
-        active = [a for a in active if not a['key'].startswith('quota:')
-                  and a['key'] != 'error:quota collection unavailable']
-    streaks = ledger.setdefault('provider_quota_unknown_cycles', {}) if s.get('quota_by_provider') else {}
-    for provider, pool in s.get('quota_by_provider', {}).items():
-        streaks[provider] = 0 if pool.get('known') else streaks.get(provider, 0) + 1
-        if not pool.get('known') and streaks[provider] < c.get('quota', {}).get('unknown_alert_cycles', 3):
-            active = [a for a in active if a['key'] != 'quota-provider:' + provider]
-    active = [urgent_event(c, a) for a in active]
+    active = [urgent_event(c, a) for a in alerts(s, c, lane_free)]
     missing = ledger.get('health_absent_cycles', {})
     legacy_keys = set()
     def alert_event(alert):

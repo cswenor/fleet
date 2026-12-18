@@ -264,11 +264,8 @@ nonce-scoped `sessions-ID` and `omp-ID.yml` arguments, terminal routing and all
 existing foreground/idle proofs, without matching current model/thinking.
 Absent/ambiguous artifacts refuse; recovery is positively verified idle `/exit`,
 then `reconcile` and `launch`, never blind input.
-Unknown/stale usage withholds starts immediately. The legacy delivery supervisor
-alerted Main after `quota.unknown_alert_cycles` consecutive unknown cycles
-(positive integer, default 3); known usage resets the persisted streak. Quota
-collection errors use the same debounce; other collection/health errors and
-known reserve alerts remain immediate.
+Unknown or stale usage withholds starts immediately. Quota and disk reserve
+remain visible in `fleet status`; the supervisor no longer sends reserve mail.
 
 Builder launch overlays and the stock `.omp/unadvised-review.yml` review overlay
 set every current Codex and Claude `autoRedeem*` switch to `'no'` and Codex
@@ -521,7 +518,7 @@ the same state root before diagnosing the signal.
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
 `provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
-`stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
+`stalled` and `builder_turn_limit`. Set it to `[]` to
 disable urgent upgrades. Other relays remain `status`.
 Urgency is advisory and unauthenticated,
 never authority or permission to restart, stop, merge or deploy.
@@ -545,27 +542,10 @@ the error. Use `add` or `remove` to rebuild the list.
 The Main-terminal check follows Fleet's local caller convention; it is not a
 security boundary between processes running under the same Unix account.
 
-Each cycle observes `coordinator.terminal` for Main liveness.
-`main_down` is immediate for a missing, disconnected or orphaned terminal.
-A supported bare shell prompt, current `[Uncaught Exception]` / `[Recovery]`
-line, or retained omp UI with no omp process must persist for
-`coordinator.liveness_minutes` (positive finite, default 5). A recognized omp UI
-takes precedence over old crash text only when terminal identity and Orca process
-inventory confirm omp on that pane. A corroborated Ask form or booldeck is up,
-awaiting owner input, not idle. Missing incarnation, unrecognized screen,
-unconfirmed process inventory or read failure reports nonurgent
-`main_unknown` after `coordinator.unknown_alert_cycles` consecutive unknown cycles
-(positive integer, default 3), never permission to restart. An up, suspect or down
-observation, or a new Main identity, resets this streak. Unknown observations reset
-an unconfirmed shell/crash timer but do not clear an already reported down occurrence.
-Live UI clears it; a new incarnation starts a new observation window.
-Alerts include terminal, observed minutes down, bounded sanitized crash evidence
-and recovery hint when present; arbitrary screen contents are not copied.
-Unchanged occurrences dedupe across supervisor restarts. Both kinds go to the
-project Run and optional `coordinator.escalation_run` (a bare Run ID such as
-`run_abc`, not `run:run_abc`); identical destinations receive one copy.
-Configure an independently attended escalation Run: alerting only the dead Main's
-own Run cannot ensure anyone notices. Delivery means durable enqueue, not wake/read.
+Each cycle still observes `coordinator.terminal` for Main liveness. Check
+[supervisor health](docs/main/supervisor-health.md#health-signals-and-wake-delivery)
+for liveness and collection diagnostics. The supervisor no longer sends Main
+liveness or collection alerts, including retries from an old queue.
 
 The supervisor does not send inbox reminders to Main. Use the
 [bound `fleet wait`](docs/main/inbox-wait.md#run-the-bound-wait) for native mail.
