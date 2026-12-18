@@ -352,10 +352,13 @@ Keep that checkout at a stable path and install system PyYAML first. Service nam
 `fleet-owner-project.service`. Inspect with `systemctl --user status` and
 `journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
 arguments by restarting only this supervisor, never its builders.
-On Linux, legacy installation refuses to replace a destination unit file unless
-its `[Unit]` description identifies the configured repository. Existing unit
-names are unchanged. Serialize installs for the same name across legacy and
-log mode, and stop the old service before reassigning a unit by hand.
+On Linux, legacy installation requires the shell and user manager to agree on
+`XDG_CONFIG_HOME` (each defaults to its own `$HOME/.config`). If they disagree,
+run from a shell using the manager's config home. Fleet also refuses to replace
+a destination unit file unless its `[Unit]` description identifies the configured
+repository. Existing unit names are unchanged. Serialize installs for the same
+name across legacy and log mode, and stop the old service before reassigning a
+unit by hand.
 Installation fails unless the user service is active; a successful unit-file
 write or `enable --now` alone is not startup proof.
 The installer keeps existing absolute PATH directories in order, except `/tmp/.mount_*` AppImage paths; if none remain, it uses `/usr/local/bin:/usr/bin:/bin`.
@@ -1380,9 +1383,11 @@ There are **no automatic starts**. Main inspects `next`, writes the Pad brief,
 and explicitly runs `launch REF --slot PATH`. Same-ref recovery (the slot's last
 launch ref matches, or its current branch starts with the exact task ref) keeps
 the existing branch and committed/unpushed WIP without fetching or switching,
-even if the Pad title changed. The exception is recovery of a published
-same-ref next piece planned by `restart`. Tracked modifications and staged
-changes withhold launch.
+even if the Pad title changed. A published same-ref next piece planned by
+`restart` starts on a fresh branch. A valid legacy PARK receipt instead requires
+the checkout to match the branch recorded in that receipt; see
+[guarded retirement and recovery](docs/main/retire-builders.md#guarded-retirement).
+Tracked modifications and staged changes withhold launch.
 Non-ignored untracked user files are preserved; the launch receipt records the
 first 50 relative paths and total count, and the prompt forbids staging, committing,
 moving or deleting them. An ordinary branch switch refuses pre-existing ignored
@@ -1494,7 +1499,7 @@ its merge commit reachable from fetched `main`, and a concrete handoff on the
 same ref strictly after the merge. It starts the next piece on a
 fresh `task-N-piece-<retiring-launch-id>` branch from fetched `origin/main`.
 A valid park receipt also qualifies for either restart without a merge;
-same-ref PARK resume keeps its branch.
+legacy same-ref PARK resume requires the checkout to match the receipt's branch.
 For a fresh piece, the handoff's first line must declare the action, e.g.
 `TASK-269 handoff: Next-Action: Add the resume regression test`.
 

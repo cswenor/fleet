@@ -106,7 +106,7 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   turn. It sends one next-ref decision request after new-merge/park/no-PR proof;
   never substitute an ordinary status report.
 - On a durable quota PARK request for a [cross-repo bot task](../docs/main/launch-builders.md#review-bot-tasks-from-a-fleet-lane),
-  follow that procedure instead of `thread parked`.
+  follow that procedure's `thread parked --repo-checkout` form, not ordinary PARK.
 - For other durable quota PARK requests: finish the current step, commit and push WIP
   to the task branch, write a concrete Pad resume comment, then make
   `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last

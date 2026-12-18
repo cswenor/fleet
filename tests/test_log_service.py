@@ -216,13 +216,40 @@ class LogServiceTests(unittest.TestCase):
     def test_legacy_reinstall_uses_per_service_state_home_on_older_systemd(self):
         self.config.pop('lane_log')
         self.version = 'systemd 249 (249.11)\n'
-        self.manager['XDG_CONFIG_HOME'] = str(self.root / 'manager-config')
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
         environment = self.root / 'legacy.env'
         environment.write_text(f'XDG_STATE_HOME="{self.state_home}"\n')
         service.install(self.config)
         service.install(self.config, deliver=True, environment_file=str(environment))
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
+        self.assertEqual(self.calls.count('restart'), 2)
+
+    def test_legacy_install_refuses_a_different_manager_config_home(self):
+        self.config.pop('lane_log')
+        home = self.root / 'manager'
+        other_unit = home / '.config/systemd/user' / self.name
+        other_unit.parent.mkdir(parents=True)
+        other_unit.write_text('[Unit]\nDescription=Another project supervisor\n')
+        self.manager.pop('XDG_CONFIG_HOME')
+        self.manager['HOME'] = str(home)
+        with self.assertRaisesRegex(ValueError, 'XDG_CONFIG_HOME must match'):
+            service.install(self.config)
+        self.assertFalse(self.units.exists())
+        self.assertEqual(other_unit.read_text(), '[Unit]\nDescription=Another project supervisor\n')
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_install_uses_default_config_home_for_unset_and_empty_overrides(self):
+        self.config.pop('lane_log')
+        self.manager.pop('XDG_CONFIG_HOME')
+        self.manager['HOME'] = str(self.root)
+        self.units = self.root / '.config/systemd/user'
+        self.fragment = self.units / self.name
+        with patch.dict(os.environ, {'HOME': str(self.root)}):
+            del os.environ['XDG_CONFIG_HOME']
+            service.install(self.config)
+            self.manager['XDG_CONFIG_HOME'] = os.environ['XDG_CONFIG_HOME'] = ''
+            service.install(self.config, deliver=True)
+        self.assertIn('Agent fleet supervisor (owner/project)', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
 
     def test_legacy_install_refuses_a_name_collision_without_touching_the_owner(self):
