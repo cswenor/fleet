@@ -56,16 +56,11 @@ never resume interrupted work unless Main says so. This is not routine steering
 or cooperative PARK, and does not authorize restart/retirement.
 
 
-Run thread waits asynchronously. Do not bind a builder terminal to **any** Run.
-After recording a pending decision and finishing unaffected work, you may end
-your turn. With supervisor delivery and `coordinator.builder_wake` enabled
-(default true), Fleet wakes a positively idle, empty-composer builder only for
-native reply evidence on its exact pending-question subthread. It journals once
-per question/reply pair, including ambiguous input; unsafe panes never receive
-input and later relay `builder_reply_unwakeable` to Main. On wake, use the same
-`--config` for `thread check REF`, then `thread wait REF --timeout 600` to read
-and record the decision on Pad before continuing. `thread check` alone does not
-retrieve decision replies. No restart, interrupt or settlement rule changes.
+Do not bind a builder terminal to **any** Run. Keep a bounded asynchronous
+`thread wait REF --timeout 600` armed until Main's decision is recorded on Pad.
+Fleet does not submit decision reminders, and native enqueue does not prove wake.
+Run `thread check REF` between segments for steering, using the same `--config`;
+it does not read decision replies.
 Decision requests use **exactly one channel**: `fleet thread question`, which
 sends native type `question` to `run:<coordinator.run>` itself. Never also send a
 direct orca send/ask/question for the same decision. Success output confirms the
@@ -77,8 +72,7 @@ Thread wait returns the current native observation intact but privately indexes
 only the newest 64 task/subthread-related metadata rows per attempt, without bodies.
 Canonical question records retain decision bodies for Pad retries; every ledger
 write lazily compacts old indexes. Inspect unrelated native mail separately.
-Task locks wait at most 15s, then exit 4 with `thread busy` and holder metadata;
-supervisor wake uses nonblocking file-only task sections, outside native I/O.
+Task locks wait at most 15s, then exit 4 with `thread busy` and holder metadata.
 Thread wait copies the matching decision to Pad; after timeout/Pad failure,
 retry the same wait, not a duplicate question. Retain terminal until unseen
 replies are copied; terminal history is capped and expires on closure. Ambiguous

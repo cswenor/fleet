@@ -80,10 +80,9 @@ builder:
     the native type question to run:<coordinator.run> itself; never also send a
     direct orca send/ask/question for the same decision. Follow-ups use reply/status
     in the same pending native subthread, not a new direct question.
-    After recording a pending decision and finishing unaffected work, you may end
-    your turn. With delivery and builder_wake enabled, Fleet wakes your proven-idle
-    pane when Main replies. On wake run thread check, then thread wait with the
-    original --config to read/record the decision before continuing.
+    Keep a bounded asynchronous thread wait armed until the decision arrives.
+    Run thread check between segments; it does not read decision replies. Use the
+    same --config for both.
     Ordinary progress/PARK reports may still raw-send with --type status.
     If Main authorizes continuing after thread result, run fleet --config CONFIG
     thread reopen REF --authorized-by MSG_ID before any new question; never fall
@@ -110,11 +109,6 @@ coordinator:
   liveness_minutes: 5
   # Consecutive unknown observations before nonurgent main_unknown.
   unknown_alert_cycles: 3
-  # Legacy only: native reply to a pending builder question + exact idle proof.
-  builder_wake: true
-  wake_cooldown_seconds: 600
-  # Delay before reporting an old builder reply when the lane cannot be woken.
-  unwakeable_after_seconds: 900
   # Optional additional Run ID receiving Main liveness alerts, not a terminal.
   escalation_run: null
 interval_seconds: 60

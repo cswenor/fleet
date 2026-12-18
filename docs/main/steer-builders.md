@@ -60,7 +60,6 @@ PID, operation and UTC start, removed on release.
 |---|---|
 | Launch | Launcher → `slot-<sha256(path)>`; terminal create/reuse/send under slot; publication only for final launch files |
 | Restart | Launcher → slot across retirement and nested launch; nested launch reuses both leases |
-| Builder wake | Launcher for file snapshot only, released; nonblocking slot spans native proof/send, task locks cover file snapshots/revalidation/journal only; busy leases skip |
 | Read-only check | Task for file snapshots and native ownership proof; never launcher/slot/publication |
 | Ack commit | Ownership proof under task, released; publication → task for final file revalidation/write only |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |

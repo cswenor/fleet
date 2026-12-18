@@ -115,47 +115,9 @@ in the roadmap; shared deployment remains Main-owned.
 Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-wait).
 Supervisor liveness alerts do not submit input to Main.
 
-In legacy mode, `coordinator.builder_wake` (boolean, default true) enables builder
-decision reminders. Each cycle reads only current open primary/carried attempts and
-matches native status mail to the pending question's unique subthread,
-configured Main terminal/Run, builder recipient and exact `Re:` subject.
- Before one fixed reminder + Enter, prove the launch worktree/incarnation,
- unbound builder identity and exact-pane idle/empty composer.
- A legacy replacement dispatch without exact per-slot acceptance blocks wake,
- even when the new omp reuses the same pane. A matching reply to the older
- attempt follows the delayed Main-only notice below; it never prompts the
- replacement. No draft, working/background, dialog, unavailable screen or
- unknown proof inputs.
-The private `supervisor.json` → `builder_wakes` journal precedes input; one
-attempt per question/reply pair survives ambiguous sends without retry for that
-launch. Different decisions also honor `wake_cooldown_seconds`. After
-`unwakeable_after_seconds` from the reply, unsafe proof emits one ordinary
-`builder_reply_unwakeable` status to the coordinator Run. Delivery off never
-inputs. The wake does not authorize restart or settlement.
-For an uncertain send, Fleet saves its request ID if available and looks it up
-once without sending input again. Completed acceptance on the same terminal
-incarnation does not prove a started turn.
-The fixed reminder requires `thread check` followed by `thread wait --timeout
-600`, both with the supervisor's shell-quoted loaded config path; a missing,
-relative or nonprintable config path refuses input rather than guessing.
-Builder-wake cycles snapshot launches under the launcher lock using only file
-reads, then release it before all native inbox/terminal proof and wake input.
-Wake takes a nonblocking per-slot lease before its task lock; a busy lease skips
-the slot until the next cycle. It holds that lease across native proof, final
-launch/question revalidation, journaling and send. Launch/restart hold the same
-lease across terminal mutation, so retirement/reuse cannot race wake input.
-Main-invoked `launch`, `restart` and `relaunch` wait up to 15 seconds for this
-slot lease. A still-held lease exits **4** (retryable) with the readable slot
-path and holder PID, operation and UTC start; retry later, never loop tightly.
-Supervisor wake/PARK remain nonblocking. Reconcile and `thread stop` do not
-take a slot lease; their existing lock behavior is unchanged.
-Wake lock order is slot → `thread-wait-TERMINAL` → task. The shared
-terminal decision lease is nonblocking for wake: an active wait skips that cycle.
-It spans proof/journaling/send and is released immediately after native send,
-before receipt lookup or persisting the result. `thread wait` acquires it with a 15-second bound
-and retryable thread-busy diagnostics. Thus a decision cannot return and resume
-builder work between the final authority check and wake input. Read-only steering
-checks do not need the decision lease.
+Fleet does not send decision reminders to builders. Use the bounded
+[task-thread wait](task-threads.md#builder-task-threads) for native replies.
+
 Supervisor PARK holds its slot lease across native proof, file revalidation and
 delivery, without the launcher lock. Lane-free proof/transport also stays outside
 launcher.
@@ -164,11 +126,6 @@ short `needs-next` lock, never by reacquiring the launcher lock. After at most 5
 of receipt-lock contention, the supervisor journals the known ID as a
 `pending_receipts` entry in its own ledger and reconciles next cycle, never
 resending. Unknown/ambiguous native sends still forbid duplicates.
-
-Builders may end their turn after recording a pending decision and finishing
-unaffected work. On the wake reminder, use the original config for `thread check
-REF`, then `thread wait REF --timeout 600` to read and durably record Main's
-reply before continuing. `thread check` only covers steering, not decisions.
 
 ## Urgent relays
 

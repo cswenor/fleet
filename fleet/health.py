@@ -1,7 +1,6 @@
 """Read-only Orca inventory and conservative ownership mapping."""
 from datetime import datetime
 from fnmatch import fnmatchcase
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -124,52 +123,6 @@ def omp_ui(text):
     if background:
         return 'background'
     return 'working' if current_footer else 'unknown'
-
-def builder_wake_proof(c, launch, slot):
-    """Require the authoritative lane incarnation and an unbound, idle OMP pane."""
-    handle = launch['terminal']
-    terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
-    keys = ('handle', 'incarnationId', 'worktreeId', 'tabId', 'leafId')
-    if (terminal.get('handle') != handle or not all(terminal.get(k) for k in keys)
-            or terminal.get('connected') is not True or terminal.get('writable') is not True
-            or terminal.get('orphaned') or terminal.get('agentIdentity') != 'omp'):
-        raise ValueError('Builder terminal identity unproven')
-    worktree = launch.get('worktree', {})
-    if (not launch.get('terminal_incarnation_id')
-            or terminal['incarnationId'] != launch['terminal_incarnation_id']
-            or not worktree.get('id') or worktree.get('path') != slot
-            or terminal['worktreeId'] != worktree['id']):
-        raise ValueError('Builder launch identity unproven')
-    binding = orca(c, 'orchestration', 'run-current', '--from', handle)
-    if 'run' not in binding or binding['run'] is not None:
-        raise ValueError('Builder terminal is Run-bound')
-    processes = orca(c, 'worktree', 'ps')
-    if processes.get('truncated') or processes.get('hostScope', {}).get('omittedHostIds'):
-        raise ValueError('Builder pane inventory incomplete')
-    pane = terminal['tabId'] + ':' + terminal['leafId']
-    agents = [a for w in processes['worktrees'] if w.get('worktreeId') == terminal['worktreeId']
-              for a in w.get('agents', []) if a.get('paneKey') == pane and not a.get('parentPaneKey')]
-    if (len(agents) != 1 or agents[0].get('agentType') != 'omp'
-            or agents[0].get('state') not in ('idle', 'done') or agents[0].get('interrupted')
-            or (agents[0].get('programStatus') is not None
-                and agents[0]['programStatus'].get('state') not in ('idle', 'done'))):
-        raise ValueError('Builder exact pane is not idle')
-    screen = orca(c, 'terminal', 'read', '--terminal', handle, '--screen')['terminal']
-    if screen.get('source') == 'screen-unavailable':
-        raise ValueError('Builder screen unavailable')
-    ui = omp_ui('\n'.join(screen.get('tail', [])))
-    if ui != 'idle':
-        raise ValueError('Builder composer state: ' + ui)
-    current = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
-    if (any(current.get(k) != terminal[k] for k in keys)
-            or current.get('connected') is not True or current.get('writable') is not True
-            or current.get('orphaned') or current.get('agentIdentity') != 'omp'):
-        raise ValueError('Builder terminal identity changed')
-    return {'terminal': handle, 'incarnation_id': terminal['incarnationId'],
-            'worktree': terminal['worktreeId'], 'pane': pane,
-            'ui': ui, 'composer': 'empty', 'source': screen.get('source'),
-            'screen_sha256': hashlib.sha256(
-                '\n'.join(screen.get('tail', [])).encode()).hexdigest()}
 
 
 def coordinator(c, *, require_current_agent=False):

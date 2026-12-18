@@ -316,7 +316,7 @@ def load(path, *, require_orca=True):
         raise ValueError('coordinator.expected_worktree_globs must be a list of nonempty absolute path globs')
     coordinator.setdefault('liveness_minutes', 5)
     coordinator.setdefault('unknown_alert_cycles', 3)
-    # Retired Main wake settings still parse for compatibility with existing configs.
+    # Retired wake settings still parse for compatibility with existing configs.
     coordinator.setdefault('wake', True)
     coordinator.setdefault('builder_wake', True)
     coordinator.setdefault('wake_after_seconds', 120)

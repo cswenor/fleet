@@ -1253,7 +1253,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         decision_wait = (
             f'Supervisor wake is unavailable in disposable log mode. A native Orca reply may wake you, but enqueue is not proof of wake. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions.'
             if logged else
-            f'After recording a pending decision and finishing unaffected work, you may end your turn. With supervisor delivery and coordinator.builder_wake enabled, Fleet wakes your positively idle empty-composer pane when Main replies. On wake use the same --config for thread check {ref}, then thread wait {ref} --timeout 600 to read and record the decision before continuing; thread check alone does not read replies. Never settle an unanswered decision or send input to your own terminal.')
+            f'Fleet does not submit builder decision reminders. Keep a bounded asynchronous thread wait armed until the decision arrives. Run thread check {ref} between wait segments; check alone does not read decisions. Never settle an unanswered decision or send input to your own terminal.')
         continuation = (
             'Log-mode thread reopen is unavailable; consult Main before settling if more decisions are needed.'
             if logged else
