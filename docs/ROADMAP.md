@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-537:** [Log-mode launch admission](design/lane-event-log.md#cutover-switch)
+briefly retries a busy lane log without holding the project admission lock.
+The previous builder opening its task thread no longer causes an immediate
+cross-slot refusal. Persistent contention still withholds launch and names the
+recorded holder when available.
+
 **TASK-533:** [Private Fleet configuration](../README.md#github-read-budget-and-token-permissions)
 can point Fleet-issued GitHub App calls at the stock `gh` binary to bypass
 project shims. Operator-authenticated calls and the default `PATH` lookup

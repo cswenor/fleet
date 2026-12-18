@@ -1,3 +1,4 @@
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
@@ -16,7 +17,7 @@ import subprocess
 from unittest.mock import patch
 from uuid import UUID
 import yaml
-from fleet import cli, config, dispatcher, health, lanelog, launcher, snapshot, state
+from fleet import cli, config, dispatcher, health, lane_threads, lanelog, launcher, snapshot, state
 from fleet import service_env
 from fleet.commands import CommandError
 
@@ -684,16 +685,16 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['terminal'], 'new-terminal')
         self.assertEqual(receipt['terminal_incarnation_id'], 'created')
 
-    def _launch_log_cli(self):
+    def _launch_log_cli(self, ref='TASK-123', slot=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         self.s['quota']['fetched_at'] = time.time()
-        argv = ['fleet', 'launch', 'TASK-123', '--slot', self.slot]
+        argv = ['fleet', 'launch', ref, '--slot', slot or self.slot]
         with (redirect_stdout(stdout), redirect_stderr(stderr),
               patch.object(sys, 'argv', argv), patch.object(config, 'load', return_value=self.c),
               patch.object(snapshot, 'collect', return_value=self.s),
               patch.object(launcher, 'orca', side_effect=self._native_logged_start),
               patch.object(health, 'orca', side_effect=self._native_logged_start),
-              patch.object(health, 'collect', return_value=self.s['inventory']),
+              patch.object(health, 'collect', side_effect=self.collect_native),
               patch.object(health, 'coordinator', return_value=self.main_liveness),
               patch.object(dispatcher, 'status_policy', return_value=dispatcher.config.STATUS_DEFAULTS),
               patch.object(dispatcher, 'pad', side_effect=self.pad_item),
@@ -701,6 +702,96 @@ class RestartTests(unittest.TestCase):
               patch.object(service_env, 'run', side_effect=self.reset_probe)):
             code = cli.main()
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_log_back_to_back_launches_wait_for_previous_builder_thread_open(self):
+        self._back_to_back_launches(late=False)
+
+    def test_log_reservation_retries_without_holding_project_admission_during_wait(self):
+        self._back_to_back_launches(late=True)
+
+    def _back_to_back_launches(self, *, late):
+        self._log_mode()
+        other = Path(self.directory.name).resolve() / 'other'
+        other.mkdir()
+        (other / 'RULES.md').write_text('rules')
+        self.c['builder']['slots'].append(str(other))
+        self.s['inventory']['worktrees'].append({'path': str(other), 'id': 'other-tree'})
+        self.s['inventory']['builders'] = []
+        self._log_mode(str(other))
+
+        def native(c, *args):
+            if args[:4] == ('terminal', 'create', '--worktree', 'id:other-tree'):
+                return type(self)._native_logged_start(
+                    self, c, *args, slot=str(other), tree='other-tree', ref='TASK-456')
+            return type(self)._native_logged_start(self, c, *args)
+
+        holding, release = Event(), Event()
+
+        def pad_write(*_):
+            holding.set()
+            self.assertTrue(release.wait(5), 'thread open never released')
+
+        def open_thread():
+            args = Namespace(thread_command='open', ref='TASK-123')
+            with lane_threads._attempt(self.c, args, self.slot, 'new-terminal') as (_, lane, attempt, save):
+                lane_threads._open(self.c, lane, self.slot, attempt, save)
+
+        with (patch.object(self, '_native_logged_start', side_effect=native),
+              patch.object(launcher, '_prepare_branch', return_value=('task-123-test', ([], 0), None)),
+              patch.object(launcher, '_check_prepared_ordinary_checkout'),
+              patch.object(lane_threads, 'run', return_value='task-123-test'),
+              patch.object(lane_threads.threads, 'pad', side_effect=pad_write),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            code, out, err = self._launch_log_cli()
+            self.assertEqual(code, 0, err)
+            first = json.loads(out)
+            self.s['inventory']['panes'].append({
+                'path': self.slot, 'terminal': first['terminal'],
+                'incarnation_id': first['terminal_incarnation_id'],
+            })
+            opened = None
+
+            def start_open():
+                nonlocal opened
+                opened = pool.submit(open_thread)
+                self.assertTrue(holding.wait(5), 'thread open did not reach Pad under the lease')
+
+            def collect(_):
+                if late and collect_mock.call_count == 2:
+                    start_open()
+                return self.s['inventory']
+
+            try:
+                if not late:
+                    start_open()
+
+                def release_during_retry(_):
+                    with self.assertRaisesRegex(state.LauncherBusy, rf'pid {os.getpid()} \(thread open\)'):
+                        with state.read_slot_lock(self.c, self.slot):
+                            self.fail('shared read bypassed the thread-open lease')
+                    with state.lock(self.c, 'lane-admission', track_holder=False):
+                        release.set()
+                        opened.result(timeout=5)
+
+                with (patch.object(launcher.time, 'sleep', side_effect=release_during_retry),
+                      patch.object(self, 'collect_native', side_effect=collect) as collect_mock):
+                    code, out, err = self._launch_log_cli('TASK-456', str(other))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(out)['phase'], 'STARTED')
+            finally:
+                release.set()
+        self.assertEqual(self.created, 2)
+
+    def test_log_launch_withholds_when_an_untracked_slot_lease_stays_busy(self):
+        journal = self._log_mode()
+        initial = journal.read_bytes()
+        with (state.read_slot_lock(self.c, self.slot),
+              patch.object(launcher, '_LANE_ADMISSION_WAIT', 0.02)):
+            code, _, err = self._launch_log_cli()
+        self.assertEqual(code, 4)
+        self.assertIn(f'slot {self.slot} busy: terminal or lane journal lease in use', err)
+        self.assertEqual(journal.read_bytes(), initial)
+        self.assertEqual(self.created, 0)
 
     def test_log_no_switch_launch_refuses_hidden_tracked_submodule_changes(self):
         journal = self._log_mode()

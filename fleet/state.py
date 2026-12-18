@@ -98,6 +98,10 @@ class LauncherBusy(ValueError):
     """Lock contention is retryable, not an ownership/admission failure."""
 
 
+class SlotBusy(LauncherBusy):
+    """A slot lease could not be acquired."""
+
+
 def slot_key(slot):
     return 'slot-' + hashlib.sha256(os.fsencode(slot)).hexdigest()
 
@@ -146,27 +150,40 @@ def open_regular_read(path):
         yield file
 
 
+def _slot_busy(c, name, display_name):
+    holder_path = Path(c['_state']) / (name + '-holder.json')
+    try:
+        with os.fdopen(open_private_regular(holder_path, os.O_RDONLY), 'rb') as file:
+            holder = json.load(file)
+    except (OSError, ValueError):
+        holder = None
+    detail = 'terminal or lane journal lease in use'
+    if (isinstance(holder, dict) and type(holder.get('pid')) is int
+            and isinstance(holder.get('op'), str) and isinstance(holder.get('start'), str)):
+        detail = f"recorded holder: pid {holder['pid']} ({holder['op']}) since {holder['start']}"
+    return SlotBusy(f'{display_name or name} busy: {detail}; retry in ~60s')
+
+
 @contextmanager
 def read_slot_lock(c, slot):
     """Share an existing slot lease without creating a lock or writing diagnostics."""
-    with open_regular_read(Path(c['_state']) / (slot_key(slot) + '.lock')) as file:
+    name = slot_key(slot)
+    with open_regular_read(Path(c['_state']) / (name + '.lock')) as file:
         try:
             fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise LauncherBusy(f'slot {slot} busy') from exc
+            raise _slot_busy(c, name, f'slot {slot}') from exc
         yield
 
 
 def _busy(c, name, display_name=None, *, track_holder=True):
     if name.startswith('launch-ref-'):
         return LauncherBusy(f'launch withheld: a log-mode launch for {name.removeprefix("launch-ref-")} is already in progress')
-    if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-', 'slot-')):
+    if name.startswith('slot-'):
+        return _slot_busy(c, name, display_name)
+    if name not in ('launcher', 'launch-publication') and not name.startswith(('threads-', 'thread-wait-')):
         return ValueError(f'fleet {name} already running')
     holder = (read(c, name + '-holder', {}) or {}) if track_holder else {}
-    if name.startswith('slot-'):
-        return LauncherBusy(
-            f"{display_name or name} busy: held by pid {holder.get('pid', 'unknown')} "
-            f"({holder.get('op', 'unknown')}) since {holder.get('start', 'unknown')}; retry in ~60s")
     if name.startswith(('threads-', 'thread-wait-')):
         return LauncherBusy(
             f"thread busy: held by pid {holder.get('pid', 'unknown')} "
@@ -210,10 +227,19 @@ def lock(c, name, wait_seconds=None, *, operation=None, display_name=None, track
         if not track_holder:
             yield
             return
-        write(c, name + '-holder', {
-            'pid': os.getpid(), 'op': operation or name,
-            'start': datetime.now(timezone.utc).isoformat()})
+        try:
+            write(c, name + '-holder', {
+                'pid': os.getpid(), 'op': operation or name,
+                'start': datetime.now(timezone.utc).isoformat()})
+        except OSError:
+            if not name.startswith('slot-'):
+                raise
+            # Advisory diagnostics must not block a lane event or its outcome.
         try:
             yield
         finally:
-            (directory(c) / (name + '-holder.json')).unlink(missing_ok=True)
+            try:
+                path.with_name(name + '-holder.json').unlink(missing_ok=True)
+            except OSError:
+                if not name.startswith('slot-'):
+                    raise
