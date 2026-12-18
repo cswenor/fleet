@@ -691,17 +691,21 @@ transport) and TASK-543 (remaining generic delivery queue and hooks) are
 reserved in that order, not authorized to start.
 
 Log-mode builders are Linux-only; the shipped [macOS builder path](#task-36--macos-host-support)
-still uses legacy mode. Keep it until the owner either explicitly withdraws
-macOS builder support or provides a Mac to prove the TASK-544 design (Pad
-comment `9d24f842`): a real-Mac capability spike, then pinned launch image,
-Darwin process and exit proof, and an observation-only LaunchAgent. The design
-is accepted, not implemented or runtime-verified.
+still uses legacy mode. Keep it unless the owner explicitly withdraws macOS
+builder support or a supported log-mode path is proven on a real Mac. The
+accepted TASK-544 design (Pad comment `9d24f842`) needs an owner-provided Mac
+for a capability spike and acceptance: pinned launch image, Darwin process and
+exit proof, and an observation-only LaunchAgent. No implementation or Mac
+runtime proof has shipped.
 
 TASK-457's inventory (about **5,055 Python LOC** and **35 legacy-only Pad task
-closure candidates**) is not an approval to delete. Retain historical readers
-and claim provenance, Review Bot provisioning/arming where used, shared quota,
-`watch-pr`, Central and bound Run delivery. Close legacy-only tasks as obsolete
-only after removing their paths.
+closure candidates**) is not an approval to delete. Before deletion, prove
+clean-project slot bootstrap and observation-only service setup on supported
+hosts, record a retention decision, and agree replacements or manual controls
+for missing legacy behavior. Retain historical readers and claim provenance,
+Review Bot provisioning/arming where used, shared quota, `watch-pr`, Central
+and bound Run delivery. Close legacy-only tasks as obsolete only after removing
+their paths.
 
 ### TASK-256 — One append-only event log per lane
 
