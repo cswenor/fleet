@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (first slice):** Fleet removes the legacy supervisor's PR churn
+mail, including queued retries. Snapshots, `watch-pr` churn telemetry and
+Central's bounded projection are unchanged. Other producers, the generic queue,
+event hooks and historical import/cutover are outside this slice.
+
 **TASK-575:** The read-only [shadow metrics collector](../README.md#shadow-review-metrics)
 reports results and missing records for explicit PR/head cohorts, without
 counting unenrolled PRs on the same head. V1 supplies counts and check/attempt

@@ -502,17 +502,11 @@ marker on normal events and timeouts. Counts describe the observation used for
 that result; supervisor snapshots and direct reads can arrive out of order.
 Telemetry alone is not a wake or a gate.
 
-`github.pr_churn` alerts Main once per observed open PR on a review divergence
-marker or when a configured threshold is reached: `commits: 10`,
-`review_rounds: 6`, `max_finding: 15`, `diff_lines: 0`. Diff size counts additions
-plus deletions; a finding threshold compares numeric finding IDs, not the
-number of unresolved findings. Fleet reads markers from PR reviews and comments,
-not shared-head check output. Use `0` or `null` to disable a threshold and
-`enabled: false` to disable churn alerts (watch telemetry stays available).
-Draft and parked PRs do not alert. The default urgent advisory uses existing
-GitHub reads. It never freezes a PR, changes its GitHub state or alters any
-publication gate. On a reused branch, follow
-[Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches).
+Fleet does not send PR churn alerts. Existing `github.pr_churn` settings and
+`pr_churn` entries in `urgent.events` have no effect. Use the snapshot or
+`watch-pr` for counts and divergence markers, and follow
+[Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches)
+on a reused branch.
 Alerts dedupe unchanged content until recovery; content changes and recurrence
 alert again. Failed recipient deliveries remain pending.
 Failure reports contain recipient plus sanitized Orca code, never error bodies.
@@ -527,7 +521,7 @@ the same state root before diagnosing the signal.
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
 `provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
-`pr_stuck`, `stalled`, `main_down`, `builder_turn_limit`, and `pr_churn`. Set it to `[]` to
+`pr_stuck`, `stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
 disable urgent upgrades. An existing `merge_group_failure` entry has no effect.
 Other relays remain `status`. `urgent.pr_stuck_minutes` is a positive finite
 number, default 45. The persisted PR timer starts on first observation and resets

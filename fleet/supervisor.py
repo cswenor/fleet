@@ -11,7 +11,7 @@ import time
 import urllib.request
 from . import critical_path, dispatcher, github_idle, health, legacy_pad, snapshot, state
 from .commands import orca, run, json_run, CommandError
-from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
+from .config import URGENT_EVENTS
 from .mailbox import send_with_receipt
 
 
@@ -398,32 +398,6 @@ def alerts(s, c, lane_free=None):
                 result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
         add('disk', 'Fleet disk reserve reached', json.dumps(s['disk'], sort_keys=True))
-    settings = c.get('github', {}).get('pr_churn', {})
-    if settings.get('enabled', True):
-        for pr in (s.get('github') or {}).get('prs', []):
-            if pr['state'] != 'open' or _pr_paused(c, pr) or 'churn' not in pr:
-                continue
-            churn = pr['churn']
-            signals = [f'{field}>={limit}' for field, default in PR_CHURN_DEFAULTS.items()
-                       if (limit := settings.get(field, default)) and churn[field] >= limit]
-            marker = churn.get('divergence')
-            if marker is not None:
-                signals.append('divergence marker')
-            if not signals:
-                continue
-            number = pr['number']
-            body = (f'PR #{number}: {pr["url"]}; branch={pr.get("branch") or "unknown"}; '
-                    f'commits={churn["commits"]}; review_rounds={churn["review_rounds"]}; '
-                    f'max_finding=F{churn["max_finding"]}; diff_lines={churn["diff_lines"]}; '
-                    f'signals={", ".join(signals)}.\n'
-                    'Evaluate narrowing, redesigning, or closing-and-rewriting before continuing reviews.')
-            if marker is not None:
-                summary = json.dumps(marker, sort_keys=True)
-                if len(summary) > 1600:
-                    summary = summary[:1600] + '… (full marker in watch-pr)'
-                body += f'\nDivergence (untrusted PR telemetry): {summary}'
-            add(f'pr_churn:{number}', f'PR #{number} churn advisory', body)
-            result[-1]['pr'] = number
     return result
 
 
@@ -492,26 +466,20 @@ def urgent_event(c, event):
         kind = 'pr_stuck'
     elif key.startswith('builder_turn_limit:'):
         kind = 'builder_turn_limit'
-    elif key.startswith('pr_churn:'):
-        kind = 'pr_churn'
     if kind in c.get('urgent', {}).get('events', URGENT_EVENTS):
         # Native Orca has no urgent type; question permits ordinary terminal senders.
         return {**event, 'type': 'question', 'subject': '[urgent] ' + event['subject']}
     return event
 
 
-def _pr_paused(c, p, *, include_hold=False):
+def _stuck_pr_paused(c, p):
     parked = c.get('github', {}).get('parked_labels', ['parked'])
     publication = c.get('publication', {})
-    if include_hold and publication.get('mode') == 'auto_merge':
+    if publication.get('mode') == 'auto_merge':
         parked = [*parked, publication.get('hold_label', 'hold')]
     return p.get('draft', False) or any(
         label.casefold() == configured.casefold()
         for label in p.get('labels', []) for configured in parked)
-
-
-def _stuck_pr_paused(c, p):
-    return _pr_paused(c, p, include_hold=True)
 
 
 def _stuck_queue_entries(current, number):
@@ -741,7 +709,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     pending = ledger['pending']
     # Retired mail must not replay from an old queue. Numeric quota episode
     # keys belong to the old PARK governor, not quota admission health alerts.
-    # Churn retries are regenerated from current evidence.
     pending[:] = [event for event in pending if not _RETIRED_RELAY.match(event['key'])]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
@@ -773,12 +740,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             critical_prs = ()
         pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
         ledger['github'] = current_g
-        # Retire churn receipts before checking either PR suppression or delivery dedup.
-        # Missing collection is not closure; only a current observation can retire them.
-        terminal_prs = {pr['number'] for pr in current_g['prs'] if pr['state'] in ('closed', 'merged')}
-        ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
-                          if 'churn_pr' not in receipt or (
-                              receipt.get('repo_id') == repo_id and receipt['churn_pr'] not in terminal_prs)}
     lane_free = {}
     for builder in (s.get('inventory') or {}).get('builders', []):
         candidate = _lane_free_candidate(c, builder)
@@ -843,12 +804,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             # Content changes and every recovery→recurrence receive a new identity.
             return {**alert, 'key': key + ':' + str(time.time_ns())}
 
-    churn_notified = {r['churn_pr'] for r in ledger['sent'].values() if 'churn_pr' in r}
     for a in active:
-        if a['key'].startswith('pr_churn:'):
-            if a['pr'] not in churn_notified:
-                pending.append(a)
-            continue
         if a['key'].startswith('pr_stuck:'):
             # Elapsed text and designation can change within one stall; urgency can still upgrade.
             kind = a.get('type', 'status')
@@ -985,8 +941,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
-                if event['key'].startswith('pr_churn:'):
-                    ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
@@ -1002,9 +956,8 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     ledger['pending'] = remaining
     # Pending events retain successful-recipient receipts through arbitrarily long outages.
     cutoff = time.time() - 7 * 86400
-    # Missing discovery is not closure: churn receipts never expire on age alone.
     ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if 'churn_pr' in v or k in protected or v['at'] > cutoff}
+                      if k in protected or v['at'] > cutoff}
     try:
         ledger['push'] = push(c, s, ledger.get('push', {}))
     except Exception:

@@ -201,10 +201,6 @@ review signals.
 The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
 does not send inactivity notices. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
 
-On GitHub.com, churn advisory suppression uses the collected repository ID and
-PR number. A replacement repository does not inherit that state. An old churn
-receipt without an ID can cause one new advisory for an already-notified open PR.
-
 Queued PR inactivity notices carry the GitHub.com repository ID. A notice is
 discarded when a later collection observes a different repository ID.
 Legacy notices without an ID, and retries when no current ID is available,

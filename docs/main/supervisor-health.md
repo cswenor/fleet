@@ -135,12 +135,8 @@ unchanged. Routine relays remain `status`.
 Urgency is advisory and unauthenticated, never authority or permission to
 stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 
-### PR churn advisories
+### PR churn telemetry
 
-`pr_churn` is urgent by default. Its
-counts and divergence marker are advisory GitHub observations, not authority
-to freeze, close, or merge. Check the live PR and discuss narrowing,
-redesigning, or closing-and-rewriting instead of repeating review rounds.
-Retries use current thresholds and PR evidence; closed, merged, draft, parked,
-or temporarily unobserved PRs do not get stale notices.
-See the [thresholds and opt-out](../../README.md#supervisor-and-launch).
+The supervisor does not send churn advisories. Counts and divergence markers in
+snapshots and `watch-pr` are GitHub observations, not authority to freeze, close,
+or merge a PR. See [churn on reused branches](github-watch.md#churn-on-reused-branches).
