@@ -131,7 +131,7 @@ resending. Unknown/ambiguous native sends still forbid duplicates.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; native `urgent` is unsupported. `urgent.events` defaults to stalled,
-idle, wrong-model, stray-worktree, merge-group failure and PR-stuck conditions;
+idle, wrong-model, stray-worktree and PR-stuck conditions;
 `[]` disables upgrades. `urgent.pr_stuck_minutes` defaults to 45; the persisted
 timer starts at first observation and resets on state/head/merge-state/check/
 review progress, not comments or `updated_at`. On GitHub.com a different
@@ -145,7 +145,7 @@ stop/restart, merge or deploy. Keep builders unbound to **every** Run.
 
 ### PR churn advisories
 
-`pr_churn` is urgent by default, even with routine PR status mail off. Its
+`pr_churn` is urgent by default. Its
 counts and divergence marker are advisory GitHub observations, not authority
 to freeze, close, or merge. Check the live PR and discuss narrowing,
 redesigning, or closing-and-rewriting instead of repeating review rounds.

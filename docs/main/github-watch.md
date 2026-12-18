@@ -90,13 +90,11 @@ snapshot coverage is implied.
 
 ## Watch events and baselines
 
-TASK-118 routes PR/head/check/comment/review/merge-group relays only to the
-coordinator Run; builders receive those transitions through `watch-pr`, not
-duplicate terminal mail. The supervisor-only `pr_stuck` inactivity timer retains
-a builder copy because `watch-pr` has no equivalent timer. PARK and other
-explicitly addressed task messages keep their existing destinations.
-Supervisor check relays compare only `(head SHA, overall conclusion)`; pending,
-success and failure changes relay, individual job transitions do not. Same-name/
+Builders receive PR/head/check/comment/review/merge-group transitions through
+`watch-pr`. The legacy supervisor's `pr_stuck` inactivity notice retains a
+builder copy because `watch-pr` has no equivalent timer.
+Check transitions compare only `(head SHA, overall conclusion)`; pending,
+success and failure changes surface, individual job transitions do not. Same-name/
 head attempts supersede old check runs only with matching App/check-suite proof;
 workflow-history supersession retains its existing same-workflow/head proof.
 Independent or unknown producers keep their failures, including legacy snapshots.
@@ -155,8 +153,8 @@ supplied it.
 
 Use `watch-pr N --debug` or `serve --once --no-deliver --debug` for conditional
 REST request/304 evidence. Compare budgets only within the same token pool.
-Below 10% REST remaining, collection backs off; local health continues and one
-nonurgent budget report marks the reset window. Direct App-backed watches show
+Below 10% REST remaining, collection backs off; local health continues and
+the snapshot records the budget. Direct App-backed watches show
 stale approvals on their original heads; snapshots retain carrier display.
 Display-only differences do not wake a watch.
 If budget blocks merge-group membership lookup, direct watches return
@@ -196,29 +194,16 @@ advisory, compare against the earlier closed PR's head and ignore size signals
 caused solely by inherited changes. Still act on new churn or independent
 review signals.
 
-## Supervisor PR relays and critical paths
+<a id="supervisor-pr-relays-and-critical-paths"></a>
+
+## Critical paths and legacy PR inactivity notices
 
 The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
-does not send these relays. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
+does not send inactivity notices. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
 
-Supervisors do not enqueue routine PR status mail by default. Set
-`github.relay_status_events: true` to opt in to PR status changes.
-On Orca versions that notify the terminal on enqueue, routine status mail
-can interrupt a filtered wait.
-Disabling the setting drops pending routine retries; snapshots, `watch-pr`,
-merge-group relays, stuck-PR detection, and health/decision alerts continue.
-Suppressed relays don't invoke [event hooks](../../README.md#local-hooks).
-Enable routine relays if your hook needs those events. A failing hook can stall
-later deliveries; see the linked recovery guidance.
-
-On GitHub.com, churn advisory suppression and auto-merge transition relays
-use the collected repository ID and PR number. A replacement repository does
-not inherit either state. After an upgrade, a legacy churn receipt without an
-ID may cause one new advisory for an already-notified open PR; an ID-less
-auto-merge baseline cannot prove a transition. Restart the project's supervisor
-with owner approval to pick up the change. Pending relay retries are unchanged.
-An identical disarm can relay again after the PR leaves tracking or is observed
-armed again, even if that armed observation did not generate a relay.
+On GitHub.com, churn advisory suppression uses the collected repository ID and
+PR number. A replacement repository does not inherit that state. An old churn
+receipt without an ID can cause one new advisory for an already-notified open PR.
 
 Queued PR inactivity notices carry the GitHub.com repository ID. A notice is
 discarded when a later collection observes a different repository ID.

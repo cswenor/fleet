@@ -1,4 +1,4 @@
-"""Budget deferral must not disable local health or repeatedly notify Main."""
+"""Budget deferral must not disable local health or hide available PR evidence."""
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import io
@@ -14,7 +14,7 @@ from test_supervisor import sample, pr
 
 
 class BudgetFlowTests(unittest.TestCase):
-    def test_supervisor_budget_window_relays_once_and_keeps_health(self):
+    def test_supervisor_budget_deferral_keeps_local_health(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
                  'status': {'url': '', 'token_env': ''}}
@@ -25,15 +25,11 @@ class BudgetFlowTests(unittest.TestCase):
             delivered = []
             with patch.object(supervisor.snapshot, 'collect', return_value=current), patch.object(
                     supervisor, 'enqueue', side_effect=lambda c, e, r: delivered.append(e) or {}):
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-                current['github_budget']['reset'] = 2000
-                supervisor.cycle(c)
-            budget = [e for e in delivered if e['subject'] == 'github budget low']
-            self.assertEqual(len(budget), 2)
-            self.assertTrue(all(not e.get('urgent') for e in budget))
-            self.assertTrue(any('disk' in e['key'] for e in delivered))
-            self.assertFalse(any('collection error' in e['subject'] for e in delivered))
+                observed, _ = supervisor.cycle(c)
+            self.assertEqual(observed['github_budget'], {'blocked': True, 'reset': 1000})
+            self.assertEqual(observed['disk'], {'low': True, 'free_gb': 1})
+            disk, = delivered
+            self.assertIn('disk', disk['key'])
 
     def test_budget_deferred_snapshot_withholds_launch_without_collection_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -152,15 +148,10 @@ class BudgetFlowTests(unittest.TestCase):
             unavailable['github']['merge_group_runs'] = []
             unavailable['github']['merge_group_unknown'] = True
             unavailable['github']['unavailable'] = ['Actions history HTTP 403']
-            delivered = []
-            with patch.object(supervisor, 'enqueue',
-                              side_effect=lambda c, e, r: delivered.append(e) or {}):
-                for current in (known, unavailable, copy.deepcopy(unavailable), known):
-                    with patch.object(supervisor.snapshot, 'collect', return_value=current):
-                        supervisor.cycle(c)
-                    self.assertEqual(state.read(c, 'supervisor')['github']['merge_group_runs'], [run])
-            group_reports = [e for e in delivered if e['key'].startswith('group:')]
-            self.assertEqual(len(group_reports), 1)
+            for current in (known, unavailable, copy.deepcopy(unavailable), known):
+                with patch.object(supervisor.snapshot, 'collect', return_value=current):
+                    supervisor.cycle(c, deliver=False)
+                self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [run])
             replacement = copy.deepcopy(unavailable)
             replacement['github'].update(repo_id=4321, merge_group_runs=[])
             with patch.object(supervisor.snapshot, 'collect', return_value=replacement):
