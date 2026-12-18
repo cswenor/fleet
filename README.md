@@ -678,8 +678,9 @@ Different repository/PR pairs do not contend for ownership or event commits.
 When updating from the project-wide watch lock, let old watches finish and
 re-arm on the updated CLI. Prior watch state is not migrated.
 The legacy supervisor's `pr_stuck` inactivity notice retains a builder copy.
-For project-wide merge-group failures, check `fleet status` or GitHub Actions;
-a per-PR watch only reports failures attributed to that PR.
+For project-wide merge-group results, run
+`gh run list --repo OWNER/REPO --event merge_group` or check the GitHub Actions
+tab. A per-PR watch only reports failures attributed to that PR.
 `watch-pr` check events compare head and overall
 pending/success/failure, not individual job progress. Named callers retain their
 last observed checks across watch invocations, so completion between timeout and
