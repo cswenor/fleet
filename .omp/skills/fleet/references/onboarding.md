@@ -156,10 +156,16 @@ cutover or recovery. Do not start a state writer during bootstrap.
    From the dedicated Main shell, create and bind one project Run with
    `orca orchestration run-create --objective "$PRODUCT" --json`, or reuse the
    intended project's Run and bind it there with `orca orchestration run-use --id "$RUN" --json`.
-   Use observed IDs. Reuse suitable registered lanes, or create only the
-   missing lanes with `orca worktree create --repo "id:$REPO_ID" --no-parent --name "$LANE" --json`
-   without an agent. Record both exact paths. Keep the Main shell. Close only
-   proven unused, Run-unbound lane shells with no child or jobs using
+   Use observed IDs. Create two fresh, dedicated Fleet lane worktrees, distinct
+   from all existing worktrees, each with
+   `orca worktree create --repo "id:$REPO_ID" --no-parent --name "$LANE" --json`
+   and no agent. Inspect the worktree roster before creation and use unused
+   names and destinations. If a destination already exists, stop; do not
+   enroll, switch, clean or otherwise touch any existing worktree. A pane-free
+   worktree can still contain unpushed commits on a task branch.
+   Record only the two newly created paths as `builder.slots`. Keep the Main
+   shell. In those new lanes, close only proven unused, Run-unbound shells
+   with no child or jobs using
    `orca terminal close --terminal HANDLE --json`. Require complete
    `orca worktree list --repo "id:$REPO_ID" --json` and
    `orca terminal list --limit 1000 --json` inventories showing one exact
