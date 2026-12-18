@@ -93,40 +93,40 @@ not validate OMP settings or guarantee runner compatibility.
 Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
 `UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
-Use the private config. Enable repository auto-merge before planning publication:
+Keep `lane_log: log` and publication manual during setup. Enable repository
+auto-merge, then bootstrap Apps and review and apply the ruleset:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
 fleet review-bot init --config CONFIG --apply --plan INIT_PLAN_ID
 fleet review-bot ruleset --config CONFIG --dry-run
 fleet review-bot ruleset --config CONFIG --apply --plan RULESET_PLAN_ID
-fleet review-bot init --config CONFIG --dry-run
-fleet review-bot init --config CONFIG --apply --plan NEW_INIT_PLAN_ID
 ```
 
-Apply requires the exact reviewed `plan_id` for that operation and config path.
-Other dry-runs do not replace it. For init, keep `--release` and the existing
-publication settings unchanged. Replan if the label action changes to or from
-creation. Publication needs verified protection at both plan and apply.
-Bootstrap blockers stop init before any writes. With only publication blockers,
-init can set up Apps and labels but exits with blockers and leaves publication
-unchanged. Review a fresh plan after fixing them, even if they cleared before
-apply. Ruleset apply refuses any recorded blockers before changing protection.
+Apply needs its exact reviewed plan ID. Keep init settings fixed; replan on
+label creation/keep drift. Bootstrap blockers prevent init writes; ruleset apply
+refuses recorded blockers. Log init exits 2 even after bootstrap; require
+verified App receipts and `Bootstrap completed; publication is unchanged.`
 
-Init checks ruleset capability before creating Apps. Open the nonce-bound
-loopback URL (forward the port if remote); select **only the target repository**.
-Fleet verifies the installation grant and saves separate credentials atomically.
-Reconcile ambiguous creation against live Apps and local files; never duplicate.
-Dry-run reports the `publication.hold_label` action or blocks on unknown lookup.
-Apply creates missing labels, keeps case-insensitive matches, and requires literal
-`hold` for publication.
+Open the nonce-bound loopback URL (forward if remote); select **only the target
+repository**. Reconcile ambiguous App creation; never duplicate.
 
-Init reuses Apps. After applying protection, a fresh init plan can activate
-`auto_merge` with the verified Review App and chosen release. It still requires
-trusted inputs and active, repository-owned, literal-main-only, bypass-free
-protection. Outside the [native queue](auto-merge.md#native-merge-queue),
-the repository and any selected
-`pull_request` allowlist must allow the method; the queue uses its live rule.
+Set the merge method before planning. Outside the [native queue](auto-merge.md#native-merge-queue),
+repository and `pull_request` settings must allow it. After apply, require a
+fresh ruleset dry-run: exact attached ruleset, no diff or blockers, repository
+auto-merge enabled, and live protection as below. Pause label/protection edits;
+immediately before opting in, check `hold` for the configured `OWNER/REPO`:
+
+```sh
+gh api --hostname github.com "repos/$REPO/labels/hold" \
+  --jq '(.name | ascii_downcase) == "hold" and .archived_at == null'
+```
+
+Require `true`; missing, archived or unknown blocks opt-in. The authorized
+operator then sets private [publication policy](../../README.md#publication-policy):
+`mode: auto_merge`, the installed Review App slug as `review_app`, literal
+`hold_label: hold`, and the approved `release` and `merge_method`. Never rerun
+init or switch to legacy to activate. Launch and arm recheck live protection.
 
 Planning preserves unrelated protections and refuses ambiguous or multi-branch
 replacement and producer changes. The only approval-count downgrade is 1→0 on

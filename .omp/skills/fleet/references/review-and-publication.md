@@ -257,11 +257,11 @@ Plan human approval count 0:
 the read-only Review App's APPROVE does not satisfy GitHub's ordinary count;
 `app-approval` is the exact-head approval authority.
 The generic Actions `merge-gate` is hold-only, not bot-approval authority.
-Initialize Apps and review/apply live rules with `review-bot init` and
-`review-bot ruleset`; rerun init to activate publication only after protection
-verifies. Tested source/image pinning and rollout need separate approval; this setting
-does not install a service or authorize deployment. Owner/Main stop publication
-with hold plus, after arming, disable auto-merge/dequeue and verified removal.
+Use the [Review Bot runbook](https://github.com/cswenor/fleet/blob/main/docs/main/review-bot.md#review-bot-apps-pins-and-live-protection).
+Log-mode init bootstraps only; after verifying live protection and the hold
+label, authorized operators edit private publication policy. Never switch to
+legacy to activate publication. Pinning and rollout need separate approval.
+Owner/Main stop publication with hold, then disarm/dequeue and verify removal.
 Builders never change hold. Asynchronous checks cannot undo a completed merge.
 
 Watch semantic hold/draft, armed/disarmed and queue entry/exit events; unknown
