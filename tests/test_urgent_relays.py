@@ -59,9 +59,6 @@ class UrgentRelayTests(unittest.TestCase):
         with patch.object(supervisor.time, 'time', return_value=self.now):
             return critical_path.manage(self.c, action, pr)
 
-    def urgent_calls(self):
-        return [(event, recipient) for event, recipient in self.calls if event.get('type') == 'question']
-
     def test_churn_snapshot_does_not_send_new_or_preupgrade_churn_mail(self):
         churn = {'commits': 100, 'review_rounds': 6, 'max_finding': 15, 'diff_lines': 90000,
                  'divergence': {'rounds': 6}}
@@ -70,14 +67,14 @@ class UrgentRelayTests(unittest.TestCase):
             'github': {}, 'sent': {}, 'active_alerts': {},
             'pending': [
                 {'key': 'pr_churn:1', 'subject': 'Old churn notice', 'body': 'retry', 'pr': 1},
-                {'key': 'health:w:wrong_model:123', 'subject': 'Builder wrong model', 'body': 'unrelated retry'},
+                {'key': 'stray:/other:123', 'subject': 'Stray project worktree', 'body': '/other'},
             ],
         })
 
         self.cycle(0)
 
         self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('Builder wrong model', 'run:r')])
+                         [('Stray project worktree', 'run:r')])
         self.assertEqual(state.read(self.c, 'snapshot')['github']['prs'][0]['churn'], churn)
 
     def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
@@ -101,7 +98,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual([(e.get('type', 'status'), e['subject']) for e, _ in self.calls],
                          [('status', 'expected scratch worktree: /scratch/wt'),
                           ('question', '[urgent] Stray project worktree')])
-        self.assertEqual(self.urgent_calls()[0][0]['body'], '/other')
+        self.assertEqual(self.calls[1][0]['body'], '/other')
 
     def test_declaring_scratch_discards_pending_urgent_retry(self):
         self.s['inventory']['stray_worktrees'] = ['/scratch/wt']
@@ -114,33 +111,30 @@ class UrgentRelayTests(unittest.TestCase):
                          [('status', 'expected scratch worktree: /scratch/wt')])
         self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
 
-    def test_default_health_and_stray_events_are_urgent_and_other_alerts_ordinary(self):
-        self.s['inventory']['builders'][0]['flags'] = [
-            'provider_stalled', 'idle', 'wrong_model', 'waiting_dialog']
+    def test_new_and_queued_builder_health_notices_stay_silent(self):
+        builder = self.s['inventory']['builders'][0]
+        builder.update(flags=['idle', 'stalled', 'model_unknown', 'progress_unknown', 'wrong_model',
+                              'provider_stalled', 'waiting_dialog'], incarnation_id='incarnation',
+                       ui_state='idle', progress={'assistant_turns': 5, 'launch_id': 'launch',
+                                                  'task': 'TASK-37', 'event_age_seconds': 99})
+        keys = ['health:w:wrong_model:123', 'health:terminal-digest:stalled:456']
+        for deliver in (False, True):
+            with self.subTest(deliver=deliver):
+                state.write(self.c, 'supervisor', {'github': {}, 'sent': {}, 'active_alerts': {},
+                            'pending': [{'key': key, 'subject': 'Old health alert', 'body': 'retry',
+                                         'type': 'question'} for key in keys]})
+                saved, report = supervisor.cycle(self.c, deliver=deliver)
+                self.assertEqual(saved['inventory']['builders'], [builder])
+                self.assertEqual(state.read(self.c, 'snapshot')['inventory']['builders'], [builder])
+                self.assertEqual(report['pending'], 0)
+        self.assertEqual(self.calls, [])
+
+    def test_stray_urgency_can_be_disabled(self):
+        self.c['urgent'] = {'events': ['wrong_model']}
         self.s['inventory']['stray_worktrees'] = ['/stray']
         self.cycle(0)
-        self.cycle(1)
-        self.assertEqual(len(self.urgent_calls()), 4)
-        self.assertTrue(all(e['subject'].startswith('[urgent] ') for e, _ in self.urgent_calls()))
-        ordinary = [e for e, _ in self.calls if e.get('type', 'status') == 'status']
-        self.assertEqual([e['subject'] for e in ordinary], ['Builder waiting_dialog: TASK-37'])
-        self.s['inventory']['builders'][0]['flags'] = []
-        self.s['inventory']['stray_worktrees'] = []
-        self.cycle(2)
-        self.cycle(2.5)
-        self.s['inventory']['builders'][0]['flags'] = ['wrong_model']
-        self.cycle(3)
-        self.assertEqual(len(self.urgent_calls()), 5)
-
-    def test_configured_event_subset_and_empty_list_keep_other_relays_status(self):
-        self.c['urgent'] = {'events': ['wrong_model']}
-        self.s['inventory']['builders'][0]['flags'] = ['wrong_model', 'provider_stalled']
-        self.cycle(0)
-        self.assertEqual(len(self.urgent_calls()), 1)
-        self.c['urgent']['events'] = []
-        self.cycle(1)
-        self.assertEqual(self.calls[-1][0]['subject'], 'Builder wrong_model: TASK-37')
-        self.assertEqual(self.calls[-1][0].get('type', 'status'), 'status')
+        self.assertEqual([(e.get('type', 'status'), e['subject']) for e, _ in self.calls],
+                         [('status', 'Stray project worktree')])
 
     def test_critical_path_list_remains_local_without_inactivity_mail(self):
         state.write(self.c, 'critical-path', [1, 2])
@@ -213,269 +207,74 @@ class UrgentRelayTests(unittest.TestCase):
 
     def test_invalid_critical_path_state_does_not_stop_supervision(self):
         state.write(self.c, 'critical-path', None)
-        self.s['inventory']['builders'][0]['flags'] = ['wrong_model']
+        self.s['inventory']['stray_worktrees'] = ['/stray']
         observed, _ = self.cycle(2700)
         self.assertEqual(observed['errors'], [])
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder wrong_model: TASK-37'])
+        self.assertEqual([(e['type'], e['body'], recipient) for e, recipient in self.calls],
+                         [('question', '/stray', 'run:r')])
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
                 self.manage_critical('list', None)
             self.assertEqual(self.manage_critical('add', 1), [1])
 
-
-class CompletedIdleTests(unittest.TestCase):
-    enqueue = UrgentRelayTests.enqueue
-    cycle = UrgentRelayTests.cycle
-    urgent_calls = UrgentRelayTests.urgent_calls
-
-    def setUp(self):
-        UrgentRelayTests.setUp(self)
+    def settled_idle(self):
         self.c.update(root='/project', pad_workspace='workspace')
-        self.builder = self.s['inventory']['builders'][0]
-        self.builder.update(flags=['idle'], incarnation_id='incarnation')
-        self.launch = {'id': 'attempt', 'ref': 'TASK-37', 'terminal': 'builder',
-                       'pad_workspace': 'workspace', 'pad_workspace_id': 'workspace-id', 'pad_item_id': 'TASK-37',
-                       'terminal_incarnation_id': 'incarnation', 'at': 1767225600}
-        state.write(self.c, 'launches', {'/slot': self.launch})
-        self.attempt = {'slot': '/slot', 'terminal': 'builder', 'settled': True,
-                        'result': 'Published. Next TASK-38.'}
-        self.save_attempt()
-        self.item = {'fields': {'status': 'done'}, 'id': 'TASK-37', 'workspace_id': 'workspace-id'}
-        self.comments = []
-        self.pad_calls = []
-        pad = patch.object(supervisor, 'json_run', side_effect=self.pad)
-        pad.start()
-        self.addCleanup(pad.stop)
-        from fleet import restart
-        gh = patch.object(restart, 'gh', side_effect=CommandError('offline'))
-        gh.start()
-        self.addCleanup(gh.stop)
-        restart_pad = patch.object(restart, 'json_run',
-                                   side_effect=lambda argv, cwd: self.item if 'show' in argv
-                                   else self.comments)
-        restart_pad.start()
-        self.addCleanup(restart_pad.stop)
-
-    def save_attempt(self):
-        state.write(self.c, 'threads-TASK-37',
-                    {'TASK-37': {'id': 'thread', 'attempts': {'attempt': self.attempt}}})
-
-    def pad(self, argv, cwd):
-        self.pad_calls.append(argv)
-        return self.item if 'show' in argv else self.comments
-
-    def test_reopen_invalidates_completed_cache_and_settlement_restores_it(self):
-        self.assertTrue(supervisor._completed_idle(self.c, self.builder))
-        self.attempt.update(attempt_id='attempt/continuation', settled=False)
-        self.save_attempt()
-        self.assertFalse(supervisor._completed_idle(self.c, self.builder))
-        self.attempt.update(settled=True, result='Continuation published')
-        self.save_attempt()
-        self.assertTrue(supervisor._completed_idle(self.c, self.builder))
-
-    def test_settled_done_suppresses_only_idle(self):
-        self.builder['flags'] += ['wrong_model', 'provider_stalled']
-        self.cycle(0)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder wrong_model: TASK-37',
-                          '[urgent] Builder provider_stalled: TASK-37'])
-
-    def test_unproven_pad_identity_keeps_idle_alert(self):
-        for workspace, launch_change, item_change in (
-                ('elsewhere', {}, {}),
-                ('workspace', {}, {'workspace_id': 'foreign-workspace'}),
-                ('workspace', {}, {'id': 'replacement-item'}),
-                ('workspace', {}, {'id': None}),
-                ('workspace', {}, {'workspace_id': None}),
-                ('workspace', {'pad_item_id': None}, {}),
-        ):
-            with self.subTest(workspace=workspace, launch=launch_change, item=item_change):
-                self.c['pad_workspace'] = workspace
-                state.write(self.c, 'launches', {'/slot': {**self.launch, **launch_change}})
-                with patch.object(supervisor, 'json_run', return_value={**self.item, **item_change}):
-                    subjects = [e['subject'] for e in supervisor.alerts(self.s, self.c)]
-                self.assertIn('Builder idle: TASK-37', subjects)
-
-    def test_unsettled_or_resultless_attempt_keeps_idle_urgent(self):
-        for change in ({'settled': False}, {'result': ''}):
-            with self.subTest(change=change):
-                self.attempt.update(settled=True, result='Published')
-                self.attempt.update(change)
-                self.save_attempt()
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                  'active_alerts': []})
-                self.calls.clear()
-                self.cycle(0)
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                                 ['[urgent] Builder idle: TASK-37'])
-        self.assertEqual(self.pad_calls, [])
-
-    def test_unknown_settlement_keeps_idle_urgent(self):
-        for raw in ('{', '[]', '{"TASK-37": null}'):
-            with self.subTest(raw=raw):
-                (Path(self.c['_state']) / 'threads-TASK-37.json').write_text(raw)
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                  'active_alerts': []})
-                self.calls.clear()
-                self.cycle(0)
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                                 ['[urgent] Builder idle: TASK-37'])
-
-    def test_replacement_terminal_or_launch_does_not_inherit_settlement(self):
-        for change in ({'terminal': 'replacement'}, {'id': 'new-attempt'},
-                       {'terminal_incarnation_id': 'replacement'}):
-            with self.subTest(change=change):
-                state.write(self.c, 'launches', {'/slot': {**self.launch, **change}})
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                  'active_alerts': []})
-                self.calls.clear()
-                self.cycle(0)
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                                 ['[urgent] Builder idle: TASK-37'])
-
-    def test_unreadable_pad_keeps_idle_urgent(self):
-        with patch.object(supervisor, 'json_run', side_effect=CommandError('offline')):
-            self.cycle(0)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder idle: TASK-37'])
-
-    def test_verified_publication_handoff_cache_is_bound_to_launch_and_pad(self):
-        from fleet import restart
-        self.item['fields']['status'] = 'in-progress'
-        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
-            self.assertEqual(supervisor.alerts(self.s, self.c), [])
-        with patch.object(supervisor, 'json_run', side_effect=CommandError('offline')):
-            self.assertEqual(supervisor.alerts(self.s, self.c), [])
-            self.c['pad_workspace'] = 'elsewhere'
-            self.assertIn('Builder idle: TASK-37',
-                          [event['subject'] for event in supervisor.alerts(self.s, self.c)])
-            self.c['pad_workspace'] = 'workspace'
-            state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'new'}})
-            self.assertIn('Builder idle: TASK-37',
-                          [event['subject'] for event in supervisor.alerts(self.s, self.c)])
-
-    def test_pad_reopened_after_idle_observation_restores_alert_on_next_cycle(self):
-        self.launch['worktree'] = {'path': '/slot'}
-        state.write(self.c, 'launches', {'/slot': self.launch})
-        self.attempt.update(settled_at=self.launch['at'] + 1, result='No-PR: Investigation complete')
-        self.save_attempt()
-        self.builder['ui_state'] = 'idle'
-        write = state.write
-
-        def reopen_at_snapshot(c, key, value):
-            if key == 'snapshot':
-                self.item['fields']['status'] = 'in-progress'
-            return write(c, key, value)
-
-        with patch.object(state, 'write', side_effect=reopen_at_snapshot):
-            self.cycle(100)
-        self.cycle(101)
-        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('[urgent] Builder idle: TASK-37', 'run:r')])
-
-    def test_negative_completion_is_retried(self):
-        self.item['fields']['status'] = 'in-progress'
-        self.attempt['result'] = 'Published without next ref'
-        self.save_attempt()
-        self.cycle(0)
-        self.item['fields']['status'] = 'done'
-        self.cycle(1)
-        self.cycle(2)
-        self.assertEqual(len(self.urgent_calls()), 1)
-
-    def test_handoff_requires_later_publication_evidence_on_next_item(self):
-        from fleet import restart
-        self.item['fields']['status'] = 'in-progress'
-        for body, created, suppress in (
-                ('TASK-37 handoff: next CLI piece', '2026-01-02T00:00:00Z', True),
-                ('TASK-37 handoff: next CLI piece', '2025-12-31T00:00:00Z', False),
-                ('TASK-370 handoff: unrelated', '2026-01-02T00:00:00Z', False)):
-            with self.subTest(body=body, created=created):
-                self.c.pop('_completed_idle_launches', None)
-                self.calls.clear()
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                  'active_alerts': []})
-                comments = [{'id': 'handoff', 'body': body, 'created_at': created,
-                             'workspace_id': 'workspace-id', 'item_id': 'TASK-38'}]
-                def pad(argv, cwd):
-                    return dict(self.item, id=argv[5]) if 'show' in argv else comments
-                pr = {'number': 1, 'title': 'TASK-37', 'body': '',
-                      'url': 'https://example/pr/1', 'mergedAt': '2026-01-01T00:00:00Z'}
-                page = {'data': {'search': {'issueCount': 1, 'nodes': [pr],
-                        'pageInfo': {'hasNextPage': False, 'endCursor': None}}}}
-                with patch.object(restart, 'json_run', side_effect=pad), \
-                        patch.object(restart, 'gh', return_value=page):
-                    self.cycle(0)
-                self.assertEqual(self.urgent_calls() == [], suppress)
-
-    def test_finished_comments_can_supply_next_ref_but_api_failure_keeps_alert(self):
-        from fleet import restart
-        self.item['fields']['status'] = 'in-progress'
-        self.attempt['result'] = 'Published'
-        self.save_attempt()
-        self.comments = [{'body': 'Next TASK-38 handoff'}]
-        with patch.object(restart, 'json_run', side_effect=self.pad), \
-                patch.object(restart, 'gh', side_effect=CommandError('offline')):
-            self.cycle(0)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder idle: TASK-37'])
+        self.s['inventory']['builders'][0].update(
+            flags=['idle'], ui_state='idle', incarnation_id='incarnation')
+        launch = {'id': 'attempt', 'ref': 'TASK-37', 'terminal': 'builder',
+                  'pad_workspace': 'workspace', 'pad_workspace_id': 'workspace-id',
+                  'pad_item_id': 'TASK-37', 'terminal_incarnation_id': 'incarnation', 'at': 10}
+        state.write(self.c, 'launches', {'/slot': launch})
+        state.write(self.c, 'threads-TASK-37', {'TASK-37': {'id': 'thread', 'attempts': {
+            'attempt': {'slot': '/slot', 'terminal': 'builder', 'settled': True,
+                        'settled_at': 11, 'result': 'Published. Next TASK-38.'}}}})
+        return launch
 
     def test_completed_builder_does_not_send_new_or_queued_missing_ready(self):
-        from fleet import restart
-        self.attempt['settled_at'] = self.launch['at'] + 1
-        self.save_attempt()
+        launch = self.settled_idle()
         state.write(self.c, 'supervisor', {
             'github': {}, 'sent': {}, 'active_alerts': {},
-            'pending': [
-                {'key': 'missing_ready:old', 'type': 'status', 'branch': None,
-                 'subject': 'Old missing-ready notice', 'body': 'retry',
-                 'missing_ready': {**self.launch, 'slot': '/slot', 'attempt_id': 'attempt'}},
-                {'key': 'health:w:wrong_model:123', 'subject': 'Builder wrong model', 'body': 'unrelated retry'},
-            ],
+            'pending': [{'key': 'missing_ready:old', 'type': 'status', 'branch': None,
+                         'subject': 'Old missing-ready notice', 'body': 'retry',
+                         'missing_ready': {**launch, 'slot': '/slot', 'attempt_id': 'attempt'}}],
         })
-
-        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
-            _, report = self.cycle(self.attempt['settled_at'] + 1000)
-
-        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('Builder wrong model', 'run:r')])
+        _, report = self.cycle(1011)
+        self.assertEqual(self.calls, [])
         self.assertEqual(report['pending'], 0)
 
     def test_settled_idle_does_not_send_new_or_queued_lane_free_requests(self):
         from fleet import restart
-        self.builder['ui_state'] = 'idle'
-        identity = {field: self.launch[field] for field in
+        launch = self.settled_idle()
+        identity = {field: launch[field] for field in
                     ('id', 'ref', 'terminal', 'terminal_incarnation_id')}
         identity.update(slot='/slot', attempt_id='attempt')
         key = supervisor.digest([identity['slot'], identity['id'], identity['terminal_incarnation_id']])
-        for previously_queued in (False, True):
-            with self.subTest(previously_queued=previously_queued):
-                event = {'key': 'lane_free:' + key, 'type': 'question', 'branch': None,
-                         'subject': 'Lane free: /slot finished TASK-37; needs next task',
-                         'body': 'Finished; needs next task', 'lane_free': identity}
-                state.write(self.c, 'supervisor', {
-                    'github': {}, 'sent': {}, 'active_alerts': {},
-                    'pending': [event] if previously_queued else [],
-                    'lane_free_reports': {key: identity} if previously_queued else {},
-                })
-                self.calls.clear()
-                with patch.object(restart, '_finished_completion', return_value={'pr': 'merged'}):
+        event = {'key': 'lane_free:' + key, 'type': 'question', 'branch': None,
+                 'subject': 'Lane free: /slot finished TASK-37; needs next task',
+                 'body': 'Finished; needs next task', 'lane_free': identity}
+        with patch.object(restart, '_finished_completion', return_value={'pr': 'merged'}):
+            for previously_queued in (False, True):
+                with self.subTest(previously_queued=previously_queued):
+                    state.write(self.c, 'supervisor', {
+                        'github': {}, 'sent': {}, 'active_alerts': {},
+                        'pending': [event] if previously_queued else [],
+                        'lane_free_reports': {key: identity} if previously_queued else {},
+                    })
                     saved, report = self.cycle(100)
-                self.assertEqual(self.calls, [])
-                self.assertEqual(report['pending'], 0)
-                self.assertEqual(saved['inventory']['builders'][0]['flags'], ['idle'])
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(report['pending'], 0)
+                    self.assertEqual(saved['inventory']['builders'][0]['flags'], ['idle'])
 
 
 class UrgentConfigAndDeliveryTests(unittest.TestCase):
     def test_native_type_is_question_only_for_explicit_urgent_events(self):
         c = {'coordinator': {'terminal': 'main', 'run': 'r'}, 'repo': 'owner/project'}
-        event = {'key': 'health:w:wrong_model', 'subject': 'Wrong model', 'body': 'detail'}
+        event = {'key': 'stray:/other', 'subject': 'Stray project worktree', 'body': '/other'}
         with patch.object(supervisor, 'orca') as send:
             supervisor.enqueue(c, supervisor.urgent_event(c, event), 'run:r')
             argv = send.call_args.args
             self.assertEqual(argv[argv.index('--type') + 1], 'question')
-            self.assertEqual(argv[argv.index('--subject') + 1], '[urgent] Wrong model')
+            self.assertEqual(argv[argv.index('--subject') + 1], '[urgent] Stray project worktree')
             supervisor.enqueue(c, event, 'run:r')
             argv = send.call_args.args
             self.assertEqual(argv[argv.index('--type') + 1], 'status')
@@ -496,9 +295,6 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                              'rules_file': 'rules', 'slots': [str(Path(directory).resolve())]},
                  'coordinator': {'run': 'r', 'terminal': 'main'}}
             path.write_text(yaml.safe_dump(c))
-            defaults = config.load(path)['urgent']['events']
-            self.assertIn('wrong_model', defaults)
-            self.assertNotIn('pr_stuck', defaults)
             for github in (None, []):
                 c['github'] = github
                 path.write_text(yaml.safe_dump(c))

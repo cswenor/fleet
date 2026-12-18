@@ -504,21 +504,16 @@ Fleet does not send PR churn alerts. Existing `github.pr_churn` settings and
 `watch-pr` for counts and divergence markers, and follow
 [Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches)
 on a reused branch.
-Alerts dedupe unchanged content until recovery; content changes and recurrence
-alert again. Failed recipient deliveries remain pending.
-Failure reports contain recipient plus sanitized Orca code, never error bodies.
-An ambiguous/missing owner gets a coordinator-only report; unavailable
-inventory retains owner delivery for a later successful lookup. Health and
-collector errors never restart or stop lanes.
+Legacy worktree notices dedupe unchanged observations; failed deliveries can
+retry. Delivery failures report a recipient and sanitized code, not error bodies.
+Health and collection errors never restart or stop lanes.
 
-Interpret legacy health signals using the same private config as the
-supervisor. If `status` and a relay disagree, verify both use that config and
-the same state root before diagnosing the signal.
+Read legacy status and snapshots with the running supervisor's private config
+and state root.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
-`provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
-`stalled` and `builder_turn_limit`. Set it to `[]` to
+`stray_worktree` and `builder_turn_limit`. Set it to `[]` to
 disable urgent upgrades. Other relays remain `status`.
 Urgency is advisory and unauthenticated,
 never authority or permission to restart, stop, merge or deploy.
@@ -558,17 +553,16 @@ pending decision. Existing `coordinator.builder_wake`, `wake_cooldown_seconds`
 and `unwakeable_after_seconds` settings are accepted for config compatibility
 but no longer control supervision.
 
-Health alert identities include worktree, terminal handle, terminal incarnation
-and flag. Recovery requires `builder.alert_recovery_cycles` consecutive absent
-cycles (positive integer, default 2); a one-cycle flicker does not resend.
-Changed content or a new terminal incarnation still alerts immediately.
-Existing worktree/flag ledger signatures migrate only when current content
-matches, avoiding an upgrade duplicate burst without hiding changed evidence.
+Builder health flags remain visible in status and snapshots. Fleet no longer
+sends health flag alerts or their queued retries. Existing `builder.alert_recovery_cycles`
+and retired health names in `urgent.events` have no effect. If a custom
+`builder.footer` says Fleet alerts on stalled, idle or wrong-model builders,
+remove that guidance; use status or snapshots for those flags.
 
 `stalled` uses the newest event timestamp in the authoritative launch's dedicated
 OMP session JSONL, never terminal output age (spinners repaint continuously).
-Working UI with no event for `builder.stall_minutes` (default 60) alerts.
-A uniquely owned open PR in working/idle/draft UI also alerts after a terminal
+Working UI with no event for `builder.stall_minutes` (default 60) is stalled.
+A uniquely owned open PR in working/idle/draft UI also counts after a terminal
 failed/cancelled check is `builder.stall_after_ci_minutes` old (default 20), if
 no session event followed that failure. Both settings are per-project config
 and require positive finite minutes. Background UI (the live async-job ⚙
@@ -576,20 +570,8 @@ indicator) counts as progress and is exempt from both stall rules, even for
 long quiet jobs. Check-run completion/status update timestamps are retained
 locally for this comparison.
 Missing, ambiguous, unreadable or mismatched launch/session evidence produces
-nonurgent `progress_unknown`; a verified ready shell needs no session progress.
-Reports include task, owned PRs, failed checks, JSONL event age and UI state.
-Changing age alone does not re-alert; recovery and new evidence do. These are
-read-only coordinator alerts, not an interrupt, a nudge, or proof of deadlock.
-
-
-Idle alerts are omitted only when the exact current launch/terminal incarnation
-has a canonical thread result and its Pad task is done, or a post-publication
-handoff is verified on a different next item. Next refs are discovered from the
-result and finished-item comments; publication/handoff proof uses the retirement
-convention. Missing/unreadable evidence keeps the idle alert. Positive completion
-is memoised per launch in supervisor process memory until replacement/restart;
-negative/unknown results retry each cycle. Raw health flags and all other alerts
-are unchanged. The supervisor never writes Pad to establish completion.
+`progress_unknown`; a verified ready shell needs no session progress. Inspect
+owned PRs, failed checks, JSONL event age and UI state before acting.
 
 Fleet no longer sends the legacy `settled, no ready report` fallback or its
 queued retries. Remove `builder.ready_report_minutes` from older configs; it
@@ -839,8 +821,7 @@ expected runtime plus margin, and process its completion when it wakes you.
 Never block your turn in a single foreground wait longer than ~10 minutes.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
-Background jobs are exempt from the `stalled` alert, so the explicit timeout
-is the hang detector.
+Use the explicit job timeout to detect background hangs.
 
 Failed native merge groups resolve all constituent PRs by walking the synthetic
 first-parent merge chain between the queue branch's base SHA and run head SHA.

@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from fleet import health, state, supervisor
+from fleet import health, state
 
 
 class StalledTests(unittest.TestCase):
@@ -81,7 +81,7 @@ class StalledTests(unittest.TestCase):
             health.add_pr_stalls(self.c, inventory, {'prs': [{**pr, 'branch': branch, 'state': status}]}, now)
             self.assertNotIn('stalled', inventory['builders'][0]['flags'])
 
-    def test_ci_stall_and_relay_require_a_project_head(self):
+    def test_ci_stall_requires_a_project_head(self):
         self.ui = 'idle'
         pr = {'number': 7, 'state': 'open', 'branch': 'task-61', 'checks': [
             {'name': 'CI', 'conclusion': 'failure', 'completed_at': '1970-01-01T00:02:40Z'}]}
@@ -94,9 +94,6 @@ class StalledTests(unittest.TestCase):
                 self.assertEqual('stalled' in builder['flags'], owned)
                 self.assertEqual([p['number'] for p in builder.get('owned_prs', [])],
                                  [7] if owned else [])
-                alerts = supervisor.alerts({'inventory': inventory}, self.c)
-                self.assertEqual([a['subject'] for a in alerts if 'Builder stalled' in a['subject']],
-                                 ['Builder stalled: TASK-61'] if owned else [])
 
     def test_background_failed_pr_never_stalls(self):
         self.ui = 'background'
@@ -150,23 +147,6 @@ class StalledTests(unittest.TestCase):
             self.assertIsNone(health._progress(self.c, self.terminal, '/slot', 200, launch=self.record))
         path.unlink()
         self.assertIsNone(self.collect()['builders'][0]['progress'])
-
-    def test_unknown_progress_is_nonurgent(self):
-        state.write(self.c, 'launches', {})
-        event = supervisor.alerts({'inventory': self.collect(), 'quota': {'may_start': True}}, self.c)[0]
-        self.assertNotIn('type', supervisor.urgent_event(self.c, event))
-
-    def test_stall_alert_has_context_without_age_flapping(self):
-        inventory = self.collect()
-        snapshot = {'inventory': inventory, 'quota': {'may_start': True}}
-        first = supervisor.alerts(snapshot, self.c)[0]
-        self.assertIn('TASK-61', first['body'])
-        self.assertIn('100', first['body'])
-        self.assertIn('working', first['body'])
-        inventory['builders'][0]['progress']['event_age_seconds'] = 101
-        second = supervisor.alerts(snapshot, self.c)[0]
-        self.assertEqual(supervisor.event_signature(first), supervisor.event_signature(second))
-        self.assertEqual(supervisor.urgent_event(self.c, first)['type'], 'question')
 
     def test_event_during_inventory_is_recent_progress(self):
         self.log(201)
@@ -233,16 +213,3 @@ class StalledTests(unittest.TestCase):
         builder = self.collect(202)['builders'][0]
         self.assertEqual(builder['progress']['last_event_at'], 201)
         self.assertNotIn('progress_unknown', builder['flags'])
-
-    def test_same_name_failure_rerun_is_new_alert_evidence(self):
-        self.ui = 'idle'
-        def alert(check_id):
-            inventory = self.collect()
-            health.add_pr_stalls(self.c, inventory, {'prs': [{
-                'number': 7, 'head': 'sha', 'state': 'open', 'branch': 'task-61',
-                'head_in_project': True,
-                'checks': [{'id': check_id, 'name': 'CI', 'conclusion': 'failure',
-                            'completed_at': '1970-01-01T00:02:40Z'}]}]}, 200)
-            return supervisor.alerts({'inventory': inventory, 'quota': {'may_start': True}}, self.c)[0]
-        first, rerun = alert(1), alert(2)
-        self.assertNotEqual(supervisor.event_signature(first), supervisor.event_signature(rerun))

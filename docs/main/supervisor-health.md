@@ -22,13 +22,8 @@ Legacy health signals assume the [single private config](installation.md#install
 used by the running supervisor. Diagnose with that file and the same state root,
 not a second config pointing at live legacy state.
 
-A settled builder's idle alert can be suppressed by Pad done on the exact
-workspace and item recorded at launch, or by a verified post-publication
-handoff on a different next item. The settled-completion check keeps the alert
-if it cannot match the launch's Pad identity. Pad done is checked on each idle
-observation so a reopened item can alert again. Verified post-publication
-handoffs are cached in memory for the launch, attempt and Pad binding.
-Raw health flags and other urgent kinds remain unchanged.
+Builder health flags remain in status and snapshots; Fleet no longer sends
+builder-health alerts or queued retries from earlier releases.
 The legacy lane-free and `settled, no ready report` fallbacks are retired,
 including queued retries. Use native
 [completion reports](task-threads.md#builder-task-threads).
@@ -47,27 +42,13 @@ declared path are discarded. Nonmatching strays retain normal urgency.
 This does not permit builders to create extra worktrees or remove any worktree.
 
 
-`stalled` is urgent by default: working UI without a new canonical session JSONL
+The `stalled` flag means working UI without a new canonical session JSONL
 event for `builder.stall_minutes` (60), or an owned open PR's terminal failed/
 cancelled CI older than `builder.stall_after_ci_minutes` (20) with no later event
-in working/idle/draft UI. CI counts only when the PR head is from the project
-repository; a matching fork branch or unknown head repository does not count.
-Both thresholds are per-project config. Background UI
-(live async-job ⚙ indicator) counts as progress and never raises stalled under
-either rule. Spinner output alone is not progress. Unknown launch/log evidence
-reports nonurgent `progress_unknown`; inspect task, PR/check names, event age and
-UI before deciding. No lane input, Esc or automatic restart is authorized.
-
-A retried legacy CI stall notice can describe an old observation. Before acting:
-- Use `fleet --config CONFIG status --json` to confirm the same live launch still
-  owns the PR branch.
-- Check GitHub for the open PR's current head and the failing check on that head.
-- Check the current launch's canonical session JSONL for an event after the
-  failure. Later progress invalidates the CI stall; assess any independent
-  no-progress stall separately.
-
-If the owner, branch, CI or JSONL evidence cannot be confirmed, wait for a fresh
-observation. The queued notice alone does not establish a current stall.
+in working/idle/draft UI. A matching fork branch or unknown head repository
+does not count. Background UI counts as progress; spinner output does not.
+For `progress_unknown`, inspect the task, PR/check names, event age and UI.
+Status alone does not authorize lane input or restart.
 
 `builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
 new notices). The current launch's JSONL supplies `progress.assistant_turns`;

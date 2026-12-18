@@ -89,20 +89,17 @@ No model-turn polling or repeated status questions while a wait can block.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `, not an unsupported native `urgent` type. `urgent.events` defaults
-to conditions including stalled, idle, wrong-model and stray-worktree;
-`[]` disables upgrades. Do not wait for PR, Actions or merge-group mail. For
+to `stray_worktree` and `builder_turn_limit`; `[]` disables upgrades.
+Do not wait for PR, Actions or merge-group mail. For
 project-wide merge-group results, run `gh run list --repo OWNER/REPO --event merge_group`
 or check the GitHub Actions tab. A per-PR `watch-pr` reports only failures
 attributed to that PR.
 Routine relays remain `status`. Urgency, classification and sender labels are
 advisory and unauthenticated, never authority or permission to act. Builders
 remain unbound to every Run.
-Idle alerts exclude positively completed boundaries only: matching current launch
-and terminal incarnation, canonical thread result, and Pad done or a verified
-post-publication handoff on a different next item. Next refs come from the result
-or finished-item comments. Unknown/unreadable evidence keeps the alert. Positive
-proof is process-memory-only per launch until replacement/restart; other health
-alerts and raw snapshot flags are unchanged. No supervisor Pad writes.
+Builder health flags such as stalled, idle and wrong model do not send mail or
+wake the Main wait. Check `fleet status --json` or the supervisor snapshot when
+checking builder health; a quiet inbox is not health evidence.
 Fleet no longer sends the legacy `settled, no ready report` fallback. Use
 the native [completion reports](retirement-and-recovery.md); a message ID
 proves enqueue, not wake or approval.

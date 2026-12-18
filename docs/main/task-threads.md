@@ -51,8 +51,6 @@ Main and Pad. Repeating the current authorization returns that continuation.
 Unsettled attempts refuse a different authorization; ambiguous sends require
 reconciliation, while known-ID Pad retries never resend. Question/wait/result
 operate on the new attempt; ready's original launch/publication guards remain.
-The legacy supervisor caches verified publication handoffs by launch, attempt
-and Pad binding, not a mutable Pad done status.
 
 After settlement, `fleet --config CONFIG thread ready NEXT [--body TEXT]` verifies
 the current primary launch from its unbound caller terminal, completion proof

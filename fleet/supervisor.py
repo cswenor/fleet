@@ -1,21 +1,19 @@
 """Per-project observation and legacy delivery."""
-from datetime import datetime, timezone
 import hashlib
 import json
-import math
 import os
 import re
 import signal
 import time
 import urllib.request
-from . import dispatcher, github_idle, health, legacy_pad, snapshot, state
-from .commands import orca, run, json_run, CommandError
+from . import dispatcher, github_idle, snapshot, state
+from .commands import orca, run, CommandError
 from .config import URGENT_EVENTS
 
 
 _RETIRED_RELAY = re.compile(
     r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|'
-    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:|lane_free:)')
+    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:|lane_free:|health:)')
 
 
 def digest(value):
@@ -23,94 +21,14 @@ def digest(value):
 
 
 def event_signature(event):
-    if 'occurrence' in event:
-        return digest([event['subject'], event['occurrence'], event.get('type', 'status')])
     content = [event['subject'], event['body'], event.get('branch')]
     if event.get('type', 'status') != 'status':
         content.append(event['type'])
     return digest(content)
 
 
-def _completed_idle(c, builder):
-    """Suppress only positively settled current attempts; uncertainty keeps alerts."""
-    try:
-        slot = builder['path']
-        launch = state.read(c, 'launches', {}).get(slot, {})
-        ref = launch.get('ref')
-        if (not launch.get('id') or not isinstance(ref, str)
-                or not re.fullmatch(r'[A-Z]+-\d+', ref)
-                or launch.get('terminal') != builder['terminal']
-                or not builder.get('incarnation_id')
-                or launch.get('terminal_incarnation_id') != builder['incarnation_id']):
-            return False
-        pad_ids = legacy_pad.binding(c, launch)
-        task = state.read(c, 'threads-' + ref, {}).get(ref, {})
-        attempt = task.get('attempts', {}).get(launch['id'], {})
-        cache = c.setdefault('_completed_idle_launches', {})
-        identity = (launch['id'], attempt.get('attempt_id', launch['id']), pad_ids)
-        if cache.get(slot) == identity:
-            return True
-        cache.pop(slot, None)
-        if (not task.get('id') or attempt.get('settled') is not True
-                or not isinstance(attempt.get('result'), str) or not attempt['result'].strip()
-                or attempt.get('terminal') != builder['terminal'] or attempt.get('slot') != slot):
-            return False
-        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
-                         ref, '--format', 'json'], c['root'])
-        legacy_pad.check_primary(c, launch, item)
-        fields = item.get('fields', {})
-        if isinstance(fields, str):
-            fields = json.loads(fields)
-        if fields.get('status') == 'done':
-            # Pad done alone is mutable: a reopened item must restore the idle alert.
-            return True
-        # Match the retirement publication/handoff convention, not prose alone.
-        from . import restart
-        comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item',
-                             'comments', ref, '--format', 'json'], c['root'])
-        text = attempt['result'] + '\n' + '\n'.join(row['body'] for row in comments)
-        refs = set(re.findall(r'(?<![\w-])[A-Z]+-\d+(?![\w-])', text)) - {ref}
-        for next_ref in sorted(refs):
-            try:
-                proof = restart._completion(c, next_ref, ref, launch)
-            except ValueError:
-                continue
-            if proof.get('handoff'):
-                cache[slot] = identity
-                return True
-        return False
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-        return False
-
-
-def _startup_grace(c, builder, observed_at):
-    """Grace unknown startup evidence only for a receipt or exact preparation."""
-    def recent(started_at):
-        return (isinstance(started_at, (int, float)) and not isinstance(started_at, bool)
-                and isinstance(observed_at, (int, float)) and not isinstance(observed_at, bool)
-                and math.isfinite(started_at) and math.isfinite(observed_at)
-                and started_at > 0 and 0 <= observed_at - started_at < 120)
-
-    if recent(builder.get('launch_at')):
-        return True
-    try:
-        slot, ref = builder['path'], builder['task']
-        if not isinstance(ref, str) or not re.fullmatch(r'[A-Z]+-\d+', ref):
-            return False
-        preparation = state.read(c, 'launch-preparations', {}).get(slot, {})
-        # A native create may not have a terminal handle yet. Match the persisted
-        # slot and task, and never refresh the grace from later stage updates.
-        return (preparation.get('slot') == slot and preparation.get('ref') == ref
-                and preparation.get('stage') == 'launch-attempted'
-                and 'failure' not in preparation
-                and recent(preparation.get('started_at')))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-
-
-
 def _turn_limit_reports(c, s, ledger):
-    """Keep one queued notice per launch, independent of health recovery."""
+    """Keep one queued notice per launch."""
     ceiling = c.get('builder', {}).get('max_turns', 300)
     if not ceiling:
         return []
@@ -142,53 +60,10 @@ def _turn_limit_reports(c, s, ledger):
     return reports
 
 
-def _builder_alert(builder, flag):
-    identity = digest([builder['worktree'], builder['terminal'], builder.get('incarnation_id')])
-    return {'key': f'health:{identity}:{flag}',
-            'legacy_key': f'health:{builder["worktree"]}:{flag}',
-            'subject': f'Builder {flag}: {builder["task"] or builder["title"]}',
-            'body': f'{builder["terminal"]} {builder["path"]}; '
-                    f'model={builder["model"] or "unknown"}; flag={flag}',
-            'branch': None}
-
-
-def alerts(s, c):
+def _worktree_notices(s):
     result = []
     def add(key, subject, body):
         result.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
-    for b in s.get('inventory', {}).get('builders', []):
-        observed_at = s.get('generated_at')
-        starting = _startup_grace(c, b, observed_at)
-        for flag in b['flags']:
-            if starting and flag in ('model_unknown', 'progress_unknown'):
-                continue
-            if flag == 'idle' and _completed_idle(c, b):
-                continue
-            alert = _builder_alert(b, flag)
-            if flag in ('model_unknown', 'progress_unknown'):
-                observed = (datetime.fromtimestamp(observed_at, timezone.utc).isoformat()
-                            if isinstance(observed_at, (int, float))
-                            and not isinstance(observed_at, bool)
-                            and math.isfinite(observed_at) else 'unknown')
-                alert['body'] += f'; observed at {observed}'
-            if flag in ('stalled', 'progress_unknown'):
-                progress = b.get('progress') or {}
-                prs = b.get('owned_prs', [])
-                alert['body'] += (f'; task={progress.get("task") or b["task"]}; '
-                                  f'last JSONL event age={progress.get("event_age_seconds", "unknown")}s; '
-                                  f'UI={b.get("ui_state", "unknown")}; '
-                                  f'PRs/failed checks={json.dumps(prs, sort_keys=True)}')
-            result.append(alert)
-            if flag == 'model_unknown':
-                # Delivery can be delayed; observation time is not new evidence.
-                result[-1]['occurrence'] = [b['terminal'], b.get('incarnation_id'),
-                                           b.get('launch_id'), b.get('ui_state')]
-            if flag in ('stalled', 'progress_unknown'):
-                # Ages change every cycle; only evidence changes or recovery re-alert.
-                result[-1]['occurrence'] = [b['terminal'], b.get('incarnation_id'),
-                                           progress.get('launch_id') or b.get('launch_id'),
-                                           progress.get('last_event_at'),
-                                           prs]
     for path in s.get('inventory', {}).get('stray_worktrees', []):
         if path in s['inventory'].get('expected_worktrees', []):
             add('expected:' + path, 'expected scratch worktree: ' + path, path)
@@ -201,9 +76,7 @@ def urgent_event(c, event):
     """Urgency is a wake advisory, never sender authentication or authority."""
     key = event['key']
     kind = None
-    if key.startswith('health:'):
-        kind = key.rsplit(':', 1)[-1]
-    elif key.startswith('stray:'):
+    if key.startswith('stray:'):
         kind = 'stray_worktree'
     elif key.startswith('builder_turn_limit:'):
         kind = 'builder_turn_limit'
@@ -347,36 +220,15 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     next_active = {}
-    active = [urgent_event(c, a) for a in alerts(s, c)]
-    missing = ledger.get('health_absent_cycles', {})
-    legacy_keys = set()
-    def alert_event(alert):
-        key = alert['key']
-        signature = event_signature(alert)
-        legacy_key = alert.pop('legacy_key', None)
-        previous = prior.get(key)
-        if legacy_key:
-            legacy_keys.add(legacy_key)
-            if previous is None:
-                previous = prior.get(legacy_key)
+    for notice in _worktree_notices(s):
+        event = urgent_event(c, notice)
+        key = event['key']
+        signature = event_signature(event)
         next_active[key] = signature
-        if previous != signature:
-            # Content changes and every recovery→recurrence receive a new identity.
-            return {**alert, 'key': key + ':' + str(time.time_ns())}
-
-    for a in active:
-        if event := alert_event(a):
-            pending.append(event)
-    next_missing = {}
-    recovery_cycles = c.get('builder', {}).get('alert_recovery_cycles', 2)
-    for key, signature in prior.items():
-        if key.startswith('health:') and key not in next_active and key not in legacy_keys:
-            absent = missing.get(key, 0) + 1
-            if absent < recovery_cycles:
-                next_active[key] = signature
-                next_missing[key] = absent
+        if prior.get(key) != signature:
+            # Content changes and recovery followed by recurrence receive a new identity.
+            pending.append({**event, 'key': key + ':' + str(time.time_ns())})
     ledger['active_alerts'] = next_active
-    ledger['health_absent_cycles'] = next_missing
     pending.extend(_turn_limit_reports(c, s, ledger))
     _collection_timing(c, s, previous_snapshot, collection_started)
     if deployment is not None:
