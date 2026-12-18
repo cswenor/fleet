@@ -11,7 +11,7 @@ Reusable zsh lanes need a supported explicit prompt such as
 `PROMPT='%n@%m:%~%% '`; unknown prompts stay occupied.
 
 Use `fleet ... install-service --environment-file /absolute/private/project.env`
-(delivery off until Main wait proof). Only PATH enters the plist; tokens are read
+(observation only). Only PATH enters the plist; tokens are read
 at process startup from the private file. Strict literal `KEY=value`, optional
 matching outer quotes, full-line comments/blank lines; no escaping, shell
 expansion/execution or multiline values. File must be owned, regular, exactly
@@ -33,8 +33,9 @@ verify manual retirement positively and reconcile the exact receipt.
 `python3 -m fleet.orca_capture` retains private Orca + allowlisted launchd metadata
 but returns explicit partial process/boot evidence, null boot ID, exit 1;
 missing procfs is not a crash, an empty inventory is never exit proof.
-Actual-host acceptance: real Mac service active/reinstall, status/may-start, fresh Sol-medium
-launch events, restart refusal/reconciliation, partial capture and actual wake
-delivery. Runner CI alone does not satisfy these runtime checks.
+Actual-host acceptance on the pinned legacy builder release covered service
+active/reinstall, status/may-start, fresh Sol-medium launch events, restart
+refusal/reconciliation, partial capture and actual wake delivery. Current
+macOS service installation is observation-only. Runner CI is not runtime proof.
 
 Apply the [common adoption steps](onboarding.md) as well.

@@ -2,11 +2,11 @@
 
 ## Install, production and reporting
 
-`fleet install-service --deliver` from the private config installs only
-`fleet-cswenor-fleet.service`, not central or Project Alpha. The private mode-0600
-`~/.config/fleet/fleet.env` supplies `FLEET_SELF_TOKEN` via a systemd drop-in.
-Never print that file or systemd's full Environment. Reinstall applies changed
-service arguments. Check active status and fresh snapshot push, not unit existence.
+Fleet's existing log-mode `fleet-cswenor-fleet.service` uses the
+[cutover runbook's observation-only `ExecStart`](lane-cutover.md#import-verify-then-switch);
+do not reinstall it. The private mode-0600 `~/.config/fleet/fleet.env` supplies
+`FLEET_SELF_TOKEN` via a systemd drop-in. Never print that file or systemd's
+full Environment. Check active status and fresh snapshot push, not unit existence.
 
 In legacy mode, maintain one active private config per repository and use its
 path for the supervisor, Main and builders. Keep backups offline. A different
@@ -42,7 +42,8 @@ requests through Project Alpha Main, not its lanes.
   passed after correction; actual CLI refused launch into the live setup lane.
   Installed `fleet --config ~/.config/fleet/fleet.yml status` returned real PRs,
   commits, queue, Sol builder, ready second-slot shell, quota and disk, no errors.
-- `fleet-cswenor-fleet.service` installed through `fleet install-service --deliver`,
+- On the historical legacy build, `fleet-cswenor-fleet.service` was installed
+  through `fleet install-service --deliver`,
   active/running, NRestarts=0; Project Alpha supervisor also remained active. Private
   fleet.yml and fleet.env mode 0600; private config equals committed host binding.
 - the central host the PaaS deployment **7cvqslleuekhbaxt1fpoobg6**, commit
@@ -201,9 +202,11 @@ from configured `repo` (case-insensitive); restart reports the same diagnosis
 when its merged-PR search misses. Unavailable identity is not proof of a move.
 Fleet never rewrites configuration or re-keys state automatically.
 
-Main coordinates this Linux migration with the project's Main and obtains any
-required service-restart approval. Pause launches and commands that write Fleet
-state during the move; do not interrupt builders:
+The Linux procedure below is for live legacy builder lanes. Use the project's
+[pinned legacy build](lane-cutover.md#quiesce-and-retire-under-legacy-authority),
+not the observation-only supervisor. Main coordinates with the project's Main
+and obtains service-restart approval. Pause launches and other Fleet state
+writers during the move; do not interrupt builders:
 
 1. Stop and disable only the old supervisor:
    `systemctl --user disable --now fleet-OLDOWNER-NAME.service`.
@@ -217,8 +220,9 @@ state during the move; do not interrupt builders:
    only for the configured state directory: the new path must remain real.
 3. Edit only `repo:` in the private config to the canonical GitHub full name;
    retain permissions and other project settings.
-4. Run `fleet --config CONFIG install-service --deliver`, retaining the existing
-   `--environment-file PATH` if used. The new repo produces a new unit name.
+4. On that pinned build, run `fleet --config CONFIG install-service --deliver`,
+   retaining the existing `--environment-file PATH` if used. The new repo
+   produces a new unit name.
    Confirm it is active; remove only the old unit file from
    `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, then run
    `systemctl --user daemon-reload`. Never run both supervisors against the state.

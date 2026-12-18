@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 from .commands import CommandError, run
+from .config import require_observation_hooks
 from . import launchd
 from .service_env import service_path
 
@@ -15,19 +16,18 @@ from .service_env import service_path
 _LOG_DROP_IN = 'lane-log.conf'
 
 
-def install(c, deliver=False, environment_file=None):
+def install(c, *, environment_file=None):
+    require_observation_hooks(c)
     log_mode = c.get('lane_log') == 'log'
-    if log_mode and (deliver or not sys.platform.startswith('linux')):
-        raise ValueError('log-mode installation requires Linux systemd and does not allow --deliver')
+    if log_mode and not sys.platform.startswith('linux'):
+        raise ValueError('log-mode installation requires Linux systemd')
     name = 'fleet-' + re.sub(r'[^a-zA-Z0-9_.-]', '-', c['repo']) + '.service'
-    arguments = ['--config', c['_path'], 'serve']
-    if not deliver:
-        arguments.append('--no-deliver')
+    arguments = ['--config', c['_path'], 'serve', '--no-deliver']
     if log_mode:
         arguments.append('--require-log-mode')
     result = _install(name, arguments, c['root'], 'Agent fleet supervisor (' + c['repo'] + ')', environment_file,
                       new_log_unit=log_mode, supervisor_unit=True)
-    return {**result, 'delivery_enabled': deliver, 'config': c['_path']}
+    return {**result, 'delivery_enabled': False, 'config': c['_path']}
 
 
 def install_central(c, environment_file):

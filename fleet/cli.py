@@ -16,7 +16,7 @@ def main():
         p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts')
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
-    p.add_argument('--no-deliver', action='store_true')
+    p.add_argument('--no-deliver', action='store_true', help='required: observe without supervisor inbox delivery')
     p.add_argument('--require-log-mode', action='store_true',
                    help='refuse to serve if the config is not in disposable log mode')
     p.add_argument('--state-home', help='pin XDG_STATE_HOME before loading the supervisor config')
@@ -176,7 +176,7 @@ def main():
     t.add_argument('--reason', required=True)
     t.add_argument('--timeout', type=int, default=120, help='bounded idle wait, 1–600 seconds')
     p = sub.add_parser('install-service')
-    p.add_argument('--deliver', action='store_true', help='enable durable inbox messages (legacy only)')
+    p.add_argument('--deliver', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--environment-file', help='private service token file (macOS: literal KEY=value)')
     sub.add_parser('central-serve')
     p = sub.add_parser('central-install-service')
@@ -204,7 +204,7 @@ def main():
     if getattr(args, 'plan', None) is not None and args.command == 'review-bot' and not args.apply:
         parser.error('review-bot --plan requires --apply')
     # Sample the source checkout before loading any Fleet service modules.
-    if args.command == 'serve':
+    if args.command == 'serve' and args.no_deliver:
         from .deployment import capture
         deployment = capture()
 
@@ -214,6 +214,10 @@ def main():
 
     usage_token = None
     try:
+        if args.command == 'serve' and not args.no_deliver:
+            raise ValueError('supervisor inbox delivery is retired; serve requires --no-deliver')
+        if args.command == 'install-service' and args.deliver:
+            raise ValueError('supervisor inbox delivery is retired; install-service does not allow --deliver')
         if args.command == 'wait' and args.summary and not args.save:
             raise ValueError('--summary requires --save to preserve complete mail payloads')
         if args.command in ('central-serve', 'central-install-service'):
@@ -236,7 +240,10 @@ def main():
             if not os.path.isabs(args.state_home):
                 raise ValueError('serve --state-home requires an absolute path')
             os.environ['XDG_STATE_HOME'] = args.state_home
-        c = load(args.config)
+        if args.command in ('serve', 'install-service', 'status'):
+            c = load(args.config, legacy_observation=True)
+        else:
+            c = load(args.config)
         if args.command == 'serve' and args.require_log_mode and c.get('lane_log') != 'log':
             raise ValueError('serve --require-log-mode requires lane_log: log')
         if c.get('lane_log') == 'log':
@@ -249,8 +256,6 @@ def main():
                 else:
                     print(json.dumps(result))
                 return 3 if result.get('event') == 'timeout' else 0
-            if args.command == 'serve' and not args.no_deliver:
-                raise ValueError('disposable log-mode serve requires --no-deliver')
             if args.command not in ('launch', 'retire', 'reconcile', 'serve', 'watch-pr',
                                     'status', 'wait', 'may-start', 'next', 'orca-restart',
                                     'relays', 'critical-path', 'review-bot', 'install-service'):
@@ -361,7 +366,7 @@ def main():
             if args.push_status and c.get('lane_log') != 'log':
                 raise ValueError('--push-status is only needed in log mode')
             from .supervisor import serve
-            serve(c, not args.no_deliver, args.once, deployment=deployment, push_status=args.push_status)
+            serve(c, once=args.once, deployment=deployment, push_status=args.push_status)
             return 0
         if args.command == 'next':
             from .dispatcher import propose, render
@@ -419,7 +424,7 @@ def main():
             return {'github_budget_deferred': 5, 'snapshot_unavailable': 6}.get(result.get('event'), 0)
         if args.command == 'install-service':
             from .service import install
-            print(json.dumps(install(c, args.deliver, args.environment_file)))
+            print(json.dumps(install(c, environment_file=args.environment_file)))
             return 0
         if c.get('lane_log') == 'log':
             if args.command == 'may-start':

@@ -1,34 +1,19 @@
-"""Per-project observation and legacy delivery."""
+"""Per-project observation and snapshot publishing."""
 import hashlib
 import json
 import os
-import re
 import signal
 import time
 import urllib.request
 from . import github_idle, snapshot, state
-from .commands import orca, run, CommandError
+from .config import require_observation_hooks
 
 
-_RETIRED_RELAY = re.compile(
-    r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|'
-    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:|lane_free:|health:|'
-    r'builder_turn_limit:|expected:|stray:)')
+_GROUP_HISTORY = '_legacy_merge_group_history'
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def enqueue(c, event, recipient):
-    prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
-    # Explicit sender permits a systemd process. Never inject terminal input.
-    target_run = (recipient[4:] if event['key'].startswith('main:') and recipient.startswith('run:')
-                  else c['coordinator']['run'])
-    args = ('--from', c['coordinator']['terminal'], '--to', recipient, '--run', target_run,
-            '--type', event.get('type', 'status'), '--subject', prefix + event['subject'],
-            '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
-    return orca(c, 'orchestration', 'send', *args)
 
 
 def push(c, s, receipt):
@@ -42,9 +27,9 @@ def push(c, s, receipt):
     # Only send credentials over TLS; never follow redirects carrying Authorization.
     if not url.startswith('https://'):
         raise ValueError('status.url must use https')
-    # Paths and process identity are private to the supervisor host.
-    if 'deployment' in s:
-        s = {key: value for key, value in s.items() if key != 'deployment'}
+    # Deployment identity and cached merge-group history are local only.
+    if 'deployment' in s or _GROUP_HISTORY in s:
+        s = {key: value for key, value in s.items() if key not in ('deployment', _GROUP_HISTORY)}
     github_view = s.get('github') or {}
     prs = github_view.get('prs', [])
     if any('churn' in p for p in prs):
@@ -80,7 +65,7 @@ def _collection_timing(c, s, previous_snapshot, collection_started):
                        'period_seconds': period, 'expected_next_at': finished + period}
 
 
-def _push_logged(c, s):
+def _central_log_projection(s):
     # Central renders inventory.builders, not lane_log. Include unreadable lanes
     # so contention is not shown as zero builders. This projection reports
     # lane state, not branch details or PR links.
@@ -96,107 +81,53 @@ def _push_logged(c, s):
         if 'reason' in lane:
             row['flags'] = [lane['reason']]
         builders.append(row)
-    outgoing = {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
-    previous = state.read(c, 'snapshot-push', {})
-    receipt = push(c, outgoing, previous)
-    if receipt is not previous:
-        state.write(c, 'snapshot-push', receipt)
+    return {**s, 'inventory': {**s.get('inventory', {}), 'builders': builders}}
 
 
-def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_status=False):
+def _retain_legacy_merge_groups(s, previous_snapshot):
+    previous = previous_snapshot.get('github') or previous_snapshot.get(_GROUP_HISTORY, {})
+    current = s.get('github')
+    repo_id = previous.get('repo_id')
+    runs = previous.get('merge_group_runs')
+    if repo_id is None or not runs:
+        return
+    if current is None:
+        # Keep last-known groups across a full outage without publishing stale GitHub data.
+        s[_GROUP_HISTORY] = {'repo_id': repo_id, 'merge_group_runs': runs}
+    elif current.get('merge_group_unknown') and current.get('repo_id') == repo_id:
+        current['merge_group_runs'] = runs
+
+
+def cycle(c, *, deployment=None, github_scheduler=None, push_status=False):
     logged = c.get('lane_log') == 'log'
-    if logged and deliver:
-        raise ValueError('disposable log-mode serve requires --no-deliver')
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
-    if logged:
-        s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
-        # Never read or advance the legacy delivery ledger in log mode.
-        lanes = s['lane_log']
-        _collection_timing(c, s, previous_snapshot, collection_started)
-        if deployment is not None:
-            s['deployment'] = deployment
-        state.write(c, 'snapshot', s)
-        report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False,
-                  'lane_log': lanes}
-        if push_status:
-            try:
-                _push_logged(c, s)
-            except Exception:
-                # As in legacy mode, preserve the local snapshot and redact push errors.
-                report['delivery_failures'].append('snapshot push unavailable')
-        if c.get('_github_debug'):
-            report['github_requests'] = s.get('github_requests', {})
-        return s, report
-    s = (snapshot.collect(c, github_scheduler=github_scheduler)
-         if github_scheduler is not None else snapshot.collect(c))
-    ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}})
-    # Preserve known IDs from old sends for explicit needs-next, without resending.
-    from .threads import _record_next_report
-    for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):
-        try:
-            _record_next_report(c, launch_id, notice)
-        except ValueError:
-            break
-        del ledger['pending_receipts'][launch_id]
-    pending = ledger['pending']
-    # Retired mail (including the old PARK governor's quota keys) must not replay.
-    pending[:] = [event for event in pending if not _RETIRED_RELAY.match(event['key'])]
-    current_g = s.get('github')
-    if current_g is not None:
-        if (current_g.get('merge_group_unknown')
-                and current_g.get('repo_id') == ledger['github'].get('repo_id')):
-            # Keep same-repository failures when permissions go away, not history
-            # from a different repository that used the slug.
-            current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
-        ledger['github'] = current_g
+    s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=logged)
+    if not logged:
+        _retain_legacy_merge_groups(s, previous_snapshot)
     _collection_timing(c, s, previous_snapshot, collection_started)
     if deployment is not None:
         s['deployment'] = deployment
     state.write(c, 'snapshot', s)
-    state.write(c, 'supervisor', ledger)
-    remaining = []
-    failures = []
-    protected = set()
-    for event in pending:
-        recipients = event.get('recipients', ['run:' + c['coordinator']['run']])
-        for recipient in recipients:
-            key = digest([event['key'], recipient])
-            if key in ledger['sent']:
-                continue
-            if not deliver:
-                continue
-            try:
-                receipt = enqueue(c, event, recipient)
-                ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
-                state.write(c, 'supervisor', ledger)
-            except (CommandError, ValueError) as error:
-                failures.append({'recipient': recipient,
-                                 'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
-        done = all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
-        if not done:
-            remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
-        elif c['hooks'].get('event'):
-            run(c['hooks']['event'], c['root'])
-    ledger['pending'] = remaining
-    # Pending events retain successful-recipient receipts through arbitrarily long outages.
-    cutoff = time.time() - 7 * 86400
-    ledger['sent'] = {k: v for k, v in ledger['sent'].items()
-                      if k in protected or v['at'] > cutoff}
-    try:
-        ledger['push'] = push(c, s, ledger.get('push', {}))
-    except Exception:
-        # External endpoint availability never disables local supervision; redact URL/token/errors.
-        failures.append('snapshot push unavailable')
-    state.write(c, 'supervisor', ledger)
-    report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
+    report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False}
+    if logged:
+        report['lane_log'] = s['lane_log']
+    if not logged or push_status:
+        try:
+            previous = state.read(c, 'snapshot-push', {})
+            receipt = push(c, _central_log_projection(s) if logged else s, previous)
+            if receipt is not previous:
+                state.write(c, 'snapshot-push', receipt)
+        except Exception:
+            # Preserve the local snapshot; do not expose URL, token or transport details.
+            report['delivery_failures'].append('snapshot push unavailable')
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report
 
 
-def serve(c, deliver=True, once=False, *, deployment, push_status=False):
+def serve(c, *, once=False, deployment, push_status=False):
+    require_observation_hooks(c)
     stopping = False
     def stop(*_):
         nonlocal stopping
@@ -206,7 +137,7 @@ def serve(c, deliver=True, once=False, *, deployment, push_status=False):
     with state.lock(c, 'supervisor'):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
-            _, report = cycle(c, deliver, deployment=deployment, github_scheduler=github_scheduler,
+            _, report = cycle(c, deployment=deployment, github_scheduler=github_scheduler,
                               push_status=push_status)
             print(json.dumps(report), flush=True)
             if once:

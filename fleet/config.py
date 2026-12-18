@@ -122,7 +122,12 @@ def resolve_orca(c):
     return executable
 
 
-def load(path, *, require_orca=True):
+def require_observation_hooks(c):
+    if 'event' in c.get('hooks', {}):
+        raise ValueError('hooks.event is retired; remove it from the supervisor config')
+
+
+def load(path, *, require_orca=True, legacy_observation=False):
     path = Path(path).expanduser().resolve()
     c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
     if not isinstance(c, dict) or c.get('version') != 1:
@@ -131,7 +136,9 @@ def load(path, *, require_orca=True):
     if lane_log not in ('legacy', 'log'):
         raise ValueError('lane_log must be legacy or log')
     builder = c.get('builder')
-    if isinstance(builder, dict) and builder.get('slots') and lane_log == 'legacy':
+    no_legacy_slots = (legacy_observation and lane_log == 'legacy'
+                       and isinstance(builder, dict) and builder.get('slots') == [])
+    if isinstance(builder, dict) and lane_log == 'legacy' and not no_legacy_slots:
         raise LegacyLaneConfigError()
     for key in ('repo', 'root', 'orca_repo_id', 'pad_workspace', 'builder', 'coordinator'):
         if not c.get(key):
@@ -147,13 +154,15 @@ def load(path, *, require_orca=True):
     if 'statuses' in pad:
         validate_statuses(pad['statuses'])
     b = c['builder']
-    for key in ('model', 'resolved_model', 'rules_file', 'slots'):
+    for key in ('model', 'resolved_model', 'rules_file'):
         if not b.get(key):
             raise ValueError(f'missing builder.{key}')
+    if not b.get('slots') and not no_legacy_slots:
+        raise ValueError('missing builder.slots')
     if '/' not in b['resolved_model']:
         raise ValueError('builder.resolved_model must include provider/model')
     b.setdefault('thinking', 'medium')
-    b.setdefault('max', len(b['slots']))
+    b.setdefault('max', max(1, len(b['slots'])))
     b.setdefault('orca_status_extension', os.environ.get('ORCA_OMP_STATUS_EXTENSION'))
     extension = b['orca_status_extension']
     if extension is not None and (not isinstance(extension, str) or not Path(extension).is_absolute()):
@@ -299,6 +308,7 @@ def load(path, *, require_orca=True):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'coordinator.{key} must be a positive finite number')
     c.setdefault('hooks', {})
+    # Historical configs remain readable by offline import and cutover.
     for name, argv in c['hooks'].items():
         if name not in ('before_launch', 'after_launch', 'event') or not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError('hooks must be argv lists: before_launch, after_launch, event')

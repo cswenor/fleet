@@ -25,7 +25,7 @@ def snapshot():
         'quota': {'known': True, 'may_start': True}, 'disk': {'low': False}}
 
 
-class UrgentRelayTests(unittest.TestCase):
+class SupervisorObservationTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -33,8 +33,7 @@ class UrgentRelayTests(unittest.TestCase):
                   'repo': 'owner/project', 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = snapshot()
         self.now = 0
-        self.calls = []
-        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c: {
+        collect = patch.object(supervisor.snapshot, 'collect', side_effect=lambda c, **_: {
             **copy.deepcopy(self.s), 'repo': c['repo'], 'generated_at': self.now})
         collect.start()
         self.addCleanup(collect.stop)
@@ -42,13 +41,6 @@ class UrgentRelayTests(unittest.TestCase):
             'id': self.s['github']['repo_id'], 'url': 'https://api.github.com/repos/owner/project'})
         metadata.start()
         self.addCleanup(metadata.stop)
-        enqueue = patch.object(supervisor, 'enqueue', side_effect=self.enqueue)
-        enqueue.start()
-        self.addCleanup(enqueue.stop)
-
-    def enqueue(self, c, event, recipient):
-        self.calls.append((copy.deepcopy(event), recipient))
-        return {'accepted': True}
 
     def cycle(self, now):
         self.now = now
@@ -58,22 +50,6 @@ class UrgentRelayTests(unittest.TestCase):
     def manage_critical(self, action, pr):
         with patch.object(supervisor.time, 'time', return_value=self.now):
             return critical_path.manage(self.c, action, pr)
-
-    def test_churn_snapshot_does_not_send_new_or_preupgrade_churn_mail(self):
-        churn = {'commits': 100, 'review_rounds': 6, 'max_finding': 15, 'diff_lines': 90000,
-                 'divergence': {'rounds': 6}}
-        self.s['github']['prs'][0]['churn'] = churn
-        state.write(self.c, 'supervisor', {
-            'github': {}, 'sent': {}, 'active_alerts': {},
-            'pending': [
-                {'key': 'pr_churn:1', 'subject': 'Old churn notice', 'body': 'retry', 'pr': 1},
-            ],
-        })
-
-        self.cycle(0)
-
-        self.assertEqual(self.calls, [])
-        self.assertEqual(state.read(self.c, 'snapshot')['github']['prs'][0]['churn'], churn)
 
     def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
         pr = self.s['github']['prs'][0]
@@ -88,68 +64,14 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(pushed['github']['prs'], [{k: v for k, v in pr.items() if k != 'churn'}])
         self.assertEqual(len(pr['churn']['divergence']['files']), 500)
 
-    def test_worktree_and_turn_observations_do_not_generate_or_retry_notices(self):
-        inventory = self.s['inventory']
-        inventory.update(stray_worktrees=['/scratch/wt', '/other'],
-                         expected_worktrees=['/scratch/wt'])
-        inventory['builders'][0].update(
-            ui_state='working', incarnation_id='incarnation',
-            progress={'launch_id': 'launch', 'task': 'TASK-37', 'assistant_turns': 301})
-        state.write(self.c, 'launches', {'/slot': {
-            'id': 'launch', 'at': 10, 'terminal': 'builder',
-            'terminal_incarnation_id': 'incarnation', 'worktree': {'path': '/slot'},
-        }})
-        queued = [
-            {'key': 'expected:/scratch/wt:123', 'subject': 'Expected scratch', 'body': '/scratch/wt'},
-            {'key': 'stray:/other:123', 'subject': 'Stray worktree', 'body': '/other', 'type': 'question'},
-            {'key': 'builder_turn_limit:launch', 'subject': 'Turn ceiling', 'body': 'retry',
-             'slot': '/slot', 'launch_id': 'launch'},
-        ]
-        for deliver in (False, True):
-            with self.subTest(deliver=deliver):
-                state.write(self.c, 'supervisor', {'github': {}, 'sent': {}, 'active_alerts': {},
-                                                   'pending': queued})
-                _, report = supervisor.cycle(self.c, deliver=deliver)
-                saved = state.read(self.c, 'snapshot')['inventory']
-                self.assertEqual(saved, inventory)
-                self.assertEqual(report['pending'], 0)
-                self.assertEqual(self.calls, [])
-
-    def test_new_and_queued_builder_health_notices_stay_silent(self):
-        builder = self.s['inventory']['builders'][0]
-        builder.update(flags=['idle', 'stalled', 'model_unknown', 'progress_unknown', 'wrong_model',
-                              'provider_stalled', 'waiting_dialog'], incarnation_id='incarnation',
-                       ui_state='idle', progress={'assistant_turns': 5, 'launch_id': 'launch',
-                                                  'task': 'TASK-37', 'event_age_seconds': 99})
-        keys = ['health:w:wrong_model:123', 'health:terminal-digest:stalled:456']
-        for deliver in (False, True):
-            with self.subTest(deliver=deliver):
-                state.write(self.c, 'supervisor', {'github': {}, 'sent': {}, 'active_alerts': {},
-                            'pending': [{'key': key, 'subject': 'Old health alert', 'body': 'retry',
-                                         'type': 'question'} for key in keys]})
-                saved, report = supervisor.cycle(self.c, deliver=deliver)
-                self.assertEqual(saved['inventory']['builders'], [builder])
-                self.assertEqual(state.read(self.c, 'snapshot')['inventory']['builders'], [builder])
-                self.assertEqual(report['pending'], 0)
-        self.assertEqual(self.calls, [])
-
-    def test_critical_path_list_remains_local_without_inactivity_mail(self):
+    def test_critical_path_list_remains_local(self):
         state.write(self.c, 'critical-path', [1, 2])
         self.cycle(100)
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             self.assertEqual(self.manage_critical('list', None), [])
             self.assertEqual(self.manage_critical('add', 1), [1])
             self.assertEqual(self.manage_critical('add', 2), [1, 2])
-        ledger = state.read(self.c, 'supervisor')
-        queued = {'key': 'pr_stuck:1:100', 'pr': 1, 'repo_id': 123, 'branch': 'feature'}
-        ledger['pending'].append(queued)
-        sent = supervisor.digest([queued['key'], 'run:r'])
-        ledger['sent'][sent] = {'at': 100, 'receipt': {'accepted': True}}
-        state.write(self.c, 'supervisor', ledger)
-        _, report = self.cycle(3700)
-        self.assertEqual(report['pending'], 0)
-        self.assertEqual(self.calls, [])
-        self.assertNotIn('pr_progress', state.read(self.c, 'supervisor'))
+        self.cycle(3700)
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             self.assertEqual(self.manage_critical('remove', 1), [2])
             self.assertEqual(self.manage_critical('list', None), [2])
@@ -212,54 +134,6 @@ class UrgentRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
                 self.manage_critical('list', None)
             self.assertEqual(self.manage_critical('add', 1), [1])
-
-    def settled_idle(self):
-        self.c.update(root='/project', pad_workspace='workspace')
-        self.s['inventory']['builders'][0].update(
-            flags=['idle'], ui_state='idle', incarnation_id='incarnation')
-        launch = {'id': 'attempt', 'ref': 'TASK-37', 'terminal': 'builder',
-                  'pad_workspace': 'workspace', 'pad_workspace_id': 'workspace-id',
-                  'pad_item_id': 'TASK-37', 'terminal_incarnation_id': 'incarnation', 'at': 10}
-        state.write(self.c, 'launches', {'/slot': launch})
-        state.write(self.c, 'threads-TASK-37', {'TASK-37': {'id': 'thread', 'attempts': {
-            'attempt': {'slot': '/slot', 'terminal': 'builder', 'settled': True,
-                        'settled_at': 11, 'result': 'Published. Next TASK-38.'}}}})
-        return launch
-
-    def test_completed_builder_does_not_send_new_or_queued_missing_ready(self):
-        launch = self.settled_idle()
-        state.write(self.c, 'supervisor', {
-            'github': {}, 'sent': {}, 'active_alerts': {},
-            'pending': [{'key': 'missing_ready:old', 'type': 'status', 'branch': None,
-                         'subject': 'Old missing-ready notice', 'body': 'retry',
-                         'missing_ready': {**launch, 'slot': '/slot', 'attempt_id': 'attempt'}}],
-        })
-        _, report = self.cycle(1011)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(report['pending'], 0)
-
-    def test_settled_idle_does_not_send_new_or_queued_lane_free_requests(self):
-        from fleet import restart
-        launch = self.settled_idle()
-        identity = {field: launch[field] for field in
-                    ('id', 'ref', 'terminal', 'terminal_incarnation_id')}
-        identity.update(slot='/slot', attempt_id='attempt')
-        key = supervisor.digest([identity['slot'], identity['id'], identity['terminal_incarnation_id']])
-        event = {'key': 'lane_free:' + key, 'type': 'question', 'branch': None,
-                 'subject': 'Lane free: /slot finished TASK-37; needs next task',
-                 'body': 'Finished; needs next task', 'lane_free': identity}
-        with patch.object(restart, '_finished_completion', return_value={'pr': 'merged'}):
-            for previously_queued in (False, True):
-                with self.subTest(previously_queued=previously_queued):
-                    state.write(self.c, 'supervisor', {
-                        'github': {}, 'sent': {}, 'active_alerts': {},
-                        'pending': [event] if previously_queued else [],
-                        'lane_free_reports': {key: identity} if previously_queued else {},
-                    })
-                    saved, report = self.cycle(100)
-                    self.assertEqual(self.calls, [])
-                    self.assertEqual(report['pending'], 0)
-                    self.assertEqual(saved['inventory']['builders'][0]['flags'], ['idle'])
 
 
 class ObservationConfigTests(unittest.TestCase):

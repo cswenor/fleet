@@ -782,7 +782,6 @@ class LaneRetirementTests(unittest.TestCase):
             with self.subTest(hook=hook), patch.dict(self.c['hooks'], {hook: ['git', 'switch', '-c', 'hook-ran']}):
                 invoke(*resume, error=f'does not allow configured launch hooks: {hook}')
         self.assertEqual(git('branch', '--list', 'hook-ran'), '')
-        self.c['hooks']['event'] = ['/bin/false']  # Event hooks do not block resume.
 
         fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
                  'quota': {'provider': 'test', 'fetched_at': time.time()}}

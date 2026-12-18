@@ -146,12 +146,17 @@ class BudgetFlowTests(unittest.TestCase):
             unavailable['github']['merge_group_runs'] = []
             unavailable['github']['merge_group_unknown'] = True
             unavailable['github']['unavailable'] = ['Actions history HTTP 403']
-            for current in (known, unavailable, copy.deepcopy(unavailable), known):
-                with patch.object(supervisor.snapshot, 'collect', return_value=current):
-                    supervisor.cycle(c, deliver=False)
-                self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [run])
+            outage = {k: v for k, v in known.items() if k != 'github'}
+            for observed in (known, outage, outage, unavailable, unavailable, known):
+                with patch.object(supervisor.snapshot, 'collect', return_value=copy.deepcopy(observed)):
+                    supervisor.cycle(c)
+                published = state.read(c, 'snapshot')
+                if observed is outage:
+                    self.assertNotIn('github', published)
+                else:
+                    self.assertEqual(published['github']['merge_group_runs'], [run])
             replacement = copy.deepcopy(unavailable)
             replacement['github'].update(repo_id=4321, merge_group_runs=[])
             with patch.object(supervisor.snapshot, 'collect', return_value=replacement):
-                supervisor.cycle(c, deliver=False)
+                supervisor.cycle(c)
             self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [])

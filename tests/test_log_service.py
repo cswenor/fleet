@@ -225,8 +225,10 @@ class LogServiceTests(unittest.TestCase):
         environment = self.root / 'legacy.env'
         environment.write_text(f'XDG_STATE_HOME="{self.state_home}"\n')
         service.install(self.config)
-        service.install(self.config, deliver=True, environment_file=str(environment))
-        self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
+        service.install(self.config, environment_file=str(environment))
+        unit = self.fragment.read_text()
+        self.assertIn(f'EnvironmentFile={environment}\n', unit)
+        self.assertIn('"serve" "--no-deliver"', unit)
         self.assertEqual(self.calls.count('restart'), 2)
 
     def test_legacy_install_refuses_a_different_manager_config_home(self):
@@ -301,7 +303,7 @@ class LogServiceTests(unittest.TestCase):
             del os.environ['XDG_CONFIG_HOME']
             service.install(self.config)
             self.manager['XDG_CONFIG_HOME'] = os.environ['XDG_CONFIG_HOME'] = ''
-            service.install(self.config, deliver=True)
+            service.install(self.config)
         self.assertIn('Agent fleet supervisor (owner/project)', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
 
@@ -310,7 +312,7 @@ class LogServiceTests(unittest.TestCase):
         self.name = 'fleet-team-a-widget.service'
         self.fragment = self.units / self.name
         service.install(self.config)
-        service.install(self.config, deliver=True)
+        service.install(self.config)
         self.assertEqual(self.calls.count('restart'), 2)
         original = self.fragment.read_bytes()
         self.calls.clear()
@@ -395,14 +397,14 @@ class LogServiceTests(unittest.TestCase):
         drop_in = self.drop_in.read_bytes()
         with patch.object(service, 'run', side_effect=AssertionError('unexpected systemctl')):
             with self.assertRaisesRegex(ValueError, 'log-mode supervisor procedure'):
-                service.install(self.config, deliver=True)
+                service.install(self.config)
             self.assertEqual(self.fragment.read_bytes(), fragment)
             self.assertEqual(self.drop_in.read_bytes(), drop_in)
 
             self.drop_in.unlink()
             self.drop_in.symlink_to(self.drop_in.with_name('removed.conf'))
             with self.assertRaisesRegex(ValueError, 'log-mode supervisor procedure'):
-                service.install(self.config, deliver=True)
+                service.install(self.config)
             self.assertEqual(self.fragment.read_bytes(), fragment)
             self.assertTrue(self.drop_in.is_symlink())
 

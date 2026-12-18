@@ -134,10 +134,15 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (final supervisor delivery retirement):** Both modes require
+`serve --no-deliver`; `install-service --deliver` and supervisor `hooks.event`
+are refused. Snapshots and optional Central pushes continue without touching
+the historical delivery ledger. Use the [pinned cutover build](main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
+for live legacy operations; historical import and native task threads remain.
+
 **TASK-543 (turn-count and worktree notice slice):** Fleet no longer sends
 legacy turn-ceiling or expected/stray worktree notices or queued retries.
-Assistant-turn counts and worktree classification remain visible. Legacy
-delivery queue and event-hook teardown are a separate slice.
+Assistant-turn counts and worktree classification remain visible.
 
 **TASK-543 (builder-health flag slice):** Fleet no longer sends legacy health
 flag alerts or retries. Builder health, progress and stall observations remain
