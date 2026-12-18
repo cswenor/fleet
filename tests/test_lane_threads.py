@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, mailbox, state
+from fleet import cli, lane_completion, lane_retirement, lane_threads, lanelog, launcher, mailbox, state
 from fleet.commands import run
 
 
@@ -540,7 +540,9 @@ class LaneThreadTests(unittest.TestCase):
               ])):
             retired = invoke('retire', '--slot', self.slot, '--launch', self.lane.launch_id)
         self.assertEqual(retired['phase'], 'FREE')
-        self.assertEqual(lanelog.read_snapshot(self.c, self.slot).released_completion['kind'], 'park')
+        self.c['builder']['max'] = 1
+        lanes = launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
+        self.assertEqual(lanes[self.slot].released_completion['branch'], 'task-1')
         self.assertEqual((fleet_local.read_text(), (checkout / 'keep').read_text()),
                          ('Fleet local file', 'Bot local file'))
 

@@ -1,12 +1,15 @@
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from io import StringIO
 import json
 import tempfile
 import unittest
 from pathlib import Path
+import sys
 import time
 from unittest.mock import patch
 
-from fleet import lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
+from fleet import cli, lane_completion, lane_reconcile, lane_retirement, lane_threads, lanelog, launcher, state
 from fleet.commands import CommandError, run
 
 
@@ -137,6 +140,8 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion['kind'], 'merge')
         self.assertFalse((Path(self.slot) / 'retirements.json').exists())
+        with self.assertRaisesRegex(ValueError, 'completed PARK retirement'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
     def error_checkout(self):
         def git(*args):
@@ -694,6 +699,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion, {
             'kind': 'park', 'finished_ref': 'TASK-1', 'launch_id': 'launch', 'resume_note': 'note',
+            'branch': 'task', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
         })
         self.assert_successor_rejects_other_slots()
 
@@ -719,6 +725,91 @@ class LaneRetirementTests(unittest.TestCase):
             )
         self.assertEqual((launched.phase, launched.ref, launched.terminal), ('STARTED', 'TASK-2', 'new-pane'))
         launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
+
+    def test_cli_same_ref_park_resume_only_on_retired_fleet_branch(self):
+        self.enterContext(patch.object(launcher, 'require_descriptor_exec'))
+        self.record_park()
+
+        def git(*args):
+            return run(['git', *args], self.slot).strip()
+
+        git('init', '-q', '-b', 'task')
+        rules = Path(self.slot) / 'rules.md'
+        rules.write_text('Project rules\n')
+        git('add', rules.name)
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Parked work')
+        parked_head = git('rev-parse', 'HEAD')
+        self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
+                                 resolved_model='test/model', thinking='medium')
+        self.c.update(hooks={}, orca='/orca',
+                      _model_selection={'plan_ref': None, 'model_description': 'test/model medium'})
+        self.c['quota']['reserve_percent'] = 10
+
+        def invoke(*args, error=None):
+            stdout, stderr = StringIO(), StringIO()
+            with (patch('fleet.config.load', return_value=self.c),
+                  patch.object(sys, 'argv', ['fleet', 'launch', *args]),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main()
+            self.assertEqual(code, 2 if error else 0, stderr.getvalue())
+            if error:
+                self.assertIn(error, stderr.getvalue())
+                return
+            return json.loads(stdout.getvalue())
+
+        resume = ('TASK-1', '--slot', self.slot, '--resume-parked')
+        invoke(*resume, error='PARKED')
+        self.retire(pr=None)
+        self.assert_successor_rejects_other_slots()
+        self.inventory['worktrees'].append({'path': self.c['builder']['slots'][0], 'id': 'other-tree'})
+        seed = self.journal.read_bytes()
+        invoke('TASK-1', '--resume-parked', error='explicit --slot')
+        invoke('TASK-2', *resume[1:], error='completed PARK retirement')
+        invoke('TASK-1', '--slot', self.c['builder']['slots'][0], '--resume-parked',
+               error='completed PARK retirement')
+        with patch.dict(self.c, {'lane_log': 'legacy'}):
+            invoke(*resume, error='requires log mode')
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+            invoke(*resume, error='configured Main terminal identity')
+        for hook in ('before_launch', 'after_launch'):
+            with self.subTest(hook=hook), patch.dict(self.c['hooks'], {hook: ['git', 'switch', '-c', 'hook-ran']}):
+                invoke(*resume, error=f'does not allow configured launch hooks: {hook}')
+        self.assertEqual(git('branch', '--list', 'hook-ran'), '')
+        self.c['hooks']['event'] = ['/bin/false']  # Event hooks do not block resume.
+
+        fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
+                 'quota': {'provider': 'test', 'fetched_at': time.time()}}
+        new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': 'worktree'}
+        item = {'workspace_id': 'workspace', 'id': 'item'}
+        with (patch.object(launcher, 'resolve_model', return_value=self.c),
+              patch.object(launcher.snapshot, 'collect', return_value=fresh),
+              patch.object(launcher, '_log_project_admission', return_value=9),
+              patch.object(launcher, '_log_snapshot_admission', return_value={'may_start': True}),
+              patch.object(launcher, '_require_log_main'),
+              patch.object(launcher.dispatcher, 'check_launch', return_value=item) as pad_item,
+              patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
+              patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
+              patch.object(launcher, 'check_saved_resets'),
+              patch.object(launcher, 'orca', return_value={'terminal': new_pane}) as native,
+              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+              ))):
+            git('switch', '-qc', 'task-1-different')
+            invoke(*resume, error='requires checked-out branch task; found task-1-different')
+            git('switch', '-q', 'task')
+            pad_item.side_effect = [item | {'workspace_id': 'different-workspace'}]
+            invoke(*resume, error='current Pad workspace and item must match')
+            pad_item.side_effect = [item, item | {'id': 'replacement-item'}]
+            invoke(*resume, error='current Pad workspace and item must match')
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+            pad_item.side_effect = None
+            receipt = invoke(*resume)
+
+        self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
+        self.assertNotEqual(receipt['session_id'], 'uuid')
+        self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task', parked_head))
+        self.assertIsNone(self.fold().released_completion)
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
         with self.assertRaisesRegex(ValueError, 'current imported launch'):
