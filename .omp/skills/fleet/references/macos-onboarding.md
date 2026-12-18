@@ -1,5 +1,11 @@
 # macOS onboarding boundary
 
+macOS is not a Fleet builder host. Existing macOS installations stay on
+their prior pinned revision: do not upgrade, reinstall or rename them with
+current Fleet. The [pinned lane cutover](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md)
+is Linux-only. The LaunchAgent instructions below describe the prior pinned
+release, not a way to activate a candidate build.
+
 The LaunchAgent backend and macOS CI do not replace actual-host acceptance.
 Obtain owner-approved host access; never borrow a Mac merely because SSH
 discovery lists it. Linux still uses systemd unchanged.
@@ -7,8 +13,6 @@ On macOS, install Python >=3.11/PyYAML, omp, gh, pad and Orca's CLI, authenticat
 the tools, and use actual Mac project/lane paths. Explicit `orca:` or
 `ORCA_CLI_COMMAND` wins; default discovery uses macOS `orca`, Linux `orca-ide`
 (never Linux bare `orca`). The installing PATH must resolve the required tools.
-Reusable zsh lanes need a supported explicit prompt such as
-`PROMPT='%n@%m:%~%% '`; unknown prompts stay occupied.
 
 Use `fleet ... install-service --environment-file /absolute/private/project.env`
 (delivery off until Main wait proof). Only PATH enters the plist; tokens are read
@@ -27,14 +31,8 @@ privately (raw output may contain secrets). `launchctl bootout gui/UID/LABEL`
 stops only the approved supervisor; no builder/Orca restart. Login is required;
 state stays under XDG_STATE_HOME / ~/.local/state.
 
-macOS automatic `fleet restart` explicitly refuses unsupported exact foreground/
-argv/cwd/routing proof. Do not weaken it to ps/lsof/idle-only evidence. Main must
-verify manual retirement positively and reconcile the exact receipt.
-`python3 -m fleet.orca_capture` retains private Orca + allowlisted launchd metadata
-but returns explicit partial process/boot evidence, null boot ID, exit 1;
-missing procfs is not a crash, an empty inventory is never exit proof.
-Actual-host acceptance: real Mac service active/reinstall, status/may-start, fresh Sol-medium
-launch events, restart refusal/reconciliation, partial capture and actual wake
-delivery. Runner CI alone does not satisfy these runtime checks.
+Historical macOS builder acceptance applied to the prior release only. For
+outstanding legacy state, preserve receipts and ask Fleet Main for an
+owner-approved disposition on the pinned revision; do not start a builder.
 
 Apply the [common adoption steps](onboarding.md) as well.

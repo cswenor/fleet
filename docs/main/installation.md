@@ -2,19 +2,23 @@
 
 ## Install, production and reporting
 
-`fleet install-service --deliver` from the private config installs only
-`fleet-cswenor-fleet.service`, not central or Project Alpha. The private mode-0600
-`~/.config/fleet/fleet.env` supplies `FLEET_SELF_TOKEN` via a systemd drop-in.
-Never print that file or systemd's full Environment. Reinstall applies changed
-service arguments. Check active status and fresh snapshot push, not unit existence.
+If `lane_log: legacy` is set or omitted, do not upgrade, reinstall or rename
+with current Fleet. On Linux first [quiesce, drain and disposition under the
+pinned prior revision](lane-cutover.md#quiesce-and-retire-under-legacy-authority),
+then complete the log cutover. Builder hosts are Linux-only; existing macOS
+installations stay on their prior pinned release.
+
+For an existing log-mode unit, preserve `serve --no-deliver` and its private
+environment-file drop-in. Follow the [unit configuration and verification
+steps](lane-cutover.md#import-verify-then-switch) for an approved project-only
+restart; do not run `install-service` over an existing unit. Check active
+status and a fresh snapshot, not unit existence. Do not print the private
+environment file or systemd's full environment.
 
 In legacy mode, maintain one active private config per repository and use its
 path for the supervisor, Main and builders. Keep backups offline. A different
 `--config` path does not isolate a repository's launch, thread or supervisor
 state; do not point another config at that state.
-
-Before upgrading Fleet, [drain pending legacy decisions](task-threads.md#pending-legacy-decisions-across-a-fleet-upgrade).
-Use the same procedure after upgrade if a decision remained pending.
 
 the central host page: https://central.example.ts.net:8443/ ; fleet drill-down:
 https://central.example.ts.net:8443/project/cswenor%2Ffleet . the PaaS app
@@ -195,36 +199,42 @@ the new project. Fleet never moves or merges the retired state automatically.
 
 ### Repo moved or renamed
 
-REST follows GitHub repository redirects; completion searches using `repo:` do
-not. `status` reports `repo moved/renamed` when GitHub's `full_name` differs
-from configured `repo` (case-insensitive); restart reports the same diagnosis
-when its merged-PR search misses. Unavailable identity is not proof of a move.
-Fleet never rewrites configuration or re-keys state automatically.
+**Linux log mode only.** If the project is still in legacy mode (including an
+omitted setting), hold the rename. Use the [pinned cutover](lane-cutover.md)
+under the old identity to disposition legacy work before proceeding. If GitHub
+already moved the repo and outstanding work cannot be retired under its recorded
+identity, stop and escalate to Fleet Main; do not rewrite receipts.
 
-Main coordinates this Linux migration with the project's Main and obtains any
-required service-restart approval. Pause launches and commands that write Fleet
-state during the move; do not interrupt builders:
+`status` reports `repo moved/renamed` when GitHub's `full_name` differs from
+configured `repo` (case-insensitive). A redirect or unavailable identity is
+not proof that the destination is the same repository. Fleet does not
+rewrite configuration or re-key state automatically.
 
-1. Stop and disable only the old supervisor:
+1. With owner approval, freeze new launches. Before the GitHub rename, finish
+   or durably park work, settle threads and use [guarded log-mode retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+   on every active launch under the old slug. Require all configured lanes
+   `FREE` with inventory-checked vacancy and no unresolved lifecycle effects.
+   Finish builder PRs and their watches. Record the GitHub repository ID and
+   verify a distinct, unused state path and unit name on a host meeting the
+   [new log-unit prerequisites](../../README.md#supervisor-and-launch).
+   Freeze remaining Fleet writers, then stop and disable only the old unit:
    `systemctl --user disable --now fleet-OLDOWNER-NAME.service`.
-2. Move the real state directory under `${XDG_STATE_HOME:-$HOME/.local/state}/fleet/`
-   from `OLDOWNER--NAME` to `NEWOWNER--NAME` with `mv`; refuse an existing
-   destination rather than merging state. Immediately create a compatibility
-   symlink at the old path pointing to the new real directory. Launch receipts
-   retain absolute session/overlay/prompt paths, and running omp sessions still
-   write to their original session directories. Keep the compat symlink until
-   every launch recorded before the move is retired. Fleet refuses symlinks
-   only for the configured state directory: the new path must remain real.
-3. Edit only `repo:` in the private config to the canonical GitHub full name;
-   retain permissions and other project settings.
-4. Run `fleet --config CONFIG install-service --deliver`, retaining the existing
-   `--environment-file PATH` if used. The new repo produces a new unit name.
-   Confirm it is active; remove only the old unit file from
-   `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, then run
-   `systemctl --user daemon-reload`. Never run both supervisors against the state.
-5. Run `git remote set-url origin NEW_URL` in the project root and each configured
-   lane, preserving the existing SSH/HTTPS transport and unrelated remotes.
-6. Verify `fleet --config CONFIG status --json` has `errors: []`, the new unit
-   is active and state/receipts survived. At the next eligible finished lane,
-   verify a normal guarded `fleet --config CONFIG restart NEXT --slot SLOT
-   --finished-ref OLD` succeeds. A move does not waive retirement or launch gates.
+2. Rename or transfer on GitHub, then verify the canonical new name and the
+   unchanged repository ID. Keep private backups. Move the real state directory under
+   `${XDG_STATE_HOME:-$HOME/.local/state}/fleet/` from `OLDOWNER--NAME` to
+   `NEWOWNER--NAME`; refuse an existing destination, including a symlink.
+   Preserve the journals and locks together. Keep an old-path compatibility
+   symlink if historical receipts reference absolute artifact paths there;
+   the configured new path must remain a real directory.
+3. Set private `repo:` to the canonical name, keeping `lane_log: log`, slot
+   paths and Pad binding. Update `origin` in the project root and each lane
+   with `git remote set-url origin NEW_URL`, preserving transport and other
+   remotes.
+4. Install the distinct new unit with `fleet --config CONFIG install-service`
+   **without `--deliver`**, retaining the private `--environment-file PATH`
+   if used. Never run both project supervisors. Verify effective `serve
+   --no-deliver`, a fresh snapshot for the new slug and same repository ID,
+   and `status --json` with no errors and inventory-checked free lanes.
+   Only then remove the obsolete unit and its own drop-ins, reload the user
+   manager and thaw launches. If any check fails, keep launches frozen and
+   reconcile before retrying.

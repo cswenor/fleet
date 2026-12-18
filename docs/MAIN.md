@@ -34,8 +34,9 @@ not prove a started turn. Do not start another Main if submission is ambiguous.
 If another terminal is intentionally chosen, first follow the
 [decision drain for your lane mode](main/task-threads.md#before-a-coordinator-run-handoff).
 Then use `run-use --from` there and update `coordinator.terminal` in private config
-(and committed host binding via PR). For legacy mode, reinstall only Fleet's
-project service. For log mode, do not run `install-service`: follow the
+(and committed host binding via PR). If still in legacy mode, hold the
+service change and follow the [pinned cutover](main/lane-cutover.md). For
+log mode, do not run `install-service`: follow the
 [log-mode unit configuration](main/lane-cutover.md#import-verify-then-switch), preserve
 its `serve --no-deliver` drop-in, and use the approved restart of only the
 existing project unit. Confirm its fresh snapshot observes the new Main.

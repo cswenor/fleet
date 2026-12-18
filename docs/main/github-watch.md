@@ -48,8 +48,8 @@ a restart of the project supervisor before re-arming. With owner approval, use
 repository; check the project binding. Only a resolved App permits direct PR
 reads, and the PR's base repository must have the verified ID. Do not rename or
 transfer the repository or reassign its slug while Fleet is watching it.
-Quiesce Fleet before changing the slug or its owner, then re-arm
-for the intended repository. `status` reuses fresh shared GitHub data while
+Follow the [rename and cutover procedure](installation.md#repo-moved-or-renamed)
+before changing the slug or owner. `status` reuses fresh shared GitHub data while
 still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
 `fleet status` / JSON `github_usage` shows top hourly process consumers (60-second
@@ -243,8 +243,7 @@ next cycle without changing GitHub labels or CI. Listed open PRs replace
 the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
 (default 60), with the same `pr_stuck` urgency and draft/parked exclusions.
 
-When upgrading to repository-bound designations, back up `critical-path.json`.
-Restart the project's supervisor with owner approval before using the upgraded
-`critical-path add` or `remove`; using those commands with an older running
-supervisor is unsupported. On downgrade, restore the designation backup before
-starting the older supervisor.
+For this historical schema change, back up `critical-path.json`. Use matching
+pinned CLI and supervisor revisions and obtain owner approval before restarting.
+Restore the backup before downgrade. For a current Fleet upgrade, follow the
+[pinned cutover](lane-cutover.md).

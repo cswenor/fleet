@@ -702,9 +702,10 @@ builder reply wakes. TASK-539 (builder reply wakes,
 transport) and TASK-543 (remaining generic delivery queue and hooks) are
 reserved in that order, not authorized to start.
 
-Log-mode builders are Linux-only; the shipped [macOS builder path](#task-36--macos-host-support)
-still uses legacy mode. Keep it unless the owner explicitly withdraws macOS
-builder support or a supported log-mode path is proven on a real Mac. The
+**TASK-564:** Builder hosts are Linux-only. Existing macOS installs remain on
+their prior pin. A legacy Linux project must [cut over on the pinned path](main/lane-cutover.md)
+before upgrading, reinstalling or renaming with current Fleet. Repo renames
+require vacant log lanes and observation-only supervision. The
 accepted TASK-544 design (Pad comment `9d24f842`) needs an owner-provided Mac
 for a capability spike and acceptance: pinned launch image, Darwin process and
 exit proof, and an observation-only LaunchAgent. No implementation or Mac

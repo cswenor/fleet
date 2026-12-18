@@ -100,8 +100,8 @@ you are about to do. Project policy still takes precedence as described above.
 | When you are… | The rule that applies | Open |
 |---|---|---|
 | Setting up a new project | Main makes ordinary setup decisions; pin saved resets off before any project session. | [Ship-first setup](references/onboarding.md#setting-up-a-new-project) |
-| Installing or updating Fleet in a project | Copy the entire Fleet skill folder and unchanged review overlay; do not overwrite project policy. | [Onboarding and discovery](references/onboarding.md) |
-| Installing or proving Fleet on a Mac | CI is not actual-host acceptance; automatic retirement still requires unsupported exact proof and refuses on macOS. | [Common onboarding](references/onboarding.md) and [macOS onboarding](references/macos-onboarding.md) |
+| Installing, upgrading, reinstalling or renaming a Fleet project | Do not proceed on legacy lanes before pinned cleanup and cutover. | [Onboarding and discovery](references/onboarding.md) |
+| Maintaining an existing Fleet install on a Mac | Stay on the prior pin; no macOS builder hosts. | [Pinned macOS procedure](references/macos-onboarding.md) |
 | Starting or re-arming Main's wait, recovering a lost delivery, or triaging relays | Use one bound Run Delivery, and process the whole batch before acknowledging it. | [Main startup and inbox](references/main-inbox.md) |
 | Proposing or launching a task | Post the brief first; a proposal reserves nothing. | [Brief, propose, launch](#brief-propose-launch) and [quota and PARK](references/quota-and-park.md) |
 | Opening a task, carrying a prerequisite, asking Main, or resuming after a decision | A builder stays unbound; use the canonical task thread, not a second decision channel. | [Builder execution and decisions](references/builder-threads.md) |

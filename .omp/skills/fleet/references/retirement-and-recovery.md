@@ -77,7 +77,9 @@ project's launcher/supervisor: fast-forwarding it deploys behavior immediately.
 Before updating shared code or changing launch/supervisor/admission behavior,
 Main announces exact change/head/risk to **every affected project's Main**, offers
 per-project pinning, and coordinates rollout/rollback and owner-only approvals.
-Do not change other projects, restart shared services or imply installation from
+Keep live legacy projects pinned until they complete the
+[cutover prerequisite](onboarding.md). Do not change other projects, restart
+shared services or imply installation from
 merge alone. Verify actual deployed CLI/service/browser and report receipts.
 
 For a completed investigation, the no-PR proof is Pad OLD done plus OLD's

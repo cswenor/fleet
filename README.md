@@ -28,6 +28,9 @@ The committed host binding has no credentials; private supervisor config is
 
 ## Adopting fleet in a project
 
+Existing projects: read the [upgrade and cutover guard](#install-and-inspect)
+before copying the skill or changing the installed Fleet revision.
+
 Copy [fleet.example.yml](fleet.example.yml) and adopt
 [the decision-rights template](templates/AGENTS.decision-rights.md) in the project's
 AGENTS instructions. Fill its project, Main Run, approval-record, reviewer, CI and
@@ -136,6 +139,12 @@ evidence is not disarmed/dequeued. Overall `checks_conclusion` is diagnostic,
 of merge actor; a queued or auto-merge-armed PR does not qualify.
 
 ## Install and inspect
+
+For an existing project in `lane_log: legacy` (also the default when omitted),
+do not upgrade, reinstall or rename using current Fleet. On Linux, Main first
+quiesces, drains and dispositions legacy state with the [pinned prior revision
+and cutover runbook](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
+Builder hosts are Linux-only; existing macOS installs stay on their prior pin.
 
 ```sh
 pipx install .
@@ -335,23 +344,23 @@ python3 -m unittest discover -s tests -v
 
 ## Supervisor and launch
 
+[Cut over legacy projects on the pinned prior revision](docs/main/lane-cutover.md)
+before upgrading, reinstalling or renaming. On Linux in `lane_log: log`:
+
 ```sh
 fleet serve --once --no-deliver  # collect/baseline without inbox delivery
-fleet serve                    # foreground, durable inbox relay enabled
-fleet install-service          # starts user service, delivery OFF
-fleet install-service --deliver
-fleet next --json              # proposal only; Main confirms every launch
+fleet serve --no-deliver         # foreground observation only
+fleet install-service            # new log-mode unit only; no --deliver
+fleet next --json                # proposal only; Main confirms every launch
 fleet launch TASK-123 --slot /path/to/slot-a
-fleet restart TASK-124 --slot /path/to/slot-a --finished-ref TASK-123
-fleet watch-pr 42               # run with the agent's async shell facility
+fleet watch-pr 42                 # run with the agent's async shell facility
 ```
 
-From source, `python3 -m fleet.cli --config /absolute/project/fleet.yml
-install-service` also installs `~/.local/bin/fleet` pointing at this checkout.
-Keep that checkout at a stable path and install system PyYAML first. Service name:
-`fleet-owner-project.service`. Inspect with `systemctl --user status` and
-`journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
-arguments by restarting only this supervisor, never its builders.
+The legacy source installer creates `~/.local/bin/fleet` pointing at its
+checkout. Keep that checkout pinned until legacy cleanup is complete.
+Service name: `fleet-owner-project.service`. Inspect with `systemctl --user status` and
+`journalctl --user -u fleet-owner-project.service`. The legacy installer
+behavior below is for prior pinned Fleet, not an upgrade path.
 On Linux, legacy installation compares the shell's `XDG_CONFIG_HOME` with the
 user manager's service environment (if unset, `$HOME/.config`). It refuses
 before writing if they disagree, if systemd resolves the name to a different
@@ -395,26 +404,21 @@ interruption during cleanup are out of scope.
 During provisioning, do not edit or reload the unit's definition or change its
 dependency graph, including by starting an incumbent that would add a dependency
 on the new name.
-For existing services use the
-[cutover runbook](docs/main/lane-cutover.md#import-verify-then-switch).
+For existing services use the [installation runbook](docs/main/installation.md).
 
 ### macOS host (TASK-36)
 
-macOS installation and actual Mac/Orca runtime acceptance are complete; see
-[TASK-36 runtime receipts](docs/ROADMAP.md#task-36--macos-host-support) and the
-[platform audit](docs/macos-audit.md). Runner tests or these scratch receipts
-are not rollout approval. Linux keeps its systemd backend.
+macOS is not a builder host. Existing installations stay on their prior
+pinned Fleet revision; do not upgrade, reinstall or rename them using
+current Fleet. The commands below document the pinned LaunchAgent only.
+See [historical TASK-36 receipts](docs/ROADMAP.md#task-36--macos-host-support).
 
 Use Python >=3.11, PyYAML, `omp`, authenticated `gh`/`pad`, and the installed
 Orca CLI. Set an absolute `orca:` config path or `ORCA_CLI_COMMAND` when it is
 not on PATH. Automatic discovery uses `orca` on macOS, `orca-ide` on Linux
 (never Linux's bare `orca` screen reader). Preserve these executables in the
 installing shell's PATH; launchd inherits only that PATH, not caller tokens.
-Use actual Mac checkout/lane paths, not the committed Linux host binding.
-Set reusable zsh lanes to a supported explicit prompt, e.g.
-`PROMPT='%n@%m:%~%% '`. Themes with prompt hooks may overwrite this assignment;
-an owned scratch lane can use `exec zsh -f` before setting it, without changing
-user dotfiles. Unknown/custom prompts remain occupied, never guessed idle.
+Use actual Mac checkout paths, not the committed Linux host binding.
 
 ```sh
 fleet --config /absolute/project/fleet.yml install-service \
@@ -446,17 +450,8 @@ existing Linux units/drop-ins and default installation output are unchanged.
 Keep token files outside Git. State still uses `XDG_STATE_HOME` / `~/.local/state`;
 no implicit migration to Library paths.
 
-Automatic `fleet restart` on macOS **refuses**: stock ps/lsof metadata has not
-proved equivalent exact argv/foreground/terminal-routing ownership. Main must
-positively verify manual retirement and reconcile the exact receipt; no forced
-exit or retry. `python3 -m fleet.orca_capture` saves a private **partial** snapshot
-with native Orca metadata and allowlisted LaunchAgent state, null boot ID and
-explicit process/boot evidence errors (exit 1). It neither crashes on missing
-procfs nor claims absent processes exited. It is not a Mac restart GO.
-
-Each host adoption still requires owner-approved actual Mac proof: service
-active/reinstall, status/may-start, fresh launch with actual Sol-medium events,
-safe restart refusal/manual reconciliation, partial capture and real wait delivery.
+Historical builder acceptance does not authorize new macOS builders. Main
+coordinates disposition of outstanding legacy state on the prior pin.
 
 ### Private process capture
 
@@ -542,8 +537,9 @@ The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
 Each command requires a live GitHub.com ID that matches a fresh supervisor
 snapshot. A failed check leaves state untouched.
 Designations from another repository or a legacy unbound list are ignored.
-For this upgrade, back up `critical-path.json` and restart the project's
-supervisor with owner approval before using `critical-path add` or `remove`.
+For this historical schema change on pinned legacy Fleet, back up
+`critical-path.json` and obtain owner approval before restarting the project
+supervisor. For a current Fleet upgrade, use the [pinned cutover](docs/main/lane-cutover.md).
 On downgrade, restore the backup before starting the older supervisor.
 Re-add any still-relevant legacy PRs after upgrading. Listed open PRs use
 `urgent.critical_path_stall_minutes` (positive finite, default 60) instead of
@@ -1733,10 +1729,10 @@ fleet --config ~/.config/fleet/central.yml central-install-service \
 systemctl --user status fleet-central.service
 ```
 
-Re-run the same installer after upgrading the fleet package (or fast-forwarding
-the stable source checkout). It reloads/restarts only central; the original
-`install-service` command still installs per-project supervisors. Source installs
-keep using the stable checkout selected by `~/.local/bin/fleet`. For foreground
+Re-run the same installer after upgrading Central from its own pin. Do not
+fast-forward a checkout or replace a package shared by a legacy supervisor:
+follow the [pinned cutover first](docs/main/lane-cutover.md). The Central
+installer reloads/restarts only Central. For foreground
 operation, load the private environment without tracing and run `fleet --config
 /absolute/central.yml central-serve`.
 The central installer waits up to 10 seconds for the local HTTP page to respond
@@ -1753,8 +1749,9 @@ sudo tailscale serve --bg --yes --https=8443 http://127.0.0.1:8787
 
 Use the printed `https://host.tailnet.ts.net:8443/snapshots` as each daemon's
 `status.url`, and its matching environment name as `status.token_env`. Load that
-daemon's token through a private systemd EnvironmentFile drop-in, then reload/
-restart its supervisor. Do not use Funnel or expose the backend publicly.
+daemon's token through a private systemd EnvironmentFile drop-in. For its
+approved reload/restart, follow the [project installation runbook](docs/main/installation.md).
+Do not use Funnel or expose the backend publicly.
 Tailscale Serve handles certificate renewal and binds the external frontend to
 the Tailscale interface; viewing trusts tailnet membership/ACLs, not a browser
 bearer credential. Direct host binding is restricted to loopback/Tailscale IPv4;

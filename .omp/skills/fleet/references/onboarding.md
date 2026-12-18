@@ -1,10 +1,16 @@
 # Onboard / update a project
 
 For a brand-new Linux project, use [ship-first setup](#setting-up-a-new-project).
-For an existing project, preserve its decision rights, local customization and
-lane history. Owner chooses the project and rollout. No public registry
-publication without owner approval. Use the Fleet source checkout and a clean
-target project:
+Builder hosts are Linux-only. For an existing project with `lane_log: legacy`
+(including an omitted setting), **stop before upgrading, reinstalling or
+renaming**. On Linux, quiesce, drain and disposition legacy state with the
+[pinned prior Fleet revision](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority),
+then finish the cutover before using current Fleet. Existing macOS
+installations stay on their prior pinned revision.
+
+Preserve the project's decision rights, local customization and lane history.
+Owner chooses the project and rollout. No public registry publication without
+owner approval. Use the Fleet source checkout and a clean target project:
 
 ```sh
 mkdir -p /path/to/project/.omp/skills/fleet
@@ -60,17 +66,11 @@ File existence alone is not proof.
    every configured `autoRedeem*` to be `no`. Arrange authorized corrections
    before starting sessions; see [saved reset policy](quota-and-park.md)
    for processes still running a replaced binary.
-6. **Legacy only:** Run `fleet status`, `fleet may-start --json`, then approved
-   `fleet install-service` (delivery off). On Linux verify
-   `systemctl --user is-active fleet-owner-project.service`; on macOS use the
-   [LaunchAgent running-state and PID check](macos-onboarding.md). On both,
-   verify a fresh snapshot and real CLI state, not just unit creation. Enable
-   delivery with `install-service --deliver` only after Main's receiving wait
-   is proven. This restarts that supervisor, not Orca/builders; obtain required
-   project approval. Optional central ingestion/browser proof is separate;
-   central outage must not stop local supervision.
-
-On macOS also apply the [platform-specific steps](macos-onboarding.md).
+6. For an existing Linux log-mode project, keep the observation-only unit
+   (`serve --no-deliver`). Do not reinstall it. Use the [unit configuration
+   and verification steps](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch)
+   for an approved project-only restart, or the [log-mode rename runbook](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed)
+   for a rename. On macOS use the [pinned host procedure](macos-onboarding.md).
 
 ## Setting up a new project
 

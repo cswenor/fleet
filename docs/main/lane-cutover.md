@@ -1,17 +1,19 @@
 # Cut over a Fleet project to lane logs
 
-Main executes this in a project-specific, owner-approved window, from the
-configured Run-bound terminal. Use one pinned Fleet revision for CLI and
-supervisor. This is not a shared Orca restart. Log mode does not provide full
-legacy parity: `next` only proposes work and `restart` is unavailable; `serve --no-deliver` is
-observation-only. [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
-require explicit opt-in.
-Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or relays.
-Main monitors [PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
-in the supervisor snapshot and live GitHub: log mode does not run legacy
-stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
+Main runs this from the bound terminal in an owner-approved project window.
+Do not restart shared Orca. Log mode has no `restart`, decision wake, automatic
+PARK or PR relays. Builders use bounded decision waits and `watch-pr`; Main
+checks [PR activity and queues](../design/lane-event-log.md#manual-pr-notice-fallback).
+`serve --no-deliver` only observes; [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
+are opt-in.
 
 ## Quiesce and retire under legacy authority
+
+Pin the legacy CLI and supervisor to
+[`b4e82660f2c3b2a1da9dc1c3eff99fdf2913a796`](https://github.com/cswenor/fleet/commit/b4e82660f2c3b2a1da9dc1c3eff99fdf2913a796)
+for legacy cleanup and attestation. Do not upgrade, reinstall or rename
+until [import and switch](#import-verify-then-switch) completes. This procedure
+and builder hosts are Linux-only; existing macOS installs keep their prior pin.
 
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
@@ -23,9 +25,9 @@ stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
    Verify the service is inactive and in-flight writers and native actions
    are settled. Save the original config, service definition/drop-ins and
    state privately. Keep `lane_log: legacy` or its default throughout cleanup
-   and use only the repository's canonical private config for live legacy state.
-   Take the [historical mail inventory](#disposition-historical-mail) after
-   writers and native actions settle, while frozen and before closing any pane.
+   and use only the repository's canonical private config. [Inventory historical
+   mail](#disposition-historical-mail) while frozen, after writers and native
+   actions settle and before closing panes.
 2. Do not use `restart` for this: it launches a replacement. For each finished
    or durably parked builder, prove its exact launch/terminal/incarnation,
    positive idle empty composer and foreground OMP/session lease. Follow the
@@ -33,10 +35,9 @@ stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
    one `/exit` submission, exact OMP process exit, then a confirmed clean shell
    of the same incarnation. Record `fleet --config "$CONFIG" reconcile --slot
    "$SLOT" --launch "$ID" --evidence "$EXIT_PROOF"` **before** closing that
-   exact verified shell. For a lane without a launch receipt, use the
-   [unused shell check](#close-a-proven-unused-shell) instead. Fresh stock
-   Orca inventory must show one exact worktree registration and no panes in
-   every configured slot.
+   exact shell. For a lane without a launch receipt, use the
+   [unused shell check](#close-a-proven-unused-shell). Require fresh stock Orca
+   inventory with one registration and no panes per configured slot.
 
 ### Close a proven unused shell
 

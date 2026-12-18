@@ -134,6 +134,10 @@ earlier cached reply.
 
 ### Pending legacy decisions across a Fleet upgrade
 
+This is decision cleanup, not upgrade authorization. Follow the
+[pinned lane cutover](lane-cutover.md#quiesce-and-retire-under-legacy-authority)
+before activating current Fleet; draining replies alone does not clear a lane.
+
 Before upgrading Fleet, drain pending legacy decisions and confirm the replies
 are recorded on Pad. Legacy compaction keeps at most one cached reply per
 question. A cached status, competing reply, or stale coordinator config can
