@@ -134,11 +134,15 @@ Missing terminal, transport loss or a stale shell screen is not exit proof.
 For log-mode retirement, never type into the builder's pane during Main's
 retirement. Fleet's empty-composer check is point-in-time; a draft typed
 afterward may be submitted.
-For a same-ref merged piece in log mode, Main uses ordinary `retire --pr N`,
-then `launch REF --slot SLOT --continue-merged` in the same slot. Fleet checks
-the retired launch's recorded same-ref FRESH-READY for that PR and its concrete
-post-merge Pad handoff, then prepares a separate task branch. This is not PARK
-resume and does not change ordinary `launch` or `next`.
+For a same-ref merged piece in log mode, check the project Fleet config before
+running `retire --pr N`. If either `hooks.before_launch` or `hooks.after_launch`
+is configured, `--continue-merged` will refuse and ordinary `launch` cannot
+reuse the just-retired ref. Choose an eligible different ref or escalate to
+Fleet Main before retiring. With neither hook configured, use ordinary
+`retire --pr N`, then `launch REF --slot SLOT --continue-merged` in the same
+slot. Fleet checks the retired launch's recorded same-ref FRESH-READY for that
+PR and its concrete post-merge Pad handoff, then prepares a separate task
+branch. This is not PARK resume and does not change ordinary `launch` or `next`.
 
 ### Builder exited outside Fleet
 

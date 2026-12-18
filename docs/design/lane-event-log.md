@@ -439,10 +439,14 @@ Run and the canonical result ID before input. This does not change `thread ready
 `launch` is a separate Main decision with full launch admission.
 Do not launch until retirement or reconcile reports `FREE`. Ordinary launch
 and `next` still require a different eligible task while the released completion
-blocks the old ref. For a merged piece, Main can explicitly use
-`launch REF --slot SLOT --continue-merged` in the same slot after ordinary
-`retire --pr N`. Fleet requires the retired launch's recorded same-ref
-FRESH-READY for that exact PR and its concrete post-merge Pad handoff. The
+blocks the old ref. For a merged piece, check the project config **before**
+`retire --pr N`: if `hooks.before_launch` or `hooks.after_launch` is configured,
+choose an eligible different ref or escalate to Fleet Main before retiring.
+Fleet refuses `--continue-merged` with either hook; it does not skip hooks.
+Otherwise Main can use ordinary `retire --pr N`, then
+`launch REF --slot SLOT --continue-merged` in the same slot.
+Fleet requires the retired launch's recorded same-ref FRESH-READY for that exact
+PR and its concrete post-merge Pad handoff. The
 action line needs an ASCII letter outside angle fields; `1. <action>` does
 not count. Fleet verifies that fetched GitHub `main` contains the PR's merge
 commit and pins the base of a separate `task-N-piece-<retired-launch-id>`
@@ -450,8 +454,8 @@ branch. The outgoing HEAD must match the retired PR head or be an ancestor
 of the pinned base; stale remote-tracking refs do not count. A retry accepts
 the prepared branch only at its pinned base. Finish or abort any in-progress
 Git operation before launching, even when no checkout switch is needed.
-Investigation, attestation and PARK do not qualify. Configured launch hooks
-withhold this path. For a completed PARK, Main can instead use
+Investigation, attestation and PARK do not qualify. For a completed PARK,
+Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
 with the recorded Fleet branch already checked out. Fleet refuses if
 `before_launch` or `after_launch` is configured; it does not skip those hooks.
