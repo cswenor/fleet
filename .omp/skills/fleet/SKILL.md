@@ -19,7 +19,9 @@ not an assumed Linux binary. Load orca-cli/orchestration before native operation
 Never print credentials, provider identities, environments or sensitive deploy logs.
 
 **Contact:** For infra, models, DNS, tokens, or a non-blocking question for Chris,
-reach Hestia (Chris's assistant) with `orca orchestration send --to run:run_e285f5071e94`.
+reach Hestia (Chris's assistant) with `orca orchestration send --to run:run_e285f5071e94`
+on her Orca runtime. From another runtime or if the address fails, ask your
+project Main for the current route (project Mains ask Fleet Main).
 Hestia never mails secrets: she installs them as `dev` with mode `0600` and shares
 the path. Never paste secrets into mail. Keep Fleet decisions in their task thread.
 
