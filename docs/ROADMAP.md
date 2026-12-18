@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-575:** The read-only [shadow metrics collector](../README.md#shadow-review-metrics)
+reports results and missing records for explicit PR/head cohorts, without
+counting unenrolled PRs on the same head. V1 supplies counts and check/attempt
+join keys; TASK-576 tracks adding per-finding evidence at the producer.
+
 **TASK-540 (2c-1):** Fleet removes the legacy supervisor's PR, Actions and
 merge-group transition mail and GitHub-budget reminder, including queued
 retries. `watch-pr`, GitHub budget enforcement and snapshot evidence are
