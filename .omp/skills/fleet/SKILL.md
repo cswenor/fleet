@@ -99,7 +99,7 @@ you are about to do. Project policy still takes precedence as described above.
 
 | When you are… | The rule that applies | Open |
 |---|---|---|
-| Setting up a new project | Main makes ordinary setup decisions; pin saved resets off before any project session. | [Ship-first setup](references/onboarding.md#setting-up-a-new-project) |
+| Setting up Fleet for the first time | Pin saved resets off; use empty log bootstrap only when there is no prior Fleet state or supervisor. | [New repository](references/onboarding.md#setting-up-a-new-project) or [existing repository](references/onboarding.md#adopting-an-existing-repository) |
 | Installing or updating Fleet in a project | Copy the entire Fleet skill folder and unchanged review overlay; do not overwrite project policy. | [Onboarding and discovery](references/onboarding.md) |
 | Installing or proving Fleet on a Mac | CI is not actual-host acceptance; automatic retirement still requires unsupported exact proof and refuses on macOS. | [Common onboarding](references/onboarding.md) and [macOS onboarding](references/macos-onboarding.md) |
 | Starting or re-arming Main's wait, recovering a lost delivery, or triaging relays | Use one bound Run Delivery, and process the whole batch before acknowledging it. | [Main startup and inbox](references/main-inbox.md) |

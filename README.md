@@ -28,28 +28,11 @@ The committed host binding has no credentials; private supervisor config is
 
 ## Adopting fleet in a project
 
-For new builder setups, use Linux with explicit `lane_log: log` and follow
-[log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project).
-For an existing repository adopting Fleet for the first time, keep its existing
-repository and policy; use the lane registration, empty-state bootstrap and
-service steps from that procedure. To migrate prior legacy state, use the
-[cutover runbook](docs/main/lane-cutover.md) on a pinned prior revision that
-accepts legacy configs.
-
-Copy [fleet.example.yml](fleet.example.yml), fill the project and private bindings,
-and use the log-mode instructions from onboarding. The
-[decision-rights template](templates/AGENTS.decision-rights.md) illustrates policy
-bindings; its legacy command examples are not log-mode onboarding steps.
-Point `builder.rules_file` at those instructions. Keep project-specific policy in
-AGENTS/config, not fleet code. Builders own task-internal implementation, Main
-owns scope/public contracts, and the owner retains budget/reset/rollout authority.
-Record owner approval before saved-reset spend; self-merge only after independent
-review and green final-head CI. No review bot or automatic dispatch is assumed.
-
-Install the generic [Fleet workflow skill](.omp/skills/fleet/SKILL.md) and stock
-review overlay into each adopted project. The skill contains the complete
-onboarding checklist, Main/builder workflow, publication gates, deployment policy
-and restart recovery; it uses project bindings rather than fleet's host names.
+Use the [Fleet onboarding guide](.omp/skills/fleet/references/onboarding.md):
+start with [a new repository](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+or [first adoption of an existing repository](.omp/skills/fleet/references/onboarding.md#adopting-an-existing-repository).
+Both lead to one Linux log-mode bootstrap. Prior legacy Fleet state instead
+requires [cutover](docs/main/lane-cutover.md) on a pinned legacy build.
 
 ### Publication policy
 
@@ -145,37 +128,10 @@ of merge actor; a queued or auto-merge-armed PR does not qualify.
 
 ## Install and inspect
 
-Current Fleet refuses `lane_log: legacy` project configs; run cutover on a pinned prior revision per [docs/main/lane-cutover.md](docs/main/lane-cutover.md).
-
-```sh
-pipx install .
-# Inspect existing target files first; preserve project-local customization.
-mkdir -p /path/to/project/.omp/skills/fleet
-cp -R .omp/skills/fleet/. /path/to/project/.omp/skills/fleet/
-cp .omp/unadvised-review.yml /path/to/project/.omp/unadvised-review.yml
-cp -n fleet.example.yml /path/to/project/fleet.yml
-# Fill project bindings and keep lane_log: log. Then follow log-mode onboarding
-# to initialize the lane logs before inspecting status or may-start.
-```
-
-After [log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
-initializes the logs, inspect with `fleet --config "$CONFIG" status --json`
-and `fleet --config "$CONFIG" may-start --json` using the same private config.
-
-Without pipx, use a virtual environment and `pip install .`. On Debian install
-`python3-venv` first. After lane initialization, to inspect from source with system PyYAML:
-`python3 -m fleet.cli --config /absolute/path/fleet.yml status`.
-
-Run the copies from the reviewed Fleet source checkout. On update, repeat only
-the skill/overlay copies after inspecting local differences; never overwrite
-configured `fleet.yml`, project instructions or private settings. Commit the
-entire `.omp/skills/fleet/` directory, including `references/`, plus
-`.omp/unadvised-review.yml` in the target project. Copies pin policy to the
-adopted version; no moving symlinks, installer code or public skill registry
-are required.
-`omp skill` manages registry packages, `omp plugin` manages plugins, and
-`orca skills install/update` manages bundled Orca skills; none is needed for this
-plain project-local skill plus separate config overlay.
+Follow [Adopting Fleet](#adopting-fleet-in-a-project) to install, fill
+[fleet.example.yml](fleet.example.yml) and initialize the lane logs. Then use
+the same private config to run `fleet --config "$CONFIG" status --json` and
+`fleet --config "$CONFIG" may-start --json`.
 
 Registry publication is planned but unavailable until the owner obtains Stencil
 registry access (TASK-43). Version metadata `0.1.0` does not mean a package has
@@ -185,15 +141,8 @@ Keep the copied skill and overlay byte-identical. If the target formatter would
 rewrite them, exclude just these vendored files using its existing vendor-ignore
 convention; continue checking all project-authored policy and configuration.
 
-Prove stock discovery with a **fresh** omp session in a fresh checkout of
-the target project. Ask how a Fleet builder requests a decision and publishes
-safely, without naming the skill. Retain the successful skill and routed
-reference reads, along with the answer. Configure effective reset
-auto-redemption to `no` for both providers before sessions start (see the skill);
-existing running sessions may retain old settings. Then complete the private
-config, Run binding, supervisor and actual delivery checks in the skill.
-Installing policy files does not start services, bind a builder Run, authorize
-rollout, or prove central ingestion.
+Use the onboarding guide to verify fresh project-local skill discovery and
+the supervisor. Copying policy files alone does not activate anything.
 
 `fleet.yml` version 1 is illustrated in `fleet.example.yml`. `builder.model` is
 the launch selector, including `@role` if desired; `resolved_model` is the exact
@@ -332,8 +281,8 @@ python3 -m unittest discover -s tests -v
 
 ## Supervisor and launch
 
-For a fresh Linux setup, keep `lane_log: log` and run `install-service` only
-once via [log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project).
+For a first Linux install, run `install-service` only through
+[log-mode bootstrap](.omp/skills/fleet/references/onboarding.md#bootstrap-log-mode).
 After verifying the fresh supervisor snapshot, bound Main confirms each
 `fleet --config "$CONFIG" launch TASK-123 --slot /path/to/slot-a`. Builders arm
 `watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
@@ -1647,9 +1596,24 @@ sudo tailscale serve --bg --yes --https=8443 http://127.0.0.1:8787
 ```
 
 Use the printed `https://host.tailnet.ts.net:8443/snapshots` as each daemon's
-`status.url`, and its matching environment name as `status.token_env`. Load that
-daemon's token through a private systemd EnvironmentFile drop-in, then reload/
-restart its supervisor. Do not use Funnel or expose the backend publicly.
+`status.url` and set `status.token_env` to the name used in its private mode-0600
+token file. For a **new** supervisor in [log-mode bootstrap](.omp/skills/fleet/references/onboarding.md#bootstrap-log-mode),
+run `fleet --config "$CONFIG" install-service --environment-file "$TOKEN_FILE"`
+instead of the plain install (use an absolute token-file path).
+For an **existing log-mode** supervisor, preserve its EnvironmentFile or add an
+`EnvironmentFile=` drop-in; do not rerun the installer.
+
+The installer does not turn on Central pushes. In this project's `lane-log.conf`
+drop-in, retain the empty `ExecStart=` reset and append `--push-status` to the
+existing nonempty `ExecStart` command, preserving `serve --no-deliver` and all
+other arguments, including any pinned state home. With approved service
+changes, run `systemctl --user daemon-reload` and restart only this project's
+unit. Check its effective `ExecStart`, active status and fresh local snapshot.
+Then verify Central shows a new receipt for this exact repository with both
+collection and receipt times after activation. Old history, local observation
+and an active unit are not proof that Central received anything.
+
+Do not use Funnel or expose the backend publicly.
 Tailscale Serve handles certificate renewal and binds the external frontend to
 the Tailscale interface; viewing trusts tailnet membership/ACLs, not a browser
 bearer credential. Direct host binding is restricted to loopback/Tailscale IPv4;

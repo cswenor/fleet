@@ -61,5 +61,5 @@ legacy `autoRedeem: 'no'` pins. A current CLI omitting a legacy key does not pro
 running session is safe: older binaries can still honor it. On Linux, run
 `readlink /proc/<pid>/exe` for each long-running omp session. A `(deleted)` suffix
 means it is still running a replaced binary; coordinate a safe restart after
-checking both effective and raw settings as in [onboarding](onboarding.md), step 5. Neither
+checking [effective and raw omp settings](onboarding.md#check-omp-before-starting-sessions). Neither
 upgrading the binary nor editing config proves a running session reloaded it.
