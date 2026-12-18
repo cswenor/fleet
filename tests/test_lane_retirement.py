@@ -942,6 +942,7 @@ class LaneRetirementTests(unittest.TestCase):
             state.write(self.c, name, attempt)
             for bad_note in (note | {'id': 'other'}, note | {'item_id': 'other'},
                              note | {'body': 'TASK-1 handoff: Next-Action: TBD'},
+                             note | {'body': 'TASK-1 handoff: Next-Action: <action>\nShip the second piece'},
                              note | {'created_at': datetime.fromtimestamp(
                                  self.merge['merged_at'] + 59, timezone.utc).isoformat()}):
                 comments.return_value = [bad_note]

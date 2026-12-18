@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from . import dispatcher
 from .commands import CommandError, gh, json_run, run
 from .lanelog import Snapshot
-from .restart import _timestamp
+from .restart import _has_handoff_action, _timestamp
 
 _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
@@ -196,9 +196,11 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
     return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}
 
 
-def _has_concrete_action(action):
+def _has_concrete_action(action, *, reject_angle_fields=False):
     # Only the declaration line counts; context below it cannot supply the action.
     first = next(iter(action.splitlines()), '')
+    if reject_angle_fields and not _has_handoff_action(first.strip()):
+        return False
     # Non-ASCII characters and markup are word separators. Any listed
     # marker vetoes the line, even when it also contains real action text.
     normalized = _ACTION_SEPARATOR.sub(' ', first).lower()
@@ -206,7 +208,7 @@ def _has_concrete_action(action):
 
 
 def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float, comment_id=None):
-    """Check a NEXT declaration in the original Pad workspace after the selected proof."""
+    """Check NEXT in the original Pad workspace; a recorded continuation needs text outside angle fields."""
     request = lane.request
     workspace_id = request.get('pad_workspace_id')
     if request.get('pad_workspace') != c['pad_workspace'] or not workspace_id:
@@ -223,7 +225,8 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float, comment
                                        or comment.get('item_id') != request.get('pad_item_id')):
             continue
         body = comment['body']
-        if (body.startswith(prefix) and _has_concrete_action(body[len(prefix):])
+        if (body.startswith(prefix)
+                and _has_concrete_action(body[len(prefix):], reject_angle_fields=comment_id is not None)
                 and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
             return comment['id']
     raise ValueError(f'no structured handoff with a concrete Next-Action on {next_ref} '
