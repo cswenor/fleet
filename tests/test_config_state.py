@@ -1,16 +1,19 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import yaml
 
-from fleet import config, lane_import, lanelog, state
+from fleet import cli, config, lane_import, lanelog, state
 
 
 class ConfigStateTests(unittest.TestCase):
@@ -39,7 +42,7 @@ class ConfigStateTests(unittest.TestCase):
         for case, document, location in (
             ('scanner', b'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
             ('reader', b'version: 1\r\nprivate: FAKE_SECRET\x00\n', ' at line 2, column 21'),
-            ('encoding', b'version: 1\r\nprivate: FAKE_SECRET\xc3\xa9\xff\n', ' at line 2, column 22'),
+            ('encoding', b'version: 1\r\nprivate: FAKE_SECRET\xc3\xa9\xff\n', ': invalid text encoding'),
             ('scalar', b'version: 1\nprivate: !!bool FAKE_SECRET\n', ''),
             ('mapping', b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
             ('timestamp', b'version: 1\nprivate: !!timestamp {=: FAKE_SECRET}\n', ''),
@@ -55,6 +58,17 @@ class ConfigStateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, '')
                 self.assertEqual(result.stderr, f'fleet: invalid YAML in {str(self.path)!r}{location}\n')
+
+    def test_cli_undecodable_cp1252_does_not_report_coordinates(self):
+        self.path.write_bytes(b'version: 1\nprivate: FAKE_SECRET\x85x\x81\n')
+        argv = ['fleet', '--config', str(self.path), 'status', '--lane-log', '--json']
+        with (patch('sys.argv', argv),
+              patch.object(config, 'flags', SimpleNamespace(utf8_mode=False)),
+              patch.object(config.locale, 'getencoding', return_value='cp1252'),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual(err.getvalue(), f'fleet: invalid YAML in {str(self.path)!r}: invalid text encoding\n')
 
     def test_project_configs_require_explicit_log_mode(self):
         for mode in ('legacy', None):

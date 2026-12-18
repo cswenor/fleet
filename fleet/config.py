@@ -6,6 +6,7 @@ import math
 import re
 import shutil
 import sys
+from sys import flags
 import yaml
 
 from .state import project_path
@@ -141,12 +142,9 @@ def _yaml_input_location(error, text):
     mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
     if mark is not None:
         return mark.line + 1, mark.column + 1
-    if isinstance(error, yaml.reader.ReaderError) and text is not None:
-        prefix = text[:error.position]
-    elif isinstance(error, UnicodeDecodeError):
-        prefix = error.object[:error.start].decode(error.encoding, errors='ignore')
-    else:
+    if not isinstance(error, yaml.reader.ReaderError):
         return None
+    prefix = text[:error.position]
     # Match universal newlines and YAML's additional line breaks.
     line, end = 1, 0
     for match in re.finditer(r'\r\n|[\n\r\x85\u2028\u2029]', prefix):
@@ -159,11 +157,14 @@ def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     raw = path.read_bytes()
     # Retain Path.read_text()'s default encoding and universal newlines.
-    encoding = 'utf-8' if sys.flags.utf8_mode else locale.getencoding()
-    text = None
+    encoding = 'utf-8' if flags.utf8_mode else locale.getencoding()
     try:
-        text = raw.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
-        del raw
+        text = raw.decode(encoding)
+    except UnicodeDecodeError:
+        raise ProjectYamlError(f'invalid YAML in {str(path)!r}: invalid text encoding') from None
+    del raw
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    try:
         c = yaml.load(text, Loader=_FleetYamlLoader)
     except _FleetYamlPolicyError:
         raise

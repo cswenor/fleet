@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -159,11 +160,15 @@ class PreflightTests(unittest.TestCase):
             (b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
             (b'version: 1\nprivate: !!timestamp {=: FAKE_SECRET}\n', ''),
             (b'version: 1\nprivate: FAKE_SECRET\x00\n', ' at line 2, column 21'),
+            (b'version: 1\nprivate: FAKE_SECRET\x85x\x81\n', ': invalid text encoding'),
         ):
             with self.subTest(location=location):
                 second.write_bytes(document)
                 with (patch('sys.argv', argv), redirect_stdout(StringIO()) as out,
-                      redirect_stderr(StringIO()) as err, patch.object(restart, '_caller'),
+                      redirect_stderr(StringIO()) as err,
+                      patch.object(config, 'flags', SimpleNamespace(utf8_mode=False)),
+                      patch.object(config.locale, 'getencoding', return_value='cp1252'),
+                      patch.object(restart, '_caller'),
                       patch.object(restart, '_notify') as notify, patch.object(restart, 'run') as mutation):
                     self.assertEqual(cli.main(), 2)
                 self.assertEqual(out.getvalue(), '')
