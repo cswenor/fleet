@@ -100,7 +100,8 @@ you are about to do. Project policy still takes precedence as described above.
 | When you are… | The rule that applies | Open |
 |---|---|---|
 | Setting up a new project | Main makes ordinary setup decisions; pin saved resets off before any project session. | [Ship-first setup](references/onboarding.md#setting-up-a-new-project) |
-| Installing, upgrading, reinstalling or renaming a Fleet project | Do not proceed on legacy lanes before pinned cleanup and cutover. | [Onboarding and discovery](references/onboarding.md) |
+| Installing, upgrading or reinstalling Fleet | Do not proceed on legacy lanes before pinned cleanup and cutover. | [Onboarding and discovery](references/onboarding.md) |
+| Renaming a Fleet project | Keep its active pin; legacy projects must cut over first. Do not use the installation checklist. | [Repo rename](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed) |
 | Maintaining an existing Fleet install on a Mac | Stay on the prior pin; no macOS builder hosts. | [Pinned macOS procedure](references/macos-onboarding.md) |
 | Starting or re-arming Main's wait, recovering a lost delivery, or triaging relays | Use one bound Run Delivery, and process the whole batch before acknowledging it. | [Main startup and inbox](references/main-inbox.md) |
 | Proposing or launching a task | Post the brief first; a proposal reserves nothing. | [Brief, propose, launch](#brief-propose-launch) and [quota and PARK](references/quota-and-park.md) |

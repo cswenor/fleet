@@ -11,6 +11,9 @@ and disposition legacy state with the
 [pinned prior Fleet revision](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority),
 then finish the cutover before using current Fleet.
 
+**Rename only:** keep the active Fleet pin. Skip the copy and package commands
+below and use the [log-mode rename runbook](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed).
+
 Preserve the project's decision rights, local customization and lane history.
 Owner chooses the project and rollout. No public registry publication without
 owner approval. Use the Fleet source checkout and a clean target project:
@@ -72,8 +75,7 @@ File existence alone is not proof.
 6. For an existing Linux log-mode project, keep the observation-only unit
    (`serve --no-deliver`). Do not reinstall it. Use the [unit configuration
    and verification steps](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch)
-   for an approved project-only restart, or the [log-mode rename runbook](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed)
-   for a rename.
+   for an approved project-only restart.
 
 ## Setting up a new project
 

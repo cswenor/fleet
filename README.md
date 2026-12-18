@@ -145,6 +145,8 @@ do not upgrade, reinstall or rename using current Fleet. On Linux, Main first
 quiesces, drains and dispositions legacy state with the [pinned prior revision
 and cutover runbook](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
 Builder hosts are Linux-only; existing macOS installs stay on their prior pin.
+For a [rename only](docs/main/installation.md#repo-moved-or-renamed), keep the
+active Fleet pin and skip the package and copy commands below.
 
 ```sh
 pipx install .

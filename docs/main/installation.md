@@ -199,8 +199,10 @@ the new project. Fleet never moves or merges the retired state automatically.
 
 ### Repo moved or renamed
 
-**Linux log mode only.** If the project is still in legacy mode (including an
-omitted setting), hold the rename. Use the [pinned cutover](lane-cutover.md)
+**Linux log mode only.** Keep the active Fleet pin for a rename; do not copy
+the skill or replace the package. Verify the installer and new unit resolve
+to that same build. If still in legacy mode (including an omitted setting),
+hold the rename. Use the [pinned cutover](lane-cutover.md)
 under the old identity to disposition legacy work before proceeding. If GitHub
 already moved the repo and outstanding work cannot be retired under its recorded
 identity, stop and escalate to Fleet Main; do not rewrite receipts.

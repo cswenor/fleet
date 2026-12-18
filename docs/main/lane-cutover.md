@@ -221,8 +221,8 @@ taking another copy. Never edit receipts to manufacture vacancy.
    Switch the private config to `lane_log: log`. Select the exact rehearsed
    candidate for the live CLI and supervisor, not the legacy pin. In the
    project unit's `lane-log.conf`, clear `ExecStart=` and use the candidate's
-   absolute pinned executable with `serve --no-deliver` (append `--push-status`
-   only for approved Central publishing). Preserve other arguments and the
+   absolute pinned executable with `serve --no-deliver --require-log-mode`
+   (add `--push-status` for approved Central publishing). Preserve other arguments and the
    environment-file drop-in; do not run `install-service`. Reload and start
    only that unit. Verify the running executable and loaded package resolve
    to the rehearsed revision, effective arguments are observation-only, the
@@ -239,12 +239,12 @@ taking another copy. Never edit receipts to manufacture vacancy.
 
 ## Roll back
 
-Before any log-mode lifecycle write or native/Pad/delivery effect, keep writers
-stopped, verify the imported sequences and legacy receipts are unchanged and
-both slots are still natively empty. With owner approval, restore the saved
-legacy config and service arguments, leaving both histories intact. Verify
-plain legacy status and a fresh snapshot before allowing legacy launch. Do not
-remove existing logs to reattempt a cutover without a new reconciled plan.
+Before any log lifecycle or native/Pad/delivery effect, keep writers frozen.
+Verify unchanged import sequences and legacy receipts, and native vacancy.
+With owner approval, restore the legacy config, CLI and service arguments.
+Verify the live CLI and running supervisor both use the legacy pin; check
+legacy status and snapshot freshness. Legacy admission needs separate owner
+approval. Preserve both histories; do not remove logs to retry cutover.
 
 After a lifecycle write or uncertain effect, stop both authorities. Reconcile
 under log authority, positively retire any new panes, and account for every
