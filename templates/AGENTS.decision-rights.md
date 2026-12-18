@@ -38,8 +38,9 @@ the same decision. Follow-ups use reply/status in the same pending native
 subthread, not a new direct question. Reports use `--type status`. Identify the
 Pad task, proposal, risk, and decision needed. Run `fleet thread wait REF` as an
 async background command. Reply in the original question thread with `orchestration reply --id`;
-the builder wait records the ruling on Pad before returning. Main escalates
-owner-only decisions to the owner and records approval before action.
+the builder wait records the ruling on Pad before returning. Main forwards
+owner-only decisions only via [Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact),
+includes that rule in every builder brief, and records approval before action.
 Enqueue is not approval or proof of wake. Proceed only with unaffected in-scope
 work while a decision is pending. Never bind a builder terminal to any Run;
 scratch Runs belong only to separate owned scratch terminals, closed after use.

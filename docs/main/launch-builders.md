@@ -12,7 +12,8 @@ The query lists task, dependency, lane and admission exclusions.
 Pad `project ready` currently returns in-progress work instead of the open queue.
 Main applies scope/budget/not-before constraints (including prose-only dates),
 chooses the task, and writes its durable brief/comment before explicit launch.
-The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
+Include the [owner-contact rule](../../.omp/skills/fleet/SKILL.md#contact) in every
+builder brief. The proposal reserves nothing. `launch` rechecks eligibility, duplicates and
 admission under its lock. If the nearest Pad PLAN changed after model selection,
 launch withholds builder input; retry to select the new plan's model and quota
 provider. This also applies to the launch after a guarded `restart`; if the old

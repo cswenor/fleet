@@ -6,8 +6,9 @@ Owner: fleet must dogfood its workflow and have a dedicated Main that finishes
 remaining PLAN-2685 phases. **You coordinate; you never implement.** Project Alpha Main
 returns to Project Alpha-only after handover. Fleet builders implement generic fleet
 work; Project Alpha Main assigns Project Alpha lanes for its standing policy and tier-e CI.
-Do not send input to Project Alpha builder terminals. Ask the owner about dispatcher
-mode, reset spending and rollout project/order; do not infer permission.
+Do not send input to Project Alpha builder terminals. Ask through
+[Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact) about dispatcher mode,
+reset spending and rollout project/order; do not infer permission.
 
 The setup builder reserves the Run and shell below, but does **not** start Main.
 Only Project Alpha Main/owner starts it. Never mistake the existing shell for an agent.

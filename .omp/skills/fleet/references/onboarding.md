@@ -76,8 +76,8 @@ On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
 One operator (Fleet Main) sets up a project; never run two setups for the same repository at once.
 
-Ask the owner only for the GitHub organization, visibility and what the
-product is (including any stated non-negotiables). Derive the repo slug and
+Ask through [Hestia's mailbox](../SKILL.md#contact) only for the GitHub
+organization, visibility and product (including any non-negotiables). Derive the repo slug and
 record those answers as scope. Default everything within that scope: Main
 chooses stack, integrations, deployment and scope within the plan. No
 owner questionnaire or launch hold for Main-owned decisions. If later work

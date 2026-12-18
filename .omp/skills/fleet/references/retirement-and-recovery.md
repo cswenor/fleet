@@ -161,8 +161,8 @@ Main context. Escalation does not transfer authority.
 
 For either recovery case, send from your Run to the current Fleet Main Run
 only after verifying the destination through an established Fleet contact or
-the owner. If you cannot verify or reach that Run, ask the owner to route the
-evidence and keep the lane occupied. Never guess a Run ID.
+[Hestia's mailbox](../SKILL.md#contact). If you cannot verify or reach that Run,
+ask Hestia to route the evidence and keep the lane occupied. Never guess a Run ID.
 
 ### Disposable builder stopped with an error
 

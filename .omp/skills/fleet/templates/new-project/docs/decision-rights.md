@@ -20,6 +20,6 @@ Decide and keep moving. Only P0/P1 findings block; log smaller issues as Pad fol
 
 Builders own focused verification and in-scope corrective work. Main owns watch coverage and verified lane retirement; neither a handoff nor rotation waives review or CI. After two blocking review rounds on the same mechanism, pause corrective pushes and ask Main to reframe; keep the task and unaffected work moving. Follow the [shared review policy](../.omp/skills/fleet/references/review-policy.md).
 
-## Batched decision gates
+## Decision requests
 
-Builders use `fleet --config {{FLEET_CONFIG}} thread question TASK-N --body TEXT` for a decision they cannot make. Include the exact ruling needed, recommendation, risk/cost, evidence and what continues while waiting. Await the original reply via bounded asynchronous `thread wait`; do not send a second decision message. Ordinary reports are status, not approval. Main resolves its own calls and takes only owner decisions to the owner.
+Builders use `fleet --config {{FLEET_CONFIG}} thread question TASK-N --body TEXT` for a decision they cannot make. Include the exact ruling needed, recommendation, risk/cost, evidence and what continues while waiting. Await the original reply via bounded asynchronous `thread wait`; do not send a second decision message. Ordinary reports are status, not approval. Main resolves its own calls, forwards owner-only decisions only via [Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact), and includes that rule in every builder brief.

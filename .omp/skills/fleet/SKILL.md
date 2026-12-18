@@ -18,12 +18,27 @@ command. `orca` below means the executable selected by the installed orca-cli sk
 not an assumed Linux binary. Load orca-cli/orchestration before native operations.
 Never print credentials, provider identities, environments or sensitive deploy logs.
 
-**Contact:** For infra, models, DNS, tokens, or a non-blocking question for Chris,
-reach Hestia (Chris's assistant) with `orca orchestration send --to run:run_e285f5071e94`
-on her Orca runtime. From another runtime or if the address fails, ask your
-project Main for the current route (project Mains ask Fleet Main).
-Hestia never mails secrets: she installs them as `dev` with mode `0600` and shares
-the path. Never paste secrets into mail. Keep Fleet decisions in their task thread.
+## Contact
+
+Reach Chris **only through Hestia's mailbox**, including for decisions, GO,
+approvals, clicks and signatures. Hestia also handles infra, models, DNS and
+tokens. Builders keep Fleet decisions in `fleet thread question` to their Main;
+Main forwards owner-only requests through Hestia.
+
+```sh
+orca orchestration send --to run:run_e285f5071e94 --type question --subject 'For Chris: <one line>' --body-file FILE
+```
+
+In `FILE`, put the question in 1–2 lines, the options, your recommendation, and
+whether work is blocked. Replace `--type question` with
+`--type escalation --priority high` only when work is actually stopped. Never
+use Orca Ask/approval dialogs, decision gates or bot chats to reach Chris.
+Keep working on unaffected tasks instead of idling for Chris's reply.
+
+Use Hestia's Orca runtime. From another runtime or if the address fails, ask your
+project Main for the current route (project Mains ask Fleet Main); do not
+contact Chris directly. Hestia never mails secrets: she installs them as `dev`
+with mode `0600` and shares the path. Never paste secrets into mail.
 
 ## Project policy precedence
 
@@ -98,7 +113,8 @@ you are about to do. Project policy still takes precedence as described above.
 
 ## Brief, propose, launch
 
-Put the full brief in the Pad task/handoff comments **before** launch:
+Put the full brief in the Pad task/handoff comments **before** launch. Include
+the [owner-contact rule](#contact) in every builder brief:
 
 ```text
 Pad-Ref: TASK-N

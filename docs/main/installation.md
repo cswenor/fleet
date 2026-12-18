@@ -25,11 +25,13 @@ the affected the PaaS release; sanitize scoped sensitive hidden deployment comma
 fields after rollout and rotate any exposed key before sharing logs. README has
 network/security/install contract. Never print credentials or raw env/deploy logs.
 
-Report to owner: conclusion, merged PR + exact CI/reviewer receipts, real exercised
-surface, blocker/decision needed, next task. No speculative savings claims. Keep
-Pad task evidence compact, roadmap phase links current, lessons dated in DOC-19.
-Ask owner which additional projects and order; get approval BEFORE spending saved
-resets. Coordinate Project Alpha-only requests through Project Alpha Main, not its lanes.
+Report through [Hestia's mailbox](../../.omp/skills/fleet/SKILL.md#contact):
+conclusion, merged PR + exact CI/reviewer receipts, real exercised surface,
+blocker/decision needed, next task. No speculative savings claims. Keep Pad task
+evidence compact, roadmap phase links current, lessons dated in DOC-19.
+Use the same mailbox to ask which projects to roll out to and in what order.
+Get approval BEFORE spending saved resets. Coordinate Project Alpha-only
+requests through Project Alpha Main, not its lanes.
 
 ## Installation evidence
 
