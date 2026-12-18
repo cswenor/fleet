@@ -168,7 +168,7 @@ def load(path, *, require_orca=True):
     except _FleetYamlPolicyError:
         raise
     except (yaml.YAMLError, AttributeError, IndexError, KeyError, OverflowError,
-            RecursionError, ValueError) as error:
+            RecursionError, TypeError, ValueError) as error:
         # PyYAML conversions can raise built-ins without carrying a mark.
         coordinates = _yaml_input_location(error, text)
         location = f' at line {coordinates[0]}, column {coordinates[1]}' if coordinates else ''

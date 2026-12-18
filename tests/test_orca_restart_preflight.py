@@ -157,6 +157,7 @@ class PreflightTests(unittest.TestCase):
         for document, location in (
             (b'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
             (b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
+            (b'version: 1\nprivate: !!timestamp {=: FAKE_SECRET}\n', ''),
             (b'version: 1\nprivate: FAKE_SECRET\x00\n', ' at line 2, column 21'),
         ):
             with self.subTest(location=location):

@@ -42,6 +42,7 @@ class ConfigStateTests(unittest.TestCase):
             ('encoding', b'version: 1\r\nprivate: FAKE_SECRET\xc3\xa9\xff\n', ' at line 2, column 22'),
             ('scalar', b'version: 1\nprivate: !!bool FAKE_SECRET\n', ''),
             ('mapping', b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
+            ('timestamp', b'version: 1\nprivate: !!timestamp {=: FAKE_SECRET}\n', ''),
             ('escape', b'version: 1\nprivate: "FAKE_SECRET\\U00110000"\n', ''),
         ):
             with self.subTest(case=case):
