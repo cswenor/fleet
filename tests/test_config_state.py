@@ -8,27 +8,50 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import config, state
+from fleet import config, lane_import, lanelog, state
 
 
 class ConfigStateTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.state = self.root / 'state' / 'fleet'
         self.path = self.root / 'fleet.yml'
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state.parent)}))
 
-    def load(self, repo):
-        self.path.write_text(yaml.safe_dump({
+    def load(self, repo, mode='log'):
+        raw = {
             'version': 1, 'repo': repo, 'root': str(self.root),
             'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
                         'rules_file': 'RULES.md', 'slots': [str(self.root)]},
             'coordinator': {'run': 'run', 'terminal': 'main'},
-        }))
+        }
+        if mode is not None:
+            raw['lane_log'] = mode
+        self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path, require_orca=False)
+
+    def test_project_configs_require_explicit_log_mode(self):
+        for mode in ('legacy', None):
+            with self.subTest(mode=mode), self.assertRaises(ValueError) as error:
+                self.load('owner/project', mode)
+            self.assertEqual(str(error.exception),
+                             'lane_log: legacy is not supported by this Fleet revision; '
+                             'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
+        self.assertEqual(self.load('owner/project')['lane_log'], 'log')
+
+    def test_log_config_imports_legacy_launch_receipt(self):
+        loaded = self.load('owner/project')
+        slot = loaded['builder']['slots'][0]
+        scratch = self.root / 'legacy-copy'
+        copy = {**loaded, '_state': str(scratch)}
+        state.write(copy, 'launches', {slot: {'id': 'old', 'ref': 'TASK-1',
+                                             'worktree': {'path': slot}}})
+        self.assertEqual(lane_import.import_legacy(loaded, scratch)[slot],
+                         {'phase': 'LEGACY_UNRESOLVED', 'seq': 1})
+        self.assertEqual(lanelog.read_snapshot(copy, slot).evidence['claims']['launches']['id'], 'old')
 
     def test_refuses_case_only_change_without_touching_state(self):
         original = self.state / 'Mixed-Owner--Mixed--Repo'

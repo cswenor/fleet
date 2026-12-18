@@ -74,7 +74,7 @@ class ReviewBotTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
-        self.root = self.base / 'repo'
+        self.root = self.base.resolve() / 'repo'
         self.root.mkdir()
         self.private = self.base / 'private'
         self.private.mkdir(mode=0o700)
@@ -97,8 +97,24 @@ class ReviewBotTests(unittest.TestCase):
     def load(self):
         self.path.write_text(yaml.safe_dump(self.raw))
         self.path.chmod(0o600)
-        c = config.load(self.path)
+        c = self.load_fixture(self.path)
         c['_state'] = str(self.private / 'state')
+        return c
+
+    def load_fixture(self, path):
+        # Historical publication activation still has unit coverage, but
+        # only an explicit log config can go through the public loader.
+        raw = yaml.safe_load(path.read_text())
+        if raw.get('lane_log') == 'log':
+            return config.load(path)
+        validation = path.with_suffix('.validation.yml')
+        validation.write_text(yaml.safe_dump({**raw, 'lane_log': 'log'}))
+        try:
+            c = config.load(validation)
+        finally:
+            validation.unlink()
+        del c['lane_log']
+        c['_path'] = str(path.resolve())
         return c
 
     def source(self):
@@ -644,7 +660,7 @@ class ReviewBotTests(unittest.TestCase):
         other_path = self.path.with_name('other.yml')
         other_path.write_bytes(self.path.read_bytes())
         other_path.chmod(0o600)
-        other = config.load(other_path)
+        other = self.load_fixture(other_path)
         other['_state'] = c['_state']
         github = self.client(c, None)
         for operation, run, module in (('init', initialize, 'apps'), ('ruleset', ruleset, 'ruleset')):
@@ -812,7 +828,7 @@ class ReviewBotTests(unittest.TestCase):
             after = yaml.safe_load(self.path.read_text())
             self.assertEqual(after['publication'], self.raw['publication'])
             self.assertEqual(after['review_bot']['apps'], self.raw['review_bot']['apps'])
-            c = config.load(self.path)
+            c = self.load_fixture(self.path)
             c['_state'] = str(self.private / 'state')
             live = self.existing(c)
             c['review_bot']['ruleset']['id'] = live['id']
@@ -962,7 +978,7 @@ class ReviewBotTests(unittest.TestCase):
                         self.assertNotIn('id', yaml.safe_load(self.path.read_text())['review_bot']['ruleset'])
                     else:
                         ruleset(c, apply=True, plan_id=plan_id, github=github)
-                        reloaded = config.load(self.path)
+                        reloaded = self.load_fixture(self.path)
                         self.assertEqual(reloaded['review_bot']['ruleset']['id'], 1009)
                         self.assertTrue(verify_live_ruleset(reloaded, github)['verified'])
 
@@ -1373,7 +1389,7 @@ class ReviewBotTests(unittest.TestCase):
                       patch('fleet.review_bot_apps.verify_installation',
                             side_effect=lambda cfg, role, _: cfg['review_bot']['apps'][role]['installation_id'])):
                     applied = initialize(c, apply=True, plan_id=dry['plan_id'], github=github)
-                    c = config.load(self.path)
+                    c = self.load_fixture(self.path)
                     c['_state'] = str(self.private / 'state')
                     plan_id = initialize(c, github=github)['plan_id']
                     repeated = initialize(c, apply=True, plan_id=plan_id, github=github)

@@ -14,10 +14,10 @@ class PublicationConfigTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'fleet.yml'
         self.raw = {
-            'version': 1, 'repo': 'owner/project', 'root': directory.name,
+            'version': 1, 'repo': 'owner/project', 'root': directory.name, 'lane_log': 'log',
             'orca': '/orca', 'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
-                        'rules_file': 'RULES.md', 'slots': [directory.name]},
+                        'rules_file': 'RULES.md', 'slots': [str(self.path.parent.resolve())]},
             'coordinator': {'run': 'run', 'terminal': 'main'},
         }
 

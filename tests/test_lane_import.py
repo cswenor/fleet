@@ -177,7 +177,7 @@ for slot in c['builder']['slots']:
         scratch.mkdir(parents=True)
         config = self.root / 'fleet.yml'
         config.write_text(json.dumps({
-            'version': 1, 'repo': 'team/fleet', 'root': str(self.root),
+            'version': 1, 'repo': 'team/fleet', 'root': str(self.root), 'lane_log': 'log',
             'orca_repo_id': 'repo', 'pad_workspace': 'test',
             'builder': {'model': 'test', 'resolved_model': 'test/model',
                         'rules_file': 'rules', 'slots': [self.a, self.b]},

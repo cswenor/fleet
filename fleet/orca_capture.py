@@ -11,7 +11,7 @@ import time
 import sys
 from . import lanelog, state
 from .commands import CommandError, orca, run
-from .config import load
+from .config import LegacyLaneConfigError, load
 from .process_identity import omp_executable
 
 
@@ -434,6 +434,9 @@ def main():
                           'terminals': len(result['terminals']), 'processes': len(result['processes']),
                           'errors': result['errors']}))
         return 1 if result['errors'] else 0
+    except LegacyLaneConfigError as error:
+        print(f'orca-capture: {error}', file=sys.stderr)
+        return 2
     except (OSError, ValueError, CommandError):
         # No raw exception text: paths, command output and JSON may contain secrets.
         print('orca-capture: capture failed; check prerequisites and use a new output directory', file=sys.stderr)

@@ -145,6 +145,8 @@ of merge actor; a queued or auto-merge-armed PR does not qualify.
 
 ## Install and inspect
 
+Current Fleet refuses `lane_log: legacy` project configs; run cutover on a pinned prior revision per [docs/main/lane-cutover.md](docs/main/lane-cutover.md).
+
 ```sh
 pipx install .
 # Inspect existing target files first; preserve project-local customization.

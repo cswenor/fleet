@@ -154,6 +154,8 @@ def _restart_service(c, plan, proof, journal):
         journal.event('restart', 'done', receipt)
         return receipt
     checked = inspect(plan, c)
+    if checked.get('legacy_config_blockers'):
+        raise PreservationError('; '.join(checked['legacy_config_blockers']))
     if checked['blockers'] or checked['target'] != target or checked['projects'] != proof['projects']:
         raise PreservationError('restart authority or project bindings changed before mutation')
     before = checked['snapshot']

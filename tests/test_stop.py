@@ -390,7 +390,7 @@ class StopTests(unittest.TestCase):
     def test_stop_check_uses_private_config_from_another_cwd(self):
         path = Path(self.slot) / "private project's config.yml"
         path.write_text(json.dumps({
-            'version': 1, 'repo': 'test/stop', 'root': self.slot,
+            'version': 1, 'repo': 'test/stop', 'root': self.slot, 'lane_log': 'log',
             'orca_repo_id': 'tree', 'pad_workspace': 'test', 'orca': '/bin/true',
             'builder': {'model': 'test/model', 'resolved_model': 'test/model',
                         'rules_file': 'rules', 'slots': [self.slot]},
@@ -399,6 +399,7 @@ class StopTests(unittest.TestCase):
                    for name in ('launches', 'threads-TASK-1')}
         with patch.dict(os.environ, XDG_STATE_HOME=self.slot):
             self.c = config.load(path)
+            self.c.pop('lane_log')  # STOP is a historical operation.
             for name, value in ledgers.items():
                 state.write(self.c, name, value)
             result = self.run_stop()
@@ -406,8 +407,10 @@ class StopTests(unittest.TestCase):
             other = Path(self.slot) / 'another checkout'
             other.mkdir()
             output = io.StringIO()
+            load_config = config.load
             with (contextlib.chdir(other), contextlib.redirect_stdout(output),
                   patch.object(sys, 'argv', command),
+                  patch.object(config, 'load', side_effect=lambda p: load_config(p) | {'lane_log': 'legacy'}),
                   patch.dict(os.environ, ORCA_TERMINAL_HANDLE='builder')):
                 self.assertEqual(cli.main(), 0)
             consumed = json.loads(output.getvalue())

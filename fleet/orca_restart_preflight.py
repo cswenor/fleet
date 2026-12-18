@@ -204,6 +204,7 @@ def _target(plan, snapshot, policy):
 def inspect(plan, c):
     """Observe service authority, coordinator bindings and pending mail; never mutate."""
     blockers, projects, loaded = [], [], []
+    legacy_config_blockers = []
     try:
         executable = c['orca']
         if not _text(executable):
@@ -228,6 +229,10 @@ def inspect(plan, c):
             unit = 'fleet-' + re.sub(r'[^a-zA-Z0-9_.-]', '-', pc['repo']) + '.service'
             entry.update(terminal=terminal, run=run_id, service=unit)
             loaded.append((entry, pc))
+        except config.LegacyLaneConfigError as error:
+            diagnostic = f"{project['name']}_project_invalid: {error}"
+            blockers.append(diagnostic)
+            legacy_config_blockers.append(diagnostic)
         except FAILURES:
             blockers.append(project['name'] + '_project_invalid')
     run_ids = list(dict.fromkeys(p['run'] for p, _ in loaded))
@@ -297,5 +302,8 @@ def inspect(plan, c):
                     for entry in recipients],
         'description': 'After native questions, poll only read-only pending Run --peek; require a complete valid inventory with count 0. Retain message-ID and consumption receipts; warn with project/Main/Run for undrained or unknown results without another notification, consuming check or ack.',
     })
-    return {'blockers': sorted(set(blockers)), 'target': target, 'snapshot': snapshot,
-            'projects': projects, 'actions': actions}
+    proof = {'blockers': sorted(set(blockers)), 'target': target, 'snapshot': snapshot,
+             'projects': projects, 'actions': actions}
+    if legacy_config_blockers:
+        proof['legacy_config_blockers'] = legacy_config_blockers
+    return proof

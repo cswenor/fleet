@@ -158,7 +158,8 @@ publication:
   review_app: ''
   hold_label: hold
   merge_method: squash # merge | squash | rebase
-# Optional Review Bot bootstrap; keep publication manual until init activates it.
+# Optional Review Bot bootstrap; init does not activate publication in log mode.
+# Keep manual mode until live rules and the hold label verify; see docs/main/review-bot.md.
 # Copy source {repository, version, commit, image} from a verified release.json;
 # never use a mutable image tag or invent App/installation receipts.
 # review_bot:

@@ -1,5 +1,7 @@
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,21 @@ class CaptureTests(unittest.TestCase):
         platform_patch = patch.object(capture.sys, 'platform', 'linux')
         platform_patch.start()
         self.addCleanup(platform_patch.stop)
+
+    def test_capture_cli_explains_legacy_refusal_without_creating_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / 'fleet.yml'
+            output = root / 'capture'
+            argv = ['orca-capture', '--config', str(config), '--out', str(output)]
+            for mode in ({}, {'lane_log': 'legacy'}):
+                with self.subTest(mode=mode), patch('sys.argv', argv), redirect_stderr(StringIO()) as err:
+                    config.write_text(json.dumps({'version': 1, 'builder': {'slots': [tmp]}, **mode}))
+                    self.assertEqual(capture.main(), 2)
+                    self.assertEqual(err.getvalue(),
+                                     'orca-capture: lane_log: legacy is not supported by this Fleet revision; '
+                                     'run cutover on a pinned prior revision (docs/main/lane-cutover.md)\n')
+                    self.assertFalse(output.exists())
 
     def test_log_census_reports_only_current_unmatched_dispatches(self):
         with tempfile.TemporaryDirectory() as tmp:

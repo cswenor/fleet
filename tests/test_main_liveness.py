@@ -399,10 +399,10 @@ class MainConfigTests(unittest.TestCase):
     def test_invalid_liveness_and_escalation(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'fleet.yml'
-            c = {'version': 1, 'repo': 'owner/project', 'root': directory,
+            c = {'version': 1, 'repo': 'owner/project', 'root': directory, 'lane_log': 'log',
                  'orca_repo_id': 'repo', 'pad_workspace': 'workspace', 'orca': '/orca',
                  'builder': {'model': 'model', 'resolved_model': 'provider/model',
-                             'rules_file': 'rules', 'slots': [directory]},
+                             'rules_file': 'rules', 'slots': [str(Path(directory).resolve())]},
                  'coordinator': {'run': 'r', 'terminal': 'main'}}
             path.write_text(yaml.safe_dump(c))
             self.assertEqual(config.load(path)['coordinator']['unknown_alert_cycles'], 3)
