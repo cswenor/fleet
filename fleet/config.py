@@ -122,6 +122,11 @@ def resolve_orca(c):
     return executable
 
 
+def require_observation_hooks(c):
+    if 'event' in c.get('hooks', {}):
+        raise ValueError('hooks.event is retired; remove it from the supervisor config')
+
+
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
     c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
@@ -299,6 +304,7 @@ def load(path, *, require_orca=True):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'coordinator.{key} must be a positive finite number')
     c.setdefault('hooks', {})
+    # Historical configs remain readable by offline import and cutover.
     for name, argv in c['hooks'].items():
         if name not in ('before_launch', 'after_launch', 'event') or not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError('hooks must be argv lists: before_launch, after_launch, event')

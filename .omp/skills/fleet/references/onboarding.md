@@ -60,15 +60,11 @@ File existence alone is not proof.
    every configured `autoRedeem*` to be `no`. Arrange authorized corrections
    before starting sessions; see [saved reset policy](quota-and-park.md)
    for processes still running a replaced binary.
-6. **Legacy only:** Run `fleet status`, `fleet may-start --json`, then approved
-   `fleet install-service` (delivery off). On Linux verify
-   `systemctl --user is-active fleet-owner-project.service`; on macOS use the
-   [LaunchAgent running-state and PID check](macos-onboarding.md). On both,
-   verify a fresh snapshot and real CLI state, not just unit creation. Enable
-   delivery with `install-service --deliver` only after Main's receiving wait
-   is proven. This restarts that supervisor, not Orca/builders; obtain required
-   project approval. Optional central ingestion/browser proof is separate;
-   central outage must not stop local supervision.
+6. Current Fleet requires `lane_log: log`. Use the
+   [pinned historical build](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority)
+   for legacy observation and other legacy runtime operations. Before running or
+   installing the current supervisor, remove the retired `hooks.event` from the
+   active config. Keep the saved legacy config for cutover and rollback.
 
 On macOS also apply the [platform-specific steps](macos-onboarding.md).
 
@@ -198,8 +194,8 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    The invoking shell and systemd user manager must resolve the same
    `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins the verified state root.
    For a brand-new Linux unit on systemd 255 or later, run
-   `fleet --config "$CONFIG" install-service`
-   without `--deliver`. Require a fresh matching supervisor snapshot before
+   `fleet --config "$CONFIG" install-service`.
+   Require a fresh matching supervisor snapshot before
    starting Main. If the service already exists, use the
    [cutover runbook](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch)
    instead; do not overwrite or restart it during new-project onboarding.

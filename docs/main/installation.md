@@ -2,11 +2,11 @@
 
 ## Install, production and reporting
 
-`fleet install-service --deliver` from the private config installs only
-`fleet-cswenor-fleet.service`, not central or Project Alpha. The private mode-0600
-`~/.config/fleet/fleet.env` supplies `FLEET_SELF_TOKEN` via a systemd drop-in.
-Never print that file or systemd's full Environment. Reinstall applies changed
-service arguments. Check active status and fresh snapshot push, not unit existence.
+Fleet's existing log-mode `fleet-cswenor-fleet.service` uses the
+[cutover runbook's observation-only `ExecStart`](lane-cutover.md#import-verify-then-switch);
+do not reinstall it. The private mode-0600 `~/.config/fleet/fleet.env` supplies
+`FLEET_SELF_TOKEN` via a systemd drop-in. Never print that file or systemd's
+full Environment. Check active status and fresh snapshot push, not unit existence.
 
 In legacy mode, maintain one active private config per repository and use its
 path for the supervisor, Main and builders. Keep backups offline. A different
@@ -42,7 +42,8 @@ requests through Project Alpha Main, not its lanes.
   passed after correction; actual CLI refused launch into the live setup lane.
   Installed `fleet --config ~/.config/fleet/fleet.yml status` returned real PRs,
   commits, queue, Sol builder, ready second-slot shell, quota and disk, no errors.
-- `fleet-cswenor-fleet.service` installed through `fleet install-service --deliver`,
+- On the historical legacy build, `fleet-cswenor-fleet.service` was installed
+  through `fleet install-service --deliver`,
   active/running, NRestarts=0; Project Alpha supervisor also remained active. Private
   fleet.yml and fleet.env mode 0600; private config equals committed host binding.
 - the central host the PaaS deployment **7cvqslleuekhbaxt1fpoobg6**, commit
@@ -83,7 +84,7 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    `XDG_STATE_HOME`. Copy every existing receipt named below from the
    quiescent source; preserve intentional absences. Never copy a live tree
    under an alias, copy existing slot logs, or omit a claim to get `FREE`.
-   Run from the checkout of the exact Fleet revision being rehearsed, with
+   Run the copy and import commands on the pinned legacy build, with
    `CONFIG` the absolute disposable legacy config and `SOURCE` its existing,
    canonical quiescent state directory. Use the source's original
    `XDG_STATE_HOME` (leave it unset if that source used the default).
@@ -114,8 +115,9 @@ and the [Main-only live cutover runbook](lane-cutover.md).
        shutil.copy2(receipt, dest)' "$CONFIG" "$SOURCE" "$COPY"
    ```
 
-   Stop on any copy error or incomplete source. Still using the original
-   `XDG_STATE_HOME`, run the importer below. It writes to `COPY`, not `SOURCE`.
+   Stop on any copy error or incomplete source. Keep the original legacy
+   `CONFIG` and `XDG_STATE_HOME` for the importer; former-slot attestations
+   require legacy mode. The importer writes to `COPY`, not `SOURCE`.
    Do not use `COPY` as the configured state directory for the import itself.
    Configured-only import remains file-only. With former slots, the importer
    requires both existing canonical supervisor and launcher leases, matching
@@ -135,11 +137,14 @@ and the [Main-only live cutover runbook](lane-cutover.md).
 
    On any failed or partial import, keep the artifacts and use a fresh copy.
    Do not resume a partial import or edit a receipt or fold to clear it.
-3. **Compare file and native evidence before changing authority.**
+3. **Compare file and native evidence before changing authority.** Make a
+   private `LOG_CONFIG` copy of `CONFIG` with `lane_log: log`, retaining the
+   same project, slots and Pad workspace. Run both previews on the candidate
+   build against the imported scratch copy.
 
    ```bash
-   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" status --lane-log --json
-   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$CONFIG" may-start --lane-log --json
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$LOG_CONFIG" status --lane-log --json
+   XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$LOG_CONFIG" may-start --lane-log --json
    ```
 
    Record each command's exit code and each slot's phase, last event and
@@ -157,18 +162,17 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    Log-mode `reconcile` cannot resolve them. If claims remain, keep legacy
    authority and escalate to Main; do not delete, rewrite or bypass them.
 4. **Exercise observation, then switch back before any lifecycle write.**
-   Only on the verified disposable copy, keep the legacy config as a backup
-   while using a temporary config with `lane_log: log`. Against the same
-   `DRILL/xdg`, compare plain `status --json` with the preview, including its
-   inventory-checked lane projection. Keep launch, retire, reconcile,
+   Only on the verified disposable copy, use `LOG_CONFIG` with the same
+   `DRILL/xdg`. Compare the candidate's plain `status --json` with the preview,
+   including its inventory-checked lane projection. Keep launch, retire, reconcile,
    thread writes, native sends/acknowledgements and delivery disabled.
    This rehearses authority selection, not admission. Before returning to
    the original legacy config, verify again that writers are stopped,
    the copied legacy receipts and imported sequences are unchanged, and
    fresh native observations show the same worktrees and no new pane,
-   pending input or delivery. Run plain `status --json` with the original
-   config against the same disposable state root; it no longer projects
-   lane logs. Retain both histories and record the mode, sequence, inventory
+   pending input or delivery. On the pinned legacy build, run plain
+   `status --json` with the original config against the same disposable state
+   root. Retain both histories and record the mode, sequence, inventory
    evidence and any refusal. Neither status path authorizes launch.
 
 For a later **owner-approved** rollback, apply the same quiescence and native
@@ -201,9 +205,11 @@ from configured `repo` (case-insensitive); restart reports the same diagnosis
 when its merged-PR search misses. Unavailable identity is not proof of a move.
 Fleet never rewrites configuration or re-keys state automatically.
 
-Main coordinates this Linux migration with the project's Main and obtains any
-required service-restart approval. Pause launches and commands that write Fleet
-state during the move; do not interrupt builders:
+The Linux procedure below is for live legacy builder lanes. Use the project's
+[pinned legacy build](lane-cutover.md#quiesce-and-retire-under-legacy-authority),
+not the observation-only supervisor. Main coordinates with the project's Main
+and obtains service-restart approval. Pause launches and other Fleet state
+writers during the move; do not interrupt builders:
 
 1. Stop and disable only the old supervisor:
    `systemctl --user disable --now fleet-OLDOWNER-NAME.service`.
@@ -217,8 +223,9 @@ state during the move; do not interrupt builders:
    only for the configured state directory: the new path must remain real.
 3. Edit only `repo:` in the private config to the canonical GitHub full name;
    retain permissions and other project settings.
-4. Run `fleet --config CONFIG install-service --deliver`, retaining the existing
-   `--environment-file PATH` if used. The new repo produces a new unit name.
+4. On that pinned build, run `fleet --config CONFIG install-service --deliver`,
+   retaining the existing `--environment-file PATH` if used. The new repo
+   produces a new unit name.
    Confirm it is active; remove only the old unit file from
    `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`, then run
    `systemctl --user daemon-reload`. Never run both supervisors against the state.

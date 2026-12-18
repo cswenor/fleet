@@ -71,9 +71,9 @@ Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-w
 Fleet does not send decision reminders to builders. Use the bounded
 [task-thread wait](task-threads.md#builder-task-threads) for native replies.
 
-The legacy supervisor still reconciles already-known lane-free message IDs
-from its historical ledger without sending mail. An ambiguous existing receipt
-still forbids a duplicate; reconcile it against native inbox history.
+The supervisor does not read or promote historical lane-free receipts.
+Existing native needs-next receipts still guard against duplicate requests;
+reconcile uncertain historical messages against native inbox history.
 
 <a id="urgent-relays"></a>
 

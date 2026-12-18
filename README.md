@@ -281,9 +281,9 @@ An explicitly approved manual spend remains a separate owner-authorized action.
 
 Test/drill only: `status`, `may-start`, `serve`, and `launch` accept
 `--drill-usage-file PATH` containing the `omp usage --json` shape. The flag is
-never loaded from config/environment. Drill delivery bodies/subjects start
-`DRILL`, central push is disabled, and launch must pass **both real usage and
-the fixture** (a fixture cannot permit a real-quota refusal). Use an isolated
+never loaded from config/environment. Central push is disabled, and launch
+must pass **both real usage and the fixture** (a fixture cannot permit a
+real-quota refusal). Use an isolated
 `XDG_STATE_HOME`, config, scratch Run and owned scratch terminals: a drill still
 sends real inbox/Pad messages. Never point a drill at live builders.
 
@@ -338,27 +338,15 @@ After verifying the fresh supervisor snapshot, bound Main confirms each
 `fleet --config "$CONFIG" launch TASK-123 --slot /path/to/slot-a`. Builders arm
 `watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
 
-The quickstart commands below are historical legacy routes, for a pinned prior
-revision with a legacy config only:
+Fleet supervisors only observe. For a one-shot snapshot, run
+`fleet --config "$CONFIG" serve --once --no-deliver`. Omitting `--no-deliver`
+is refused, as is `install-service --deliver`. Project configs must specify
+`lane_log: log`. Legacy runtime, including observation and service installation,
+requires a [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
 
-```sh
-fleet serve --once --no-deliver  # collect/baseline without inbox delivery
-fleet serve                    # foreground, durable inbox relay enabled
-fleet install-service          # starts user service, delivery OFF
-fleet install-service --deliver
-fleet next --json              # proposal only; Main confirms every launch
-fleet launch TASK-123 --slot /path/to/slot-a
-fleet restart TASK-124 --slot /path/to/slot-a --finished-ref TASK-123
-fleet watch-pr 42               # run with the agent's async shell facility
-```
-
-From source, `python3 -m fleet.cli --config /absolute/project/fleet.yml
-install-service` also installs `~/.local/bin/fleet` pointing at this checkout.
-Keep that checkout at a stable path and install system PyYAML first. Service name:
-`fleet-owner-project.service`. Inspect with `systemctl --user status` and
-`journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
-arguments by restarting only this supervisor, never its builders.
-On Linux, legacy installation compares the shell's `XDG_CONFIG_HOME` with the
+On Linux, inspect `fleet-owner-project.service` with `systemctl --user status`
+and `journalctl --user -u fleet-owner-project.service`. The historical legacy
+installer compares the shell's `XDG_CONFIG_HOME` with the
 user manager's service environment (if unset, `$HOME/.config`). It refuses
 before writing if they disagree, if systemd resolves the name to a different
 unit file, or if the destination unit's `[Unit]` description does not identify
@@ -428,7 +416,6 @@ user dotfiles. Unknown/custom prompts remain occupied, never guessed idle.
 ```sh
 fleet --config /absolute/project/fleet.yml install-service \
   --environment-file /absolute/private/project.env
-# Add --deliver only after Main's real receiving wait is proven.
 launchctl print gui/$(id -u)/fleet-owner-project
 # Stop only this approved supervisor (not Orca or any builders):
 launchctl bootout gui/$(id -u)/fleet-owner-project
@@ -487,12 +474,10 @@ reused the name, follow the [state isolation procedure](docs/main/installation.m
 Config loading and existing
 paths are unaffected. A case alias on a case-insensitive volume still uses the
 existing directory, but changing `repo` casing there can reset PR watch continuity.
-Atomic snapshots, pending events and successful per-recipient delivery receipts
-survive process restarts. Supervisor/launcher locks prevent duplicate local
-instances. Delivery is at-least-once across a crash between Orca accepting a
-send and the local receipt write; no exactly-once guarantee. Read-only runs retain pending
-deliverable events until delivery is enabled. For PR, Actions and merge-group
-transitions, use `fleet watch-pr`; the supervisor does not send this mail.
+Atomic snapshots survive process restarts. Supervisor and launcher locks
+prevent duplicate local instances. The supervisor neither reads nor writes the
+old `supervisor.json` delivery ledger; keep it for historical import and
+cutover. For PR, Actions and merge-group transitions, use `fleet watch-pr`.
 An existing `github.relay_status_events` setting has no effect.
 `watch-pr` includes the sampled open PR `churn` counts and any divergence
 marker on normal events and timeouts. Counts describe the observation used for
@@ -1530,24 +1515,19 @@ health/admission/launch still accept only clean prompts, not residue.
 
 #### Local hooks
 
-Optional hooks `before_launch`, `after_launch`, and `event` are argv lists, run
-without a shell in the project checkout (launch hooks use the slot when known).
-Their output is discarded and only redacted command failures are reported.
-Treat fleet.yml and hooks as trusted local code.
-
-A legacy supervisor's `hooks.event` can fail after a notice has already been
-sent. The command failure appears in the supervisor log, not `fleet status`.
-The same pending event can rerun the hook on restart and block later notices.
-The receipt prevents resending the notice, not repeating hook side effects.
-Disable the hook and use the project's approved supervisor restart procedure
-to resume delivery. Before restarting with the hook enabled or manually
-rerunning missed hook work, reconcile anything the failed invocation already
-did and make sure replay won't repeat those effects.
+Optional `before_launch` and `after_launch` hooks are argv lists run without a
+shell in the project checkout (or the slot when known). Their output is discarded
+and only redacted command failures are reported. Treat fleet.yml and hooks as
+trusted local code. `serve` and `install-service` refuse a config containing
+the retired `hooks.event`. Remove that key from the active supervisor config;
+retain historical configs for offline import and cutover.
 
 Snapshot push is optional. `status.url` must be HTTPS and `token_env` names an
 environment variable, never a token in YAML. Unset URL/token silently skips it;
-endpoint failure leaves local supervision running. Push on snapshot change and
-at least every `push_seconds`; redirects are refused to protect Authorization.
+endpoint failure leaves local supervision running. To enable pushes, add
+`--push-status` to `serve --no-deliver`. Fleet keeps a separate
+`snapshot-push.json` receipt. Push on snapshot change and at least every
+`push_seconds`; redirects are refused to protect Authorization.
 For a user service, set the token through a private systemd `EnvironmentFile`
 drop-in; never commit it or dump the service environment.
 

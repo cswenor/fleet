@@ -83,7 +83,6 @@ class LaneSupervisorTests(unittest.TestCase):
                            (self.strict_main if require_current_agent else None) or self.main),
               patch.object(snapshot, '_github', side_effect=self.collect_github),
               patch.object(snapshot.quota, 'collect', side_effect=self.collect_quota),
-              patch('fleet.supervisor.enqueue', side_effect=AssertionError('unexpected delivery')),
               redirect_stdout(out), redirect_stderr(err)):
             return cli.main(), out.getvalue(), err.getvalue()
 
@@ -205,12 +204,15 @@ class LaneSupervisorTests(unittest.TestCase):
                 self.assertIn('requires lane_log: log', err)
                 serve.assert_not_called()
 
-    def test_log_mode_installer_refuses_delivery_without_systemd_mutations(self):
-        with patch('fleet.service.run') as command:
-            code, _, err = self.run_cli('install-service', '--deliver')
-        self.assertEqual(code, 2)
-        self.assertIn('does not allow --deliver', err)
-        command.assert_not_called()
+    def test_installer_refuses_delivery_before_installing_in_either_mode(self):
+        from fleet import service
+        for mode in ('log', 'legacy'):
+            with self.subTest(mode=mode), patch.object(service, '_install') as install:
+                self.c['lane_log'] = mode
+                code, _, err = self.run_cli('install-service', '--deliver')
+                self.assertEqual(code, 2)
+                self.assertIn('does not allow --deliver', err)
+                install.assert_not_called()
 
     def proposal_cli(self, tasks, *, list_error=None):
         def pad(_, group, verb, *args):
@@ -757,9 +759,19 @@ class LaneSupervisorTests(unittest.TestCase):
             self.observe()
         opener.assert_not_called()
 
-    def test_delivery_is_refused_before_any_snapshot(self):
-        for options in ((), ('--push-status',)):
-            code, _, err = self.run_cli('serve', '--once', *options)
-            self.assertEqual(code, 2)
-            self.assertIn('requires --no-deliver', err)
-            self.assertFalse((self.directory / 'snapshot.json').exists())
+    def test_delivery_and_event_hook_are_refused_before_any_supervisor_state(self):
+        from fleet import service
+        for args, hooks, diagnostic in (
+            (('serve', '--once'), {}, 'requires --no-deliver'),
+            (('serve', '--once', '--push-status'), {}, 'requires --no-deliver'),
+            (('serve', '--once', '--no-deliver'), {'event': ['hook']}, 'hooks.event is retired'),
+            (('install-service',), {'event': ['hook']}, 'hooks.event is retired'),
+        ):
+            with self.subTest(args=args), patch.object(service, '_install') as install:
+                self.c['hooks'] = hooks
+                code, _, err = self.run_cli(*args)
+                self.assertEqual(code, 2)
+                self.assertIn(diagnostic, err)
+                self.assertFalse((self.directory / 'snapshot.json').exists())
+                self.assertFalse((self.directory / 'supervisor.lock').exists())
+                install.assert_not_called()

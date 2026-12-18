@@ -1,17 +1,18 @@
 # Cut over a Fleet project to lane logs
 
-Main uses the configured Run-bound terminal in an owner-approved project
-window. Pin one CLI/supervisor revision; do not restart shared Orca.
-In log mode, `next` only proposes, `restart` is unavailable, and
-`serve --no-deliver` only observes. [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
-are opt-in. Use bounded decision waits; there is no supervisor wake,
-automatic PARK or PR relay. Main checks [PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
-in the snapshot and GitHub. Builders keep `watch-pr` armed.
+Main uses its bound terminal in an owner-approved window. Pin the Fleet
+build; do not restart Orca. In log mode `next` only proposes and `restart`
+is unavailable. `serve --no-deliver` observes with optional
+[Central pushes](../design/lane-event-log.md#disposable-supervisor-projection).
+Use bounded decision waits and `watch-pr`; Main checks
+[PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
+in snapshots and GitHub.
 
 ## Quiesce and retire under legacy authority
 
 Use the project's pinned pre-TASK-568 build for live legacy operations,
 including `park-reconcile` and the supervisor cycle that consumes its receipt.
+Only the pinned build can drain `supervisor.json`; preserve it and its receipts.
 
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and
@@ -217,7 +218,8 @@ taking another copy. Never edit receipts to manufacture vacancy.
    and verify each matches the rehearsal. On partial copy, keep both
    authorities stopped and reconcile before continuing. Do not replace old logs
    or locks.
-   Switch to `lane_log: log`. Remove health-alert promises from `builder.footer`.
+   Switch to `lane_log: log`. Remove `hooks.event` and health-alert promises in
+   `builder.footer` from the active config; keep the saved legacy config.
    On systemd, use a project-unit
    drop-in that clears `ExecStart=` and repeats the installed command with
    `serve --no-deliver`. For live Central publishing, append `--push-status`
@@ -240,8 +242,8 @@ taking another copy. Never edit receipts to manufacture vacancy.
 Before any log-mode lifecycle write or native/Pad/delivery effect, keep writers
 stopped, verify the imported sequences and legacy receipts are unchanged and
 both slots are still natively empty. With owner approval, restore the saved
-legacy config and service arguments, leaving both histories intact. Verify
-plain legacy status and a fresh snapshot before allowing legacy launch. Do not
+legacy config, pinned legacy build and service arguments, leaving both histories
+intact. Verify plain legacy status and a fresh snapshot before allowing legacy launch. Do not
 remove existing logs to reattempt a cutover without a new reconciled plan.
 
 After a lifecycle write or uncertain effect, stop both authorities. Reconcile

@@ -132,26 +132,3 @@ class BudgetFlowTests(unittest.TestCase):
                     self.assertEqual((code, result['event']),
                                      (0, 'closed' if scenario == 'closed' else 'timeout'))
 
-    def test_supervisor_retains_group_failures_across_optional_history_outage(self):
-        import copy
-        from fleet import state
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
-                 'status': {'url': '', 'token_env': ''}}
-            known = sample(pr())
-            run = {'id': 5, 'conclusion': 'failure', 'prs': [1],
-                   'membership_complete': True, 'url': 'https://example/run/5'}
-            known['github'].update(repo_id=1234, merge_group_runs=[run])
-            unavailable = copy.deepcopy(known)
-            unavailable['github']['merge_group_runs'] = []
-            unavailable['github']['merge_group_unknown'] = True
-            unavailable['github']['unavailable'] = ['Actions history HTTP 403']
-            for current in (known, unavailable, copy.deepcopy(unavailable), known):
-                with patch.object(supervisor.snapshot, 'collect', return_value=current):
-                    supervisor.cycle(c, deliver=False)
-                self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [run])
-            replacement = copy.deepcopy(unavailable)
-            replacement['github'].update(repo_id=4321, merge_group_runs=[])
-            with patch.object(supervisor.snapshot, 'collect', return_value=replacement):
-                supervisor.cycle(c, deliver=False)
-            self.assertEqual(state.read(c, 'snapshot')['github']['merge_group_runs'], [])

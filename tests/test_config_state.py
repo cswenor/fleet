@@ -20,12 +20,12 @@ class ConfigStateTests(unittest.TestCase):
         self.path = self.root / 'fleet.yml'
         self.enterContext(patch.dict(os.environ, {'XDG_STATE_HOME': str(self.state.parent)}))
 
-    def load(self, repo, mode='log'):
+    def load(self, repo, mode='log', *, with_slot=True):
         raw = {
             'version': 1, 'repo': repo, 'root': str(self.root),
             'orca_repo_id': 'repo', 'pad_workspace': 'workspace',
             'builder': {'model': 'provider/model', 'resolved_model': 'provider/model',
-                        'rules_file': 'RULES.md', 'slots': [str(self.root)]},
+                        'rules_file': 'RULES.md', 'slots': [str(self.root)] if with_slot else []},
             'coordinator': {'run': 'run', 'terminal': 'main'},
         }
         if mode is not None:
@@ -41,6 +41,11 @@ class ConfigStateTests(unittest.TestCase):
                              'lane_log: legacy is not supported by this Fleet revision; '
                              'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
         self.assertEqual(self.load('owner/project')['lane_log'], 'log')
+
+    def test_empty_slots_do_not_admit_a_legacy_config(self):
+        for mode in ('legacy', None):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'missing builder.slots'):
+                self.load('owner/project', mode, with_slot=False)
 
     def test_log_config_imports_legacy_launch_receipt(self):
         loaded = self.load('owner/project')
