@@ -82,7 +82,7 @@ Thus loop mode never strands relay-only mail indefinitely. Stock read-only APIs
 expose neither active-Delivery metadata nor a sender/class wake predicate; no
 speculative early consuming check is safe on auto-ack runtimes.
 Builder report rows now appear in summaries (ID/sender/subject), not just counts.
-The supervisor's separate idle-Main wake policy is unchanged.
+The supervisor does not submit inbox reminders to Main; keep the bound wait armed.
 
 ## Cutover and delivery custody
 

@@ -112,40 +112,15 @@ own inbox is not the only destination. Recovery clears liveness dedupe; no autom
 restart is authorized. Scratch CLI proof and deployment boundaries are recorded
 in the roadmap; shared deployment remains Main-owned.
 
-TASK-82 adds a narrow Main-only input exception. `coordinator.wake` (boolean,
-default true) peeks only this project's Run. Actionable unread mail older than
-`wake_after_seconds` (positive finite seconds, default 120) permits one fixed
-inbox reminder only after proving the bound Run, connected writable OMP identity,
-exact idle pane and current empty composer via the shared recognizer. Draft,
-working/background, dialog, unavailable screen or unknown identity never permits
-input; `main_unread_unwakeable` relays nonurgently to `escalation_run` only after
-the oldest actionable message reaches `unwakeable_after_seconds` (positive finite,
-default 900), once per actionable set. Native question/escalation messages are
-actionable (the decision/urgent classes in `fleet wait`); status-only backlogs
-never wake or relay. `wake_cooldown_seconds` (positive finite, default 600) limits
-each actionable set, including ambiguous input attempts. New statuses do not
-change age or dedupe. `--no-deliver` never inputs.
-At the native 100-row cap, observed actionable prefix IDs drive cooldown/dedupe;
-capture completeness remains unknown.
-Restored panes with null `programStatus` need idle/done agent state, no interrupt
-and every other identity/real-screen proof; null never establishes idle alone.
-The private `supervisor.json` → `main_wakes.attempts` journal records time, Run,
-oldest unread ID, set digest, metadata/screen-hash proof and send outcome before
-any input. Peeking never delivers or acknowledges mail. No builder input,
-screenless idle inference, automatic restart or deployment permission is added.
-Both attempt history and unwakeable-set signatures retain their latest 200 entries.
+Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-wait).
+Supervisor liveness alerts do not submit input to Main.
 
-For Main and builder wakes, Fleet saves any reported uncertain request ID and
-looks it up once without sending input again. Only completed acceptance for the
-same terminal incarnation counts as sent, not as a started turn. An inconclusive
-lookup leaves the existing cooldown and builder deduplication in place.
-
-TASK-101 adds `coordinator.builder_wake` (boolean, default true), independent of
-Main wake. Each cycle reads only current open primary/carried attempts and
+In legacy mode, `coordinator.builder_wake` (boolean, default true) enables builder
+decision reminders. Each cycle reads only current open primary/carried attempts and
 matches native status mail to the pending question's unique subthread,
 configured Main terminal/Run, builder recipient and exact `Re:` subject.
  Before one fixed reminder + Enter, prove the launch worktree/incarnation,
- unbound builder identity and the same exact-pane idle/empty composer as Main.
+ unbound builder identity and exact-pane idle/empty composer.
  A legacy replacement dispatch without exact per-slot acceptance blocks wake,
  even when the new omp reuses the same pane. A matching reply to the older
  attempt follows the delayed Main-only notice below; it never prompts the
@@ -156,7 +131,10 @@ attempt per question/reply pair survives ambiguous sends without retry for that
 launch. Different decisions also honor `wake_cooldown_seconds`. After
 `unwakeable_after_seconds` from the reply, unsafe proof emits one ordinary
 `builder_reply_unwakeable` status to the coordinator Run. Delivery off never
-inputs. Main wake, restart and settlement rules are unchanged.
+inputs. The wake does not authorize restart or settlement.
+For an uncertain send, Fleet saves its request ID if available and looks it up
+once without sending input again. Completed acceptance on the same terminal
+incarnation does not prove a started turn.
 The fixed reminder requires `thread check` followed by `thread wait --timeout
 600`, both with the supervisor's shell-quoted loaded config path; a missing,
 relative or nonprintable config path refuses input rather than guessing.
