@@ -140,7 +140,7 @@ as a new repository, never as legacy migration. [Opt-in Central pushes](../READM
 require an explicit service flag and a fresh receipt at Central.
 The [completion and PARK procedures](../.omp/skills/fleet/references/retirement-and-recovery.md)
 identify the finished ref on NEXT and route cross-repo PARK separately.
-The [Review Bot publication procedure](../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode)
+The [Review Bot publication procedure](../.omp/skills/fleet/references/review-and-publication.md#pause-publication-for-hold-or-protection-edits)
 requires a live hold and disarm check before opted-in label or protection edits.
 
 **TASK-574:** Malformed Fleet project YAML reports the config path and line/column

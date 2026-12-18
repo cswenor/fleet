@@ -263,7 +263,7 @@ Rollout order, with separate owner/Main authorization:
 
 Rollback approval authority by redeploying `mode: advisory`. Before label or
 protection edits on an opted-in project, follow the
-[hold and disarm procedure](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+[publication pause procedure](../../.omp/skills/fleet/references/review-and-publication.md#pause-publication-for-hold-or-protection-edits).
 The activation check above validates the repository label; it does not prove a
 PR is held, disarmed or out of the queue.
 
