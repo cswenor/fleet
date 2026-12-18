@@ -26,7 +26,7 @@ class DeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'owner/project', 'interval_seconds': 60,
                  'hooks': {}, 'status': {'url': '', 'token_env': ''},
-                 'coordinator': {'wake': False}}
+                 'coordinator': {}}
             current = sample(pr())
             current['generated_at'] = 900
             current['inventory']['builders'] = []
@@ -137,7 +137,6 @@ class DeliveryTests(unittest.TestCase):
                 if held == 'needs-next':
                     snapshot = sample(pr())
                     snapshot['inventory']['builders'] = []
-                    c['coordinator']['wake'] = False
                     with patch.object(supervisor.snapshot, 'collect', return_value=snapshot), patch.object(
                             supervisor, 'orca', side_effect=AssertionError('must not resend')):
                         supervisor.cycle(c)
@@ -344,7 +343,7 @@ class DeliveryTests(unittest.TestCase):
     def test_routine_changes_stay_in_snapshots_and_only_new_changes_relay_after_opt_in(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
-                 'coordinator': {'run': 'r', 'terminal': 'main', 'wake': False},
+                 'coordinator': {'run': 'r', 'terminal': 'main'},
                  'status': {'url': '', 'token_env': ''}}
             before = sample({**pr(), 'merge_state': 'CLEAN'})
             changed = sample({**pr(), 'head': 'new', 'merge_state': 'BLOCKED',
@@ -551,7 +550,7 @@ class CollectionAlertTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.c = {'_state': directory.name, 'coordinator': {'run': 'r', 'wake': False},
+        self.c = {'_state': directory.name, 'coordinator': {'run': 'r'},
                   'hooks': {}, 'status': {'url': '', 'token_env': ''}}
         self.s = sample(pr())
         self.s['inventory']['builders'] = []
@@ -703,6 +702,23 @@ class QuotaAlertTests(unittest.TestCase):
         self.c['quota'] = {'unknown_alert_cycles': 1}
         supervisor.cycle(self.c)
         self.assertEqual(len(self.calls), 1)
+
+
+class WakeConfigTests(unittest.TestCase):
+    def test_existing_wake_settings_keep_their_config_validation(self):
+        for key, bad in [('wake', 'yes'), ('builder_wake', 'yes'), ('wake_after_seconds', 0),
+                         ('wake_after_seconds', True), ('wake_cooldown_seconds', float('inf')),
+                         ('wake_cooldown_seconds', -1), ('unwakeable_after_seconds', 0),
+                         ('unwakeable_after_seconds', True),
+                         ('unwakeable_after_seconds', float('nan'))]:
+            with self.subTest(key=key, bad=bad), tempfile.TemporaryDirectory() as directory:
+                candidate = yaml.safe_load(Path('fleet.example.yml').read_text())
+                candidate['root'] = directory
+                candidate['coordinator'][key] = bad
+                path = Path(directory) / 'config.yml'
+                path.write_text(yaml.safe_dump(candidate))
+                with self.assertRaisesRegex(ValueError, 'coordinator.' + key):
+                    config.load(path)
 
 
 class QuotaConfigTests(unittest.TestCase):

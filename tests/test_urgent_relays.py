@@ -780,44 +780,6 @@ class UrgentRelayTests(unittest.TestCase):
                     expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
                 self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
 
-    def test_parked_stuck_retry_after_wake_and_snapshot_write_failure(self):
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        self.s['github']['prs'][0]['labels'] = ['parked']
-        write = state.write
-
-        def fail_snapshot(c, key, value):
-            if key == 'snapshot':
-                raise OSError('snapshot write failed')
-            return write(c, key, value)
-
-        question = {'id': 'q', 'type': 'question', 'created_at': '1970-01-01T00:00:00Z',
-                    'run_id': 'r', 'to_handle': 'run:r', 'delivery_contract': 'current_delivery'}
-        mailbox = {'valid': True, 'run': {'coordinator_handle': 'main'}, 'messages': [question]}
-        pending = {'messages': [question], 'count': 1, 'runId': 'r'}
-
-        def native(_, group, verb, *args):
-            if (group, verb) == ('orchestration', 'check') and '--peek' in args:
-                return pending
-            if (group, verb) == ('terminal', 'send'):
-                return {'accepted': True}
-            self.fail((group, verb, args))
-
-        with (patch('fleet.orca_capture._mailbox', return_value=mailbox),
-              patch.object(health, 'main_wake_proof', return_value={'incarnation_id': 'main-inc'}),
-              patch.object(supervisor, 'orca', side_effect=native),
-              patch.object(state, 'write', side_effect=fail_snapshot),
-              self.assertRaisesRegex(OSError, 'snapshot write failed')):
-            self.cycle(2701)
-        attempt, = state.read(self.c, 'supervisor')['main_wakes']['attempts']
-        self.assertEqual(attempt['status'], 'sent')
-
-        self.c['coordinator']['wake'] = False
-        del self.s['github']
-        self.cycle(2702)
-        self.assertEqual(self.calls, [])
-
     def test_unknown_queue_holds_pending_stuck_delivery(self):
         self.cycle(0)
         with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
@@ -1575,15 +1537,20 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                          ['[urgent] Builder idle: TASK-37'])
 
+    def cycle_with_pad_reopened_before_delivery(self, now):
+        write = state.write
+
+        def reopen_on_snapshot(c, key, value):
+            if key == 'snapshot':
+                self.item['fields']['status'] = 'in-progress'
+            return write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=reopen_on_snapshot):
+            return self.cycle(now)
+
     def test_no_pr_lane_free_checks_pad_again_after_completion(self):
         self.settle_investigation()
-
-        def reopen_during_wakes(*args):
-            self.item['fields']['status'] = 'in-progress'
-            return []
-
-        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
-            _, report = self.cycle(100)
+        _, report = self.cycle_with_pad_reopened_before_delivery(100)
         self.assertEqual(self.lane_calls(), [])
         self.assertEqual(report['lane_free_skipped'],
                          [{'ref': 'TASK-37', 'reason': 'pad_not_done'}])
@@ -1635,12 +1602,7 @@ class LaneFreeReportTests(unittest.TestCase):
 
         self.builder.update(ui_state='idle', flags=['idle'])
 
-        def reopen_during_wakes(*args):
-            self.item['fields']['status'] = 'in-progress'
-            return []
-
-        with patch.object(supervisor, 'wake_main', side_effect=reopen_during_wakes):
-            self.cycle(settled + 899)
+        self.cycle_with_pad_reopened_before_delivery(settled + 899)
         self.assertEqual([e['subject'] for e, _ in self.calls],
                          ['[urgent] Builder idle: TASK-37'])
 
