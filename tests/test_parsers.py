@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 from fleet import health
-from fleet.health import branch, classify
+from fleet.health import branch, classify, owner
 from fleet.quota import evaluate
 
 
@@ -188,6 +188,15 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(all(b['shell_ready'] for b in builders.values()))
         self.assertTrue(all(not health.active(b) for b in builders.values()))
         self.assertEqual(inventory['errors'], [])
+
+    def test_ambiguous_owner_never_gets_message(self):
+        inv = {'worktrees': [{'id': 'w', 'branch': 'feature'}], 'builders': [{'worktree': 'w', 'connected': True, 'terminal': 'a'}]}
+        self.assertEqual(owner(inv, 'refs/heads/feature'), 'a')
+        inv['builders'].append({'worktree': 'w', 'connected': True, 'terminal': 'b'})
+        self.assertIsNone(owner(inv, 'feature'))
+        inv['builders'].pop()
+        inv['worktrees'].append({'id': 'x', 'branch': 'feature'})
+        self.assertIsNone(owner(inv, 'feature'))
 
 
 class QuotaTests(unittest.TestCase):

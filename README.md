@@ -535,9 +535,10 @@ The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
 Each command requires a live GitHub.com ID that matches a fresh supervisor
 snapshot. A failed check leaves state untouched.
 Designations from another repository or a legacy unbound list are ignored.
-For this upgrade, back up `critical-path.json` and restart the project's
-supervisor with owner approval before using `critical-path add` or `remove`.
-On downgrade, restore the backup before starting the older supervisor.
+When migrating from unbound lists to repository-bound designations, back up
+`critical-path.json` and restart the project's supervisor with owner approval
+before using `critical-path add` or `remove`. If downgrading across that
+migration, restore the backup before starting the older supervisor.
 Re-add any still-relevant legacy PRs after upgrading.
 If `critical-path.json` contains malformed data, `critical-path list` reports
 the error. Use `add` or `remove` to rebuild the list.

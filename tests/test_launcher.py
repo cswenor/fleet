@@ -1889,6 +1889,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(receipt['receipt']['send']['handle'], 'old-shell')
         self.assertEqual(self.sent, ['old-shell'])
         self.assertEqual(self.created, 0)
+        self.assertEqual(health.owner(self.s['inventory'], 'work'), None)
         self.assertEqual(receipt['terminal_selection']['reason'], 'ready_unbound_shell')
         self.assertEqual(self.calls[-2][:2], ('terminal', 'send'))
         send_index = next(i for i, args in enumerate(self.calls) if args[:2] == ('terminal', 'send'))
@@ -1968,6 +1969,7 @@ class RestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'live or unconfirmed'):
             self.launch()
         self.assertEqual((self.sent, self.created), ([], 0))
+        self.assertIsNone(health.owner(self.s['inventory'], 'work'))
 
     def test_raced_or_ambiguous_shell_never_receives_input(self):
         self.prompt = '◑ model >'
