@@ -537,6 +537,21 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
     _require_ordinary_clean_tracked(slot, env, keep_uncommitted=keep_uncommitted)
 
 
+def _fetch_branch_tracking_refs(slot, env):
+    transport = {key: os.environ[key] for key in (
+        'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
+        'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT',
+    ) if key in os.environ}
+    run(['git', 'fetch', '--prune', 'origin'], slot, env=env | transport if transport else env)
+
+
+def _require_published_outgoing_head(git, published_head):
+    # Squash/rebase publication may outlive the deleted origin task ref.
+    head = git('rev-parse', 'HEAD').strip()
+    if git('rev-list', head, '--not', '--remotes=origin').strip() and head != published_head():
+        raise ValueError('launch withheld: current branch has unpushed work')
+
+
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
                     merged_piece=None):
@@ -592,6 +607,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
         proof = _continuation_merge(c, merged_piece)
         launch_id = merged_piece['launch_id']
         branch = f'{ref.lower()}-piece-{launch_id}'
+        if current != branch and git('rev-parse', 'HEAD').strip() != merged_piece['head_sha']:
+            _check_next_piece_origin(c, slot)
+            _fetch_branch_tracking_refs(slot, env)
+            _require_published_outgoing_head(git, lambda: merged_piece['head_sha'])
         _prepare_next_piece(c, slot, current, {'id': launch_id}, branch, (proof,), dry_run=False)
         return branch, _untracked(slot, env=env), proof['main_repo_id']
     if resume_branch is not None and current != resume_branch:
@@ -618,19 +637,14 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     head_tree = git('ls-tree', '-r', '-t', '-z', '--full-tree', 'HEAD', text=False)
     _check_occupied_gitlinks(disk, head_tree)
     _require_ordinary_clean_tracked(slot, env)
-    transport = {key: os.environ[key] for key in (
-        'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
-        'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT',
-    ) if key in os.environ}
-    run(['git', 'fetch', '--prune', 'origin'], slot, env=env | transport if transport else env)
-    # Untracked user files are allowed, unless the target checkout would overwrite them.
-    if git('rev-list', 'HEAD', '--not', '--remotes=origin').strip():
-        # Squash/rebase publication may outlive the deleted origin task ref.
-        head = git('rev-parse', 'HEAD').strip()
+    _fetch_branch_tracking_refs(slot, env)
+
+    def merged_pr_head():
         published = gh(c, 'pr', 'list', '--repo', c['repo'], '--state', 'merged',
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
-        if not published or published[0].get('headRefOid') != head:
-            raise ValueError('launch withheld: current branch has unpushed work')
+        return published[0].get('headRefOid') if published else None
+
+    _require_published_outgoing_head(git, merged_pr_head)
     slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
     base = ref.lower() + ('-' + slug if slug else '')
     refs = set(git('for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/origin/').splitlines())

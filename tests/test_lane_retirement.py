@@ -958,6 +958,18 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(git('branch', '--show-current'), 'task-1-first')
             native.assert_not_called()
 
+            git('commit', '-qm', 'Unpublished work on the retired branch', '--allow-empty')
+            unpublished = git('rev-parse', 'HEAD')
+            invoke(*args, error='current branch has unpushed work')
+            self.assertEqual(git('branch', '--show-current'), 'task-1-first')
+            self.assertEqual(git('rev-parse', 'HEAD'), unpublished)
+            self.assertEqual(git('branch', '--list', 'task-1-piece-launch'), '')
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+            git('switch', '-q', '--detach', published)
+            git('branch', '-f', 'task-1-first', published)
+            git('switch', '-q', 'task-1-first')
+
             admission.return_value = {'may_start': False, 'reasons': ['quota expired']}
             invoke(*args, error='quota expired')
             self.assertEqual(git('rev-parse', 'HEAD'), main)
