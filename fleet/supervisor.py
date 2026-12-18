@@ -9,10 +9,15 @@ import re
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github_idle, health, legacy_pad, snapshot, state, governor
+from . import critical_path, dispatcher, github_idle, health, legacy_pad, snapshot, state
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt
+
+
+_RESET_CONSENT = ('Saved resets require explicit owner approval recorded as a Pad DECISION comment '
+                  'BEFORE spend; Fleet never spends resets.')
+_RETIRED_RELAY = re.compile(r'^(?:pr:|group:|github-budget:|pr_churn:|park-reconciliation:|quota:[0-9]+:)')
 
 
 def digest(value):
@@ -380,7 +385,7 @@ def alerts(s, c, lane_free=None):
         q = s.get('quota', {})
         key = 'quota:' + q.get('reason', 'unavailable') if q.get('known') else 'quota:unknown'
         add(key, 'Fleet quota reserve: new builders withheld',
-            json.dumps(q, sort_keys=True) + ' ' + governor.CONSENT)
+            json.dumps(q, sort_keys=True) + ' ' + _RESET_CONSENT)
         if not q.get('known'):
             result[-1]['occurrence'] = 'unknown'
     for provider, q in s.get('quota_by_provider', {}).items():
@@ -388,7 +393,7 @@ def alerts(s, c, lane_free=None):
             continue
         if not q.get('may_start', False):
             add('quota-provider:' + provider, 'Fleet quota reserve: ' + provider + ' builders withheld',
-                json.dumps(q, sort_keys=True) + ' ' + governor.CONSENT)
+                json.dumps(q, sort_keys=True) + ' ' + _RESET_CONSENT)
             if not q.get('known'):
                 result[-1]['occurrence'] = 'unknown'
     if s.get('disk', {}).get('low'):
@@ -572,32 +577,8 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
 
 
 def enqueue(c, event, recipient):
-    # PARK is task-addressed mail: prevent retirement/reuse between proof and
-    # delivery without acquiring the global launcher.
-    lease = (state.slot_lock(c, event['attempt']['path'])
-             if event.get('park') and recipient == event['recipients'][0]
-             else nullcontext())
-    with lease:
-        return _enqueue(c, event, recipient)
-
-
-def _enqueue(c, event, recipient):
     prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
-    if recipient.startswith('pad:'):
-        return run(['pad', '--workspace', c['pad_workspace'], 'item', 'comment', recipient[4:],
-                    prefix + event['body']], c['root'])
-    builder_park = event.get('park') and recipient == event['recipients'][0]
-    if builder_park:
-        attempt = event['attempt']
-        t = orca(c, 'terminal', 'show', '--terminal', recipient)['terminal']
-        screen = orca(c, 'terminal', 'read', '--terminal', recipient, '--screen')['terminal']
-        current = {'terminal': recipient, 'path': attempt['path'], 'task': attempt['ref'],
-                   'incarnation_id': t.get('incarnationId')}
-        if (not t.get('connected') or t.get('orphaned') or not t.get('writable')
-                or t.get('worktreeId') != attempt['worktree'] or health.shell_ready(screen)):
-            raise CommandError('park owner identity unavailable or changed')
     # Lane-free reservations use only file operations under launcher/needs-next.
-    # PARK ownership is protected throughout by enqueue's per-slot lease.
     with (state.lock(c, 'launcher', operation='supervisor enqueue reserve') if event.get('lane_free') else nullcontext(),
           state.lock(c, 'needs-next', wait_seconds=5, operation='supervisor next reserve') if event.get('lane_free') else nullcontext()):
         if event.get('lane_free'):
@@ -614,8 +595,6 @@ def _enqueue(c, event, recipient):
                 return {'deduplicated': True, 'report': notice}
             if _lane_free_reported(c, identity) is not False:
                 raise CommandError('lane-free launch or report changed')
-        if builder_park and not governor.same_attempt(c, attempt, [current]):
-            raise CommandError('park owner identity unavailable or changed')
         if event.get('lane_free'):
             notice = {'ref': identity['ref'], 'slot': identity['slot'],
                       'channel': 'supervisor', 'status': 'sending',
@@ -760,10 +739,10 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
-    # Retired transition and budget mail must not replay from an old queue,
-    # even without a current GitHub observation. Churn retries are regenerated.
-    pending[:] = [event for event in pending if not event['key'].startswith(
-        ('pr:', 'group:', 'github-budget:', 'pr_churn:'))]
+    # Retired mail must not replay from an old queue. Numeric quota episode
+    # keys belong to the old PARK governor, not quota admission health alerts.
+    # Churn retries are regenerated from current evidence.
+    pending[:] = [event for event in pending if not _RETIRED_RELAY.match(event['key'])]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
     paused_prs = ({p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
@@ -800,8 +779,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         ledger['sent'] = {key: receipt for key, receipt in ledger['sent'].items()
                           if 'churn_pr' not in receipt or (
                               receipt.get('repo_id') == repo_id and receipt['churn_pr'] not in terminal_prs)}
-    pending.extend(governor.advance(c, s, ledger))
-    s['governor'] = ledger['governor']
     lane_free = {}
     for builder in (s.get('inventory') or {}).get('builders', []):
         candidate = _lane_free_candidate(c, builder)
@@ -1000,14 +977,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             key = digest([event['key'], recipient])
             if key in ledger['sent']:
                 continue
-            if event.get('park') and recipient == event['recipients'][0]:
-                if not governor.deliverable(c, event, s, ledger):
-                    # Durable Run/Pad copies retry even after exit/recovery/replacement.
-                    active_park = ledger['governor']['active']
-                    obsolete = not active_park or active_park['key'] != event['park']
-                    if obsolete:
-                        ledger['sent'][key] = {'at': time.time(), 'suppressed': 'obsolete builder attempt'}
-                    continue
             if not deliver:
                 continue
             try:

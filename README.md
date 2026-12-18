@@ -244,10 +244,13 @@ off only for projects that consider it stale. Backoff, lock contention and inval
 cache files withhold starts.
 Invalidation refreshes reports only; it does not spend saved resets.
 
-With **known** usage at/below reserve, `serve` requests cooperative PARK of one
-lowest-priority lane (Pad critical > high > medium > low > unresolvable).
-Ties park the most recently launched lane; missing matching timestamps withhold
-only unresolved ties and alert Main. `launches.json`, keyed by absolute slot,
+Quota reserve withholds new launches. It does not request PARK. Main can
+coordinate [explicit PARK](.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park).
+For historical governor PARK state, use the [pinned legacy cutover procedure](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
+Saved resets require explicit owner approval recorded on Pad **before** spending;
+Fleet invokes no reset/spend command.
+
+Legacy `launches.json`, keyed by absolute slot,
 records launch ID/time/ref/worktree/handle/incarnation and a unique private
 `session_dir`; this is launch evidence, not proof of model resolution or exit.
 New receipts also record exact argv, resolved model, thinking and permitted Orca
@@ -261,62 +264,11 @@ nonce-scoped `sessions-ID` and `omp-ID.yml` arguments, terminal routing and all
 existing foreground/idle proofs, without matching current model/thinking.
 Absent/ambiguous artifacts refuse; recovery is positively verified idle `/exit`,
 then `reconcile` and `launch`, never blind input.
-Unknown/stale usage withholds starts immediately but **never parks**. Main is
-alerted after `quota.unknown_alert_cycles` consecutive unknown supervisor cycles
+Unknown/stale usage withholds starts immediately. The legacy delivery supervisor
+alerted Main after `quota.unknown_alert_cycles` consecutive unknown cycles
 (positive integer, default 3); known usage resets the persisted streak. Quota
 collection errors use the same debounce; other collection/health errors and
 known reserve alerts remain immediate.
-Launches whose current canonical task-thread attempt is already settled are
-excluded from PARK selection; a reopened unsettled continuation is eligible again.
-The owner-builder inbox, coordinator Run and Pad task receive the request.
-The builder finishes its step, commits/pushes WIP, records a Pad resume note and
-reports via `thread parked REF --resume-note COMMENT_ID`, then ends its turn:
-no further tool calls, no background jobs, and never a job that waits on its own
-terminal/idle state or sends input to its own terminal. Main (or the owner)
-retires the idle session via the [documented retirement path](docs/MAIN.md#guarded-retirement):
-`fleet restart` for eligible finished work, or manual idle-proof `/exit` +
-`fleet reconcile`. Fleet never injects exit/interrupt/kill input for PARK.
-An exact connected terminal at a verified shell prompt permits re-evaluation;
-absence/disconnection never does. `quota.park_timeout_seconds` (default 1800,
-maximum 86400) escalates once without authorizing another park.
-Builder delivery is bound to the selected launch record and terminal incarnation;
-changed/unverifiable identity alerts Main and blocks further parking. Final
-live identity/readiness validation and enqueue hold the launcher lock to prevent
-Fleet reuse races. Run/Pad copies retry independently even after builder exit.
-Requests and recipient receipts survive supervisor restarts and dedupe within
-an episode; recovery reports parked/outstanding tasks. Relaunch is always
-Main-confirmed and fresh. Terminal-only inboxes have Orca's lifetime limitation;
-the Run/Pad copies preserve the request after terminal closure. Send is enqueue,
-not proof the builder woke or read it. Saved resets require an explicit owner
-Pad DECISION **before** spending; Fleet invokes no reset/spend command.
-
-An obsolete active park becomes `superseded` only when `launches.json` records a
-newer launch in the same slot and `retirements.json` proves the exact parked
-launch/terminal/incarnation reached a verified shell before that replacement.
-Changed/unknown identity alone still blocks. Each new reserve episode blocked
-by an older unresolved park emits one ordinary status relay.
-
-Main can queue explicit non-secret reconciliation evidence without stopping the
-supervisor:
-
-```sh
-fleet --config /private/project/fleet.yml park-reconcile --launch EXACT_LAUNCH_ID \
-  --evidence 'exact old attempt retired; supporting non-secret evidence'
-```
-
-Only the configured Main terminal and exact active park launch ID are accepted;
-empty evidence refuses. The CLI returns a receipt ID and states that it takes
-effect on the next supervisor cycle. Requests are append-only in private
-`park-reconciliations.json`; retries for the same park return the same receipt.
-The supervisor records `consumed` or `ignored` under
-`governor.reconciliations[receipt_id]` in `supervisor.json`, never deletes requests,
-and reports each outcome once. A stale receipt never clears a later park, even
-for the same launch. Resolved requests move from `active` to `parked`: status
-`parked` means verified shell exit, `superseded` verified guarded replacement,
-and `reconciled` explicit Main evidence. This command neither stops a builder
-nor reconciles launch-slot admission; `fleet reconcile` remains separate.
-If neither command applies to a receiptless PARK whose pane vanished, use the
-[manual legacy cutover recovery](docs/main/lane-cutover.md#repair-an-orphaned-governor-park).
 
 Builder launch overlays and the stock `.omp/unadvised-review.yml` review overlay
 set every current Codex and Claude `autoRedeem*` switch to `'no'` and Codex

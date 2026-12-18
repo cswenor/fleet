@@ -21,7 +21,7 @@ statuses are `open`, `in-progress`, `done`, `cancelled`, not elsewhere's `todo`.
 | 4 | Main wakes on worker_done/escalation/question via background check --wait | TASK-10 implements `fleet wait`: bound Run receives both Run- and bound-terminal-addressed mail; native replay/ack, timeout/error distinction, read-only legacy diagnostics. Project Alpha cutover remains open. |
 | 5 | Builders use async builds/CI; supervisor relays PR/review/queue/merge events | `fleet watch-pr` surfaces PR, review and queue transitions. The log-mode supervisor publishes observations without sending PR notices; Main uses manual PR checks. |
 | 6 | Per-project supervisor: health, PR watcher, Pad dispatcher, quota, snapshot | Health/watch/push/install implemented. TASK-12 adds read-only `fleet next` proposals; owner chose Main-confirmed explicit launch, never automatic starts. |
-| 7 | Quota reserve, no silent builder fallback, fail-closed | New launches withheld with unknown/stale/reserve/cap/disk failure; TASK-11 adds known-reserve cooperative priority parking, recovery reporting and explicit saved-reset consent policy (no spending command). |
+| 7 | Quota reserve, no silent builder fallback, fail-closed | New launches withheld with unknown/stale/reserve/cap/disk failure. PARK is explicit (TASK-542); saved-reset consent remains explicit, with no spending command. |
 | 8 | Fresh task context; Sol compaction fixed ~200K; extended context off | `fleet launch` overlay enforces `f200000`, no auto-resume, extendedContext false. Repo config also fixes threshold; native Main/helper fallback policy mirrors Project Alpha, builder overlay overrides it. |
 | 9 | Read-only central with 24h PRs/commits/queue/builders/model/quota/disk; outage independent | Implemented the central host/the PaaS central, per-project systemd supervisors. Distinct project tokens; tailnet-only view, no controls. |
 | 10 | Decision rights, initially Project Alpha standing policy | Generic template adopted (TASK-14); TASK-15 adds typed decision requests and durable task threads. Project Alpha standing policy stays Project Alpha-owned via TASK-16 coordination. |
@@ -142,8 +142,12 @@ join keys; TASK-576 tracks adding per-finding evidence at the producer.
 **TASK-540 (2c-1):** Fleet removes the legacy supervisor's PR, Actions and
 merge-group transition mail and GitHub-budget reminder, including queued
 retries. `watch-pr`, GitHub budget enforcement and snapshot evidence are
-unchanged. Other legacy delivery families, the quota PARK governor and queue,
-and historical readers/import/cutover are outside this slice.
+unchanged. Other legacy delivery families, the queue, and historical
+readers/import/cutover are outside this slice.
+
+**TASK-542 (2d):** Removes the legacy automatic quota PARK governor,
+`park-reconcile`, and queued governor mail. Explicit log-mode PARK, quota
+admission, critical-path management, and historical PARK import/cutover remain.
 
 **TASK-552:** [Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact) is the
 only route to Chris. Builders still send decisions to their Main via
@@ -694,7 +698,7 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 | TASK-397 | [Bot #84](https://github.com/cswenor/fleet-review-bot/pull/84): bare fix-citation list limitation; bot #101 closed unmerged. | TASK-442: agree citation grammar with Main before another parser change. |
 | TASK-362 | [Bot #100](https://github.com/cswenor/fleet-review-bot/pull/100): README-only rollback limitation; neither structural dependency tracking nor the line-less slice shipped. | TASK-439: original-blob absence and tree-aware source lookup; TASK-396: line-less original-file dependencies. |
 
-### PLAN-9 — Legacy retirement (owner decision pending)
+### PLAN-9 — Legacy retirement
 
 **Cutover complete (2026-12-18):** Fleet, Email Sherpa, Muster, mp-web-app,
 Matters, Clear Intent and Evermore all run `lane_log: log`. Fleet cut over on
@@ -711,17 +715,13 @@ builder decision reminders and stops generating `builder_reply_unwakeable`
 notices in [#280](https://github.com/cswenor/fleet/pull/280). Builders keep
 [bounded task-thread waits](main/task-threads.md#builder-task-threads) armed.
 Main liveness, delivery retries, old-config validation and log mode are unchanged.
-TASK-540 (transition relays) remains parked. TASK-542 (governor and PARK-specific
-transport) and TASK-543 (remaining generic delivery queue and hooks) are
-reserved in that order, not authorized to start.
+TASK-540 retired transition relays. TASK-542 removes automatic quota PARK
+and its delivery transport before the remaining generic queue and hooks (TASK-543).
 
-Log-mode builders are Linux-only; the shipped [macOS builder path](#task-36--macos-host-support)
-still uses legacy mode. Keep it unless the owner explicitly withdraws macOS
-builder support or a supported log-mode path is proven on a real Mac. The
-accepted TASK-544 design (Pad comment `9d24f842`) needs an owner-provided Mac
-for a capability spike and acceptance: pinned launch image, Darwin process and
-exit proof, and an observation-only LaunchAgent. No implementation or Mac
-runtime proof has shipped.
+Fleet builders are Linux-only (owner decision recorded on PLAN-9,
+Hestia `msg_84da4ee2c1bf`). TASK-568 limits legacy builder operation to
+a pinned prior revision; the [macOS legacy path](#task-36--macos-host-support)
+is historical.
 
 TASK-457's inventory (about **5,055 Python LOC** and **35 legacy-only Pad task
 closure candidates**) is not an approval to delete. Before deletion, prove

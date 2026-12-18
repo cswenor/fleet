@@ -184,7 +184,6 @@ class LaneSupervisorTests(unittest.TestCase):
             ('restart', 'TASK-2', '--slot', self.a, '--finished-ref', 'TASK-1'),
             ('relaunch', 'TASK-1', '--slot', self.a, '--reason', 'replace'),
             ('carry', '--slot', self.a, '--launch', 'L', '--ref', 'TASK-2', '--evidence', 'approved'),
-            ('park-reconcile', '--launch', 'L', '--evidence', 'approved'),
             ('serve', '--once'),
         ):
             with self.subTest(args=args):

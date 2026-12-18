@@ -4,7 +4,7 @@ from unittest.mock import patch
 from pathlib import Path
 import time
 import yaml
-from fleet import config, state, supervisor, watcher
+from fleet import config, snapshot, state, supervisor, watcher
 from fleet.commands import CommandError
 
 
@@ -145,46 +145,6 @@ class DeliveryTests(unittest.TestCase):
                 with patch.object(supervisor, 'orca', side_effect=AssertionError('must not resend')):
                     self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
 
-    def test_park_native_proof_and_delivery_release_launcher_and_recheck_owner(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'repo': 'owner/project',
-                 'coordinator': {'terminal': 'main', 'run': 'run'}}
-            attempt = {'path': '/slot', 'launch_record_id': 'launch', 'ref': 'TASK-1',
-                       'terminal': 'builder', 'incarnation_id': 'inc', 'worktree': 'tree'}
-            event = {'key': 'park:launch', 'subject': 'PARK', 'body': 'Park',
-                     'park': True, 'recipients': ['builder'], 'attempt': attempt}
-            with state.slot_lock(c, attempt['path']), patch.object(
-                    supervisor, 'orca', side_effect=AssertionError('busy PARK lease native I/O')):
-                with self.assertRaises(state.LauncherBusy):
-                    supervisor.enqueue(c, event, 'builder')
-            for replaced in (False, True):
-                with self.subTest(replaced=replaced):
-                    state.write(c, 'launches', {'/slot': {'id': 'launch'}})
-                    deliveries = []
-                    def native(c, *args):
-                        with self.assertRaises(state.LauncherBusy):
-                            with state.slot_lock(c, attempt['path']):
-                                self.fail('PARK proof/send must exclude terminal reuse')
-                        with state.lock(c, 'launcher', operation='test native checkpoint'):
-                            pass
-                        if args[:2] == ('terminal', 'show'):
-                            return {'terminal': {'connected': True, 'writable': True,
-                                                 'worktreeId': 'tree', 'incarnationId': 'inc'}}
-                        if args[:2] == ('terminal', 'read'):
-                            if replaced:
-                                state.write(c, 'launches', {'/slot': {'id': 'replacement'}})
-                            return {'terminal': {}}
-                        deliveries.append(args)
-                        return {'message': {'id': 'msg_park'}}
-                    with patch.object(supervisor, 'orca', side_effect=native), \
-                            patch.object(supervisor.health, 'shell_ready', return_value=False):
-                        if replaced:
-                            with self.assertRaisesRegex(CommandError, 'park owner identity'):
-                                supervisor.enqueue(c, event, 'builder')
-                        else:
-                            supervisor.enqueue(c, event, 'builder')
-                    self.assertEqual(len(deliveries), 0 if replaced else 1)
-
     def test_alert_recovery_allows_a_new_warning(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
@@ -279,6 +239,52 @@ class DeliveryTests(unittest.TestCase):
                              [(only_supported, 'run:r')])
             hook.assert_called_once_with(['hook'], directory)
             self.assertEqual(delivered['pending'], 0)
+
+    def test_retired_park_retries_cannot_resume_partial_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
+                 'status': {'url': '', 'token_env': ''}}
+            current = sample(pr())
+            current['inventory']['builders'] = []
+            key = 'quota:12345:launch'
+            active = {'key': key, 'status': 'requested'}
+            history = {'active': active, 'parked': [], 'reconciliations': {}}
+            receipt = {'at': time.time(), 'receipt': {'message': {'id': 'native-id'}}}
+            receipt_key = supervisor.digest([key, 'builder'])
+            requests = {'receipt-id': {'park_key': key, 'launch_id': 'launch'}}
+            state.write(c, 'park-reconciliations', requests)
+            state.write(c, 'supervisor', {
+                'github': {}, 'active_alerts': {}, 'governor': history,
+                'sent': {receipt_key: receipt},
+                'pending': [
+                    {'key': key, 'park': key, 'recipients': ['builder', 'run:r', 'pad:TASK-1']},
+                    {'key': key + ':timeout'},
+                    {'key': 'quota:12345:recovery'},
+                    {'key': 'park-reconciliation:receipt-id'},
+                    {'key': 'quota:reserve: ordinary health alert'},
+                ],
+            })
+            with patch.object(supervisor.snapshot, 'collect', return_value=current), \
+                    patch.object(supervisor, 'enqueue', return_value={}) as enqueue:
+                saved, report = supervisor.cycle(c)
+            self.assertEqual([(event['key'], recipient) for _, event, recipient in
+                              (call.args for call in enqueue.call_args_list)],
+                             [('quota:reserve: ordinary health alert', 'run:r')])
+            self.assertEqual(report['pending'], 0)
+            self.assertNotIn('governor', saved)
+            ledger = state.read(c, 'supervisor')
+            self.assertEqual(ledger['governor'], history)
+            self.assertEqual(ledger['sent'][receipt_key], receipt)
+            self.assertEqual(state.read(c, 'park-reconciliations'), requests)
+
+    def test_drill_cannot_override_real_launch_gate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = {'_state': directory, '_drill_usage_file': 'fixture', 'builder': {'max': 3}}
+            s = sample(pr())
+            s['real_quota'] = {'may_start': False, 'reason': 'usage unavailable or stale'}
+            admission = snapshot.may_start(c, s)
+            self.assertFalse(admission['may_start'])
+            self.assertIn('real quota: usage unavailable or stale', admission['reasons'])
 
 
 class StartupAlertTests(unittest.TestCase):

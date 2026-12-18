@@ -1,17 +1,17 @@
 # Cut over a Fleet project to lane logs
 
-Main executes this in a project-specific, owner-approved window, from the
-configured Run-bound terminal. Use one pinned Fleet revision for CLI and
-supervisor. This is not a shared Orca restart. Log mode does not provide full
-legacy parity: `next` only proposes work and `restart` is unavailable; `serve --no-deliver` is
-observation-only. [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
-require explicit opt-in.
-Use bounded decision waits; do not rely on supervisor wake, automatic PARK, or relays.
-Main monitors [PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
-in the supervisor snapshot and live GitHub: log mode does not run legacy
-stuck-PR timers or send PR relays. Builders keep `watch-pr` armed.
+Main uses the configured Run-bound terminal in an owner-approved project
+window. Pin one CLI/supervisor revision; do not restart shared Orca.
+In log mode, `next` only proposes, `restart` is unavailable, and
+`serve --no-deliver` only observes. [Central pushes](../design/lane-event-log.md#disposable-supervisor-projection)
+are opt-in. Use bounded decision waits; there is no supervisor wake,
+automatic PARK or PR relay. Main checks [PR inactivity, churn and queue progress](../design/lane-event-log.md#manual-pr-notice-fallback)
+in the snapshot and GitHub. Builders keep `watch-pr` armed.
 
 ## Quiesce and retire under legacy authority
+
+Use the project's pinned pre-TASK-568 build for live legacy operations,
+including `park-reconcile` and the supervisor cycle that consumes its receipt.
 
 1. Freeze dispatch and new lifecycle actions. Finish or safely park work,
    preserve pushed branches and Pad handoffs, and drain [legacy decisions and

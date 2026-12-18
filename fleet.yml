@@ -68,7 +68,6 @@ builder:
 quota:
   reserve_percent: 10
   max_age_seconds: 900
-  park_timeout_seconds: 1800
 disk:
   path: /
   min_free_gb: 20
