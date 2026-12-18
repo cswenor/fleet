@@ -1478,6 +1478,27 @@ sets reserve policy fail-closed and an empty pinned-model fallback chain; and
 sets `compaction.modelThresholds[resolved_model]` to `f200000` (fixed trigger,
 not a scaled window; see the
 [OMP threshold contract](https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/config/compaction-threshold.ts)).
+
+In a project's private Fleet config, optional `builder.omp_settings` adds
+nested omp settings to new builders' overlays only. Omit it or use `{}` for
+the default overlay. For example, to disable the LSP tool, diagnostics and
+format-on-write for that project's builders:
+
+```yaml
+builder:
+  omp_settings:
+    lsp:
+      enabled: false
+```
+
+To keep LSP available but turn off automatic diagnostics, set
+`diagnosticsOnWrite: false` and `diagnosticsOnEdit: false` under `lsp` instead.
+Use native nested omp YAML, not dotted names. Fleet rejects changes to its
+pinned sections (including `retry`, `compaction`, and reset settings) or
+settings that override builder model routing and effort. The installed omp
+version determines which additional settings it supports. This does not
+change Main, independent reviewers, or already-running sessions.
+
 The launch receipt is saved before later hooks/metadata updates: an error after
 terminal creation is **not** permission to launch again. Inspect `last-launch.json`.
 No automatic retries, auto-dispatch from Pad, merge actions, or worktree cleanup.

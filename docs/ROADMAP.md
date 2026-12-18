@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-541:** [Private project config](../README.md#supervisor-and-launch) can
+add omp settings to new Fleet builders only, including disabling LSP without
+changing Main or independent review. Fleet rejects overrides of its builder
+policy settings at config load.
+
 **TASK-538:** Fleet no longer submits inbox reminders to Main or generates
 `main_unread_unwakeable` notices. [Bound native waits](main/inbox-wait.md#run-the-bound-wait),
 legacy builder decision wakes and Main liveness are unchanged. Historical

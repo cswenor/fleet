@@ -23,6 +23,11 @@ builder:
   # allowed_models:
   #   anthropic/claude-fable-5-2: [xhigh]
   plan_models: {}
+  # Optional settings for new Fleet builders only; use nested omp YAML.
+  # Fleet-owned sections (model and effort policy, retry, compaction, etc.) are not overridable.
+  # omp_settings:
+  #   lsp:
+  #     enabled: false
   max: 2
   slots:
     - /path/to/slot-a

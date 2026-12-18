@@ -13,7 +13,7 @@ from uuid import uuid4
 import yaml
 from . import dispatcher, health, lanelog, legacy_pad, publication as publication_guard, snapshot, state
 from .commands import CommandError, gh, git_has_promisor_remote, git_is_ancestor, orca, run
-from .config import model_allowed
+from .config import builder_omp_overlay, model_allowed
 from .mailbox import terminal_send_with_receipt
 from .service_env import (LOADER_ENV_KEYS, builder_environment, check_saved_resets, pin_executable,
                           require_descriptor_exec, require_session_id_support)
@@ -1262,24 +1262,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         nonce = str(time.time_ns())
         prompt_path = path / ('prompt-' + nonce + '.txt')
         overlay = path / ('omp-' + nonce + '.yml')
-        role_model = f"{b['resolved_model']}:{b['thinking']}"
-        overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
-            'composer': {'predictions': False},
-            'async': {'widgets': False},
-            'title': {'refreshOnReplan': False},
-            'modelRoles': dict.fromkeys((
-                'default', 'smol', 'fast_worker', 'good_worker', 'task',
-                'review', 'designer', 'plan', 'advisor', 'widget',
-            ), role_model),
-            # Keep the legacy autoRedeem switches for older omp binaries.
-            'codexResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
-                           'expirySalvage': False},
-            'claudeResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
-                            'autoRedeemFable': 'no'},
-            'retry': {'modelFallback': False, 'usageAwareFallback': False,
-                      'usageReservePct': c['quota']['reserve_percent'], 'usageReservePolicy': 'fail-closed',
-                      'fallbackChains': {b['resolved_model']: []}},
-            'compaction': {'modelThresholds': {b['resolved_model']: 'f200000'}}}))
+        overlay.write_text(yaml.safe_dump(builder_omp_overlay(c)))
         overlay.chmod(0o600)
         # Both invocations run in the lane, where empty and relative entries are unsafe.
         probe_env = builder_environment()
