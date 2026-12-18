@@ -30,10 +30,13 @@ orca orchestration send --to run:run_e285f5071e94 --type question --subject 'For
 ```
 
 In `FILE`, put the question in 1–2 lines, the options, your recommendation, and
-whether work is blocked. Replace `--type question` with
-`--type escalation --priority high` only when work is actually stopped. Never
-use Orca Ask/approval dialogs, decision gates or bot chats to reach Chris.
-Keep working on unaffected tasks instead of idling for Chris's reply.
+whether work is blocked. Use `--type escalation --priority high` instead of
+`--type question` only when work is stopped and the sender has an active
+Dispatch. Without an active Dispatch (including ordinary Run-bound Main
+terminals), use the same mailbox and `--type question`; say explicitly if work
+is stopped. Never create a Dispatch to send owner mail or retry an ambiguous
+send. Never use Orca Ask/approval dialogs, decision gates or bot chats to reach
+Chris. Keep working on unaffected tasks instead of idling for Chris's reply.
 
 Use Hestia's Orca runtime. From another runtime or if the address fails, ask your
 project Main for the current route (project Mains ask Fleet Main); do not
