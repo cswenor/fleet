@@ -76,7 +76,7 @@ completion check does not enable same-ref restart under that policy. Use an
 eligible different NEXT.
 
 `thread ready NEXT` requires the post-settlement handoff for either ref choice.
-`thread needs-next` and the supervisor's lane-free request need no handoff.
+`thread needs-next` needs no handoff.
 These reporting paths also recognize a matching exact-launch Main no-PR
 retirement receipt. Ordinary restart refuses any existing retirement attempt for
 the current launch, so the receipt does not authorize retrying restart.

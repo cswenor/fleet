@@ -234,12 +234,8 @@ TASK-83 completion without a next ref uses `fleet --config CONFIG thread
 needs-next REF` after primary settlement, then ends the turn. It sends one
 `NEEDS-NEXT-REF` decision request per launch after proving a newer merged PR,
 explicit pushed-WIP park completion, or [validated no-PR completion](retire-builders.md#guarded-retirement).
-The supervisor's once-per-launch `Lane free: … needs next task` question covers
-settled, positively idle OMP/shell lanes with the same merge, park or validated
-no-PR proof and no report. Neither path requires a next-ref handoff; the
-supervisor question replaces the generic idle alert for proven lanes.
-Blocked/stalled/unknown observations retain their existing health treatment.
-Neither path dispatches or authorizes a fresh launch.
+No next-ref handoff is needed. The supervisor no longer sends its lane-free
+fallback. The request does not dispatch or authorize a fresh launch.
 
 In log mode, pass `--pr N` to [`ready` or `needs-next`](task-threads.md#builder-task-threads)
 for merged work. Main approves and launches [same-ref successors

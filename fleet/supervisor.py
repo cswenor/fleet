@@ -1,5 +1,4 @@
 """Per-project observation and legacy delivery."""
-from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,12 +11,11 @@ import urllib.request
 from . import dispatcher, github_idle, health, legacy_pad, snapshot, state
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
-from .mailbox import send_with_receipt
 
 
 _RETIRED_RELAY = re.compile(
     r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|'
-    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:)')
+    r'main:|error:|github-unknown:|quota:|quota-provider:|disk:|lane_free:)')
 
 
 def digest(value):
@@ -85,117 +83,6 @@ def _completed_idle(c, builder):
         return completed
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return False
-
-
-def _ready_candidate(c, identity):
-    """Re-read authority and ready receipts, including when completion is cached."""
-    try:
-        launch = state.read(c, 'launches', {}).get(identity['slot'], {})
-        if any(launch.get(field) != identity[field] for field in
-               ('id', 'ref', 'terminal', 'terminal_incarnation_id')):
-            return False
-        task = state.read(c, 'threads-' + identity['ref'], {}).get(identity['ref'], {})
-        attempt = task.get('attempts', {}).get(identity['id'], {})
-        if attempt.get('attempt_id', identity['id']) != identity.get('attempt_id', identity['id']):
-            return False
-        if attempt.get('ready', {}).get('message_id'):
-            return False
-        if (not task.get('id') or attempt.get('settled') is not True
-                or not isinstance(attempt.get('result'), str) or not attempt['result'].strip()
-                or attempt.get('slot') != identity['slot']
-                or attempt.get('terminal') != identity['terminal']):
-            return None
-        return attempt
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-        return None
-
-
-def _lane_free_candidate(c, builder):
-    """Require positive idle, exact canonical settlement and finished-work proof."""
-    try:
-        flags = builder.get('flags', [])
-        if (not builder.get('connected') or
-                any('stalled' in flag or 'blocked' in flag for flag in flags) or
-                not (builder.get('shell_ready') or builder.get('ui_state') == 'idle')):
-            return None
-        slot = builder['path']
-        launch = state.read(c, 'launches', {}).get(slot, {})
-        if (not launch.get('id') or not re.fullmatch(r'[A-Z]+-\d+', launch.get('ref', ''))
-                or launch.get('terminal') != builder['terminal']
-                or not builder.get('incarnation_id')
-                or launch.get('terminal_incarnation_id') != builder['incarnation_id']):
-            return None
-        identity = {field: launch[field] for field in
-                    ('id', 'ref', 'terminal', 'terminal_incarnation_id')}
-        identity['slot'] = slot
-        task = state.read(c, 'threads-' + launch['ref'], {}).get(launch['ref'], {})
-        attempt = task.get('attempts', {}).get(launch['id'], {})
-        identity['attempt_id'] = attempt.get('attempt_id', launch['id'])
-        if (not task.get('id') or attempt.get('settled') is not True
-                or not isinstance(attempt.get('result'), str) or not attempt['result'].strip()
-                or attempt.get('terminal') != builder['terminal'] or attempt.get('slot') != slot):
-            return None
-        cache = c.setdefault('_lane_free_completions', {})
-        proof_key = (launch['id'], identity['attempt_id'], launch['terminal_incarnation_id'])
-        cached_key, requires_pad_done = cache.get(slot, (None, False))
-        if cached_key != proof_key:
-            cache.pop(slot, None)
-            from . import restart
-            proof = restart._finished_completion(c, launch['ref'], launch)
-            if not proof:
-                return None
-            requires_pad_done = proof.get('kind') == 'investigation'
-            if requires_pad_done:
-                legacy_pad.binding(c, launch)
-            cache[slot] = (proof_key, requires_pad_done)
-        return identity, launch if requires_pad_done else None
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-        return None
-
-
-def _lane_free_pad_skip(c, launch):
-    try:
-        item = json_run(['pad', '--workspace', c['pad_workspace'], 'item', 'show',
-                         launch['ref'], '--format', 'json'], c['root'])
-        legacy_pad.check_primary(c, launch, item)
-        status = dispatcher.fields(item).get('status')
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-        return 'pad_status_unavailable'
-    if not status:
-        return 'pad_status_unavailable'
-    if status != 'done':
-        return 'pad_not_done'
-    return None
-
-
-def _lane_free_reported(c, identity):
-    """Pending/ambiguous reports also own the decision and forbid a second send."""
-    try:
-        task = state.read(c, 'threads-' + identity['ref'], {}).get(identity['ref'], {})
-        from .threads import _launch_report
-        return (bool(_launch_report(task, identity['id'], 'ready'))
-                or bool(_launch_report(task, identity['id'], 'needs_next'))
-                or identity['id'] in state.read(c, 'needs-next', {}))
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-        return None
-
-
-def lane_free_reports(c, candidates, ledger):
-    """Persist launch-level dedupe separately from expiring transport receipts."""
-    queued = ledger.setdefault('lane_free_reports', {})
-    result = []
-    for identity in candidates.values():
-        key = digest([identity['slot'], identity['id'], identity['terminal_incarnation_id']])
-        if key in queued or _lane_free_reported(c, identity) is not False:
-            continue
-        result.append({'key': 'lane_free:' + key, 'type': 'question',
-                       'subject': f"Lane free: {identity['slot']} finished {identity['ref']}; needs next task",
-                       'body': f"{identity['terminal']} finished {identity['ref']} in "
-                               f"{identity['slot']}. The canonical attempt is settled and "
-                               "the builder is positively idle. Decide the next task or retirement.",
-                       'branch': None, 'lane_free': identity})
-        queued[key] = identity
-    return result
 
 
 def _startup_grace(c, builder, observed_at):
@@ -267,7 +154,7 @@ def _builder_alert(builder, flag):
             'branch': None}
 
 
-def alerts(s, c, lane_free=None):
+def alerts(s, c):
     result = []
     def add(key, subject, body):
         result.append({'key': key, 'subject': subject, 'body': body, 'branch': None})
@@ -277,7 +164,7 @@ def alerts(s, c, lane_free=None):
         for flag in b['flags']:
             if starting and flag in ('model_unknown', 'progress_unknown'):
                 continue
-            if flag == 'idle' and (b['path'] in (lane_free or {}) or _completed_idle(c, b)):
+            if flag == 'idle' and _completed_idle(c, b):
                 continue
             alert = _builder_alert(b, flag)
             if flag in ('model_unknown', 'progress_unknown'):
@@ -330,57 +217,13 @@ def urgent_event(c, event):
 
 def enqueue(c, event, recipient):
     prefix = 'DRILL ' if c.get('_drill_usage_file') else ''
-    # Lane-free reservations use only file operations under launcher/needs-next.
-    with (state.lock(c, 'launcher', operation='supervisor enqueue reserve') if event.get('lane_free') else nullcontext(),
-          state.lock(c, 'needs-next', wait_seconds=5, operation='supervisor next reserve') if event.get('lane_free') else nullcontext()):
-        if event.get('lane_free'):
-            identity = event['lane_free']
-            if recipient != 'run:' + c['coordinator']['run']:
-                raise ValueError('lane-free notice must target the coordinator Run')
-            if not _ready_candidate(c, identity):
-                raise CommandError('lane-free launch or report changed')
-            notices = state.read(c, 'needs-next', {})
-            notice = notices.get(identity['id'])
-            if notice:
-                if not notice.get('message_id'):
-                    raise ValueError('ambiguous lane-free send; reconcile native inbox; never resend')
-                return {'deduplicated': True, 'report': notice}
-            if _lane_free_reported(c, identity) is not False:
-                raise CommandError('lane-free launch or report changed')
-        if event.get('lane_free'):
-            notice = {'ref': identity['ref'], 'slot': identity['slot'],
-                      'channel': 'supervisor', 'status': 'sending',
-                      'body': prefix + f"[fleet {c['repo']}] {event['body']}"}
-            notices[identity['id']] = notice
-            # Reserve before native I/O; ambiguous sends still forbid duplicates.
-            state.write(c, 'needs-next', notices)
     # Explicit sender permits a systemd process. Never inject terminal input.
     target_run = (recipient[4:] if event['key'].startswith('main:') and recipient.startswith('run:')
                   else c['coordinator']['run'])
     args = ('--from', c['coordinator']['terminal'], '--to', recipient, '--run', target_run,
             '--type', event.get('type', 'status'), '--subject', prefix + event['subject'],
             '--body', prefix + f"[fleet {c['repo']}] {event['body']}")
-    if not event.get('lane_free'):
-        return orca(c, 'orchestration', 'send', *args)
-    from .threads import _record_next_report
-    def submit(config, *argv):
-        return orca(config, 'orchestration', *argv)
-    receipt = send_with_receipt(
-        submit, c, notice, lambda: _record_next_report(c, identity['id'], notice), *args)
-    message_id = receipt.get('message', {}).get('id')
-    if not isinstance(message_id, str) or not message_id:
-        raise ValueError('ambiguous lane-free response; reconcile native inbox; never resend')
-    notice.update(message_id=message_id, status='sent', at=time.time())
-    try:
-        _record_next_report(c, identity['id'], notice)
-    except ValueError:
-        # The native ID is known: journal it now, never repeat the send.
-        pending = {identity['id']: notice}
-        ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
-        ledger.setdefault('pending_receipts', {}).update(pending)
-        state.write(c, 'supervisor', ledger)
-        receipt['pending_receipts'] = pending
-    return receipt
+    return orca(c, 'orchestration', 'send', *args)
 
 
 def push(c, s, receipt):
@@ -483,6 +326,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     s = (snapshot.collect(c, github_scheduler=github_scheduler)
          if github_scheduler is not None else snapshot.collect(c))
     ledger = state.read(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': []})
+    # Preserve known IDs from old sends for explicit needs-next, without resending.
     from .threads import _record_next_report
     for launch_id, notice in list(ledger.get('pending_receipts', {}).items()):
         try:
@@ -501,16 +345,11 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
         ledger['github'] = current_g
-    lane_free = {}
-    for builder in (s.get('inventory') or {}).get('builders', []):
-        candidate = _lane_free_candidate(c, builder)
-        if candidate:
-            lane_free[builder['path']] = candidate[0]
     prior = ledger['active_alerts']
     # Old ledgers held only keys; migrate by reporting their current content once.
     prior = prior if isinstance(prior, dict) else {}
     next_active = {}
-    active = [urgent_event(c, a) for a in alerts(s, c, lane_free)]
+    active = [urgent_event(c, a) for a in alerts(s, c)]
     missing = ledger.get('health_absent_cycles', {})
     legacy_keys = set()
     def alert_event(alert):
@@ -540,7 +379,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 next_missing[key] = absent
     ledger['active_alerts'] = next_active
     ledger['health_absent_cycles'] = next_missing
-    pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(_turn_limit_reports(c, s, ledger))
     _collection_timing(c, s, previous_snapshot, collection_started)
     if deployment is not None:
@@ -550,7 +388,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     inventory = s.get('inventory')
     remaining = []
     failures = []
-    lane_free_skipped = []
     protected = set()
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
@@ -566,45 +403,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
             continue
-        if event.get('lane_free'):
-            identity = event['lane_free']
-            builder = next((b for b in (inventory or {}).get('builders', [])
-                            if b.get('path') == identity['slot']), {})
-            candidate = _ready_candidate(c, identity)
-            reported = _lane_free_reported(c, identity)
-            if reported is True:
-                continue
-            if candidate is False:
-                # No delivery occurred: continuation/replacement invalidated this
-                # attempt, not the launch's right to a later completion request.
-                ledger['lane_free_reports'].pop(event['key'].removeprefix('lane_free:'), None)
-                continue
-            current = _lane_free_candidate(c, builder)
-            if reported is None or not current or current[0] != identity:
-                # Unknown/busy observations defer, never authorize a decision alert.
-                remaining.append(event)
-                protected.update(digest([event['key'], r]) for r in
-                                 event.get('recipients', ['run:' + c['coordinator']['run']]))
-                continue
-            investigation = current[1]
-            if deliver and investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
-                # A rejected proof must not mask idle on the next cycle.
-                c['_lane_free_completions'].pop(identity['slot'], None)
-                c.get('_completed_idle_launches', {}).pop(identity['slot'], None)
-                lane_key = event['key']
-                ledger['lane_free_reports'].pop(lane_key.removeprefix('lane_free:'), None)
-                lane_free_skipped.append({'ref': identity['ref'], 'reason': reason})
-                if 'idle' not in builder['flags']:
-                    continue
-                # Restore the ordinary idle episode that the lane-free candidate suppressed.
-                alert = urgent_event(c, _builder_alert(builder, 'idle'))
-                next_missing.pop(alert['key'], None)
-                if not (event := alert_event(alert)):
-                    continue
-                # Checkpoint the replacement before transport, just like other alerts.
-                ledger['pending'] = [event if queued['key'] == lane_key else queued
-                                     for queued in ledger['pending']]
-                state.write(c, 'supervisor', ledger)
         recipients = event.get('recipients', ['run:' + c['coordinator']['run']])
         for recipient in recipients:
             key = digest([event['key'], recipient])
@@ -615,8 +413,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             try:
                 outgoing = urgent_event(c, event) if event['key'].startswith('builder_turn_limit:') else event
                 receipt = enqueue(c, outgoing, recipient)
-                if isinstance(receipt, dict) and receipt.get('pending_receipts'):
-                    ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
                 state.write(c, 'supervisor', ledger)
             except (CommandError, ValueError) as error:
@@ -640,8 +436,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         failures.append('snapshot push unavailable')
     state.write(c, 'supervisor', ledger)
     report = {'pending': len(remaining), 'delivery_failures': failures, 'delivery_enabled': deliver}
-    if lane_free_skipped:
-        report['lane_free_skipped'] = lane_free_skipped
     if c.get('_github_debug'):
         report['github_requests'] = s.get('github_requests', {})
     return s, report

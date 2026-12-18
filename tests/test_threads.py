@@ -851,32 +851,20 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(retry['message_id'], first['message_id'])
         self.assertEqual(len(self.sent), sent_before)
 
-    def lane_event(self):
-        identity = {k: self.launch[k] for k in
-                    ('id', 'ref', 'terminal', 'terminal_incarnation_id')}
-        identity['slot'] = self.temp.name
-        return {'lane_free': identity, 'key': 'lane_free:proof', 'type': 'question',
-                'subject': 'Lane free: finished TASK-1; needs next task',
-                'body': 'Finished; needs next task'}
-
-    def test_needs_next_reuses_supervisor_decision(self):
-        from fleet import supervisor
-        self.c['repo'] = 'owner/project'
-        with patch.object(supervisor, 'orca', return_value={'message': {'id': 'lane-question'}}):
-            supervisor.enqueue(self.c, self.lane_event(), 'run:run_main')
+    def test_needs_next_reuses_historical_supervisor_decision(self):
+        state.write(self.c, 'needs-next', {'one': {
+            'ref': 'TASK-1', 'slot': self.temp.name, 'channel': 'supervisor',
+            'status': 'sent', 'body': 'Finished; needs next task', 'message_id': 'lane-question',
+        }})
         receipt = threads.needs_next(self.c, 'TASK-1')
         self.assertEqual(receipt['message_id'], 'lane-question')
         self.assertEqual(self.sent, [])
 
-    def test_ambiguous_supervisor_enqueue_blocks_both_channels(self):
-        from fleet import supervisor
-        self.c['repo'] = 'owner/project'
-        with patch.object(supervisor, 'orca', side_effect=ValueError('response lost')):
-            with self.assertRaisesRegex(ValueError, 'response lost'):
-                supervisor.enqueue(self.c, self.lane_event(), 'run:run_main')
+    def test_ambiguous_historical_supervisor_reservation_blocks_explicit_needs_next(self):
+        state.write(self.c, 'needs-next', {'one': {
+            'ref': 'TASK-1', 'slot': self.temp.name, 'channel': 'supervisor',
+            'status': 'sending', 'body': 'Finished; needs next task',
+        }})
         with self.assertRaisesRegex(ValueError, 'ambiguous'):
             threads.needs_next(self.c, 'TASK-1')
-        with patch.object(supervisor, 'orca', side_effect=AssertionError('duplicate send')):
-            with self.assertRaises(ValueError):
-                supervisor.enqueue(self.c, self.lane_event(), 'run:run_main')
         self.assertEqual(self.sent, [])

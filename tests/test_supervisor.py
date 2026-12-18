@@ -42,108 +42,24 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(timing['period_seconds'], expected)
                 self.assertEqual(timing['expected_next_at'], 1000 + expected)
 
-    def test_lane_free_reserves_before_unlocked_delivery_and_deduplicates(self):
+    def test_upgrade_recovers_historical_lane_free_receipt_without_sending(self):
         with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'repo': 'owner/project',
-                 'coordinator': {'terminal': 'main', 'run': 'run'}}
-            identity = {'id': 'launch', 'slot': '/slot', 'ref': 'TASK-1',
-                        'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
-            state.write(c, 'launches', {'/slot': identity})
-            state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
-                'launch': {'slot': '/slot', 'terminal': 'builder',
-                           'settled': True, 'result': 'Published'}}}})
-            event = {'key': 'lane_free:launch', 'subject': 'Lane free', 'body': 'Done',
-                     'lane_free': identity}
-            def native(*args):
-                with state.lock(c, 'launcher', operation='test native checkpoint'), state.lock(c, 'needs-next'):
-                    self.assertEqual(state.read(c, 'needs-next')['launch']['status'], 'sending')
-                return {'message': {'id': 'msg_notice'}}
-            with patch.object(supervisor, 'orca', side_effect=native) as send:
-                supervisor.enqueue(c, event, 'run:run')
-                self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_notice')
-                self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
-                self.assertEqual(send.call_count, 1)
-
-    def test_lane_free_lost_reply_looks_up_once_and_keeps_inconclusive_send_fenced(self):
-        for completed in (True, False):
-            with self.subTest(completed=completed), tempfile.TemporaryDirectory() as directory:
-                c = {'_state': directory, 'repo': 'owner/project',
-                     'coordinator': {'terminal': 'main', 'run': 'run'}}
-                identity = {'id': 'launch', 'slot': '/slot', 'ref': 'TASK-1',
-                            'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
-                state.write(c, 'launches', {'/slot': identity})
-                state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
-                    'launch': {'slot': '/slot', 'terminal': 'builder',
-                               'settled': True, 'result': 'Published'}}}})
-                event = {'key': 'lane_free:launch', 'subject': 'Lane free', 'body': 'Done',
-                         'lane_free': identity}
-                def native(_, group, verb, *args):
-                    self.assertEqual(group, 'orchestration')
-                    with state.lock(c, 'launcher'), state.lock(c, 'needs-next'):
-                        notice = state.read(c, 'needs-next')['launch']
-                        self.assertEqual(notice['status'], 'sending')
-                        if verb == 'send':
-                            self.assertNotIn('--retry-request', args)
-                            raise CommandError('lost reply', ambiguous_request_id='native-id')
-                        self.assertEqual((verb, args), ('request-show', ('--request', 'native-id')))
-                        self.assertEqual(notice['request_id'], 'native-id')
-                        if completed:
-                            return {'requestId': 'native-id', 'state': 'completed', 'method': 'orchestration.send',
-                                    'receipt': {'message': {'id': 'msg_notice'}}}
-                        return {'requestId': 'native-id', 'state': 'absent'}
-
-                with patch.object(supervisor, 'orca', side_effect=native) as transport:
-                    if completed:
-                        supervisor.enqueue(c, event, 'run:run')
-                        self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_notice')
-                        self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
-                    else:
-                        with self.assertRaisesRegex(CommandError, 'lost reply'):
-                            supervisor.enqueue(c, event, 'run:run')
-                        with self.assertRaisesRegex(ValueError, 'ambiguous lane-free send'):
-                            supervisor.enqueue(c, event, 'run:run')
-                    self.assertEqual([call.args[2] for call in transport.call_args_list],
-                                     ['send', 'request-show'])
-
-    def test_known_lane_receipt_survives_launcher_or_report_contention(self):
-        for held in ('launcher', 'needs-next'):
-            with self.subTest(held=held), tempfile.TemporaryDirectory() as directory:
-                c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
-                     'status': {'url': '', 'token_env': ''}, 'builder': {'max': 0},
-                     'coordinator': {'terminal': 'main', 'run': 'run'}}
-                identity = {'id': 'launch', 'slot': '/slot', 'ref': 'TASK-1',
-                            'terminal': 'builder', 'terminal_incarnation_id': 'inc'}
-                state.write(c, 'launches', {'/slot': identity})
-                state.write(c, 'threads-TASK-1', {'TASK-1': {'id': 'thread', 'attempts': {
-                    'launch': {'slot': '/slot', 'terminal': 'builder',
-                               'settled': True, 'result': 'Published'}}}})
-                event = {'key': 'lane_free:launch', 'subject': 'Lane free', 'body': 'Done',
-                         'lane_free': identity}
-                lease = state.lock(c, held)
-                def native(*args):
-                    lease.__enter__()
-                    return {'message': {'id': 'msg_known'}}
-                try:
-                    with patch.object(supervisor, 'orca', side_effect=native) as send:
-                        supervisor.enqueue(c, event, 'run:run')
-                        if held == 'needs-next':
-                            saved = state.read(c, 'supervisor')['pending_receipts']['launch']
-                            self.assertEqual(saved['message_id'], 'msg_known')
-                        else:
-                            self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_known')
-                        self.assertEqual(send.call_count, 1)
-                finally:
-                    lease.__exit__(None, None, None)
-                if held == 'needs-next':
-                    snapshot = sample(pr())
-                    snapshot['inventory']['builders'] = []
-                    with patch.object(supervisor.snapshot, 'collect', return_value=snapshot), patch.object(
-                            supervisor, 'orca', side_effect=AssertionError('must not resend')):
-                        supervisor.cycle(c)
-                    self.assertEqual(state.read(c, 'supervisor')['pending_receipts'], {})
-                self.assertEqual(state.read(c, 'needs-next')['launch']['message_id'], 'msg_known')
-                with patch.object(supervisor, 'orca', side_effect=AssertionError('must not resend')):
-                    self.assertTrue(supervisor.enqueue(c, event, 'run:run')['deduplicated'])
+            c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
+                 'status': {'url': '', 'token_env': ''}, 'coordinator': {'run': 'run'}}
+            current = sample(pr())
+            current['inventory']['builders'] = []
+            notice = {'ref': 'TASK-1', 'slot': '/slot', 'channel': 'supervisor',
+                      'status': 'sent', 'message_id': 'msg_known', 'body': 'Finished'}
+            state.write(c, 'needs-next', {'launch': {**notice, 'status': 'sending', 'message_id': None},
+                                          'other': {'message_id': 'msg_other'}})
+            state.write(c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
+                                          'active_alerts': {}, 'pending_receipts': {'launch': notice}})
+            with patch.object(supervisor.snapshot, 'collect', return_value=current), \
+                    patch.object(supervisor, 'orca') as native:
+                supervisor.cycle(c)
+                native.assert_not_called()
+            self.assertEqual(state.read(c, 'needs-next'),
+                             {'launch': notice, 'other': {'message_id': 'msg_other'}})
 
     def test_pr_transitions_stay_visible_to_watch_and_snapshot_consumers(self):
         with tempfile.TemporaryDirectory() as directory:
