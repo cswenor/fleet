@@ -28,10 +28,8 @@ When complete but no concrete next ref exists, settle `thread result`, then make
 `fleet --config CONFIG thread needs-next REF` the last lane action and end the
 turn. It proves a newer merged PR, explicit park completion or validated no-PR
 completion and sends one `NEEDS-NEXT-REF` native question per launch. Never
-substitute a status report. The supervisor also requests the next task once per
-launch for a canonically settled, positively idle OMP/shell with any of those
-three completion proofs and no ready/needs-next report. Neither request needs
-a next-ref handoff. Blocked, stalled or unknown idle never qualifies.
+substitute a status report. No next-ref handoff is needed. The supervisor no
+longer sends a lane-free fallback.
 
 After a successful ready report, end your turn with a final message and do nothing
 else: no further tool calls, no background jobs, and never a job that waits on your
@@ -82,9 +80,9 @@ merge alone. Verify actual deployed CLI/service/browser and report receipts.
 
 For a completed investigation, the no-PR proof is Pad OLD done plus OLD's
 exact launch/slot/terminal canonical result settled after launch, with a
-standalone `No-PR: reason` line. `thread ready`, `thread needs-next` and the
-supervisor's lane-free request also recognize a matching exact-launch Main
-no-PR retirement receipt. Ordinary restart refuses an already recorded
+standalone `No-PR: reason` line. `thread ready` and `thread needs-next`
+also recognize a matching exact-launch Main no-PR retirement receipt.
+Ordinary restart refuses an already recorded
 retirement attempt for the current launch before checking completion.
 No PR is reported; publication gates are unchanged.
 

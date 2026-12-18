@@ -63,7 +63,7 @@ PID, operation and UTC start, removed on release.
 | Read-only check | Task for file snapshots and native ownership proof; never launcher/slot/publication |
 | Ack commit | Ownership proof under task, released; publication → task for final file revalidation/write only |
 | Supervisor PARK | Slot across native proof, file revalidation and send; never launcher |
-| Supervisor lane-free | Launcher → needs-next for file-only reservation; released before native send; receipt takes only needs-next, max5s, then own-ledger fallback |
+| Historical lane-free receipt reconciliation | Supervisor → needs-next for a known native ID; no native send |
 | Thread ready/needs-next | Launcher → task; short needs-next sections reserve/merge report files, never native I/O; known native IDs first persist under task |
 
 Other manual launcher holders keep their existing serialization; the complete

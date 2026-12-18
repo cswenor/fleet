@@ -134,13 +134,19 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (lane-free slice):** Fleet no longer sends legacy lane-free
+requests or their queued retries. Existing native receipts still prevent
+duplicate requests. Explicit completion reports and health observations are
+unchanged. Legacy idle mail checks live Pad done status independently of
+lane-free completion so reopening a Pad item can restore the alert.
+
 **TASK-543 (alert slice):** Fleet removes legacy Main liveness, collection,
-quota and disk alert mail, including queued retries. Snapshots, status, quota
-admission, builder-health and lane-free notices are unchanged.
+quota and disk alert mail, including queued retries. Snapshots, status and
+quota admission are unchanged.
 
 **TASK-543 (missing-ready slice):** Fleet removes the legacy supervisor's
 `settled, no ready report` fallback and queued retries. Native `ready` and
-`needs-next`, lane-free questions and builder-health checks are unchanged.
+`needs-next` are unchanged.
 
 **TASK-543 (first slice):** Fleet removes the legacy supervisor's PR churn
 mail, including queued retries. Snapshots, `watch-pr` churn telemetry and

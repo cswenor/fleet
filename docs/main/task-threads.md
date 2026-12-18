@@ -18,8 +18,8 @@ PARK send, Fleet saves it and looks up the receipt once with `request-show`.
 Only a matching, completed send receipt recovers the message ID. Without that
 proof, reconcile with Main/native history. Never use `send --retry-request`:
 Orca can create a new message when it has no receipt.
-The same lookup applies to the legacy supervisor's fenced lane-free notice.
-Other supervisor relays keep their existing queue policy.
+Previously sent supervisor lane-free notices still fence duplicate requests.
+The supervisor no longer sends or retries those notices.
 
 Follow-ups use reply/status in the same pending native subthread, not a new direct
 question. Main replies to the emitted message ID. In legacy mode, a plain status
@@ -51,7 +51,8 @@ Main and Pad. Repeating the current authorization returns that continuation.
 Unsettled attempts refuse a different authorization; ambiguous sends require
 reconciliation, while known-ID Pad retries never resend. Question/wait/result
 operate on the new attempt; ready's original launch/publication guards remain.
-Supervisor completion and ready-report memos are keyed by launch plus attempt.
+The legacy supervisor caches verified publication handoffs by launch, attempt
+and Pad binding, not a mutable Pad done status.
 
 After settlement, `fleet --config CONFIG thread ready NEXT [--body TEXT]` verifies
 the current primary launch from its unbound caller terminal, completion proof

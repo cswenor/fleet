@@ -25,16 +25,13 @@ not a second config pointing at live legacy state.
 A settled builder's idle alert can be suppressed by Pad done on the exact
 workspace and item recorded at launch, or by a verified post-publication
 handoff on a different next item. The settled-completion check keeps the alert
-if it cannot match the launch's Pad identity. Positive completion is cached
-only in supervisor memory for the launch, attempt and Pad binding.
+if it cannot match the launch's Pad identity. Pad done is checked on each idle
+observation so a reopened item can alert again. Verified post-publication
+handoffs are cached in memory for the launch, attempt and Pad binding.
 Raw health flags and other urgent kinds remain unchanged.
-For a legacy No-PR lane-free notice, a fresh Pad read must match that launch
-identity and confirm the item is done. If it cannot, Fleet keeps the idle
-alert and withholds the lane-free notice. Merge and PARK proofs need no Pad
-status refresh.
-The legacy `settled, no ready report` fallback is retired, including queued
-retries. Native [completion reports](task-threads.md#builder-task-threads)
-and the legacy lane-free and idle checks remain.
+The legacy lane-free and `settled, no ready report` fallbacks are retired,
+including queued retries. Use native
+[completion reports](task-threads.md#builder-task-threads).
 
 Main may declare intentional scratch paths with
 `coordinator.expected_worktree_globs: ['/var/tmp/project-scratch/TASK-*/wt*']`.
@@ -104,12 +101,9 @@ Main receives native mail through the [bound wait](inbox-wait.md#run-the-bound-w
 Fleet does not send decision reminders to builders. Use the bounded
 [task-thread wait](task-threads.md#builder-task-threads) for native replies.
 
-Lane-free proof and transport stay outside the launcher lock.
-Lane-free reservations precede transport; known native IDs are merged under the
-short `needs-next` lock, never by reacquiring the launcher lock. After at most 5s
-of receipt-lock contention, the supervisor journals the known ID as a
-`pending_receipts` entry in its own ledger and reconciles next cycle, never
-resending. Unknown/ambiguous native sends still forbid duplicates.
+The legacy supervisor still reconciles already-known lane-free message IDs
+from its historical ledger without sending mail. An ambiguous existing receipt
+still forbids a duplicate; reconcile it against native inbox history.
 
 ## Urgent relays
 
