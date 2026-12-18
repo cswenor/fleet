@@ -23,6 +23,14 @@ THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'a
 _OMP_LSP_TOGGLES = ('enabled', 'diagnosticsOnWrite', 'diagnosticsOnEdit')
 
 
+class LegacyLaneConfigError(ValueError):
+    """Fixed diagnostic safe for callers that redact other config errors."""
+
+    def __init__(self):
+        super().__init__('lane_log: legacy is not supported by this Fleet revision; '
+                         'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
+
+
 class _FleetYamlLoader(yaml.SafeLoader):
     _path = ()
 
@@ -123,8 +131,12 @@ def load(path, *, require_orca=True):
     c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
-    if c.get('lane_log', 'legacy') not in ('legacy', 'log'):
+    lane_log = c.get('lane_log', 'legacy')
+    if lane_log not in ('legacy', 'log'):
         raise ValueError('lane_log must be legacy or log')
+    builder = c.get('builder')
+    if isinstance(builder, dict) and builder.get('slots') and lane_log == 'legacy':
+        raise LegacyLaneConfigError()
     for key in ('repo', 'root', 'orca_repo_id', 'pad_workspace', 'builder', 'coordinator'):
         if not c.get(key):
             raise ValueError(f'missing config: {key}')

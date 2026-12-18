@@ -152,7 +152,7 @@ class RestartTests(unittest.TestCase):
     def test_publication_prompt_uses_configured_review_verdicts(self):
         path = Path(self.directory.name) / 'fleet.yml'
         self.s['publication'] = {'verified': True}
-        base = dict(self.c, version=1)
+        base = dict(self.c, version=1, lane_log='log')
         for mode, release in (('manual', 'main'), ('auto_merge', 'main'), ('auto_merge', 'none')):
             with self.subTest(mode=mode, release=release):
                 raw = dict(base, publication={'mode': mode, 'release': release, 'review_app': 'example-review'})
@@ -162,6 +162,7 @@ class RestartTests(unittest.TestCase):
                         raw['review'] = {'accepted_verdicts': verdicts}
                     path.write_text(yaml.safe_dump(raw))
                     self.c = config.load(path) | {'_state': f"{base['_state']}-{mode}-{release}-{i}"}
+                    self.c.pop('lane_log')  # Exercise the historical launcher directly.
                     self.prompt = 'user@host:~/slot$ '
                     with patch.object(launcher.publication_guard, 'guard', return_value=self.s['publication']):
                         prompts.append(Path(self.launch()['prompt']).read_bytes())
@@ -1697,12 +1698,13 @@ class RestartTests(unittest.TestCase):
 
     def test_builder_omp_settings_extend_only_this_projects_overlay(self):
         path = Path(self.directory.name) / 'fleet.yml'
-        base = dict(self.c, version=1)
+        base = dict(self.c, version=1, lane_log='log')
         overlays = []
         lsp = {'enabled': False, 'diagnosticsOnWrite': False, 'diagnosticsOnEdit': True}
         for i, overrides in enumerate(({}, {'omp_settings': {}}, {'omp_settings': {'lsp': lsp}})):
             path.write_text(yaml.safe_dump(base | {'builder': base['builder'] | overrides}))
             self.c = config.load(path) | {'_state': f"{base['_state']}-{i}"}
+            self.c.pop('lane_log')  # Exercise the historical launcher directly.
             self.prompt = 'user@host:~/slot$ '
             overlays.append(Path(self.launch()['overlay']).read_bytes())
         self.assertEqual(overlays[0], overlays[1])
@@ -1710,7 +1712,7 @@ class RestartTests(unittest.TestCase):
 
     def test_builder_omp_settings_refuse_unsupported_keys_and_types_at_config_load(self):
         path = Path(self.directory.name) / 'fleet.yml'
-        raw = dict(self.c, version=1)
+        raw = dict(self.c, version=1, lane_log='log')
         allowed = r'lsp\.enabled, lsp\.diagnosticsOnWrite, lsp\.diagnosticsOnEdit'
         for value, error in (
                 (None, 'must be a mapping'),
@@ -1733,7 +1735,7 @@ class RestartTests(unittest.TestCase):
 
     def test_builder_omp_settings_reject_duplicate_yaml_keys_without_global_strict_mode(self):
         path = Path(self.directory.name) / 'fleet.yml'
-        base = yaml.safe_dump(dict(self.c, version=1))
+        base = yaml.safe_dump(dict(self.c, version=1, lane_log='log'))
         for fragment, duplicate in (
                 ('  omp_settings:\n    lsp: {enabled: false}\n'
                  '    lsp: {diagnosticsOnWrite: false}\n', 'omp_settings.lsp'),
@@ -1751,7 +1753,7 @@ class RestartTests(unittest.TestCase):
 
     def test_builder_omp_settings_refuse_yaml_indirection(self):
         path = Path(self.directory.name) / 'fleet.yml'
-        base = yaml.safe_dump(dict(self.c, version=1))
+        base = yaml.safe_dump(dict(self.c, version=1, lane_log='log'))
         quota = yaml.safe_dump({'quota': self.c['quota']})
         base = base.replace(quota, '', 1)
         for entry in ('omp_settings: *defaults', 'omp_settings: &settings {}',

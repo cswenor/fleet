@@ -317,10 +317,10 @@ class RefreshConfigTests(unittest.TestCase):
     def test_refresh_is_positive_bounded_and_defaults_to_at_most_max_age(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_STATE_HOME': tmp}):
             path = Path(tmp) / 'fleet.yml'
-            fixture = {'version': 1, 'repo': 'test/project', 'root': tmp, 'orca': '/fake/orca',
+            fixture = {'version': 1, 'repo': 'test/project', 'root': tmp, 'orca': '/fake/orca', 'lane_log': 'log',
                        'orca_repo_id': 'repo', 'pad_workspace': 'test',
                        'builder': {'model': 'p/m', 'resolved_model': 'p/m', 'rules_file': 'rules',
-                                   'slots': [tmp]},
+                                   'slots': [str(Path(tmp).resolve())]},
                        'coordinator': {'terminal': 'main', 'run': 'run'}}
             for settings, expected in (({}, 180), ({'max_age_seconds': 30}, 30),
                                        ({'max_age_seconds': 30, 'refresh_seconds': 30}, 30)):

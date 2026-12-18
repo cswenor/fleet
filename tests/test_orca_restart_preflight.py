@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from fleet import cli, config
+from fleet import cli, config, orca_restart as restart
 from fleet.commands import CommandError
 from fleet import orca_restart_preflight as preflight
 
@@ -31,7 +31,7 @@ class PreflightTests(unittest.TestCase):
         self.make_proc(99, 1, 990, '/opt/Orca.AppImage', self.target_argv)
         self.make_proc(100, 99, 1000, '/opt/node', ['node', 'runtime'])
         self.config_data = {
-            'version': 1, 'repo': 'owner/fleet', 'root': str(self.cwd),
+            'version': 1, 'repo': 'owner/fleet', 'root': str(self.cwd), 'lane_log': 'log',
             'orca_repo_id': 'repo', 'pad_workspace': 'fleet', 'orca': '/opt/orca',
             'coordinator': {'run': 'run', 'terminal': 'main'},
             'builder': {'model': '@builder', 'resolved_model': 'provider/model',
@@ -125,8 +125,66 @@ class PreflightTests(unittest.TestCase):
         }])
         self.assertIn('without another notification', action['description'])
 
+    def test_cli_dry_run_names_cutover_for_legacy_secondary_project(self):
+        for mode in ('legacy', None):
+            with self.subTest(mode=mode):
+                data = self.config_data.copy()
+                if mode is None:
+                    del data['lane_log']
+                else:
+                    data['lane_log'] = mode
+                legacy = self.private('legacy.yml', yaml.safe_dump(data))
+                plan = {**self.plan_data, 'projects': [
+                    *self.plan_data['projects'], {'name': 'old', 'config': str(legacy)}]}
+                self.plan_path.write_text(yaml.safe_dump(plan))
+                argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
+                        '--plan', str(self.plan_path), '--dry-run']
+
+                with patch('sys.argv', argv), redirect_stdout(StringIO()) as out:
+                    self.assertEqual(cli.main(), 2)
+                self.assertEqual(json.loads(out.getvalue())['blockers'], [
+                    'old_project_invalid: lane_log: legacy is not supported by this Fleet revision; '
+                    'run cutover on a pinned prior revision (docs/main/lane-cutover.md)'])
+                self.assertFalse((self.root / 'journal').exists())
+
+    def test_cli_retained_preflight_explains_secondary_legacy_change_without_restart(self):
+        data = {**self.config_data, 'repo': 'owner/second',
+                'coordinator': {'run': 'run-2', 'terminal': 'main-2'}}
+        second = self.private('second.yml', yaml.safe_dump(data))
+        plan = self.load({**self.plan_data, 'projects': [
+            *self.plan_data['projects'], {'name': 'second', 'config': str(second)}]})
+        self.snapshot['terminals'].append({**self.terminal, 'handle': 'main-2',
+                                          'binding': {'id': 'run-2'}})
+        self.snapshot['services'].append({**self.snapshot['services'][0],
+                                         'unit': 'fleet-owner-second.service'})
+        self.snapshot['mailboxes']['run-2'] = {
+            'run': {'id': 'run-2', 'coordinator_handle': 'main-2'},
+            'messages': [], 'complete': True}
+        proof = preflight.inspect(plan, self.c)
+        self.assertEqual(proof['blockers'], [])
+        journal = restart.Journal(plan)
+        journal.record('preflight', proof)
+
+        self.private('second.yml', yaml.safe_dump({**data, 'lane_log': 'legacy'}))
+        # Also lose a different proof. Its generic blocker must not appear in the reason.
+        self.snapshot['mailboxes']['run']['complete'] = False
+        argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
+                '--plan', str(self.plan_path)]
+        with patch('sys.argv', argv), redirect_stdout(StringIO()) as out, \
+                patch.object(restart, '_caller'), patch.object(restart, 'run') as mutation:
+            self.assertEqual(cli.main(), 2)
+
+        result = json.loads(out.getvalue())
+        reason = ('second_project_invalid: lane_log: legacy is not supported by this Fleet revision; '
+                  'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
+        self.assertEqual(result['event'], 'failed_manual_reconciliation')
+        self.assertEqual(result['reason'], reason)
+        retained = restart.Journal(plan)
+        self.assertEqual(retained.step('failure')['receipt']['reason'], reason)
+        self.assertFalse(retained.step('restart'))
+        mutation.assert_not_called()
+
     def test_log_mode_cli_dry_run_retains_native_preservation_preflight(self):
-        self.config_path.write_text(yaml.safe_dump({**self.config_data, 'lane_log': 'log'}))
         lane = {**self.terminal, 'handle': 'builder', 'incarnationId': 'builder-incarnation',
                 'worktreePath': self.config_data['builder']['slots'][0], 'binding': None}
         self.snapshot['terminals'].append(lane)
