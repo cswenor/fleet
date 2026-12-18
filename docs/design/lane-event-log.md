@@ -440,10 +440,10 @@ and `next` still require a different eligible task while the released completion
 blocks the old ref. For a merged piece, Main can explicitly use
 `launch REF --slot SLOT --continue-merged` in the same slot after ordinary
 `retire --pr N`. Fleet requires the retired launch's recorded same-ref
-FRESH-READY for that exact PR and its concrete post-merge Pad handoff. An
-angle-field placeholder such as `<action>` alone does not count. Fleet fetches
-and verifies GitHub `main`, checks that it contains the PR's merge
-commit, and pins the base of a separate `task-N-piece-<retired-launch-id>`
+FRESH-READY for that exact PR and its concrete post-merge Pad handoff. The
+action line needs an ASCII letter outside angle fields; `1. <action>` does
+not count. Fleet verifies that fetched GitHub `main` contains the PR's merge
+commit and pins the base of a separate `task-N-piece-<retired-launch-id>`
 branch. The outgoing HEAD must match the retired PR head or be an ancestor
 of the pinned base; stale remote-tracking refs do not count. A retry accepts
 the prepared branch only at its pinned base. Finish or abort any in-progress

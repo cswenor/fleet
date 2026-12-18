@@ -199,7 +199,7 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
 def _has_concrete_action(action, *, reject_angle_fields=False):
     # Only the declaration line counts; context below it cannot supply the action.
     first = next(iter(action.splitlines()), '')
-    if reject_angle_fields and not _has_handoff_action(first.strip()):
+    if reject_angle_fields and not _has_handoff_action(first, letters_only=True):
         return False
     # Non-ASCII characters and markup are word separators. Any listed
     # marker vetoes the line, even when it also contains real action text.

@@ -868,7 +868,7 @@ class LaneRetirementTests(unittest.TestCase):
         name, attempt = lane_threads._read_attempt(self.c, lane)
         attempt.update(thread_id='fixture-thread', recorded=True)
         note = {'id': 'handoff', 'workspace_id': 'workspace', 'item_id': 'item',
-                'body': 'TASK-1 handoff: Next-Action: Ship the second piece',
+                'body': 'TASK-1 handoff: Next-Action: <component> Update the checkout guard for <marker>',
                 'created_at': datetime.fromtimestamp(self.merge['merged_at'] + 60, timezone.utc).isoformat()}
         fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
                  'quota': {'provider': 'test', 'fetched_at': time.time()}}
@@ -943,6 +943,7 @@ class LaneRetirementTests(unittest.TestCase):
             for bad_note in (note | {'id': 'other'}, note | {'item_id': 'other'},
                              note | {'body': 'TASK-1 handoff: Next-Action: TBD'},
                              note | {'body': 'TASK-1 handoff: Next-Action: <action>\nShip the second piece'},
+                             note | {'body': 'TASK-1 handoff: Next-Action: 1. <action>'},
                              note | {'created_at': datetime.fromtimestamp(
                                  self.merge['merged_at'] + 59, timezone.utc).isoformat()}):
                 comments.return_value = [bad_note]
