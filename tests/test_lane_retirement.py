@@ -939,6 +939,12 @@ class LaneRetirementTests(unittest.TestCase):
                 self.assertEqual(self.journal.read_bytes(), seed)
                 self.assertEqual(self.actions, [])
                 self.idle.assert_not_called()
+                # Outside-exit replay reconstructs this STARTED view and must
+                # still reproduce the proof for its already settled PR.
+                self.assertEqual(lane_retirement._completion(self.c, lane, 41), first_merge | {
+                    'launch_id': lane.launch_id, **{key: lane.request[key] for key in
+                                                  ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')},
+                })
                 self.assertEqual(invoke(*retire_args, '42', command='retire')['phase'], 'FREE')
             self.assertEqual(self.fold().released_completion['pr'], 42)
             fresh['inventory'] = self.inventory
