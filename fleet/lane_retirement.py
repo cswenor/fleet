@@ -120,6 +120,10 @@ def _completion(c, lane, pr, *, attestation=None):
     else:
         if _NO_PR.search(result['body']):
             raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
+        ready = lane_threads._same_ref_ready_merge(attempt, lane.ref)
+        if ready is not None and ready['pr'] != pr:
+            raise ValueError(f'retire withheld: same-ref FRESH-READY names PR #{ready["pr"]}; '
+                             f'use --pr {ready["pr"]} instead of --pr {pr}')
         proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):

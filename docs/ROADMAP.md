@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-578:** Ordinary log-mode [`retire --pr`](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
+refuses a PR other than the one in that launch's recorded same-ref FRESH-READY.
+The refusal leaves the lane running so Main can retire with the correct PR
+and continue on the same ref.
+
 **TASK-543 (final supervisor delivery retirement):** Log-mode snapshots and
 opt-in Central pushes continue without touching the old delivery ledger.
 `serve` requires `--no-deliver`; `install-service --deliver` and supervisor

@@ -501,6 +501,17 @@ def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
     return report
 
 
+def _same_ref_ready_merge(attempt, ref):
+    """Return the recorded merge proof from an exact attempt's same-ref readiness."""
+    report = attempt.get('next_report', {})
+    completion = report.get('completion', {})
+    handoff = completion.get('handoff')
+    if (report.get('status') == 'sent' and report.get('recorded') and report.get('message_id')
+            and report.get('next_ref') == ref and handoff and report.get('handoff') == handoff
+            and completion.get('kind') == 'merge'):
+        return completion
+
+
 def _require_same_ref_ready(c, lane):
     """Match the released merge to the exact retired primary attempt and handoff."""
     release = lane.released_completion
@@ -510,17 +521,13 @@ def _require_same_ref_ready(c, lane):
                                session_id=session_id, terminal=terminal, incarnation=incarnation,
                                ref=ref, request=release)
     _, attempt = _read_attempt(c, retired)
-    report = attempt.get('next_report', {})
-    completion = report.get('completion', {})
-    handoff = completion.get('handoff')
-    if (report.get('status') != 'sent' or not report.get('recorded') or not report.get('message_id')
-            or report.get('next_ref') != ref or not handoff or report.get('handoff') != handoff
-            or {key: value for key, value in completion.items() if key != 'handoff'} != {
-                key: release[key] for key in ('kind', 'finished_ref', 'pr', 'merged_at', 'head_sha', 'committed_at')
-            }):
+    completion = _same_ref_ready_merge(attempt, ref)
+    if completion is None or {key: value for key, value in completion.items() if key != 'handoff'} != {
+            key: release[key] for key in ('kind', 'finished_ref', 'pr', 'merged_at', 'head_sha', 'committed_at')
+    }:
         raise ValueError('launch withheld: continuation requires recorded same-ref FRESH-READY for the retired PR')
     lane_completion.select_handoff(c, retired, next_ref=ref, boundary=release['merged_at'],
-                                   comment_id=handoff)
+                                   comment_id=completion['handoff'])
 
 
 def _read_attempt(c, lane, *, parked_replay=False):

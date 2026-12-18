@@ -138,11 +138,13 @@ For a same-ref merged piece in log mode, check the project Fleet config before
 running `retire --pr N`. If either `hooks.before_launch` or `hooks.after_launch`
 is configured, `--continue-merged` will refuse and ordinary `launch` cannot
 reuse the just-retired ref. Choose an eligible different ref or escalate to
-Fleet Main before retiring. With neither hook configured, use ordinary
-`retire --pr N`, then `launch REF --slot SLOT --continue-merged` in the same
-slot. Fleet checks the retired launch's recorded same-ref FRESH-READY for that
-PR and its concrete post-merge Pad handoff, then prepares a separate task
-branch. This is not PARK resume and does not change ordinary `launch` or `next`.
+Fleet Main before retiring. With neither hook configured, take `N` from the
+exact launch's recorded same-ref FRESH-READY and use ordinary `retire --pr N`.
+A different PR is refused before exit, even if it also merged during that
+launch. Then use `launch REF --slot SLOT --continue-merged` in the same slot.
+Fleet checks that receipt and its concrete post-merge Pad handoff before
+preparing a separate task branch. This is not PARK resume and does not change
+ordinary `launch` or `next`.
 
 ### Builder exited outside Fleet
 

@@ -143,6 +143,18 @@ class LaneRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'completed PARK retirement'):
             launcher._lane_admission(self.c, 'TASK-1', self.slot, resume_parked=True)
 
+    def test_retire_ignores_recorded_readiness_for_a_different_ref(self):
+        name, attempt = lane_threads._read_attempt(self.c, self.fold())
+        attempt['next_report'] = {
+            'status': 'sent', 'recorded': True, 'message_id': 'ready', 'next_ref': 'TASK-2',
+            'handoff': 'comment', 'completion': self.merge | {'pr': 43, 'handoff': 'comment'},
+        }
+        state.write(self.c, name, attempt)
+
+        self.assertEqual(self.retire()['phase'], 'FREE')
+        self.assertEqual(self.fold().released_completion['pr'], 42)
+        self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
+
     def error_checkout(self):
         def git(*args):
             return run(['git', *args], self.slot).strip()
@@ -844,17 +856,18 @@ class LaneRetirementTests(unittest.TestCase):
         launch_request = self.fold().request | {'branch': 'task-1-first'}
         self.journal.unlink()
         self.start(launch_request)
-        self.merge.update(head_sha=published, committed_at=self.merge['merged_at'])
+        second_merge_at = self.merge['merged_at'] + 60
+        self.merge.update(head_sha=published, merged_at=second_merge_at, committed_at=second_merge_at)
         self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
                                  resolved_model='test/model', thinking='medium')
         self.c.update(hooks={}, orca='/orca',
                       _model_selection={'plan_ref': None, 'model_description': 'test/model medium'})
         self.c['quota']['reserve_percent'] = 10
 
-        def invoke(*args, error=None):
+        def invoke(*args, error=None, command='launch'):
             stdout, stderr = StringIO(), StringIO()
             with (patch('fleet.config.load', return_value=self.c),
-                  patch.object(sys, 'argv', ['fleet', 'launch', *args]),
+                  patch.object(sys, 'argv', ['fleet', command, *args]),
                   redirect_stdout(stdout), redirect_stderr(stderr)):
                 code = cli.main()
             self.assertEqual(code, 2 if error else 0, stderr.getvalue())
@@ -916,7 +929,18 @@ class LaneRetirementTests(unittest.TestCase):
                 ready = lane_threads._next(self.c, lane, self.slot, attempt,
                                            lambda: state.write(self.c, name, attempt), 'TASK-1', '', 42)
 
-            self.retire()
+            first_merge = self.merge | {'pr': 41, 'head_sha': 'a' * 40,
+                                        'merged_at': second_merge_at - 60, 'committed_at': second_merge_at - 60}
+            seed = self.journal.read_bytes()
+            retire_args = ('--slot', self.slot, '--launch', lane.launch_id, '--pr')
+            with patch.object(lane_retirement, 'select_merge',
+                              side_effect=lambda _, __, *, pr: {41: first_merge, 42: self.merge}[pr]):
+                invoke(*retire_args, '41', command='retire', error='same-ref FRESH-READY names PR #42; use --pr 42')
+                self.assertEqual(self.journal.read_bytes(), seed)
+                self.assertEqual(self.actions, [])
+                self.idle.assert_not_called()
+                self.assertEqual(invoke(*retire_args, '42', command='retire')['phase'], 'FREE')
+            self.assertEqual(self.fold().released_completion['pr'], 42)
             fresh['inventory'] = self.inventory
             self.assert_successor_rejects_other_slots()
             other = self.c['builder']['slots'][0]

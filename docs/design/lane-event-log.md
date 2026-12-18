@@ -443,8 +443,10 @@ blocks the old ref. For a merged piece, check the project config **before**
 `retire --pr N`: if `hooks.before_launch` or `hooks.after_launch` is configured,
 choose an eligible different ref or escalate to Fleet Main before retiring.
 Fleet refuses `--continue-merged` with either hook; it does not skip hooks.
-Otherwise Main can use ordinary `retire --pr N`, then
-`launch REF --slot SLOT --continue-merged` in the same slot.
+Otherwise Main takes `N` from the exact launch's recorded same-ref FRESH-READY
+and uses ordinary `retire --pr N`, then
+`launch REF --slot SLOT --continue-merged` in the same slot. A different PR is refused before
+retirement intent or pane input, even if it also qualifies as a launch merge.
 Fleet requires the retired launch's recorded same-ref FRESH-READY for that exact
 PR and its concrete post-merge Pad handoff. The
 action line needs an ASCII letter outside angle fields; `1. <action>` does
