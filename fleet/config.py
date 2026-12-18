@@ -20,6 +20,52 @@ PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
+_OMP_LSP_TOGGLES = ('enabled', 'diagnosticsOnWrite', 'diagnosticsOnEdit')
+
+
+class _FleetYamlLoader(yaml.SafeLoader):
+    _path = ()
+
+    def compose_node(self, parent, index):
+        # Check syntax prior to alias resolution and mapping construction.
+        path = self._path
+        if isinstance(index, yaml.ScalarNode):
+            self._path = path + (index.value,)
+        try:
+            scoped = self._path[:2] == ('builder', 'omp_settings')
+            if scoped or self._path == ('builder',) and index is None:
+                event = self.peek_event()
+                settings_key = isinstance(event, yaml.ScalarEvent) and event.value == 'omp_settings'
+                if (scoped or settings_key) and (
+                        getattr(event, 'anchor', None) is not None
+                        or getattr(event, 'tag', None) is not None
+                        or isinstance(event, yaml.ScalarEvent) and event.value == '<<'):
+                    raise ValueError('builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
+            node = super().compose_node(parent, index)
+            if isinstance(node, yaml.MappingNode) and (scoped or self._path == ('builder',)):
+                seen = set()
+                for key, _ in node.value:
+                    if not isinstance(key, yaml.ScalarNode) or (not scoped and key.value != 'omp_settings'):
+                        continue
+                    if key.value in seen:
+                        raise ValueError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
+                    seen.add(key.value)
+            return node
+        finally:
+            self._path = path
+
+
+def _validate_builder_omp_settings(settings):
+    if not isinstance(settings, dict):
+        raise ValueError('builder.omp_settings must be a mapping')
+    lsp = settings.get('lsp', {})
+    if (settings.keys() - {'lsp'} or not isinstance(lsp, dict)
+            or any(key not in _OMP_LSP_TOGGLES or type(value) is not bool
+                   for key, value in lsp.items())):
+        allowed = ', '.join(f'lsp.{key}' for key in _OMP_LSP_TOGGLES)
+        raise ValueError(f'builder.omp_settings allows only nested boolean settings: {allowed}')
+    return {'lsp': dict(lsp)} if 'lsp' in settings else {}
+
 
 def validate_model_policy(builder):
     allowed = builder.setdefault('allowed_models', {})
@@ -74,7 +120,7 @@ def resolve_orca(c):
 
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    c = yaml.safe_load(path.read_text())
+    c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     if c.get('lane_log', 'legacy') not in ('legacy', 'log'):
@@ -125,6 +171,8 @@ def load(path, *, require_orca=True):
     if b['thinking'] not in THINKING_LEVELS:
         raise ValueError('invalid builder.thinking')
     validate_model_policy(b)
+    if 'omp_settings' in b:
+        b['omp_settings'] = _validate_builder_omp_settings(b['omp_settings'])
     if not isinstance(b['max'], int) or b['max'] < 1:
         raise ValueError('builder.max must be positive')
     if not isinstance(b['slots'], list) or not all(isinstance(s, str) for s in b['slots']):

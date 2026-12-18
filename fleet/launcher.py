@@ -1287,7 +1287,8 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         prompt_path = path / ('prompt-' + nonce + '.txt')
         overlay = path / ('omp-' + nonce + '.yml')
         role_model = f"{b['resolved_model']}:{b['thinking']}"
-        overlay.write_text(yaml.safe_dump({'autoResume': False, 'extendedContext': False,
+        overlay.write_text(yaml.safe_dump({**b.get('omp_settings', {}),
+            'autoResume': False, 'extendedContext': False,
             'composer': {'predictions': False},
             'async': {'widgets': False},
             'title': {'refreshOnReplan': False},

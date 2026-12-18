@@ -1695,6 +1695,74 @@ class RestartTests(unittest.TestCase):
         self.assertIs(settings['async']['widgets'], False)
         self.assertIs(settings['title']['refreshOnReplan'], False)
 
+    def test_builder_omp_settings_extend_only_this_projects_overlay(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        base = dict(self.c, version=1)
+        overlays = []
+        lsp = {'enabled': False, 'diagnosticsOnWrite': False, 'diagnosticsOnEdit': True}
+        for i, overrides in enumerate(({}, {'omp_settings': {}}, {'omp_settings': {'lsp': lsp}})):
+            path.write_text(yaml.safe_dump(base | {'builder': base['builder'] | overrides}))
+            self.c = config.load(path) | {'_state': f"{base['_state']}-{i}"}
+            self.prompt = 'user@host:~/slot$ '
+            overlays.append(Path(self.launch()['overlay']).read_bytes())
+        self.assertEqual(overlays[0], overlays[1])
+        self.assertEqual(yaml.safe_load(overlays[2]), yaml.safe_load(overlays[0]) | {'lsp': lsp})
+
+    def test_builder_omp_settings_refuse_unsupported_keys_and_types_at_config_load(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        raw = dict(self.c, version=1)
+        allowed = r'lsp\.enabled, lsp\.diagnosticsOnWrite, lsp\.diagnosticsOnEdit'
+        for value, error in (
+                (None, 'must be a mapping'),
+                ([], 'must be a mapping'),
+                ({'retry': {'usageReservePolicy': 'fail-open'}}, allowed),
+                ({'modelRoles': {'default': 'other/model'}}, allowed),
+                ({'stt': {'modelName': 'turbo'}}, allowed),
+                ({'advisor': {'subagents': True}}, allowed),
+                ({'lsp.enabled': False}, allowed),
+                ({'lsp': False}, allowed),
+                ({'lsp': {'enabled': 'false'}}, allowed),
+                ({'lsp': {'diagnosticsOnWrite': 0}}, allowed),
+                ({'lsp': {'diagnosticsOnEdit': None}}, allowed),
+                ({'lsp': {'projectConfig': False}}, allowed)):
+            with self.subTest(value=value):
+                raw['builder']['omp_settings'] = value
+                path.write_text(yaml.safe_dump(raw))
+                with self.assertRaisesRegex(ValueError, error):
+                    config.load(path)
+
+    def test_builder_omp_settings_reject_duplicate_yaml_keys_without_global_strict_mode(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        base = yaml.safe_dump(dict(self.c, version=1))
+        for fragment, duplicate in (
+                ('  omp_settings:\n    lsp: {enabled: false}\n'
+                 '    lsp: {diagnosticsOnWrite: false}\n', 'omp_settings.lsp'),
+                ('  omp_settings:\n    lsp: {enabled: false, enabled: true}\n',
+                 'omp_settings.lsp.enabled'),
+                ('  omp_settings: {lsp: {enabled: false}}\n  omp_settings: {}\n', 'omp_settings')):
+            with self.subTest(duplicate=duplicate, fragment=fragment):
+                path.write_text(base.replace('builder:\n', 'builder:\n' + fragment, 1))
+                with self.assertRaisesRegex(ValueError, 'duplicate YAML key: builder\\.'
+                                            + duplicate.replace('.', r'\.')):
+                    config.load(path)
+
+        path.write_text(base + 'interval_seconds: 30\ninterval_seconds: 60\n')
+        self.assertEqual(config.load(path)['interval_seconds'], 60)
+
+    def test_builder_omp_settings_refuse_yaml_indirection(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        base = yaml.safe_dump(dict(self.c, version=1))
+        quota = yaml.safe_dump({'quota': self.c['quota']})
+        base = base.replace(quota, '', 1)
+        for entry in ('omp_settings: *defaults', 'omp_settings: &settings {}',
+                      'omp_settings: !!map {}', 'omp_settings: {<<: {lsp: {enabled: false}}}',
+                      'omp_settings: {lsp: {enabled: !!bool false}}', '!!str omp_settings: {}'):
+            with self.subTest(entry=entry):
+                path.write_text('quota: &defaults {}\n' + base.replace(
+                    'builder:\n', f'builder:\n  {entry}\n', 1))
+                with self.assertRaisesRegex(ValueError, 'does not allow YAML anchors, aliases, merge keys or tags'):
+                    config.load(path)
+
     def test_plan_and_override_launches_keep_next_launch_default(self):
         self.c['builder'].update(
             plan_models={'PLAN-1': {'model': 'other/planned', 'thinking': 'high'}},
