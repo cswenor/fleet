@@ -1,4 +1,5 @@
 version: 1
+lane_log: log
 repo: owner/project
 root: /path/to/project
 orca_repo_id: replace-with-orca-repo-id

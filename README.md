@@ -28,10 +28,18 @@ The committed host binding has no credentials; private supervisor config is
 
 ## Adopting fleet in a project
 
-Copy [fleet.example.yml](fleet.example.yml) and adopt
-[the decision-rights template](templates/AGENTS.decision-rights.md) in the project's
-AGENTS instructions. Fill its project, Main Run, approval-record, reviewer, CI and
-dispatch bindings; fleet's filled example is not another project's configuration.
+For new builder setups, use Linux with explicit `lane_log: log` and follow
+[log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project).
+For an existing repository adopting Fleet for the first time, keep its existing
+repository and policy; use the lane registration, empty-state bootstrap and
+service steps from that procedure. To migrate prior legacy state, use the
+[cutover runbook](docs/main/lane-cutover.md) on a pinned prior revision that
+accepts legacy configs.
+
+Copy [fleet.example.yml](fleet.example.yml), fill the project and private bindings,
+and use the log-mode instructions from onboarding. The
+[decision-rights template](templates/AGENTS.decision-rights.md) illustrates policy
+bindings; its legacy command examples are not log-mode onboarding steps.
 Point `builder.rules_file` at those instructions. Keep project-specific policy in
 AGENTS/config, not fleet code. Builders own task-internal implementation, Main
 owns scope/public contracts, and the owner retains budget/reset/rollout authority.
@@ -144,15 +152,16 @@ mkdir -p /path/to/project/.omp/skills/fleet
 cp -R .omp/skills/fleet/. /path/to/project/.omp/skills/fleet/
 cp .omp/unadvised-review.yml /path/to/project/.omp/unadvised-review.yml
 cp -n fleet.example.yml /path/to/project/fleet.yml
-# Fill project policy, private config/env, Pad workspace, Run and configured slots.
-cd /path/to/project
-fleet status
-fleet status --json
-fleet may-start --json
+# Fill project bindings and keep lane_log: log. Then follow log-mode onboarding
+# to initialize the lane logs before inspecting status or may-start.
 ```
 
+After [log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+initializes the logs, inspect with `fleet --config "$CONFIG" status --json`
+and `fleet --config "$CONFIG" may-start --json` using the same private config.
+
 Without pipx, use a virtual environment and `pip install .`. On Debian install
-`python3-venv` first. To run from source with system PyYAML:
+`python3-venv` first. After lane initialization, to inspect from source with system PyYAML:
 `python3 -m fleet.cli --config /absolute/path/fleet.yml status`.
 
 Run the copies from the reviewed Fleet source checkout. On update, repeat only
@@ -335,6 +344,15 @@ python3 -m unittest discover -s tests -v
 
 ## Supervisor and launch
 
+For a fresh Linux setup, keep `lane_log: log` and run `install-service` only
+once via [log-mode onboarding](.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project).
+After verifying the fresh supervisor snapshot, bound Main confirms each
+`fleet --config "$CONFIG" launch TASK-123 --slot /path/to/slot-a`. Builders arm
+`watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
+
+The quickstart commands below are historical legacy routes, for a pinned prior
+revision with a legacy config only:
+
 ```sh
 fleet serve --once --no-deliver  # collect/baseline without inbox delivery
 fleet serve                    # foreground, durable inbox relay enabled
@@ -399,6 +417,9 @@ For existing services use the
 [cutover runbook](docs/main/lane-cutover.md#import-verify-then-switch).
 
 ### macOS host (TASK-36)
+
+macOS builder hosts are unsupported; the install and reinstall steps below are
+historical and require a pinned prior revision that accepts legacy configs.
 
 macOS installation and actual Mac/Orca runtime acceptance are complete; see
 [TASK-36 runtime receipts](docs/ROADMAP.md#task-36--macos-host-support) and the
