@@ -20,65 +20,18 @@ PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
-# Settings that can change routing or effort independently of the overlay pins
-# (e.g. omp's per-agent task overrides or provider-side fallback).
-_OMP_POLICY_SECTIONS = frozenset({
-    'model', 'models', 'defaultModel', 'defaultProvider', 'enabledModels',
-    'disabledProviders', 'modelRoleStorage', 'modelPresets', 'modelProviderOrder',
-    'modelTags', 'thinking', 'defaultThinkingLevel', 'thinkingBudgets',
-    'externalThinking', 'prewalk', 'provider', 'providers', 'task', 'quota',
-})
+_OMP_LSP_TOGGLES = ('enabled', 'diagnosticsOnWrite', 'diagnosticsOnEdit')
 
 
-def _validate_omp_values(value, active):
-    if isinstance(value, (dict, list)):
-        if id(value) in active:
-            raise ValueError('builder.omp_settings must not contain recursive YAML aliases')
-        active.add(id(value))
-        if isinstance(value, dict) and any(not isinstance(key, str) or not key for key in value):
-            raise ValueError('builder.omp_settings mapping keys must be nonempty strings')
-        for child in value.values() if isinstance(value, dict) else value:
-            _validate_omp_values(child, active)
-        active.remove(id(value))
-    elif not (value is None or type(value) in (str, bool, int)
-              or type(value) is float and math.isfinite(value)):
-        raise ValueError('builder.omp_settings values must use strings, finite numbers, booleans, null, lists or mappings')
-
-
-def builder_omp_overlay(c):
-    b = c['builder']
-    model = b['resolved_model']
-    role_model = f"{model}:{b['thinking']}"
-    pinned = {
-        'autoResume': False, 'extendedContext': False,
-        'composer': {'predictions': False},
-        'async': {'widgets': False},
-        'title': {'refreshOnReplan': False},
-        'modelRoles': dict.fromkeys((
-            'default', 'smol', 'fast_worker', 'good_worker', 'task',
-            'review', 'designer', 'plan', 'advisor', 'widget',
-        ), role_model),
-        # Keep the legacy autoRedeem switches for older omp binaries.
-        'codexResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
-                        'expirySalvage': False},
-        'claudeResets': {'autoRedeem': 'no', 'autoRedeem5h': 'no', 'autoRedeemWeekly': 'no',
-                         'autoRedeemFable': 'no'},
-        'retry': {'modelFallback': False, 'usageAwareFallback': False,
-                  'usageReservePct': c['quota']['reserve_percent'], 'usageReservePolicy': 'fail-closed',
-                  'fallbackChains': {model: []}},
-        'compaction': {'modelThresholds': {model: 'f200000'}},
-    }
-    settings = b.get('omp_settings', {})
+def _validate_builder_omp_settings(settings):
     if not isinstance(settings, dict):
         raise ValueError('builder.omp_settings must be a mapping')
-    _validate_omp_values(settings, set())
-    for key in settings:
-        root, dot, _ = key.partition('.')
-        if root in pinned or root in _OMP_POLICY_SECTIONS:
-            raise ValueError(f'builder.omp_settings cannot override Fleet-owned setting: {root}')
-        if dot:
-            raise ValueError('builder.omp_settings must use nested YAML, not dotted setting names')
-    return settings | pinned
+    lsp = settings.get('lsp', {})
+    if (settings.keys() - {'lsp'} or not isinstance(lsp, dict)
+            or any(key not in _OMP_LSP_TOGGLES or type(value) is not bool
+                   for key, value in lsp.items())):
+        allowed = ', '.join(f'lsp.{key}' for key in _OMP_LSP_TOGGLES)
+        raise ValueError(f'builder.omp_settings allows only nested boolean settings: {allowed}')
 
 
 def validate_model_policy(builder):
@@ -185,6 +138,8 @@ def load(path, *, require_orca=True):
     if b['thinking'] not in THINKING_LEVELS:
         raise ValueError('invalid builder.thinking')
     validate_model_policy(b)
+    if 'omp_settings' in b:
+        _validate_builder_omp_settings(b['omp_settings'])
     if not isinstance(b['max'], int) or b['max'] < 1:
         raise ValueError('builder.max must be positive')
     if not isinstance(b['slots'], list) or not all(isinstance(s, str) for s in b['slots']):
@@ -197,8 +152,6 @@ def load(path, *, require_orca=True):
     q = c.setdefault('quota', {})
     q['provider'] = b['resolved_model'].split('/')[0]
     q.setdefault('reserve_percent', 10)
-    if 'omp_settings' in b:
-        builder_omp_overlay(c)
     q.setdefault('max_age_seconds', 900)
     q.setdefault('park_timeout_seconds', 1800)
     q.setdefault('unknown_alert_cycles', 3)

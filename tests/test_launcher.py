@@ -1577,43 +1577,32 @@ class RestartTests(unittest.TestCase):
         path = Path(self.directory.name) / 'fleet.yml'
         base = dict(self.c, version=1)
         overlays = []
-        for i, overrides in enumerate(({}, {'omp_settings': {}}, {
-                'omp_settings': {'lsp': {'enabled': False, 'diagnosticsOnWrite': False}}})):
+        lsp = {'enabled': False, 'diagnosticsOnWrite': False, 'diagnosticsOnEdit': True}
+        for i, overrides in enumerate(({}, {'omp_settings': {}}, {'omp_settings': {'lsp': lsp}})):
             path.write_text(yaml.safe_dump(base | {'builder': base['builder'] | overrides}))
             self.c = config.load(path) | {'_state': f"{base['_state']}-{i}"}
             self.prompt = 'user@host:~/slot$ '
             overlays.append(Path(self.launch()['overlay']).read_bytes())
         self.assertEqual(overlays[0], overlays[1])
-        self.assertEqual(yaml.safe_load(overlays[2]), yaml.safe_load(overlays[0]) | {
-            'lsp': {'enabled': False, 'diagnosticsOnWrite': False},
-        })
+        self.assertEqual(yaml.safe_load(overlays[2]), yaml.safe_load(overlays[0]) | {'lsp': lsp})
 
-    def test_builder_omp_settings_refuse_policy_changes_at_config_load(self):
+    def test_builder_omp_settings_refuse_unsupported_keys_and_types_at_config_load(self):
         path = Path(self.directory.name) / 'fleet.yml'
         raw = dict(self.c, version=1)
-        for key in ('autoResume', 'extendedContext', 'composer', 'async', 'title', 'modelRoles',
-                    'codexResets', 'claudeResets', 'retry', 'compaction', 'model', 'thinking',
-                    'defaultThinkingLevel', 'retry.usageReservePolicy', 'task.agentModelOverrides',
-                    'providers.anthropic.serverSideFallback', 'prewalk.into'):
-            with self.subTest(key=key):
-                raw['builder']['omp_settings'] = {key: False}
-                path.write_text(yaml.safe_dump(raw))
-                with self.assertRaisesRegex(ValueError, 'cannot override Fleet-owned setting'):
-                    config.load(path)
-
-    def test_builder_omp_settings_refuse_invalid_yaml_shapes(self):
-        path = Path(self.directory.name) / 'fleet.yml'
-        raw = dict(self.c, version=1)
-        recursive = {}
-        recursive['lsp'] = recursive
+        allowed = r'lsp\.enabled, lsp\.diagnosticsOnWrite, lsp\.diagnosticsOnEdit'
         for value, error in (
                 (None, 'must be a mapping'),
                 ([], 'must be a mapping'),
-                ({False: True}, 'keys must be nonempty strings'),
-                ({'lsp': {1: False}}, 'keys must be nonempty strings'),
-                ({'lsp.enabled': False}, 'must use nested YAML'),
-                ({'lsp': {'setting': float('nan')}}, 'must use strings, finite numbers'),
-                (recursive, 'must not contain recursive YAML aliases')):
+                ({'retry': {'usageReservePolicy': 'fail-open'}}, allowed),
+                ({'modelRoles': {'default': 'other/model'}}, allowed),
+                ({'stt': {'modelName': 'turbo'}}, allowed),
+                ({'advisor': {'subagents': True}}, allowed),
+                ({'lsp.enabled': False}, allowed),
+                ({'lsp': False}, allowed),
+                ({'lsp': {'enabled': 'false'}}, allowed),
+                ({'lsp': {'diagnosticsOnWrite': 0}}, allowed),
+                ({'lsp': {'diagnosticsOnEdit': None}}, allowed),
+                ({'lsp': {'projectConfig': False}}, allowed)):
             with self.subTest(value=value):
                 raw['builder']['omp_settings'] = value
                 path.write_text(yaml.safe_dump(raw))

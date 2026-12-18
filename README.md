@@ -1493,11 +1493,11 @@ builder:
 
 To keep LSP available but turn off automatic diagnostics, set
 `diagnosticsOnWrite: false` and `diagnosticsOnEdit: false` under `lsp` instead.
-Use native nested omp YAML, not dotted names. Fleet rejects changes to its
-pinned sections (including `retry`, `compaction`, and reset settings) or
-settings that override builder model routing and effort. The installed omp
-version determines which additional settings it supports. This does not
-change Main, independent reviewers, or already-running sessions.
+Use nested YAML, not dotted names. Fleet accepts only the three `lsp` settings
+above, and requires unquoted booleans. Any other key, including Fleet-owned
+settings or legacy omp aliases, is a config error. Adding another setting
+requires a Fleet change that defines and tests its type. This does not change
+Main, independent reviewers, or already-running sessions.
 
 The launch receipt is saved before later hooks/metadata updates: an error after
 terminal creation is **not** permission to launch again. Inspect `last-launch.json`.
