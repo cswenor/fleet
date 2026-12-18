@@ -717,7 +717,7 @@ class LaneRetirementTests(unittest.TestCase):
                   'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
               ))):
             launched = launcher._dispatch_logged(
-                self.c, log, new_tree, 'TASK-2', 'new', 'new-uuid',
+                self.c, log, new_tree, self.inventory, 'TASK-2', 'new', 'new-uuid',
                 ['/bin/omp', '--session-id', 'new-uuid'], self.session_dir,
                 [1, 2, 3, 4], 'exec omp',
                 {'workspace_id': 'workspace', 'id': 'new-item'}, 9,

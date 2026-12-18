@@ -152,11 +152,15 @@ def open_regular_read(path):
 
 def _slot_busy(c, name, display_name):
     holder_path = Path(c['_state']) / (name + '-holder.json')
+    holder = None
+    limit = 4096  # A PID, operation label and timestamp fit comfortably.
     try:
         with os.fdopen(open_private_regular(holder_path, os.O_RDONLY), 'rb') as file:
-            holder = json.load(file)
-    except (OSError, ValueError):
-        holder = None
+            data = file.read(limit + 1)
+        if len(data) <= limit:
+            holder = json.loads(data)
+    except (OSError, ValueError, RecursionError):
+        pass
     detail = 'terminal or lane journal lease in use'
     if (isinstance(holder, dict) and type(holder.get('pid')) is int
             and isinstance(holder.get('op'), str) and isinstance(holder.get('start'), str)):

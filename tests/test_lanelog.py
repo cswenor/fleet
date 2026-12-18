@@ -676,6 +676,19 @@ with lanelog.locked({'_state': sys.argv[1]}, sys.argv[2]) as lane:
                            accepted(terminal='old-pane', incarnation='same-incarnation'), expected_seq=2)
             self.assertEqual(lane.snapshot().terminal, 'old-pane')
 
+    def test_busy_slot_ignores_nested_or_oversize_holder_metadata(self):
+        holder = self.root / (state.slot_key(self.slot) + '-holder.json')
+        nested = b'[' * 1800 + b'0' + b']' * 1800
+        oversized = b'{"pid":1,"op":"' + b'x' * 4096 + b'","start":"now"}'
+        with state.slot_lock(self.config, self.slot):
+            for data in (nested, oversized):
+                with self.subTest(size=len(data)):
+                    holder.write_bytes(data)
+                    for contender in (state.read_slot_lock, state.slot_lock):
+                        with self.assertRaisesRegex(state.SlotBusy, 'terminal or lane journal lease in use'):
+                            with contender(self.config, self.slot):
+                                self.fail('busy contender bypassed the slot lease')
+
     def test_accepted_identity_and_startup_survive_unwritable_holder_metadata(self):
         holder = self.root / (state.slot_key(self.slot) + '-holder.json')
         holder.mkdir()  # Neither atomic replacement nor file unlink can update this.

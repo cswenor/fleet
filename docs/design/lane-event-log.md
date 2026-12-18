@@ -316,11 +316,10 @@ Explicit `status --lane-log` and
 `may-start --lane-log` remain read-only previews.
 An absent, unimported, linked or malformed lane log cannot admit a launch.
 If a lease is busy (for example, the previous builder is opening its task
-thread), `launch` retries the fold for up to 15 seconds per admission scan.
-It releases the project admission lock before waiting and refreshes Orca
-membership outside that lock before each reservation retry. It still withholds
-if it cannot classify every slot. Slot-busy errors report recorded holder details
-when available; those details are advisory, not proof of ownership.
+thread), `launch` retries the initial fold for up to 15 seconds before taking
+native inventory. Contention during final reservation still withholds immediately;
+it does not wait with an older inventory sample. Slot-busy errors report recorded
+holder details when available; those details are advisory, not proof of ownership.
 
 Admission counts non-free folds and refuses a competing ref or unresolved native
 input. A `FREE` slot must have no Orca panes, even ready shells. In a non-free
