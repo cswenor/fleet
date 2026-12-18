@@ -406,207 +406,26 @@ class CompletedIdleTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                          ['[urgent] Builder idle: TASK-37'])
 
-
-class MissingReadyReportTests(unittest.TestCase):
-    enqueue = UrgentRelayTests.enqueue
-    cycle = UrgentRelayTests.cycle
-    urgent_calls = UrgentRelayTests.urgent_calls
-    save_attempt = CompletedIdleTests.save_attempt
-    pad = CompletedIdleTests.pad
-
-    def setUp(self):
-        CompletedIdleTests.setUp(self)
+    def test_completed_builder_does_not_send_new_or_queued_missing_ready(self):
         from fleet import restart
-        def completion(c, ref, finished, launch, **kwargs):
-            if ref == finished:
-                raise ValueError('no same-ref handoff')
-            return {'handoff': 'handoff'}
-        proof = patch.object(restart, '_completion', side_effect=completion)
-        self.proof = proof.start()
-        self.addCleanup(proof.stop)
-
-    def fallback_calls(self):
-        return [(event, recipient) for event, recipient in self.calls
-                if event['key'].startswith('missing_ready:')]
-
-    def test_default_timer_boundary_and_nonurgent_status(self):
-        self.cycle(100)
-        self.cycle(999)
-        self.assertEqual(self.fallback_calls(), [])
-        self.cycle(1000)
-        calls = self.fallback_calls()
-        self.assertEqual(len(calls), 1)
-        event, recipient = calls[0]
-        self.assertIn('settled, no ready report', event['subject'])
-        self.assertEqual(event['type'], 'status')
-        self.assertEqual(recipient, 'run:r')
-        self.assertEqual(self.urgent_calls(), [])
-
-    def test_settled_timestamp_and_configured_boundary(self):
-        self.c['builder'] = {'ready_report_minutes': 0.5}
-        self.attempt['settled_at'] = 100
+        self.attempt['settled_at'] = self.launch['at'] + 1
         self.save_attempt()
-        self.cycle(129)
-        self.assertEqual(self.fallback_calls(), [])
-        self.cycle(130)
-        self.assertEqual(len(self.fallback_calls()), 1)
+        state.write(self.c, 'supervisor', {
+            'github': {}, 'sent': {}, 'active_alerts': {},
+            'pending': [
+                {'key': 'missing_ready:old', 'type': 'status', 'branch': None,
+                 'subject': 'Old missing-ready notice', 'body': 'retry',
+                 'missing_ready': {**self.launch, 'slot': '/slot', 'attempt_id': 'attempt'}},
+                {'key': 'disk:123', 'subject': 'Disk reserve reached', 'body': 'unrelated retry'},
+            ],
+        })
 
-    def test_invalid_legacy_timestamps_start_at_verified_observation(self):
-        for value in (None, True, -1, float('nan'), float('inf'), 2000):
-            with self.subTest(value=value):
-                self.attempt['settled_at'] = value
-                self.save_attempt()
-                ledger = {}
-                self.assertEqual(supervisor.missing_ready_reports(self.c, self.s, ledger, 100), [])
-                self.assertEqual(next(iter(ledger['missing_ready_reports'].values()))['since'], 100)
+        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
+            _, report = self.cycle(self.attempt['settled_at'] + 1000)
 
-    def test_once_survives_restart_disappearance_and_receipt_expiry(self):
-        self.cycle(0)
-        self.cycle(900)
-        self.c.pop('_completed_idle_launches', None)
-        self.c.pop('_verified_ready_handoffs', None)
-        self.s['inventory']['builders'] = []
-        self.cycle(901)
-        self.s['inventory']['builders'] = [self.builder]
-        self.cycle(8 * 86400)
-        self.cycle(9 * 86400)
-        self.assertEqual(len(self.fallback_calls()), 1)
-
-    def test_ready_receipt_is_reread_despite_positive_cache(self):
-        self.cycle(0)
-        self.attempt['ready'] = {'message_id': 'native-message', 'recorded': False}
-        self.save_attempt()
-        self.cycle(900)
-        self.assertEqual(self.fallback_calls(), [])
-
-    def test_ready_without_message_id_does_not_prove_delivery(self):
-        self.attempt['ready'] = {'recorded': True, 'next_ref': 'TASK-38'}
-        self.save_attempt()
-        self.cycle(0)
-        self.cycle(900)
-        self.assertEqual(len(self.fallback_calls()), 1)
-
-    def test_no_deliver_persists_single_pending_identity_until_retry(self):
-        self.cycle(0)
-        with patch.object(supervisor.time, 'time', return_value=900):
-            _, report = supervisor.cycle(self.c, deliver=False)
-        self.assertEqual(report['pending'], 1)
-        self.assertEqual(self.fallback_calls(), [])
-        key = state.read(self.c, 'supervisor')['pending'][0]['key']
-        self.c.pop('_verified_ready_handoffs', None)
-        self.cycle(901)
-        self.cycle(902)
-        self.assertEqual([event['key'] for event, _ in self.fallback_calls()], [key])
-
-    def test_failed_enqueue_retries_same_event(self):
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            _, report = self.cycle(900)
-        self.assertEqual(report['pending'], 1)
-        key = state.read(self.c, 'supervisor')['pending'][0]['key']
-        self.cycle(901)
-        self.assertEqual([event['key'] for event, _ in self.fallback_calls()], [key])
-
-    def test_pending_is_discarded_if_ready_arrives_or_launch_replaced(self):
-        for replacement in (False, True):
-            with self.subTest(replacement=replacement):
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                  'active_alerts': []})
-                state.write(self.c, 'launches', {'/slot': self.launch})
-                self.attempt.pop('ready', None)
-                self.save_attempt()
-                self.cycle(0)
-                with patch.object(supervisor.time, 'time', return_value=900):
-                    supervisor.cycle(self.c, deliver=False)
-                if replacement:
-                    state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'replacement'}})
-                else:
-                    self.attempt['ready'] = {'message_id': 'native-message'}
-                    self.save_attempt()
-                self.cycle(901)
-                self.assertEqual(self.fallback_calls(), [])
-                self.assertFalse(any(event.get('missing_ready') for event in
-                                     state.read(self.c, 'supervisor')['pending']))
-
-    def test_done_without_handoff_never_starts_timer(self):
-        self.proof.return_value = {'handoff': None}
-        self.proof.side_effect = None
-        self.cycle(0)
-        self.cycle(900)
-        self.assertEqual(self.fallback_calls(), [])
-        self.assertEqual(state.read(self.c, 'supervisor')['missing_ready_reports'], {})
-        self.assertEqual(self.urgent_calls(), [])
-
-    def test_same_ref_handoff_can_trigger_missing_ready_fallback(self):
-        self.attempt['result'] = 'Published. Next TASK-37 handoff: implement the next piece.'
-        self.save_attempt()
-        self.proof.side_effect = None
-        self.proof.return_value = {'handoff': 'same-ref-handoff'}
-        self.cycle(0)
-        self.cycle(900)
-        calls = self.fallback_calls()
-        self.assertEqual(len(calls), 1)
-        self.assertIn('handoff to TASK-37', calls[0][0]['body'])
-
-    def test_unknown_handoff_keeps_idle_alert_and_no_fallback(self):
-        self.item['fields']['status'] = 'in-progress'
-        self.proof.side_effect = CommandError('offline')
-        self.cycle(0)
-        self.cycle(900)
-        self.assertEqual(self.fallback_calls(), [])
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder idle: TASK-37'])
-
-    def test_unsettled_attempt_does_not_start_fallback_timer(self):
-        self.attempt['settled'] = False
-        self.save_attempt()
-        self.cycle(0)
-        self.cycle(900)
-        self.assertEqual(self.fallback_calls(), [])
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder idle: TASK-37'])
-
-    def test_replacement_launch_earns_its_own_fallback(self):
-        self.cycle(0)
-        self.cycle(900)
-        replacement = {**self.launch, 'id': 'replacement'}
-        state.write(self.c, 'launches', {'/slot': replacement})
-        state.write(self.c, 'threads-TASK-37',
-                    {'TASK-37': {'id': 'thread', 'attempts': {'replacement': self.attempt}}})
-        self.cycle(901)
-        self.cycle(1801)
-        events = [event for event, _ in self.fallback_calls()]
-        self.assertEqual(len(events), 2)
-        self.assertNotEqual(events[0]['key'], events[1]['key'])
-    def test_reopened_attempt_restarts_ready_timer_and_invalidates_pending_report(self):
-        self.cycle(0)
-        with patch.object(supervisor.time, 'time', return_value=900):
-            supervisor.cycle(self.c, deliver=False)
-        self.attempt.update(attempt_id='attempt/continuation', settled=False)
-        self.save_attempt()
-        self.cycle(901)
-        self.assertEqual(self.fallback_calls(), [])
-        self.attempt.update(settled=True, settled_at=1000, result='Continued. Next TASK-38.')
-        self.save_attempt()
-        self.cycle(1000)
-        self.cycle(1899)
-        self.assertEqual(self.fallback_calls(), [])
-        self.cycle(1900)
-        self.assertEqual(len(self.fallback_calls()), 1)
-
-
-    def test_pending_unknown_attempt_is_retained_without_delivery(self):
-        self.cycle(0)
-        with patch.object(supervisor.time, 'time', return_value=900):
-            supervisor.cycle(self.c, deliver=False)
-        (Path(self.c['_state']) / 'threads-TASK-37.json').write_text('{')
-        self.cycle(901)
-        self.assertEqual(self.fallback_calls(), [])
-        self.assertTrue(any(event.get('missing_ready') for event in
-                            state.read(self.c, 'supervisor')['pending']))
-        self.save_attempt()
-        self.cycle(902)
-        self.assertEqual(len(self.fallback_calls()), 1)
+        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
+                         [('Disk reserve reached', 'run:r')])
+        self.assertEqual(report['pending'], 0)
 
 
 class LaneFreeReportTests(unittest.TestCase):
@@ -731,18 +550,6 @@ class LaneFreeReportTests(unittest.TestCase):
         self.assertEqual([e['key'] for e, _ in self.lane_calls()], [key])
         self.assertEqual(self.lane_calls()[0][0]['lane_free']['attempt_id'], 'attempt/continuation')
 
-    def test_lane_free_replaces_old_missing_ready_fallback(self):
-        self.queue()
-        ledger = state.read(self.c, 'supervisor')
-        identity = ledger['pending'][0]['lane_free']
-        ledger['pending'].insert(0, {'key': 'missing_ready:old', 'type': 'status',
-                                     'subject': 'old fallback', 'body': 'old',
-                                     'missing_ready': identity, 'branch': None})
-        state.write(self.c, 'supervisor', ledger)
-        self.cycle(1000)
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(self.lane_calls()), 1)
-
     def settle_investigation(self):
         self.launch['worktree'] = {'path': '/slot'}
         state.write(self.c, 'launches', {'/slot': self.launch})
@@ -812,28 +619,6 @@ class LaneFreeReportTests(unittest.TestCase):
         self.cycle(102)
         self.assertEqual(self.calls, self.lane_calls())
         self.assertEqual(len(self.lane_calls()), 1)
-
-    def test_reopened_pad_restores_cached_missing_ready_handoff(self):
-        from fleet import restart
-        self.settle_investigation()
-        self.attempt['result'] += '\nNext TASK-38.'
-        self.save_attempt()
-        settled = self.attempt['settled_at']
-        self.builder.update(ui_state='working', flags=[])
-        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
-            self.cycle(settled + 1)
-
-        self.builder.update(ui_state='idle', flags=['idle'])
-
-        self.cycle_with_pad_reopened_before_delivery(settled + 899)
-        self.assertEqual([e['subject'] for e, _ in self.calls],
-                         ['[urgent] Builder idle: TASK-37'])
-
-        self.calls.clear()
-        self.cycle(settled + 900)
-        self.assertEqual([e['subject'] for e, _ in self.calls],
-                         ['Builder settled, no ready report: TASK-37'])
-        self.assertIn('handoff to TASK-38', self.calls[0][0]['body'])
 
     def test_merge_completion_does_not_require_pad_done(self):
         self.item['fields']['status'] = 'in-progress'
@@ -923,7 +708,7 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                 c['coordinator']['expected_worktree_globs'] = patterns
                 path.write_text(yaml.safe_dump(c))
                 self.assertEqual(config.load(path)['coordinator']['expected_worktree_globs'], patterns)
-            for key in ('ready_report_minutes', 'stall_minutes', 'stall_after_ci_minutes'):
+            for key in ('stall_minutes', 'stall_after_ci_minutes'):
                 for minutes in (0.5, 15):
                     c['builder'][key] = minutes
                     path.write_text(yaml.safe_dump(c))

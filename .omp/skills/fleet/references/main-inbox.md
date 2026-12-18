@@ -103,14 +103,9 @@ post-publication handoff on a different next item. Next refs come from the resul
 or finished-item comments. Unknown/unreadable evidence keeps the alert. Positive
 proof is process-memory-only per launch until replacement/restart; other health
 alerts and raw snapshot flags are unchanged. No supervisor Pad writes.
-Outside the [verified idle lane-free case](retirement-and-recovery.md), a settled canonical attempt
-with a verified next-ref handoff but no native ready message retains nonurgent
-`settled, no ready report` once
-per launch after `builder.ready_report_minutes` from settlement (positive finite,
-default 15). For legacy attempts without a settlement timestamp, the timer starts
-at the first verified handoff observation and persists in supervisor state.
-The fallback does not write Pad or schedule launches; absence of a message ID
-never proves a report was sent.
+Fleet no longer sends the legacy `settled, no ready report` fallback. Use
+the native [completion reports](retirement-and-recovery.md); a message ID
+proves enqueue, not wake or approval.
 Switch Main's wait during the coordinated deployment window only after deployed
 native support and real background wake/replay/ack behavior are proved; merge is
 not deployment approval. Preserve legacy diagnostics and process/ack full batches.

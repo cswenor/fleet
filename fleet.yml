@@ -15,7 +15,6 @@ builder:
   - /home/dev/orca/workspaces/fleet/fleet-lane2
   rules_file: .omp/AGENTS.md
   idle_seconds: 2700
-  ready_report_minutes: 15 # Positive finite minutes; nonurgent missing-ready fallback.
   footer: |
     Run anything that can exceed a few minutes (test suites, evals, profilers,
     CI waits) as an async background job with an explicit timeout sized to the

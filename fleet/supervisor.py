@@ -17,7 +17,8 @@ from .mailbox import send_with_receipt
 
 _RESET_CONSENT = ('Saved resets require explicit owner approval recorded as a Pad DECISION comment '
                   'BEFORE spend; Fleet never spends resets.')
-_RETIRED_RELAY = re.compile(r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|park-reconciliation:|quota:[0-9]+:)')
+_RETIRED_RELAY = re.compile(
+    r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|missing_ready:|park-reconciliation:|quota:[0-9]+:)')
 
 
 def digest(value):
@@ -195,74 +196,6 @@ def lane_free_reports(c, candidates, ledger):
                                "the builder is positively idle. Decide the next task or retirement.",
                        'branch': None, 'lane_free': identity})
         queued[key] = identity
-    return result
-
-
-def missing_ready_reports(c, s, ledger, now, lane_free=None):
-    """Persist a timer and one queue identity per verified, exact launch."""
-    timers = ledger.setdefault('missing_ready_reports', {})
-    result = []
-    for builder in (s.get('inventory') or {}).get('builders', []):
-        try:
-            slot = builder['path']
-            if slot in (lane_free or {}):
-                continue
-            launch = state.read(c, 'launches', {}).get(slot, {})
-            if (not launch.get('id') or not re.fullmatch(r'[A-Z]+-\d+', launch.get('ref', ''))
-                    or launch.get('terminal') != builder['terminal']
-                    or not builder.get('incarnation_id')
-                    or launch.get('terminal_incarnation_id') != builder['incarnation_id']):
-                continue
-            identity = {field: launch[field] for field in
-                        ('id', 'ref', 'terminal', 'terminal_incarnation_id')}
-            identity['slot'] = slot
-            task = state.read(c, 'threads-' + launch['ref'], {}).get(launch['ref'], {})
-            current = task.get('attempts', {}).get(launch['id'], {})
-            identity['attempt_id'] = current.get('attempt_id', launch['id'])
-            attempt = _ready_candidate(c, identity)
-            if not attempt:
-                continue
-            parts = [slot, launch['id'], launch['terminal'], launch['terminal_incarnation_id']]
-            if identity['attempt_id'] != launch['id']:
-                parts.append(identity['attempt_id'])
-            key = digest(parts)
-            handoffs = c.setdefault('_verified_ready_handoffs', {})
-            next_ref = handoffs.get(key)
-            if not next_ref:
-                from . import restart
-                comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item',
-                                     'comments', launch['ref'], '--format', 'json'], c['root'])
-                text = attempt['result'] + '\n' + '\n'.join(row['body'] for row in comments)
-                refs = set(re.findall(r'(?<![\w-])[A-Z]+-\d+(?![\w-])', text))
-                for ref in sorted(refs):
-                    try:
-                        proof = restart._completion(c, ref, launch['ref'], launch, require_handoff=True)
-                    except ValueError:
-                        continue
-                    if proof.get('handoff'):
-                        next_ref = handoffs[key] = ref
-                        break
-            if not next_ref:
-                continue
-            settled_at = attempt.get('settled_at')
-            valid_time = (isinstance(settled_at, (int, float)) and not isinstance(settled_at, bool)
-                          and math.isfinite(settled_at) and 0 <= settled_at <= now)
-            timer = timers.setdefault(key, {'since': settled_at if valid_time else now})
-            minutes = c.get('builder', {}).get('ready_report_minutes', 15)
-            if timer.get('queued') or now - timer['since'] < minutes * 60:
-                continue
-            result.append({'key': 'missing_ready:' + key, 'type': 'status',
-                           'subject': f"Builder settled, no ready report: {launch['ref']}",
-                           'body': f"{launch['terminal']} {slot}; settled {launch['ref']} has a verified "
-                                   f"post-publication handoff to {next_ref}, but no ready report "
-                                   f"after {minutes:g} minutes.",
-                           'branch': None, 'missing_ready': identity})
-            # Persisted with pending before delivery, also in --no-deliver mode.
-            timer['queued'] = True
-            timer['queued_at'] = now
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
-            # Unknown evidence must never change the ordinary health policy.
-            continue
     return result
 
 
@@ -710,7 +643,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     ledger['active_alerts'] = next_active
     ledger['health_absent_cycles'] = next_missing
     pending.extend(lane_free_reports(c, lane_free, ledger))
-    pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
     pending.extend(_turn_limit_reports(c, s, ledger))
     _collection_timing(c, s, previous_snapshot, collection_started)
     if deployment is not None:
@@ -758,7 +690,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 continue
             investigation = current[1]
             if deliver and investigation is not None and (reason := _lane_free_pad_skip(c, investigation)):
-                # A rejected proof must not mask idle or missing-ready on the next cycle.
+                # A rejected proof must not mask idle on the next cycle.
                 c['_lane_free_completions'].pop(identity['slot'], None)
                 c.get('_completed_idle_launches', {}).pop(identity['slot'], None)
                 lane_key = event['key']
@@ -775,18 +707,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 ledger['pending'] = [event if queued['key'] == lane_key else queued
                                      for queued in ledger['pending']]
                 state.write(c, 'supervisor', ledger)
-        if event.get('missing_ready') and event['missing_ready']['slot'] in lane_free:
-            continue
-        if event.get('missing_ready'):
-            candidate = _ready_candidate(c, event['missing_ready'])
-            if candidate is False:
-                # Ready receipts and replacement launches invalidate queued fallbacks.
-                continue
-            if candidate is None:
-                remaining.append(event)
-                protected.update(digest([event['key'], r]) for r in
-                                 event.get('recipients', ['run:' + c['coordinator']['run']]))
-                continue
         recipients = event.get('recipients', ['run:' + c['coordinator']['run']])
         for recipient in recipients:
             key = digest([event['key'], recipient])

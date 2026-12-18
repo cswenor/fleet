@@ -171,8 +171,7 @@ def load(path, *, require_orca=True):
     b.setdefault('alert_recovery_cycles', 2)
     if type(b['alert_recovery_cycles']) is not int or b['alert_recovery_cycles'] < 1:
         raise ValueError('builder.alert_recovery_cycles must be a positive integer')
-    for key, default in (('ready_report_minutes', 15), ('stall_minutes', 60),
-                         ('stall_after_ci_minutes', 20)):
+    for key, default in (('stall_minutes', 60), ('stall_after_ci_minutes', 20)):
         b.setdefault(key, default)
         minutes = b[key]
         if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0:

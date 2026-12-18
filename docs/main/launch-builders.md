@@ -237,7 +237,7 @@ explicit pushed-WIP park completion, or [validated no-PR completion](retire-buil
 The supervisor's once-per-launch `Lane free: … needs next task` question covers
 settled, positively idle OMP/shell lanes with the same merge, park or validated
 no-PR proof and no report. Neither path requires a next-ref handoff; the
-supervisor question replaces generic idle/missing-ready relays for proven lanes.
+supervisor question replaces the generic idle alert for proven lanes.
 Blocked/stalled/unknown observations retain their existing health treatment.
 Neither path dispatches or authorizes a fresh launch.
 
