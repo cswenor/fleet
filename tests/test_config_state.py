@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
@@ -32,6 +34,22 @@ class ConfigStateTests(unittest.TestCase):
             raw['lane_log'] = mode
         self.path.write_text(yaml.safe_dump(raw))
         return config.load(self.path, require_orca=False)
+
+    def test_cli_malformed_project_yaml_reports_only_path_and_available_location(self):
+        for case, document, location in (
+            ('scanner', 'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
+            ('reader', 'version: 1\nprivate: FAKE_SECRET\x00\n', ''),
+        ):
+            with self.subTest(case=case):
+                self.path.write_text(document)
+                result = subprocess.run(
+                    [sys.executable, '-m', 'fleet.cli', '--config', str(self.path),
+                     'status', '--lane-log', '--json'],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(result.stderr, f'fleet: invalid YAML in {str(self.path)!r}{location}\n')
 
     def test_project_configs_require_explicit_log_mode(self):
         for mode in ('legacy', None):

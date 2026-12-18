@@ -129,7 +129,12 @@ def require_observation_hooks(c):
 
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
+    try:
+        c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
+    except yaml.YAMLError as error:
+        mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
+        location = f' at line {mark.line + 1}, column {mark.column + 1}' if mark is not None else ''
+        raise ValueError(f'invalid YAML in {str(path)!r}{location}') from None
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     lane_log = c.get('lane_log', 'legacy')
