@@ -534,7 +534,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
 
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
-                    next_piece_branch=None, next_piece_candidates=()):
+                    next_piece_branch=None, next_piece_candidates=(), resume_branch=None):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     env = _ordinary_git_env()
 
@@ -580,7 +580,10 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     # Task-thread readers trim branch output; refuse an identity they cannot recover.
     if raw_branch != current:
         raise ValueError('launch withheld: branch name contains surrounding whitespace')
-    if same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
+    if resume_branch is not None and current != resume_branch:
+        raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
+                         f'found {current}. Switch the lane back to {resume_branch} and retry')
+    if resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
         if same_ref:
             from .parking import completion
@@ -688,7 +691,7 @@ def _imported_lane(c, log, path):
     return folded
 
 
-def _lane_admission(c, ref, requested, *, selected=None, writer=None):
+def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_parked=False):
     """Classify every configured lane; never count a missing or busy log as free."""
     folds = {}
     for path in c['builder']['slots']:
@@ -709,8 +712,14 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None):
         raise ValueError('launch withheld: a lane has unresolved ownership or native input')
     if ref is not None and any(f.ref == ref and f.phase != 'FREE' for f in folds.values()):
         raise ValueError(f'launch withheld: {ref} already assigned in the lane log')
+    if resume_parked:
+        completion = folds[requested].released_completion or {}
+        if (completion.get('kind') != 'park' or completion.get('finished_ref') != ref
+                or not completion.get('resume_note') or not completion.get('branch')):
+            raise ValueError('launch withheld: --resume-parked requires a completed PARK retirement '
+                             'for this ref in the requested slot')
     if ref is not None and any((lane.released_completion or {}).get('finished_ref') == ref
-                               for lane in folds.values()):
+                               for path, lane in folds.items() if not (resume_parked and path == requested)):
         raise ValueError('launch withheld: select a different task after log-mode retirement')
     if sum(f.phase != 'FREE' for f in folds.values()) >= c['builder']['max']:
         raise ValueError('launch withheld: builder cap reached in the lane log')
@@ -899,7 +908,7 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
 
 
 def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
-                     command, item, repo_id, *, quota_snapshot):
+                     command, item, repo_id, *, quota_snapshot, resume_parked=False):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
               'session_id': session_id, 'worktree': w['id']}
@@ -913,7 +922,7 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     # Only the admission scan and reservation need the project lock. The exact
     # slot lease survives independently through native dispatch and startup.
     with state.lock(c, 'lane-admission', track_holder=False):
-        folds = _lane_admission(c, ref, path, selected=path, writer=log)
+        folds = _lane_admission(c, ref, path, selected=path, writer=log, resume_parked=resume_parked)
         _veto_unowned_panes(inventory, folds)
         # Recheck the already-admitted reports before the first journal write.
         # Nothing external runs between this check and the dispatch intent.
@@ -940,13 +949,15 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
     return observed
 
 
-def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep_uncommitted=False,
-           _replacement_omp=None):
+def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False, _locked=False,
+           _keep_uncommitted=False, _replacement_omp=None):
     if not re.fullmatch(r'[A-Z]+-\d+', ref):
         raise ValueError('expected uppercase Pad reference, e.g. TASK-123')
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
+    if resume_parked and (not logged or not slot):
+        raise ValueError('--resume-parked requires log mode and an explicit --slot')
     if logged:
         require_descriptor_exec()
     if c.get('publication', {}).get('mode') == 'auto_merge':
@@ -975,7 +986,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
             if pending := snapshot.pending_dispatches(c).get(slot):
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
-        folds = _lane_admission(c, ref, slot) if logged else None
+        folds = _lane_admission(c, ref, slot, resume_parked=resume_parked) if logged else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
@@ -1068,7 +1079,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, _locked=False, _keep
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
-            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted)
+            c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
+            resume_branch=current.released_completion['branch'] if resume_parked else None)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1192,7 +1204,7 @@ If acknowledgement exits 4 / "launch publishing; retry", its tiny publication lo
 Do not re-wait before acting on received instructions/events. Also inspect ALL other native inbox message types at natural checkpoints: thread check covers only Fleet-managed steering, does not consume native mail, and does not replace thread wait for decision replies or native inbox inspection for other mail. Acknowledgment records processing, not mere reading. Sender IDs are advisory, not authentication. Priority steering is refused BEFORE side effects: the stock interrupt probe injected text into a running child's PTY, not structured steering, so no safe stock path is proven. Normal steering never uses terminal input. These bounded waits plus actionable checkpoints are event-driven, not repeated model-turn status polling, and override any older foreground-only or longer-wait instruction in the footer.
 Plan fresh-context handoffs at clean commit or major review boundaries. The session turn ceiling is advisory: keep working and watching any open PR until Main can cover it and approves a cooperative PARK on this ref, or until ordinary FRESH-READY completion. Keep the same branch and PR; put the full pushed head, review/CI state, pending gates, and first action on Pad. Do not interrupt work, freeze the PR, or park with an unanswered decision.
 {stop_instruction}
-On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'Main may retire the idle lane and launch a different eligible ref into it; there is no special PARK resume.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
+On a durable PARK request: finish your current step, commit and push WIP to this task branch, and write a concrete Pad resume-note comment on {ref}. Make {parked_command} --resume-note COMMENT_ID your last lane action, then end your turn: no further tool calls or background jobs, never wait on your own terminal/idle state or send input to your own terminal. It verifies a clean tree and remote branch head, records explicit park completion without a merge, and reports PARKED to Main. {'After retirement Main may reassign the slot or confirm a fresh same-ref launch with --resume-parked.' if logged else 'Main may retire and reassign the slot; resuming work requires a Main-confirmed fresh session.'} This replaces older raw-status-only PARK instructions in a project footer.
 {b['footer']}
 '''
         verdicts = c.get('review', {}).get('accepted_verdicts')
@@ -1291,7 +1303,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
                 raise ValueError('slot worktree identity changed during preparation; launch withheld')
             outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
-                                       quota_snapshot=fresh)
+                                       quota_snapshot=fresh, resume_parked=resume_parked)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
                  'in-progress', '--comment', ref + ': fresh pinned builder launched')
             if c['hooks'].get('after_launch'):

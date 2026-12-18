@@ -430,11 +430,13 @@ Run and the canonical result ID before input. This does not change `thread ready
 `thread needs-next`, or the idle, exit and vacancy proofs.
 
 `launch` is a separate Main decision with full launch admission.
-Do not launch until retirement or reconcile reports `FREE`. Choose a different
-eligible task: a released completion blocks a same-ref continuation across
-configured slots until a different ref is accepted into the released slot.
-The parked ref then returns to ordinary eligibility and branch preparation;
-there is no special PARK resume or guarantee of the recorded WIP head.
+Do not launch until retirement or reconcile reports `FREE`. Ordinary launch
+and `next` still require a different eligible task while the released completion
+blocks the old ref. For a completed PARK only, Main can use
+`launch REF --slot SLOT --resume-parked` on the exact retired ref and slot,
+with the recorded Fleet branch already checked out. No checkout switch or
+reset occurs. An accepted successor consumes the release proof; a canceled
+reservation or a proved unapplied dispatch does not.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.

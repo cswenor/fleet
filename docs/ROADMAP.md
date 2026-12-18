@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-531:** After [disposable PARK retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch),
+Main can explicitly resume the same ref in the same slot with `launch REF
+--slot SLOT --resume-parked`. The fresh builder starts on the recorded Fleet
+branch, including for cross-repo PARK. Ordinary admission and proposals are unchanged.
+
 **TASK-524:** [Linux legacy supervisor installation](../README.md#supervisor-and-launch)
 refuses when the shell and manager service config homes disagree or the manager
 resolves a different unit. Fleet checks the resolved unit again after reload,
@@ -726,7 +731,7 @@ for settled merges, still in disposable mode. Historical startup probes can drai
 A separate launch can only pick a different eligible task while the completion
 receipt is outstanding. TASK-348 extends this to durable PARK: once a different
 ref is accepted into the released slot, the former ref can use ordinary admission.
-There is no special PARK resume or same-task branch preparation. TASK-347 adds
+TASK-531 adds explicit same-ref PARK resume in the released slot. TASK-347 adds
 retirement for exact settled Pad-done investigations, reading completion
 evidence before the idle proof and retaining the different-ref launch fence.
 TASK-344 requires the configured Main caller for all disposable log-mode

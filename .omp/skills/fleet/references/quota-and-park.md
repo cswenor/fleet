@@ -42,10 +42,12 @@ If delivery is unknown, reconcile native history with Main; never send again.
 Main checks the fold; the native status alone is not proof of completion.
 A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
-After `FREE`, Main can separately launch a different eligible ref into that
-slot. Once it is accepted, the former ref returns to ordinary admission, not
-special PARK resume. Do not use legacy restart or reconcile, log-mode ready,
-or log-mode needs-next to release it.
+After `FREE`, Main can separately launch a different eligible ref or run
+`fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
+parked ref in that slot. Resume requires the recorded Fleet branch already
+checked out and starts a fresh session under normal admission. Once a different
+ref is accepted, the former ref returns to ordinary admission. Do not use legacy
+restart or reconcile, log-mode ready, or log-mode needs-next to release it.
 
 ## Reserve and reset approvals
 Timeout is escalation, not stop permission. Saved resets are never auto-spent;

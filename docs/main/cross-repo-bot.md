@@ -118,9 +118,9 @@ or next report blocks PARK. Retry a known delivery only with the same note
 and checkout; reconcile an ambiguous send instead of sending again.
 
 After the fold is `PARKED`, Main uses guarded `fleet retire --slot SLOT
---launch EXACT_ID` without `--pr`. Main must accept a different eligible
-launch into that slot before TASK-N returns to ordinary admission. On a
-Main-approved fresh resume, verify the recorded bot branch and head and
-re-arm the watch on the same PR; no publication gate is carried over.
+--launch EXACT_ID` without `--pr`. Once the slot is `FREE`, Main can run
+`fleet launch TASK-N --slot SLOT --resume-parked` to resume on the same Fleet
+branch. This does not touch the bot checkout. Verify the bot branch and head in
+the resume note and re-arm the same PR watch; no publication gate carries over.
 
 
