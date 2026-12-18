@@ -23,14 +23,11 @@ class BudgetFlowTests(unittest.TestCase):
             current['github_budget'] = {'blocked': True, 'reset': 1000}
             current['disk'] = {'low': True, 'free_gb': 1}
             current['inventory']['stray_worktrees'] = ['/stray']
-            delivered = []
-            with patch.object(supervisor.snapshot, 'collect', return_value=current), patch.object(
-                    supervisor, 'enqueue', side_effect=lambda c, e, r: delivered.append(e) or {}):
+            with patch.object(supervisor.snapshot, 'collect', return_value=current):
                 observed, _ = supervisor.cycle(c)
             self.assertEqual(observed['github_budget'], {'blocked': True, 'reset': 1000})
             self.assertEqual(observed['disk'], {'low': True, 'free_gb': 1})
-            self.assertEqual([event['subject'] for event in delivered],
-                             ['[urgent] Stray project worktree'])
+            self.assertEqual(observed['inventory']['stray_worktrees'], ['/stray'])
 
     def test_budget_deferred_snapshot_withholds_launch_without_collection_error(self):
         with tempfile.TemporaryDirectory() as directory:

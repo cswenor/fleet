@@ -37,8 +37,6 @@ builder:
   # Adopt templates/AGENTS.decision-rights.md here; fill project/Main/review bindings.
   rules_file: AGENTS.md
   idle_seconds: 2700
-  # Advisory assistant-turn ceiling per launch. Use 0 or null to disable new notices.
-  max_turns: 300
   # Positive finite minutes without durable session events (not spinner output).
   stall_minutes: 60
   stall_after_ci_minutes: 20
@@ -163,11 +161,6 @@ publication:
 #     gateway_env_file: /home/fleet/.config/fleet/project/gateway.env
 # Existing App slug/id/installation_id and ruleset.id are verified receipts,
 # not guessed replacement targets. See docs/MAIN.md Review Bot onboarding.
-# Urgency is advisory, never authentication or additional authority.
-# Native Orca delivers these as question with an explicit [urgent] subject.
-urgent:
-  # [] keeps every relay ordinary status.
-  events: [stray_worktree, builder_turn_limit]
 status:
   url: ''
   token_env: FLEET_STATUS_TOKEN

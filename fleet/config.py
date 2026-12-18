@@ -164,6 +164,7 @@ def load(path, *, require_orca=True):
         'Stop looping on watch-pr event merged or closed (exit 0), including already-terminal PRs. Event github_budget_deferred (exit 5) carries Unix until: wait until that reset in bounded async segments with steering checkpoints before re-arming. Fresh supervisor snapshots avoid extra GitHub calls; --debug shows source/fallback reason and counters. '
         'After reporting PARKED or successfully sending thread ready, end your turn with a final message and do nothing else: no further tool calls, no background jobs, and never a job that waits on your own terminal/idle state or sends input to your own terminal. Main (or the owner) retires the idle session via the documented retirement path (fleet restart for eligible finished work, or manual idle-proof /exit + fleet reconcile).')
     b.setdefault('idle_seconds', 2700)
+    # Retain validation for existing configs; the turn-count notice is retired.
     max_turns = b.setdefault('max_turns', 300)
     if max_turns is not None and (type(max_turns) is not int or max_turns < 0):
         raise ValueError('builder.max_turns must be a positive integer, 0, or null')
@@ -264,7 +265,7 @@ def load(path, *, require_orca=True):
         raise ValueError('urgent must be a mapping')
     urgent.setdefault('events', list(URGENT_EVENTS))
     events = urgent['events']
-    # Existing configs may still list retired relays.
+    # Compatibility only: all built-in supervisor relay families are retired.
     if (not isinstance(events, list) or
             any(not isinstance(event, str) or
                 (event not in URGENT_EVENTS and
