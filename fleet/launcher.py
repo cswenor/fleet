@@ -550,6 +550,17 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     def git(*args, **kwargs):
         return run(['git', *args], slot, env=env, **kwargs)
 
+    if merged_piece is not None:
+        # A clean index and pinned HEAD can coexist with an unfinished operation.
+        for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge',
+                       'rebase-apply', 'BISECT_LOG', 'sequencer'):
+            path = git('rev-parse', '--git-path', marker).removesuffix('\n')
+            try:
+                (Path(slot) / path).lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError(f'launch withheld: Git operation in progress ({marker}); finish or abort it and retry')
+
     # An inherited Git override must not select the no-switch route for another checkout.
     raw_branch = git('branch', '--show-current').removesuffix('\n')
     current = raw_branch.strip()

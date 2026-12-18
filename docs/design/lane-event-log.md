@@ -445,9 +445,10 @@ fetches and verifies GitHub `main`, checks that it contains the PR's merge
 commit, and pins the base of a separate `task-N-piece-<retired-launch-id>`
 branch. The outgoing HEAD must match the retired PR head or be an ancestor
 of the pinned base; stale remote-tracking refs do not count. A retry accepts
-the prepared branch only at its pinned base. Investigation,
-attestation and PARK do not qualify. Configured launch hooks withhold this
-path. For a completed PARK, Main can instead use
+the prepared branch only at its pinned base. Finish or abort any in-progress
+Git operation before launching, even when no checkout switch is needed.
+Investigation, attestation and PARK do not qualify. Configured launch hooks
+withhold this path. For a completed PARK, Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
 with the recorded Fleet branch already checked out. Fleet refuses if
 `before_launch` or `after_launch` is configured; it does not skip those hooks.

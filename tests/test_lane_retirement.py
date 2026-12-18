@@ -982,6 +982,39 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.journal.read_bytes(), seed)
             native.assert_not_called()
             admission.return_value = {'may_start': True}
+
+            # A divergent empty commit leaves a clean index but still has a
+            # second parent waiting to be committed on the pinned branch.
+            git('merge', '--no-commit', '--no-ff', 'task-1-first')
+            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+            invoke(*args, error='Git operation in progress (MERGE_HEAD)')
+            self.assertEqual(git('rev-parse', 'MERGE_HEAD'), published)
+            self.assertEqual(git('branch', '--show-current'), 'task-1-piece-launch')
+            self.assertEqual(git('rev-parse', 'HEAD'), main)
+            git('merge', '--abort')
+
+            editor = """sh -c 'printf "break\\n" > "$1"' --"""
+            with patch.dict('os.environ', {'GIT_SEQUENCE_EDITOR': editor}):
+                git('rebase', '-i', 'HEAD^')
+            rebase = Path(self.slot) / git('rev-parse', '--git-path', 'rebase-merge')
+            self.assertTrue(rebase.is_dir())
+            self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+            rebase_head = git('rev-parse', 'HEAD')
+            invoke(*args, error='Git operation in progress (rebase-merge)')
+            self.assertTrue(rebase.is_dir())
+            self.assertEqual(git('rev-parse', 'HEAD'), rebase_head)
+            git('rebase', '--abort')
+
+            for marker in ('CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'BISECT_LOG', 'sequencer'):
+                with self.subTest(operation=marker):
+                    path = Path(self.slot) / git('rev-parse', '--git-path', marker)
+                    path.touch()
+                    invoke(*args, error=f'Git operation in progress ({marker})')
+                    self.assertTrue(path.exists())
+                    path.unlink()
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+
             git('commit', '-qm', 'Unpublished work on the prepared branch', '--allow-empty')
             invoke(*args, error='already exists outside its pinned base')
             native.assert_not_called()

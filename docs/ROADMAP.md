@@ -138,6 +138,7 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 the same ref and in the same slot](main/launch-builders.md#brief-and-launch-builders)
 with `--continue-merged`, when the retired launch recorded same-ref FRESH-READY
 for that PR and a concrete post-merge handoff. The successor uses a separate task
+branch. In-progress Git operations block continuation, even on the prepared
 branch. Ordinary launch, proposals, no-PR retirement and PARK are unchanged.
 
 **TASK-541:** [Private project config](../README.md#supervisor-and-launch) can
