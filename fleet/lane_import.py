@@ -345,6 +345,8 @@ def _seed_lanes(c, scratch, slots, sources, attestation):
                 current = log.append(kind, {'evidence': evidence, 'observed_slot': key,
                                             'observed_seq': 0}, expected_seq=0)
                 result[slot] = {'phase': current.phase, 'seq': current.seq}
+        except state.LauncherBusy:
+            result[slot] = {'phase': 'UNAVAILABLE', 'reason': 'LauncherBusy'}
         except (OSError, ValueError, RecursionError) as exc:
             result[slot] = {'phase': 'UNAVAILABLE', 'reason': type(exc).__name__}
     return result
