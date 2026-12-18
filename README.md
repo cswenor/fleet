@@ -353,12 +353,13 @@ Keep that checkout at a stable path and install system PyYAML first. Service nam
 `journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
 arguments by restarting only this supervisor, never its builders.
 On Linux, legacy installation requires the shell and user manager to agree on
-`XDG_CONFIG_HOME` (each defaults to its own `$HOME/.config`). If they disagree,
-run from a shell using the manager's config home. Fleet also refuses to replace
-a destination unit file unless its `[Unit]` description identifies the configured
-repository. Existing unit names are unchanged. Serialize installs for the same
-name across legacy and log mode, and stop the old service before reassigning a
-unit by hand.
+`XDG_CONFIG_HOME` (if unset, `$HOME/.config`) and checks that the manager searches
+the destination. Run from a shell using the manager's startup config home;
+importing a shell override into the service environment does not change unit
+lookup. Fleet also refuses to replace a destination unit file unless its
+`[Unit]` description identifies the configured repository. Existing unit names
+are unchanged. Serialize installs for the same name across legacy and log mode,
+and stop the old service before reassigning a unit by hand.
 Installation fails unless the user service is active; a successful unit-file
 write or `enable --now` alone is not startup proof.
 The installer keeps existing absolute PATH directories in order, except `/tmp/.mount_*` AppImage paths; if none remain, it uses `/usr/local/bin:/usr/bin:/bin`.

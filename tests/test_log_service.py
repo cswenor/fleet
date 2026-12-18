@@ -20,6 +20,7 @@ class LogServiceTests(unittest.TestCase):
         self.version = 'systemd 255 (255.4)\n'
         self.manager_version = '255.4-1ubuntu8.18\n'
         self.units = self.root / 'systemd/user'
+        self.manager_units = None
         self.vendor = self.root / 'vendor'
         self.vendor.mkdir()
         self.name = 'fleet-owner-project.service'
@@ -69,7 +70,7 @@ class LogServiceTests(unittest.TestCase):
         if '--property=Version' in argv:
             return self.manager_version
         if '--property=UnitPath' in argv:
-            return f'"{self.units}" "{self.vendor}"\n'
+            return f'"{self.manager_units or self.units}" "{self.vendor}"\n'
         if verb == 'daemon-reload':
             self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
         elif verb == 'show':
@@ -237,6 +238,37 @@ class LogServiceTests(unittest.TestCase):
         self.assertFalse(self.units.exists())
         self.assertEqual(other_unit.read_text(), '[Unit]\nDescription=Another project supervisor\n')
         self.assertEqual(self.calls, [])
+
+    def test_legacy_install_refuses_when_matching_environment_is_not_the_lookup_path(self):
+        self.config.pop('lane_log')
+        self.manager_units = self.root / 'manager/.config/systemd/user'
+        self.manager_units.mkdir(parents=True)
+        other_unit = self.manager_units / self.name
+        other_unit.write_text('[Unit]\nDescription=Another project supervisor\n')
+        with self.assertRaisesRegex(ValueError, 'unit directory is not in the systemd user manager search path'):
+            service.install(self.config)
+        self.assertFalse(self.units.exists())
+        self.assertEqual(other_unit.read_text(), '[Unit]\nDescription=Another project supervisor\n')
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_install_accepts_unquoted_unicode_space_in_matching_homes(self):
+        self.config.pop('lane_log')
+        home = self.root.parent / 'config\u00a0home'
+        self.units = home / 'systemd/user'
+        self.fragment = self.units / self.name
+
+        def systemctl(argv, **kwargs):
+            if argv[2] == 'show-environment':
+                return f'XDG_CONFIG_HOME={home}\n'
+            if '--property=UnitPath' in argv:
+                return f'{self.units} /etc/systemd/user\n'
+            return self.systemctl(argv, **kwargs)
+
+        with (patch.dict(os.environ, {'XDG_CONFIG_HOME': str(home)}),
+              patch.object(service, 'run', side_effect=systemctl)):
+            service.install(self.config)
+        self.assertTrue(self.fragment.is_file())
+        self.assertIn('restart', self.calls)
 
     def test_legacy_install_uses_default_config_home_for_unset_and_empty_overrides(self):
         self.config.pop('lane_log')

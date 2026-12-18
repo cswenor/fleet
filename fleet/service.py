@@ -83,6 +83,12 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         manager = _manager_environment('HOME', 'XDG_CONFIG_HOME')
         manager_home = Path(manager.get('XDG_CONFIG_HOME') or Path(manager.get('HOME', '')) / '.config')
         _require_matching_home('XDG_CONFIG_HOME', config_home, manager_home)
+        # show-environment reports the environment for services, which can differ
+        # from the manager process's own unit lookup paths.
+        destination = units.resolve()
+        if not any(Path(path).resolve() == destination for path in _user_unit_paths()):
+            raise ValueError(f'{unit_name}: XDG_CONFIG_HOME unit directory is not in the systemd '
+                             'user manager search path; use the manager startup config home')
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
@@ -252,7 +258,7 @@ def _require(name, observed, expected):
 _SYSTEMD_WORD = re.compile(
     r"""\$'((?:[^'\\]|\\[abfnrtv'\\]|\\[0-3][0-7]{2})*)'"""
     r'|"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"'
-    r"""|([^'"\\\s]+)""")
+    r"""|((?a:[^'"\\\s]+))""")
 _SYSTEMD_ESCAPES = dict(zip('abfnrtv"\'\\`$', '\a\b\f\n\r\t\v"\'\\`$'))
 
 
@@ -283,9 +289,16 @@ def _systemd_paths(value):
     return paths if end == len(value) else []
 
 
-def _require_unused_name(fragment):
+def _user_unit_paths():
     paths = _systemd_paths(_systemctl('show', '--property=UnitPath', '--value').rstrip('\n'))
-    if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
+    if not paths or not all(Path(path).is_absolute() for path in paths):
+        raise ValueError('could not verify the systemd user unit search path')
+    return paths
+
+
+def _require_unused_name(fragment):
+    paths = _user_unit_paths()
+    if str(fragment.parent) not in paths:
         raise ValueError('could not verify the systemd user unit search path')
     for directory in paths:
         for suffix in ('', '.d', '.wants', '.requires', '.upholds'):
