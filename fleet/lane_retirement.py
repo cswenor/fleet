@@ -82,7 +82,7 @@ def _release(c, log, settled, tree, *, previous=None):
     }}, expected_seq=settled.seq)
 
 
-def _completion(c, lane, pr, *, attestation=None):
+def _completion(c, lane, pr, *, attestation=None, match_ready_pr=False):
     parked = lane.phase == 'PARKED'
     _, attempt = lane_threads._read_attempt(c, lane, parked_replay=parked)
     if parked:
@@ -120,6 +120,11 @@ def _completion(c, lane, pr, *, attestation=None):
     else:
         if _NO_PR.search(result['body']):
             raise ValueError('canonical No-PR result does not qualify for retirement with --pr')
+        if match_ready_pr:
+            ready = lane_threads._same_ref_ready_merge(attempt, lane.ref)
+            if ready is not None and ready['pr'] != pr:
+                raise ValueError(f'retire withheld: same-ref FRESH-READY names PR #{ready["pr"]}; '
+                                 f'use --pr {ready["pr"]} instead of --pr {pr}')
         proof = select_merge(c, lane, pr=pr)
     bindings = ('repo_id', 'pad_workspace', 'pad_workspace_id', 'pad_item_id')
     if not all(lane.request.get(key) for key in bindings):
@@ -267,7 +272,7 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         if lane.terminal == actor:
             raise ValueError('retire cannot target the coordinator terminal')
         # Finish remote reads before proving the composer is idle.
-        completion = None if error_ended else _completion(c, lane, pr, attestation=attestation)
+        completion = None if error_ended else _completion(c, lane, pr, attestation=attestation, match_ready_pr=True)
         if lane.request.get('auto_merge') or c.get('publication', {}).get('mode') == 'auto_merge':
             _require_publication_quiescent(c, lane)
         error_proof = _error_ended(c, lane, slot, resume_note, attestation) if error_ended else None
