@@ -9,7 +9,7 @@ from .review_bot_apps import verify_app, verify_installation
 from .review_bot_ruleset import (RepositoryMergeMethodUnavailable, RulesetMergeMethodUnavailable,
                                  verify_live_ruleset)
 from .github import _pr_queue
-from .commands import CommandError
+from .commands import CommandError, app_gh
 
 
 # Match the Review App's merge-gate semantics, including quoted/nested items,
@@ -184,7 +184,7 @@ def arm(c, pr, head):
         failed = False
         try:
             result = subprocess.run(
-                ['gh', 'pr', 'merge', str(pr), '--repo', c['repo'], '--auto',
+                [app_gh(c), 'pr', 'merge', str(pr), '--repo', c['repo'], '--auto',
                  '--match-head-commit', head, '--' + method], cwd=c['root'], env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE if github_usage.enabled() else subprocess.DEVNULL,

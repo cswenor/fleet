@@ -82,7 +82,7 @@ class GhError(CommandError):
 
 def _execute(argv, cwd=None, timeout=60, *, text=True, env=None, github_identity='stock'):
     from . import github_usage
-    traced = argv[0] == 'gh' and github_usage.enabled()
+    traced = (argv[0] == 'gh' or github_identity != 'stock') and github_usage.enabled()
     kwargs = {'env': env} if env is not None else {}
     if traced:
         kwargs['env'] = {**(env if env is not None else os.environ), 'GH_DEBUG': 'api'}
@@ -241,6 +241,11 @@ def orca(c, *args, timeout=60):
     return data['result']
 
 
+def app_gh(c):
+    """Executable for calls with a Fleet-issued GitHub token."""
+    return c.get('github', {}).get('gh', 'gh')
+
+
 def gh(c, *args):
     from .github_api import Session, active_session, is_read
     session = active_session()
@@ -255,7 +260,7 @@ def gh(c, *args):
     options = ({'env': env, 'github_identity': f'app_installation:{session.auth["installation_id"]}'}
                if env is not None else {})
     execute = session.execute if session is not None and c == session.c else _execute
-    process = execute(['gh', *args], c['root'], **options)
+    process = execute([app_gh(c) if env is not None else 'gh', *args], c['root'], **options)
     if process.returncode:
         raise GhError(_gh_target(args), stderr=process.stderr)
     try:

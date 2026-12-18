@@ -353,7 +353,8 @@ class Session:
         self._dirty = True
         key = self._key(c, endpoint, headers)
         cached = self._cache.get(key)
-        argv = ['gh', 'api', '-i', '-X', 'GET', endpoint]
+        executable = commands.app_gh(c) if self.environment is not None else 'gh'
+        argv = [executable, 'api', '-i', '-X', 'GET', endpoint]
         for header in headers:
             argv.extend(['-H', header])
         if cached:

@@ -198,17 +198,22 @@ class ReadAuthTests(unittest.TestCase):
         self.installation['app_id'] = 8
         self.assertEqual(github_auth.resolve(self.c)[0]['GH_TOKEN'], 'ghs_app_8')
 
-    def test_reads_override_cwd_credentials_but_writes_and_mutations_do_not(self):
-        executable = Path(self.directory.name) / 'gh'
-        executable.write_text(f'#!{sys.executable}\n' + r'''
+    def test_pinned_gh_bypasses_path_shim_only_for_fleet_read_tokens(self):
+        directory = Path(self.directory.name)
+        stock = directory / 'stock gh'
+        stock.write_text(f'#!{sys.executable}\n' + r'''
 import json, os, sys
 if '-i' in sys.argv:
-    print('HTTP/2.0 200 OK\r\nX-RateLimit-Limit: 15000\r\nX-RateLimit-Remaining: 14999\r\nX-RateLimit-Reset: 6000\r\n\r')
+    print('HTTP/2.0 200 OK\r\nX-RateLimit-Limit: 15000\r\nX-RateLimit-Remaining: 14999\r\nX-RateLimit-Reset: 6000\r\n\r\n')
 print(json.dumps({'actor': os.environ['GH_TOKEN']}))
 if os.environ.get('GH_DEBUG') == 'api':
     sys.stderr.write('> POST /graphql HTTP/1.1\n' if 'graphql' in sys.argv else '> GET /fixture HTTP/1.1\n')
 ''')
-        executable.chmod(0o700)
+        stock.chmod(0o700)
+        shim = directory / 'gh'
+        shim.write_text(stock.read_text().replace("os.environ['GH_TOKEN']", "'shim-actor'"))
+        shim.chmod(0o700)
+        self.c['github']['gh'] = str(stock)
         usage_token = github_usage.configure(self.c, 'status')
         self.addCleanup(github_usage.reset, usage_token)
         with patch.dict(os.environ, {'PATH': self.directory.name + os.pathsep + os.environ['PATH']}), \
@@ -218,8 +223,8 @@ if os.environ.get('GH_DEBUG') == 'api':
                 self.assertEqual(commands.gh(self.c, 'api', 'repos/owner/repo')['actor'], 'ghs_app_2')
             with github_api.Session(self.c):
                 self.assertEqual(commands.gh(self.c, 'api', 'graphql', '-f', 'query=query{viewer{login}}')['actor'], 'ghs_app_2')
-                self.assertEqual(commands.gh(self.c, 'api', 'graphql', '-f', 'query=mutation{doThing}')['actor'], 'ghp_stock')
-                self.assertEqual(commands.gh(self.c, 'api', '-X', 'POST', 'repos/owner/repo/issues')['actor'], 'ghp_stock')
+                self.assertEqual(commands.gh(self.c, 'api', 'graphql', '-f', 'query=mutation{doThing}')['actor'], 'shim-actor')
+                self.assertEqual(commands.gh(self.c, 'api', '-X', 'POST', 'repos/owner/repo/issues')['actor'], 'shim-actor')
             self.assertEqual(os.environ['GH_TOKEN'], 'ghp_stock')
             result = {'errors': []}
             with patch.object(snapshot.github, 'collect', side_effect=lambda c: commands.gh(c, 'api', 'repos/owner/repo')):
@@ -229,8 +234,14 @@ if os.environ.get('GH_DEBUG') == 'api':
             consumers = {row['identity']: (row['rest'], row['graphql'])
                          for row in github_usage.consumers(self.c)['consumers']}
             self.assertEqual(consumers, {'app_installation:42': (3, 1), 'stock': (1, 1)})
+            self.c['github']['gh'] = str(directory / 'missing')
+            with self.assertRaisesRegex(commands.CommandError, 'unavailable'):
+                commands.gh(self.c, 'api', 'repos/owner/repo')
+            del self.c['github']['gh']
+            self.assertEqual(commands.gh(self.c, 'api', 'repos/owner/repo')['actor'], 'shim-actor')
 
     def test_identity_switch_discards_cached_body_and_backoff(self):
+        self.c['github']['gh'] = '/trusted/stock-gh'
         with github_api.Session(self.c, persistent=True) as session:
             with patch.object(commands, '_execute', return_value=subprocess.CompletedProcess([], 0,
                     'HTTP/2.0 200 OK\r\nETag: private\r\n\r\n[1]', '')):
@@ -242,6 +253,7 @@ if os.environ.get('GH_DEBUG') == 'api':
                     self.assertEqual(commands.gh(self.c, 'api', 'issues'), [2])
                     self.assertNotIn('If-None-Match: private', execute.call_args.args[0])
                     self.assertNotIn('env', execute.call_args.kwargs)
+                    self.assertEqual(execute.call_args.args[0][0], 'gh')
                     self.assertEqual(session.auth['kind'], 'stock')
         self.assertNotIn('ghs_app', (Path(self.directory.name) / 'github-api.json').read_text())
 

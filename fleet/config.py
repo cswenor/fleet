@@ -171,6 +171,10 @@ def load(path, *, require_orca=True):
     github = c.setdefault('github', {})
     if not isinstance(github, dict):
         raise ValueError('github must be a mapping')
+    if 'gh' in github:
+        executable = github['gh']
+        if not isinstance(executable, str) or '\0' in executable or not Path(executable).is_absolute():
+            raise ValueError('github.gh must be an absolute path to the stock gh executable')
     github.setdefault('relay_status_events', False)
     if type(github['relay_status_events']) is not bool:
         raise ValueError('github.relay_status_events must be a boolean')

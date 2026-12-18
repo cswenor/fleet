@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-533:** [Private Fleet configuration](../README.md#github-read-budget-and-token-permissions)
+can point Fleet-issued GitHub App calls at the stock `gh` binary to bypass
+project shims. Operator-authenticated calls and the default `PATH` lookup
+are unchanged.
+
 **TASK-531:** After [disposable PARK retirement](design/lane-event-log.md#disposable-log-mode-retire-and-launch),
 Main can explicitly resume the same ref in the same slot with `launch REF
 --slot SLOT --resume-parked`. The fresh builder starts on the recorded Fleet
