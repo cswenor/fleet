@@ -13,10 +13,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit',
-                 'pr_churn')
-
-PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff_lines': 0}
+                 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
@@ -232,15 +229,6 @@ def load(path, *, require_orca=True):
         executable = github['gh']
         if not isinstance(executable, str) or '\0' in executable or not Path(executable).is_absolute():
             raise ValueError('github.gh must be an absolute path to the stock gh executable')
-    churn = github.setdefault('pr_churn', {})
-    if not isinstance(churn, dict) or set(churn) - (PR_CHURN_DEFAULTS.keys() | {'enabled'}):
-        raise ValueError('github.pr_churn must map enabled and supported thresholds')
-    if type(churn.setdefault('enabled', True)) is not bool:
-        raise ValueError('github.pr_churn.enabled must be a boolean')
-    for key, default in PR_CHURN_DEFAULTS.items():
-        value = churn.setdefault(key, default)
-        if value is not None and (type(value) is not int or value < 0):
-            raise ValueError(f'github.pr_churn.{key} must be a positive integer, 0, or null')
     github.setdefault('parked_labels', ['parked'])
     if (not isinstance(github['parked_labels'], list) or
             any(not isinstance(label, str) or not label.strip() for label in github['parked_labels'])):
@@ -293,7 +281,7 @@ def load(path, *, require_orca=True):
     # Existing log-mode configs may still list the retired group relay.
     if (not isinstance(events, list) or
             any(not isinstance(event, str) or
-                (event not in URGENT_EVENTS and event != 'merge_group_failure')
+                (event not in URGENT_EVENTS and event not in ('merge_group_failure', 'pr_churn'))
                 for event in events) or
             len(set(events)) != len(events)):
         raise ValueError('urgent.events must be a list of distinct supported event names')

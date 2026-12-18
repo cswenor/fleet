@@ -63,145 +63,23 @@ class UrgentRelayTests(unittest.TestCase):
     def urgent_calls(self):
         return [(event, recipient) for event, recipient in self.calls if event.get('type') == 'question']
 
-    def test_churn_alerts_main_once_despite_updates_pause_and_unknown_reads(self):
-        pr = self.s['github']['prs'][0]
-        self.s['inventory']['builders'][0]['branch'] = 'feature'
-        pr['churn'] = {'commits': 9, 'review_rounds': 5, 'max_finding': 14, 'diff_lines': 90000}
+    def test_churn_snapshot_does_not_send_new_or_preupgrade_churn_mail(self):
+        churn = {'commits': 100, 'review_rounds': 6, 'max_finding': 15, 'diff_lines': 90000,
+                 'divergence': {'rounds': 6}}
+        self.s['github']['prs'][0]['churn'] = churn
+        state.write(self.c, 'supervisor', {
+            'github': {}, 'sent': {}, 'active_alerts': {},
+            'pending': [
+                {'key': 'pr_churn:1', 'subject': 'Old churn notice', 'body': 'retry', 'pr': 1},
+                {'key': 'disk:123', 'subject': 'Disk reserve reached', 'body': 'unrelated retry'},
+            ],
+        })
+
         self.cycle(0)
-        self.assertEqual(self.calls, [])
-        pr['churn']['commits'] = 10
-        self.cycle(1)
-        event, recipient = self.urgent_calls()[0]
-        self.assertEqual(recipient, 'run:r')
-        self.assertEqual(event['subject'], '[urgent] PR #1 churn advisory')
-        self.assertNotIn('task=TASK-37', event['body'])  # Branch name alone is not ownership.
-        for detail in ('PR #1:', 'pr/1', 'branch=feature', 'commits=10', 'review_rounds=5',
-                       'max_finding=F14', 'diff_lines=90000', 'commits>=10',
-                       'narrowing, redesigning, or closing-and-rewriting'):
-            self.assertIn(detail, event['body'])
-        pr['churn'].update(commits=20, review_rounds=6, divergence={'rounds': 6})
-        self.cycle(2)
-        pr['labels'] = ['PARKED']
-        self.cycle(3)
-        pr['labels'] = []
-        github = self.s.pop('github')
-        self.cycle(4)
-        # A successful but incomplete paginated observation is not closure.
-        github['prs'] = []
-        self.s['github'] = github
-        self.cycle(5)
-        github['prs'] = [pr]
-        self.cycle(8 * 86400)
-        self.assertEqual(len(self.calls), 1)
-        self.c['coordinator']['run'] = 'replacement'
-        self.cycle(8 * 86400 + 1)
-        self.assertEqual(len(self.calls), 1)
 
-    def test_replacement_repo_does_not_inherit_churn_receipts(self):
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                self.calls.clear()
-                self.s = snapshot()
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                   'active_alerts': {}})
-                self.s['github']['prs'][0]['churn'] = {
-                    'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-                self.cycle(0)
-                if legacy:
-                    ledger = state.read(self.c, 'supervisor')
-                    for receipt in ledger['sent'].values():
-                        receipt.pop('repo_id', None)
-                    state.write(self.c, 'supervisor', ledger)
-                else:
-                    self.s['github']['repo_id'] = 456
-                self.cycle(1)
-                self.cycle(2)
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                                 ['[urgent] PR #1 churn advisory'] * 2)
-
-    def test_churn_threshold_overrides_and_marker_only_alert(self):
-        pr = self.s['github']['prs'][0]
-        settings = {'commits': None, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 32}
-        self.c['github'] = {'pr_churn': settings}
-        pr['churn'] = {'commits': 100, 'review_rounds': 60, 'max_finding': 40, 'diff_lines': 31}
-        self.cycle(0)
-        self.assertEqual(self.calls, [])
-        pr['churn']['diff_lines'] = 32
-        self.cycle(1)
-        self.assertIn('signals=diff_lines>=32', self.urgent_calls()[0][0]['body'])
-        marker_pr = {**pr, 'number': 2, 'churn': {**pr['churn'], 'diff_lines': 31,
-                                                'divergence': {'rounds': 4, 'files': ['fleet.py']}}}
-        self.s['github']['prs'].append(marker_pr)
-        settings['enabled'] = False
-        self.cycle(2)
-        self.assertEqual(len(self.calls), 1)
-        settings['enabled'] = True
-        self.cycle(3)
-        self.assertEqual(len(self.calls), 2)
-        self.assertIn('signals=divergence marker', self.urgent_calls()[1][0]['body'])
-        self.assertIn('"files": ["fleet.py"]', self.urgent_calls()[1][0]['body'])
-
-    def test_pending_churn_waits_for_evidence_and_drops_ineligible_prs(self):
-        for updates in ({'state': 'closed'}, {'state': 'merged'}, {'draft': True},
-                        {'labels': ['PARKED']}):
-            with self.subTest(updates=updates):
-                pr = self.s['github']['prs'][0]
-                pr.update(state='open', draft=False, labels=[],
-                          churn={'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1})
-                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-                    self.cycle(1)
-                self.assertEqual(len(state.read(self.c, 'supervisor')['pending']), 1)
-                github = self.s.pop('github')
-                self.cycle(2)
-                self.assertEqual(self.calls, [])
-                pr.update(updates)
-                self.s['github'] = github
-                self.cycle(3)
-                self.assertEqual(self.calls, [])
-                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
-
-    def test_churn_retry_requires_a_current_signal(self):
-        pr = self.s['github']['prs'][0]
-        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        self.c['github'] = {'pr_churn': {'commits': 10}}
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(0)
-        self.c['github']['pr_churn']['commits'] = 0
-        self.cycle(1)
-        self.assertEqual(self.calls, [])
-        pr['churn']['divergence'] = {'rounds': 4}
-        self.cycle(2)
-        self.assertIn('signals=divergence marker', self.urgent_calls()[0][0]['body'])
-
-    def test_observed_close_resets_churn_even_if_event_hook_fails(self):
-        pr = self.s['github']['prs'][0]
-        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        self.c['root'] = '.'
-        self.cycle(0)
-        self.assertEqual(len(self.urgent_calls()), 1)
-        self.c['hooks']['event'] = ['optional-hook']
-        pr['state'] = 'closed'
-        self.s['disk'] = {'low': True, 'free_gb': 1}
-        with patch.object(supervisor, 'run', side_effect=CommandError('hook failed')):
-            with self.assertRaisesRegex(CommandError, 'hook failed'):
-                self.cycle(1)
-        self.c['hooks'].clear()
-        pr['state'] = 'open'
-        self.cycle(2)
-        self.assertEqual(len(self.urgent_calls()), 2)
-
-    def test_churn_retry_uses_live_urgency_and_publication_hold_does_not_pause_it(self):
-        self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'hold'}
-        pr = self.s['github']['prs'][0]
-        pr['churn'] = {'commits': 10, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 1}
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(0)
-        pr['labels'] = ['hold']
-        self.c['urgent'] = {'events': []}
-        self.cycle(1)
-        self.cycle(2)
-        self.assertEqual([(e['subject'], e.get('type', 'status'), r) for e, r in self.calls],
-                         [('PR #1 churn advisory', 'status', 'run:r')])
+        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
+                         [('Disk reserve reached', 'run:r')])
+        self.assertEqual(state.read(self.c, 'snapshot')['github']['prs'][0]['churn'], churn)
 
     def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
         pr = self.s['github']['prs'][0]
@@ -215,17 +93,6 @@ class UrgentRelayTests(unittest.TestCase):
         pushed = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(pushed['github']['prs'], [{k: v for k, v in pr.items() if k != 'churn'}])
         self.assertEqual(len(pr['churn']['divergence']['files']), 500)
-
-    def test_review_round_and_finding_thresholds_trigger_independently_at_default(self):
-        for field, threshold in (('review_rounds', 6), ('max_finding', 15)):
-            with self.subTest(field=field):
-                pr = self.s['github']['prs'][0]
-                pr['churn'] = {'commits': 0, 'review_rounds': 0, 'max_finding': 0, 'diff_lines': 0}
-                pr['churn'][field] = threshold - 1
-                self.assertEqual(supervisor.alerts(self.s, self.c), [])
-                pr['churn'][field] += 1
-                event, = supervisor.alerts(self.s, self.c)
-                self.assertIn(f'signals={field}>={threshold}', event['body'])
 
     def test_expected_scratch_is_status_once_and_unmatched_stray_stays_urgent(self):
         self.s['inventory'].update(stray_worktrees=['/scratch/wt', '/other'],
@@ -1412,23 +1279,8 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                 c['github'] = {'parked_labels': labels}
                 path.write_text(yaml.safe_dump(c))
                 self.assertEqual(config.load(path)['github']['parked_labels'], labels)
-            for value, expected in (
-                    ({}, {'enabled': True, 'commits': 10, 'review_rounds': 6,
-                          'max_finding': 15, 'diff_lines': 0}),
-                    ({'enabled': False, 'commits': None, 'review_rounds': 0, 'diff_lines': 50},
-                     {'enabled': False, 'commits': None, 'review_rounds': 0,
-                      'max_finding': 15, 'diff_lines': 50})):
-                c['github'] = {'pr_churn': value}
-                path.write_text(yaml.safe_dump(c))
-                self.assertEqual(config.load(path)['github']['pr_churn'], expected)
-            for value in (None, [], {'enabled': 0}, {'commits': True}, {'max_finding': -1},
-                          {'diff_lines': '30'}, {'review_rounds': 2.5}, {'typo': 1}):
-                c['github'] = {'pr_churn': value}
-                path.write_text(yaml.safe_dump(c))
-                with self.subTest(churn=value), self.assertRaisesRegex(ValueError, 'github.pr_churn'):
-                    config.load(path)
-            c.pop('github')
-            for urgent in [{'events': []}, {'events': ['merge_group_failure', 'wrong_model']},
+            c['github'] = {'pr_churn': {'enabled': True, 'commits': 10}}
+            for urgent in [{'events': []}, {'events': ['merge_group_failure', 'pr_churn', 'wrong_model']},
                            {'events': ['wrong_model'], 'pr_stuck_minutes': 0.5,
                                             'critical_path_stall_minutes': 1.5}]:
                 c['urgent'] = urgent
