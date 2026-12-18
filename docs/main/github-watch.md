@@ -91,8 +91,7 @@ snapshot coverage is implied.
 ## Watch events and baselines
 
 Builders receive PR/head/check/comment/review/merge-group transitions through
-`watch-pr`. The legacy supervisor's `pr_stuck` inactivity notice retains a
-builder copy because `watch-pr` has no equivalent timer.
+`watch-pr`, which does not track inactivity.
 Check transitions compare only `(head SHA, overall conclusion)`; pending,
 success and failure changes surface, individual job transitions do not. Same-name/
 head attempts supersede old check runs only with matching App/check-suite proof;
@@ -189,26 +188,17 @@ are unchanged. Merge does not authorize shared installation or service restart.
 ## Churn on reused branches
 
 Commit and diff-line counts cover the full PR against its target. A replacement
-PR can inherit changes reviewed in a closed PR. Before escalating a size-only
-advisory, compare against the earlier closed PR's head and ignore size signals
+PR can inherit changes reviewed in a closed PR. Before escalating based on size
+telemetry, compare against the earlier closed PR's head and ignore size signals
 caused solely by inherited changes. Still act on new churn or independent
 review signals.
 
 <a id="supervisor-pr-relays-and-critical-paths"></a>
 
-## Critical paths and legacy PR inactivity notices
+## Critical paths
 
-The [log-mode supervisor](../design/lane-event-log.md#disposable-supervisor-projection)
-does not send inactivity notices. Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
-
-Queued PR inactivity notices carry the GitHub.com repository ID. A notice is
-discarded when a later collection observes a different repository ID.
-Legacy notices without an ID, and retries when no current ID is available,
-follow the existing delivery rules.
-
-A builder's copy of a `pr_stuck` notice can be lost if delivery to Main succeeds,
-the builder enqueue fails, and Fleet then reports the builder disconnected.
-Main still receives the notice and forwards it to the builder if needed.
+Fleet does not send PR inactivity notices. Main uses the
+[manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
@@ -219,10 +209,8 @@ including stock `gh` fallback, and requires a fresh supervisor snapshot with the
 same ID. If the snapshot is stale, unavailable, or mismatched, restart or repair
 the project supervisor; the command does not change designations. There are no
 added periodic reads. Another repository's list and legacy lists without an ID
-are ignored; re-add still-relevant legacy PRs. Local changes take effect on the
-next cycle without changing GitHub labels or CI. Listed open PRs replace
-the ordinary stuck alert with `Critical path stalled` after `urgent.critical_path_stall_minutes`
-(default 60), with the same `pr_stuck` urgency and draft/parked exclusions.
+are ignored; re-add still-relevant legacy PRs. Local changes do not affect
+GitHub labels or CI.
 
 When upgrading to repository-bound designations, back up `critical-path.json`.
 Restart the project's supervisor with owner approval before using the upgraded

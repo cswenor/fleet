@@ -521,41 +521,27 @@ the same state root before diagnosing the signal.
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
 `provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
-`pr_stuck`, `stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
-disable urgent upgrades. An existing `merge_group_failure` entry has no effect.
-Other relays remain `status`. `urgent.pr_stuck_minutes` is a positive finite
-number, default 45. The persisted PR timer starts on first observation and resets
-on state, head, merge-state, checks or review progress, not comments or
-`updated_at`. Draft PRs and PRs carrying any `github.parked_labels` name
-(case-insensitive, default `["parked"]`) produce no stuck alerts or queued stuck
-relays. Their timers are cleared; the full interval starts on the first observed
-ready, unparked state. In `auto_merge` mode the publication hold label is also
-excluded, even with `parked_labels: []`; removal restarts the full interval.
-Manual projects retain their configured exclusions. `watch-pr` still shows
-failures while held. Urgency is advisory and unauthenticated,
+`stalled`, `main_down`, and `builder_turn_limit`. Set it to `[]` to
+disable urgent upgrades. Other relays remain `status`.
+Urgency is advisory and unauthenticated,
 never authority or permission to restart, stop, merge or deploy.
 
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
 `remove PR`, or `list` (all return the current sorted JSON list). This changes
-only private project state, not GitHub labels or CI, and takes effect on the
-next supervisor cycle without a restart. Critical-path designations are
+only private project state, not GitHub labels or CI. Fleet no longer sends
+PR inactivity mail. Critical-path designations are
 GitHub.com-only; GitHub Enterprise Server is not supported for this feature.
 The supervisor and Main must both use `github.com` without `GH_HOST` overrides.
 Each command requires a live GitHub.com ID that matches a fresh supervisor
 snapshot. A failed check leaves state untouched.
 Designations from another repository or a legacy unbound list are ignored.
-For this upgrade, back up `critical-path.json` and restart the project's
-supervisor with owner approval before using `critical-path add` or `remove`.
-On downgrade, restore the backup before starting the older supervisor.
-Re-add any still-relevant legacy PRs after upgrading. Listed open PRs use
-`urgent.critical_path_stall_minutes` (positive finite, default 60) instead of
-`urgent.pr_stuck_minutes` and report `Critical path stalled: PR #N, Xm since last activity`
-with the PR URL. Both use the `pr_stuck` urgency setting, progress timer, and
-pause rules. Changing designation does not repeat an alert for the same stall.
-Queued relays retain the message they were created with and follow ordinary
-stall retry rules. Unknown, closed, and merged numbers stay listed but do not
-generate new alerts.
-If `critical-path.json` cannot be read, ordinary stall alerts continue; run `critical-path list` to inspect the error, then use `add`/`remove` to rebuild malformed state or delete the file.
+When migrating from unbound lists to repository-bound designations, back up
+`critical-path.json` and restart the project's supervisor with owner approval
+before using `critical-path add` or `remove`. If downgrading across that
+migration, restore the backup before starting the older supervisor.
+Re-add any still-relevant legacy PRs after upgrading.
+If `critical-path.json` contains malformed data, `critical-path list` reports
+the error. Use `add` or `remove` to rebuild the list.
 The Main-terminal check follows Fleet's local caller convention; it is not a
 security boundary between processes running under the same Unix account.
 
@@ -660,7 +646,6 @@ signals or kills. Do not re-arm that superseded process.
 Different repository/PR pairs do not contend for ownership or event commits.
 When updating from the project-wide watch lock, let old watches finish and
 re-arm on the updated CLI. Prior watch state is not migrated.
-The legacy supervisor's `pr_stuck` inactivity notice retains a builder copy.
 For project-wide merge-group results, run
 `gh run list --repo OWNER/REPO --event merge_group` or check the GitHub Actions
 tab. A per-PR watch only reports failures attributed to that PR.

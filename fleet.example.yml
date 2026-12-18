@@ -111,15 +111,12 @@ coordinator:
   # Optional additional Run ID receiving Main liveness alerts, not a terminal.
   escalation_run: null
 interval_seconds: 60
-github:
-  # Case-insensitive names; [] disables label exclusion, never draft exclusion.
-  parked_labels: [parked]
-  # Optional absolute path to stock gh for calls using a Fleet-issued App token.
-  # gh: /absolute/path/to/gh
-  # Optional read-budget isolation; explicit existing Builder App credentials.
-  # read_auth:
-  #   app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
-  #   installation_id: 12345  # active installation selecting ONLY this repo
+# Optional stock gh override and read-budget isolation for a Fleet-issued App token.
+# github:
+#   gh: /absolute/path/to/gh
+#   read_auth:
+#     app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
+#     installation_id: 12345  # active installation selecting ONLY this repo
 # Optional launcher verdict list; cannot override the pinned target review policy.
 # review:
 #   accepted_verdicts: [PASS, BASELINE-ONLY] # omit to retain existing prompts
@@ -180,10 +177,8 @@ publication:
 # Urgency is advisory, never authentication or additional authority.
 # Native Orca delivers these as question with an explicit [urgent] subject.
 urgent:
-  events: [provider_stalled, idle, wrong_model, stray_worktree, pr_stuck, stalled, main_down, builder_turn_limit]
-  # [] keeps every relay ordinary status. Comment churn does not reset this timer.
-  pr_stuck_minutes: 45
-  critical_path_stall_minutes: 60
+  # [] keeps every relay ordinary status.
+  events: [provider_stalled, idle, wrong_model, stray_worktree, stalled, main_down, builder_turn_limit]
 status:
   url: ''
   token_env: FLEET_STATUS_TOKEN

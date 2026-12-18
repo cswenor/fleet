@@ -139,6 +139,11 @@ mail, including queued retries. Snapshots, `watch-pr` churn telemetry and
 Central's bounded projection are unchanged. Other producers, the generic queue,
 event hooks and historical import/cutover are outside this slice.
 
+**TASK-543 (second slice):** Fleet removes legacy PR inactivity mail, including
+critical-path stall notices and queued retries. The local `critical-path`
+commands, GitHub queue observations and `watch-pr` remain. Missing-ready mail
+is a separate slice.
+
 **TASK-575:** The read-only [shadow metrics collector](../README.md#shadow-review-metrics)
 reports results and missing records for explicit PR/head cohorts, without
 counting unenrolled PRs on the same head. V1 supplies counts and check/attempt

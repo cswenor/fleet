@@ -139,8 +139,7 @@ the gate. Owner/Main stop publication with hold plus disarm/dequeue and verified
 removal. Builders never change hold. Asynchronous delivery and the stock CLI head
 precondition are not atomic merge locks and cannot undo a completed merge.
 
-In auto mode hold joins `github.parked_labels` for stuck timers only. Removal
-starts a fresh full interval; real CI/group failures remain visible while held.
+CI and merge-group failures remain visible while held.
 
 ### Native merge queue
 

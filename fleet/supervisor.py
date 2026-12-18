@@ -9,7 +9,7 @@ import re
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github_idle, health, legacy_pad, snapshot, state
+from . import dispatcher, github_idle, health, legacy_pad, snapshot, state
 from .commands import orca, run, json_run, CommandError
 from .config import URGENT_EVENTS
 from .mailbox import send_with_receipt
@@ -17,7 +17,7 @@ from .mailbox import send_with_receipt
 
 _RESET_CONSENT = ('Saved resets require explicit owner approval recorded as a Pad DECISION comment '
                   'BEFORE spend; Fleet never spends resets.')
-_RETIRED_RELAY = re.compile(r'^(?:pr:|group:|github-budget:|pr_churn:|park-reconciliation:|quota:[0-9]+:)')
+_RETIRED_RELAY = re.compile(r'^(?:pr:|group:|github-budget:|pr_churn:|pr_stuck:|park-reconciliation:|quota:[0-9]+:)')
 
 
 def digest(value):
@@ -462,86 +462,12 @@ def urgent_event(c, event):
         kind = key.split(':', 1)[1]
     elif key.startswith('stray:'):
         kind = 'stray_worktree'
-    elif key.startswith('pr_stuck:'):
-        kind = 'pr_stuck'
     elif key.startswith('builder_turn_limit:'):
         kind = 'builder_turn_limit'
     if kind in c.get('urgent', {}).get('events', URGENT_EVENTS):
         # Native Orca has no urgent type; question permits ordinary terminal senders.
         return {**event, 'type': 'question', 'subject': '[urgent] ' + event['subject']}
     return event
-
-
-def _stuck_pr_paused(c, p):
-    parked = c.get('github', {}).get('parked_labels', ['parked'])
-    publication = c.get('publication', {})
-    if publication.get('mode') == 'auto_merge':
-        parked = [*parked, publication.get('hold_label', 'hold')]
-    return p.get('draft', False) or any(
-        label.casefold() == configured.casefold()
-        for label in p.get('labels', []) for configured in parked)
-
-
-def _stuck_queue_entries(current, number):
-    entries = current.get('merge_queue', [])
-    for index, entry in enumerate(entries):
-        if entry.get('pullRequest', {}).get('number') == number:
-            # A waiting entry without its own group depends on the queue ahead.
-            return [entry] if entry.get('runs') else entries[:index + 1]
-    return []
-
-
-def _stuck_progress_unknown(current, number):
-    return current.get('merge_queue_unknown', False) or any(
-        entry.get('progress_unknown', False)
-        for entry in _stuck_queue_entries(current, number))
-
-
-def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
-    """Persist observed semantic progress, ignoring comments and updated_at."""
-    timers = ledger.setdefault('pr_progress', {})
-    repo_id = current.get('repo_id')
-    active = {}
-    result = []
-    urgent = c.get('urgent', {})
-    for p in current['prs']:
-        if p['state'] != 'open' or _stuck_pr_paused(c, p):
-            continue
-        key = str(p['number'])
-        prior = timers.get(key)
-        if prior is not None and prior.get('repo_id') != repo_id:
-            prior = None
-        if _stuck_progress_unknown(current, p['number']):
-            if prior is not None:
-                active[key] = prior
-            continue
-        progress = {field: p.get(field) for field in ('state', 'head', 'merge_state')}
-        for field in ('checks', 'reviews'):
-            progress[field] = sorted(p.get(field, []), key=lambda row: json.dumps(row, sort_keys=True))
-        queue = _stuck_queue_entries(current, p['number'])
-        progress['queue'] = [
-            {field: entry.get(field) for field in ('state', 'headCommit', 'runs', 'pullRequest')}
-            for entry in queue]
-        signature = digest(progress)
-        if (prior is None or prior['signature'] != signature
-                or any(run.get('status') in ('queued', 'in_progress')
-                       for entry in queue[:-1] for run in entry.get('runs', []))):
-            timer = {'repo_id': repo_id, 'signature': signature, 'since': now}
-        else:
-            timer = prior
-        active[key] = timer
-        critical = p['number'] in critical_prs
-        minutes = (urgent.get('critical_path_stall_minutes', 60) if critical
-                   else urgent.get('pr_stuck_minutes', 45))
-        elapsed = (now - timer['since']) / 60
-        if elapsed >= minutes:
-            subject = (f'Critical path stalled: PR #{p["number"]}, {int(elapsed)}m since last activity'
-                       if critical else f'PR #{p["number"]} stuck')
-            body = p['url'] if critical else p['url'] + f'\nNo state/check/review progress for {minutes:g} minutes.'
-            result.append({'key': 'pr_stuck:' + key, 'subject': subject, 'body': body,
-                           'branch': p['branch'], 'pr': p['number']})
-    ledger['pr_progress'] = active
-    return result
 
 
 def enqueue(c, event, recipient):
@@ -711,34 +637,12 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     # keys belong to the old PARK governor, not quota admission health alerts.
     pending[:] = [event for event in pending if not _RETIRED_RELAY.match(event['key'])]
     current_g = s.get('github')
-    repo_id = current_g.get('repo_id') if current_g is not None else None
-    paused_prs = ({p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
-                  if current_g is not None else set())
-    if repo_id is not None:
-        current_pending = [event for event in pending if not (
-            event['key'].startswith('pr_stuck:') and (
-                event.get('repo_id') not in (None, repo_id) or
-                event.get('repo_id') == repo_id and event.get('pr') in paused_prs))]
-        if len(current_pending) != len(pending):
-            # A failed snapshot write must not revive these retries on a later
-            # cycle without GitHub evidence. Checkpoint before staging new events.
-            pending[:] = current_pending
-            state.write(c, 'supervisor', ledger)
-    pr_alerts = []
-    previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
         if (current_g.get('merge_group_unknown')
                 and current_g.get('repo_id') == ledger['github'].get('repo_id')):
             # Keep same-repository failures when permissions go away, not history
             # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
-        try:
-            critical_prs = critical_path.listed_prs(c, repo_id)
-        except (ValueError, OSError):
-            s['errors'].append('critical-path.json unavailable; inspect with critical-path list, '
-                               'repair with critical-path add/remove or delete the file')
-            critical_prs = ()
-        pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
         ledger['github'] = current_g
     lane_free = {}
     for builder in (s.get('inventory') or {}).get('builders', []):
@@ -750,27 +654,19 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     previous_failures = ledger.get('collection_failure_streaks', {})
     streaks = {error: min(2, previous_failures.get(error, 0) + 1) for error in failures}
     ledger['collection_failure_streaks'] = streaks
-    active = alerts(s, c, lane_free) + pr_alerts + main_alerts(c, s, ledger, time.time())
+    active = alerts(s, c, lane_free) + main_alerts(c, s, ledger, time.time())
     active = [a for a in active if a['key'].removeprefix('error:') not in streaks
               or streaks[a['key'].removeprefix('error:')] >= 2]
     for alert in active:
         reason = s.get('error_details', {}).get(alert['key'].removeprefix('error:'))
         if reason:
             alert['body'] += ': ' + reason
-    # Unknown progress and designation changes are not a new inactivity episode.
-    prior_alerts = ledger.get('active_alerts', {})
-    active_stuck = {
-        key: value for key, value in prior_alerts.items()
-        if key.startswith('pr_stuck:') and (
-            current_g is None or (
-                (number := key.split(':')[1]) in ledger['pr_progress'] and
-                ledger['pr_progress'][number] == previous_progress.get(number)))
-    } if isinstance(prior_alerts, dict) else {}
-    if s.get('coordinator', {}).get('state') == 'unknown':
-        prior_main = ledger.get('active_alerts', {})
-        if isinstance(prior_main, dict):
-            active_stuck.update({key: value for key, value in prior_main.items()
-                                 if key == 'main:main_down'})
+    prior = ledger['active_alerts']
+    # Old ledgers held only keys; migrate by reporting their current content once.
+    prior = prior if isinstance(prior, dict) else {}
+    next_active = {}
+    if s.get('coordinator', {}).get('state') == 'unknown' and 'main:main_down' in prior:
+        next_active['main:main_down'] = prior['main:main_down']
     known_quota = s.get('quota', {}).get('known', False)
     ledger['quota_unknown_cycles'] = 0 if known_quota else ledger.get('quota_unknown_cycles', 0) + 1
     if not known_quota and ledger['quota_unknown_cycles'] < c.get('quota', {}).get('unknown_alert_cycles', 3):
@@ -784,11 +680,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         if not pool.get('known') and streaks[provider] < c.get('quota', {}).get('unknown_alert_cycles', 3):
             active = [a for a in active if a['key'] != 'quota-provider:' + provider]
     active = [urgent_event(c, a) for a in active]
-    prior = ledger['active_alerts']
-    # Old ledgers held only keys; migrate by reporting their current content once.
-    prior = prior if isinstance(prior, dict) else {}
     missing = ledger.get('health_absent_cycles', {})
-    next_active = dict(active_stuck)
     legacy_keys = set()
     def alert_event(alert):
         key = alert['key']
@@ -805,26 +697,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             return {**alert, 'key': key + ':' + str(time.time_ns())}
 
     for a in active:
-        if a['key'].startswith('pr_stuck:'):
-            # Elapsed text and designation can change within one stall; urgency can still upgrade.
-            kind = a.get('type', 'status')
-            previous = active_stuck.get(a['key'])
-            if previous not in (None, 'status', 'question'):
-                # Before critical-path support the persisted value hashed the ordinary message.
-                minutes = c.get('urgent', {}).get('pr_stuck_minutes', 45)
-                ordinary = {**a, 'type': 'status', 'subject': f'PR #{a["pr"]} stuck',
-                            'body': a['body'].split('\n', 1)[0]
-                            + f'\nNo state/check/review progress for {minutes:g} minutes.'}
-                if previous == event_signature(ordinary):
-                    previous = 'status'
-                elif previous == event_signature({**ordinary, 'type': 'question',
-                                                  'subject': '[urgent] ' + ordinary['subject']}):
-                    previous = 'question'
-            if previous is None or (kind == 'question' and previous == 'status'):
-                pending.append({**a, 'key': a['key'] + ':' + str(time.time_ns()),
-                                'repo_id': repo_id})
-            next_active[a['key']] = kind if previous in (None, 'status') else previous
-            continue
         if event := alert_event(a):
             pending.append(event)
     next_missing = {}
@@ -863,9 +735,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         if (event['key'].startswith('stray:') and inventory is not None
                 and event['body'] in inventory.get('expected_worktrees', [])):
             # A newly declared scratch path must not replay an old urgent retry.
-            continue
-        if event['key'].startswith('pr_stuck:') and event.get('pr') in paused_prs:
-            # Without matching IDs, retain the existing delivery-time skip.
             continue
         if event.get('lane_free'):
             identity = event['lane_free']
@@ -918,17 +787,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 protected.update(digest([event['key'], r]) for r in
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
-        recipients = list(event.get('recipients', ['run:' + c['coordinator']['run']]))
-        # The supervisor's inactivity timer has no watch-pr equivalent.
-        if event['key'].startswith('pr_stuck:'):
-            owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
-            if owning_terminal:
-                recipients.append(owning_terminal)
-        if (event['key'].startswith('pr_stuck:') and current_g is not None
-                and _stuck_progress_unknown(current_g, event.get('pr'))):
-            remaining.append(event)
-            protected.update(digest([event['key'], r]) for r in recipients)
-            continue
+        recipients = event.get('recipients', ['run:' + c['coordinator']['run']])
         for recipient in recipients:
             key = digest([event['key'], recipient])
             if key in ledger['sent']:
@@ -945,9 +804,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             except (CommandError, ValueError) as error:
                 failures.append({'recipient': recipient,
                                  'code': error.code if isinstance(error, CommandError) else 'delivery_failed'})
-        # Only supervisor-only inactivity alerts need branch ownership discovery.
-        resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
-        done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
+        done = all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
             remaining.append(event)
             protected.update(digest([event['key'], r]) for r in recipients)

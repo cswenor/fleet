@@ -219,9 +219,10 @@ class DeliveryTests(unittest.TestCase):
                  'root': directory, 'status': {'url': '', 'token_env': ''}}
             current = sample(pr())
             del current['github']
-            only_supported = 'pr_stuck:1:100'
+            only_supported = 'health:w:wrong_model:100'
             keys = ('pr:1:checks:relay:10', 'group:42:failure:1:relay:10',
-                    'group:43:cancelled:superseded', 'github-budget:1000', only_supported)
+                    'group:43:cancelled:superseded', 'github-budget:1000',
+                    'pr_stuck:1:100', only_supported)
             state.write(c, 'supervisor', {
                 'github': {}, 'active_alerts': {},
                 'pending': [{'key': key, 'pr': 1} for key in keys], 'sent': {},

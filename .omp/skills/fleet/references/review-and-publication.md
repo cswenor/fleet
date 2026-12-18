@@ -273,6 +273,5 @@ carried as the first parent of a two-parent current head, with its other parent
 proven an ancestor of the base, is displayed only as **unverified carrier of
 reviewed head X**. It is never exact-head approval or release eligibility.
 Do not claim a clean merge without remerge-diff proof.
-Auto-mode hold pauses only `pr_stuck`, joining existing parked labels; removal
-restarts the full interval, while real failures remain visible. Completion
-guards use actual task-linked merged PRs, independent of merger identity.
+CI and merge-group failures remain visible while held. Completion guards use
+actual task-linked merged PRs, independent of merger identity.
