@@ -197,8 +197,8 @@ REST observation. If the head changes between reads, the receipt is unknown:
 inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
-Rollback: Main follows the [publication pause procedure](../../.omp/skills/fleet/references/review-and-publication.md#pause-publication-for-hold-or-protection-edits)
-before setting `merge_queue: false`, reviewing `ruleset --dry-run`
-and reapplying. Only the explicitly selected Fleet-named ruleset may have its
+Rollback: Main pauses publication with hold, disables auto-merge/dequeues and
+verifies removal, then sets `merge_queue: false`, reviews `ruleset --dry-run`
+and reapplies. Only the explicitly selected Fleet-named ruleset may have its
 queue removed; planning restores App-bound `codex-review` alongside `app-approval`.
 Other rulesets remain project-owned and can still stall queue or rollback.

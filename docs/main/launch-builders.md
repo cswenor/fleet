@@ -107,7 +107,10 @@ Add short **Choices**,
 **Spec corrections**, and **Release follow-through** bullets when applicable.
 The next builder verifies current state before acting on the note.
 
-If a task moved branches before PARK, use the [launch-branch workaround](../../.omp/skills/fleet/references/quota-and-park.md).
+If a task moved branches before PARK, use the
+[log-mode launch branch](../../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park)
+or, on a pinned legacy build, the
+[canonical attempt branch](../../.omp/skills/fleet/references/quota-and-park.md#historical-legacy-park).
 Name the intended resume branch and its verified pushed commit in the Pad
 handoff. This does not override `fleet launch`. The next builder opens the task
 thread on the prepared branch before any manual checkout, then verifies the

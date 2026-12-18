@@ -49,6 +49,15 @@ a fresh session under normal admission. Once a different
 ref is accepted, the former ref returns to ordinary admission. Do not use legacy
 restart or reconcile, log-mode ready, or log-mode needs-next to release it.
 
+## Historical legacy PARK
+
+On a pinned legacy build, ordinary PARK checks the **current canonical
+attempt's branch**, not necessarily the original launch branch. An authorized
+legacy `thread reopen` can change the attempt's branch. If you moved again,
+preserve the pushed WIP, then put it on the attempt branch and push that branch
+before PARK. Fleet checks clean tracked files and HEAD against that branch on
+origin. Current builds use the log-mode procedure above instead.
+
 ## Reserve and reset approvals
 Saved resets are never auto-spent;
 owner approval must be durably recorded **before** a separate manual spend.
