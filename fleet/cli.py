@@ -208,7 +208,7 @@ def main():
         from .deployment import capture
         deployment = capture()
 
-    from .config import load
+    from .config import ProjectYamlError, load
     from .commands import CommandError
     from . import snapshot, state
 
@@ -444,7 +444,7 @@ def main():
             return 0 if result['may_start'] else 1
         print(json.dumps(s, indent=2) if args.json else snapshot.render(s))
         return 0 if not s['errors'] else 1
-    except (ValueError, OSError, CommandError) as e:
+    except (ValueError, OSError, CommandError, ProjectYamlError) as e:
         if args.command == 'watch-pr':
             print(json.dumps({'pr': args.number, 'event': 'error', 'error': str(e),
                               'endpoint': getattr(e, 'endpoint', None)}))

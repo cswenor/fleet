@@ -134,6 +134,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-574:** Malformed Fleet project YAML reports the config path and line/column
+when available, without printing config contents or a parser traceback.
+
 **TASK-578:** Ordinary log-mode [`retire --pr`](design/lane-event-log.md#disposable-log-mode-retire-and-launch)
 refuses a PR other than the one in that launch's recorded same-ref FRESH-READY.
 The refusal leaves the lane running so Main can retire with the correct PR

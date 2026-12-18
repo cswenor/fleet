@@ -1,10 +1,12 @@
 """Validated, project-local configuration. No provider credentials belong here."""
 from pathlib import Path
+import locale
 import os
 import math
 import re
 import shutil
 import sys
+from sys import flags
 import yaml
 
 from .state import project_path
@@ -27,6 +29,14 @@ class LegacyLaneConfigError(ValueError):
                          'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
 
 
+class ProjectYamlError(Exception):
+    """Redacted project config parse failure, not a schema or preflight blocker."""
+
+
+class _FleetYamlPolicyError(ValueError):
+    """Fleet schema validation performed during YAML composition."""
+
+
 class _FleetYamlLoader(yaml.SafeLoader):
     _path = ()
 
@@ -44,7 +54,8 @@ class _FleetYamlLoader(yaml.SafeLoader):
                         getattr(event, 'anchor', None) is not None
                         or getattr(event, 'tag', None) is not None
                         or isinstance(event, yaml.ScalarEvent) and event.value == '<<'):
-                    raise ValueError('builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
+                    raise _FleetYamlPolicyError(
+                        'builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
             node = super().compose_node(parent, index)
             if isinstance(node, yaml.MappingNode) and (scoped or self._path == ('builder',)):
                 seen = set()
@@ -52,7 +63,7 @@ class _FleetYamlLoader(yaml.SafeLoader):
                     if not isinstance(key, yaml.ScalarNode) or (not scoped and key.value != 'omp_settings'):
                         continue
                     if key.value in seen:
-                        raise ValueError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
+                        raise _FleetYamlPolicyError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
                     seen.add(key.value)
             return node
         finally:
@@ -127,9 +138,42 @@ def require_observation_hooks(c):
         raise ValueError('hooks.event is retired; remove it from the supervisor config')
 
 
+def _yaml_input_location(error, text):
+    mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
+    if mark is not None:
+        return mark.line + 1, mark.column + 1
+    if not isinstance(error, yaml.reader.ReaderError):
+        return None
+    prefix = text[:error.position]
+    # Match universal newlines and YAML's additional line breaks.
+    line, end = 1, 0
+    for match in re.finditer(r'\r\n|[\n\r\x85\u2028\u2029]', prefix):
+        line += 1
+        end = match.end()
+    return line, len(prefix) - end - prefix.count('\ufeff', end) + 1
+
+
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
+    raw = path.read_bytes()
+    # Retain Path.read_text()'s default encoding and universal newlines.
+    encoding = 'utf-8' if flags.utf8_mode else locale.getencoding()
+    try:
+        text = raw.decode(encoding)
+    except UnicodeDecodeError:
+        raise ProjectYamlError(f'invalid YAML in {str(path)!r}: invalid text encoding') from None
+    del raw
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    try:
+        c = yaml.load(text, Loader=_FleetYamlLoader)
+    except _FleetYamlPolicyError:
+        raise
+    except (yaml.YAMLError, AttributeError, IndexError, KeyError, OverflowError,
+            RecursionError, TypeError, ValueError) as error:
+        # PyYAML conversions can raise built-ins without carrying a mark.
+        coordinates = _yaml_input_location(error, text)
+        location = f' at line {coordinates[0]}, column {coordinates[1]}' if coordinates else ''
+        raise ProjectYamlError(f'invalid YAML in {str(path)!r}{location}') from None
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     lane_log = c.get('lane_log', 'legacy')

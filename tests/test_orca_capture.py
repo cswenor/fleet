@@ -33,6 +33,18 @@ class CaptureTests(unittest.TestCase):
                                      'run cutover on a pinned prior revision (docs/main/lane-cutover.md)\n')
                     self.assertFalse(output.exists())
 
+    def test_capture_cli_redacts_malformed_config_without_creating_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp).resolve() / 'fleet.yml'
+            output = config.with_name('capture')
+            config.write_text('version: 1\nprivate: FAKE_SECRET: extra\n')
+            argv = ['orca-capture', '--config', str(config), '--out', str(output)]
+            with patch('sys.argv', argv), redirect_stderr(StringIO()) as err:
+                self.assertEqual(capture.main(), 2)
+            self.assertEqual(err.getvalue(),
+                             f'orca-capture: invalid YAML in {str(config)!r} at line 2, column 21\n')
+            self.assertFalse(output.exists())
+
     def test_log_census_reports_only_current_unmatched_dispatches(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

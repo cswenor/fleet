@@ -11,7 +11,7 @@ import time
 import sys
 from . import lanelog, state
 from .commands import CommandError, orca, run
-from .config import LegacyLaneConfigError, load
+from .config import LegacyLaneConfigError, ProjectYamlError, load
 from .process_identity import omp_executable
 
 
@@ -434,7 +434,7 @@ def main():
                           'terminals': len(result['terminals']), 'processes': len(result['processes']),
                           'errors': result['errors']}))
         return 1 if result['errors'] else 0
-    except LegacyLaneConfigError as error:
+    except (LegacyLaneConfigError, ProjectYamlError) as error:
         print(f'orca-capture: {error}', file=sys.stderr)
         return 2
     except (OSError, ValueError, CommandError):
