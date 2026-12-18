@@ -256,7 +256,7 @@ def retire(c, slot, launch_id, *, pr=None, attest_pr=None, attest_no_pr=False, e
         attestation = {'evidence': evidence, 'terminal': actor, 'run': c['coordinator']['run']}
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:
         raise ValueError('retire requires the exact canonical configured slot path')
-    with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
+    with lanelog.locked(c, slot, wait_seconds=15, existing=True, operation='retire') as log:
         lane = log.snapshot()
         if not lane.imported or lane.launch_id != launch_id:
             raise ValueError('retire requires the exact current imported launch ID')

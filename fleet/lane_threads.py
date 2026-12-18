@@ -525,7 +525,8 @@ def require_no_pending_park(c, lane):
 @contextmanager
 def _attempt(c, args, slot, caller=None, *, timeout=_io_timeout):
     command = args.thread_command
-    with lanelog.locked(c, slot, wait_seconds=min(15, timeout()), existing=True) as log:
+    with lanelog.locked(c, slot, wait_seconds=min(15, timeout()), existing=True,
+                        operation='thread open' if command == 'open' else None) as log:
         if str(Path(slot).resolve()) != slot:
             raise ValueError('slot path changed before the lease; thread command withheld')
         lane = log.snapshot()

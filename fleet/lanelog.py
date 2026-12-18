@@ -506,12 +506,14 @@ class _LockedLog:
 
 
 @contextmanager
-def locked(c, slot, wait_seconds=0, *, existing=False):
+def locked(c, slot, wait_seconds=0, *, existing=False, operation=None):
     """Read and append in the process and thread holding the existing slot lease.
 
-    No fork without exec while a slot lease is held.
+    Pass an operation to publish advisory holder metadata. No fork without exec
+    while a slot lease is held.
     """
-    with state.slot_lock(c, slot, wait_seconds, track_holder=False, existing=existing):
+    with state.slot_lock(c, slot, wait_seconds, operation=operation,
+                         track_holder=operation is not None, existing=existing):
         key = state.slot_key(slot)
         path = state.directory(c) / (key + '.jsonl')
         flags = os.O_APPEND | os.O_RDWR
