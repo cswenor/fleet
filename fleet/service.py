@@ -61,11 +61,16 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         return launchd.install(unit_name, arguments, directory, environment_file)
     if not sys.platform.startswith('linux'):
         raise ValueError('service installation unsupported on this platform')
-    config_home = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+    legacy_supervisor = supervisor_unit and not new_log_unit
+    config_override = os.environ.get('XDG_CONFIG_HOME')
+    if config_override is None or (legacy_supervisor and not config_override):
+        config_home = Path.home() / '.config'
+    else:
+        config_home = Path(config_override)
     units = config_home / 'systemd/user'
     fragment = units / unit_name
     write_mode = 'w'
-    if supervisor_unit and not new_log_unit:
+    if legacy_supervisor:
         drop_in = units / (unit_name + '.d') / _LOG_DROP_IN
         try:
             drop_in.lstat()
@@ -75,6 +80,13 @@ def _install(unit_name, arguments, directory, description, environment_file=None
             raise ValueError(f'{unit_name}: log-mode drop-in already exists; restore lane_log: log '
                              'and follow the log-mode supervisor procedure in the Fleet README')
         write_mode = _legacy_supervisor_write_mode(fragment, description)
+        manager = _manager_environment('HOME', 'XDG_CONFIG_HOME')
+        manager_home = Path(manager.get('XDG_CONFIG_HOME') or Path(manager.get('HOME', '')) / '.config')
+        _require_matching_home('XDG_CONFIG_HOME', config_home, manager_home)
+        destination = fragment.resolve()
+        resolved = _fragment_path(unit_name)
+        if resolved is not None and resolved != destination:
+            raise ValueError(f'{unit_name}: systemd resolves a different unit file; reconcile it before installing')
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
@@ -145,6 +157,9 @@ WantedBy=default.target
         with fragment.open(write_mode) as out:
             out.write(unit)
         _systemctl('daemon-reload')
+        if legacy_supervisor and _fragment_path(unit_name) != destination:
+            raise ValueError(f'{unit_name}: systemd did not load the installed unit file; '
+                             'reconcile it before enabling or restarting')
         _systemctl('enable', unit_name)
         _systemctl('restart', unit_name)
         _systemctl('is-active', '--quiet', unit_name)
@@ -184,28 +199,46 @@ def _systemctl(*args, **kwargs):
     return run(['systemctl', '--user', *args], **kwargs)
 
 
+def _fragment_path(name):
+    value = _systemctl('show', '--property=FragmentPath', '--value', name).removesuffix('\n')
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError(f'{name}: could not verify the systemd unit file path')
+    return path.resolve()
+
+
 def _require_systemd_version(value, source):
     version = re.match(r'(\d+)(?=[.\s~+-]|$)', value)
     if not version or int(version[1]) < 255:
         raise ValueError(f'log-mode installation requires systemd 255 or later ({source})')
 
 
-def _require_matching_homes(config_home, state_home):
-    homes = {'XDG_CONFIG_HOME': (config_home, '.config'),
-             'XDG_STATE_HOME': (state_home, '.local/state')}
+def _manager_environment(*keys):
     manager = {}
     for line in _systemctl('show-environment', '--no-pager').split('\n'):
         key, sep, value = line.partition('=')
-        if sep and (key == 'HOME' or key in homes):
+        if sep and key in keys:
             path = _systemd_word(value)
             if path is None:
                 raise ValueError(f'could not decode {key} from the systemd user environment')
             manager[key] = path
-    for key, (shell_home, default) in homes.items():
-        manager_home = Path(manager[key]) if key in manager else Path(manager.get('HOME', '')) / default
-        if (not shell_home.is_absolute() or not manager_home.is_absolute()
-                or shell_home.resolve() != manager_home.resolve()):
-            raise ValueError(f"{key} must match the systemd user manager before installing a supervisor")
+    return manager
+
+
+def _require_matching_home(key, shell_home, manager_home):
+    if (not shell_home.is_absolute() or not manager_home.is_absolute()
+            or shell_home.resolve() != manager_home.resolve()):
+        raise ValueError(f'{key} must match the systemd user manager before installing a supervisor')
+
+
+def _require_matching_homes(config_home, state_home):
+    manager = _manager_environment('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME')
+    home = Path(manager.get('HOME', ''))
+    for key, shell_home, default in (('XDG_CONFIG_HOME', config_home, '.config'),
+                                    ('XDG_STATE_HOME', state_home, '.local/state')):
+        _require_matching_home(key, shell_home, Path(manager[key]) if key in manager else home / default)
 
 
 # Any dependency on the absent name is outside the new-unit contract.
@@ -236,7 +269,7 @@ def _require(name, observed, expected):
 _SYSTEMD_WORD = re.compile(
     r"""\$'((?:[^'\\]|\\[abfnrtv'\\]|\\[0-3][0-7]{2})*)'"""
     r'|"((?:[^"\\]|\\[abfnrtv"\\`$]|\\[0-3][0-7]{2})*)"'
-    r"""|([^'"\\\s]+)""")
+    r"""|((?a:[^'"\\\s]+))""")
 _SYSTEMD_ESCAPES = dict(zip('abfnrtv"\'\\`$', '\a\b\f\n\r\t\v"\'\\`$'))
 
 

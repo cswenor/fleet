@@ -46,14 +46,14 @@ Observable acceptance: real CLI/service/browser scenario, failure boundaries,
 independent read-only unadvised Sol review then final-head green CI, small PR.
 ```
 
-Check slot state and preserve user work. Same-ref recovery (last launch ref or
-current task-branch ref matches) keeps the exact branch and committed/unpushed WIP,
-without fetch or switch, except for a [published next piece](retire-builders.md#guarded-retirement).
-Tracked/staged changes withhold launch. Untracked user
-files are preserved, listed (first 50 paths plus total count) in the launch receipt
-and protected by a fixed builder-prompt instruction. Ordinary branch switches
-refuse conflicts with pre-existing local entries and occupied submodule paths in
-either branch. Move the reported path aside without discarding it and retry.
+Same-ref recovery (last launch or branch ref matches) preserves the branch and
+committed WIP without fetching or switching. Published next pieces start on
+fresh branches; [legacy PARK recovery](retire-builders.md#guarded-retirement)
+requires the receipt branch. Tracked/staged changes withhold launch. Fleet
+preserves untracked files, lists the first 50 and total count in the receipt,
+and protects them in the builder prompt. Branch switches refuse conflicting
+local entries and occupied submodule paths in either branch. Move the reported
+path aside without discarding it and retry.
 Fleet fails closed: use the configured linked worktree, not a clone with
 `--separate-git-dir`. If tracked hardlinks obstruct a case-only rename, replace
 the extra link with a separate file of identical contents and retry.

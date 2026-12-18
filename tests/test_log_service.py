@@ -20,6 +20,7 @@ class LogServiceTests(unittest.TestCase):
         self.version = 'systemd 255 (255.4)\n'
         self.manager_version = '255.4-1ubuntu8.18\n'
         self.units = self.root / 'systemd/user'
+        self.legacy_fragment = None
         self.vendor = self.root / 'vendor'
         self.vendor.mkdir()
         self.name = 'fleet-owner-project.service'
@@ -70,6 +71,10 @@ class LogServiceTests(unittest.TestCase):
             return self.manager_version
         if '--property=UnitPath' in argv:
             return f'"{self.units}" "{self.vendor}"\n'
+        if '--property=FragmentPath' in argv:
+            if self.legacy_fragment is not None:
+                return self.legacy_fragment + '\n'
+            return f'{self.fragment}\n' if self.fragment.exists() else ''
         if verb == 'daemon-reload':
             self.calls.append('reload-staged' if self.fragment.exists() else 'reload-absent')
         elif verb == 'show':
@@ -216,13 +221,88 @@ class LogServiceTests(unittest.TestCase):
     def test_legacy_reinstall_uses_per_service_state_home_on_older_systemd(self):
         self.config.pop('lane_log')
         self.version = 'systemd 249 (249.11)\n'
-        self.manager['XDG_CONFIG_HOME'] = str(self.root / 'manager-config')
         self.manager['XDG_STATE_HOME'] = str(self.root / 'manager-state')
         environment = self.root / 'legacy.env'
         environment.write_text(f'XDG_STATE_HOME="{self.state_home}"\n')
         service.install(self.config)
         service.install(self.config, deliver=True, environment_file=str(environment))
         self.assertIn(f'EnvironmentFile={environment}\n', self.fragment.read_text())
+        self.assertEqual(self.calls.count('restart'), 2)
+
+    def test_legacy_install_refuses_a_different_manager_config_home(self):
+        self.config.pop('lane_log')
+        home = self.root / 'manager'
+        other_unit = home / '.config/systemd/user' / self.name
+        other_unit.parent.mkdir(parents=True)
+        other_unit.write_text('[Unit]\nDescription=Another project supervisor\n')
+        self.manager.pop('XDG_CONFIG_HOME')
+        self.manager['HOME'] = str(home)
+        with self.assertRaisesRegex(ValueError, 'XDG_CONFIG_HOME must match'):
+            service.install(self.config)
+        self.assertFalse(self.units.exists())
+        self.assertEqual(other_unit.read_text(), '[Unit]\nDescription=Another project supervisor\n')
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_install_refuses_when_systemd_resolves_a_different_fragment(self):
+        self.config.pop('lane_log')
+        other_unit = self.root / 'manager/.config/systemd/user' / self.name
+        other_unit.parent.mkdir(parents=True)
+        other_unit.write_text('[Unit]\nDescription=Another project supervisor\n')
+        self.legacy_fragment = str(other_unit)
+        with self.assertRaisesRegex(ValueError, 'systemd resolves a different unit file'):
+            service.install(self.config)
+        self.assertFalse(self.units.exists())
+        self.assertEqual(other_unit.read_text(), '[Unit]\nDescription=Another project supervisor\n')
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_install_refuses_to_enable_or_restart_if_reload_does_not_load_destination(self):
+        self.config.pop('lane_log')
+        for later_fragment in ('', str(self.root / 'manager' / self.name)):
+            with self.subTest(later_fragment=later_fragment):
+                def systemctl(argv, **kwargs):
+                    if '--property=FragmentPath' in argv:
+                        return later_fragment + '\n' if 'reload-staged' in self.calls else ''
+                    return self.systemctl(argv, **kwargs)
+
+                with (patch.object(service, 'run', side_effect=systemctl),
+                      self.assertRaisesRegex(ValueError, 'systemd did not load the installed unit file')):
+                    service.install(self.config)
+                self.assertTrue(self.fragment.exists())
+                self.assertEqual(self.calls, ['reload-staged'])
+                self.fragment.unlink()
+                self.calls.clear()
+
+    def test_legacy_install_accepts_unquoted_unicode_space_in_matching_homes(self):
+        self.config.pop('lane_log')
+        home = self.root.parent / 'config\u00a0home'
+        self.units = home / 'systemd/user'
+        self.fragment = self.units / self.name
+
+        def systemctl(argv, **kwargs):
+            if argv[2] == 'show-environment':
+                return f'XDG_CONFIG_HOME={home}\n'
+            if '--property=UnitPath' in argv:
+                self.fail('legacy install must not depend on textual UnitPath')
+            return self.systemctl(argv, **kwargs)
+
+        with (patch.dict(os.environ, {'XDG_CONFIG_HOME': str(home)}),
+              patch.object(service, 'run', side_effect=systemctl)):
+            service.install(self.config)
+        self.assertTrue(self.fragment.is_file())
+        self.assertIn('restart', self.calls)
+
+    def test_legacy_install_uses_default_config_home_for_unset_and_empty_overrides(self):
+        self.config.pop('lane_log')
+        self.manager.pop('XDG_CONFIG_HOME')
+        self.manager['HOME'] = str(self.root)
+        self.units = self.root / '.config/systemd/user'
+        self.fragment = self.units / self.name
+        with patch.dict(os.environ, {'HOME': str(self.root)}):
+            del os.environ['XDG_CONFIG_HOME']
+            service.install(self.config)
+            self.manager['XDG_CONFIG_HOME'] = os.environ['XDG_CONFIG_HOME'] = ''
+            service.install(self.config, deliver=True)
+        self.assertIn('Agent fleet supervisor (owner/project)', self.fragment.read_text())
         self.assertEqual(self.calls.count('restart'), 2)
 
     def test_legacy_install_refuses_a_name_collision_without_touching_the_owner(self):
