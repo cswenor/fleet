@@ -39,14 +39,15 @@ retires the idle session via the documented retirement path below.
 `--body TEXT` is optional. Use the same explicit config as `thread open` and
 replace NEXT with the proposed next ref. The caller must be the unbound terminal
 of the current authoritative primary launch, with a settled canonical attempt.
-For either ref choice, post a Pad comment on NEXT such as
-`TASK-123 handoff: document the findings`, using the finished ref and a
-non-empty next-piece description. It must follow the new merge or, for a
-validated no-PR result, settlement. Those are legacy examples. For disposable
-log-mode proof, attest on line one with
-`TASK-123 handoff: Next-Action: verify PARK refuses submodules`, at least
-60 seconds after the merge or investigation handoff boundary. In disposable
-log mode, pass `--pr N` to `thread ready` or `thread needs-next` for merged work;
+Post the Pad comment on NEXT. In disposable log mode, put
+`TASK-123 handoff: Next-Action: verify PARK refuses submodules` on line one,
+using the **finished launch's ref** (`TASK-123` here), even when NEXT is a
+different item. For same-ref continuation, the comment and prefix both use
+that ref. Write it at least 60 seconds after the new merge or investigation
+handoff boundary. For historical legacy proof, the shorter
+`TASK-123 handoff: document the findings` follows the new merge or no-PR
+settlement. In disposable log mode, pass `--pr N` to `thread ready` or
+`thread needs-next` for merged work;
 omit it for a settled Pad-done investigation. Log-mode `ready` refuses a
 first-line action with no ASCII letters or with a listed marker like `TBD`
 (including `T.B.D.`) or `to be confirmed`, even inside otherwise valid prose.

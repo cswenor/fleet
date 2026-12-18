@@ -261,9 +261,11 @@ Rollout order, with separate owner/Main authorization:
 4. Set `mode: approve`, deploy again and verify effective approve health.
 5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
 
-Rollback approval authority by redeploying `mode: advisory`, or pause publication
-with the hold label. If already armed/queued, disable auto-merge/dequeue and verify
-removal as well; asynchronous hold checks cannot undo an already completed merge.
+Rollback approval authority by redeploying `mode: advisory`. Before label or
+protection edits on an opted-in project, follow the
+[hold and disarm procedure](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+The activation check above validates the repository label; it does not prove a
+PR is held, disarmed or out of the queue.
 
 
 Status observes all four singleton containers' actual image IDs, repository

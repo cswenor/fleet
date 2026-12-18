@@ -134,10 +134,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-573 (onboarding slice):** [First-time Fleet adoption](../.omp/skills/fleet/references/onboarding.md#adopting-an-existing-repository)
+**TASK-573:** [First-time Fleet adoption](../.omp/skills/fleet/references/onboarding.md#adopting-an-existing-repository)
 keeps an existing repository's policy and uses the same empty-lane bootstrap
 as a new repository, never as legacy migration. [Opt-in Central pushes](../README.md#connect-project-supervisors)
 require an explicit service flag and a fresh receipt at Central.
+The [completion and PARK procedures](../.omp/skills/fleet/references/retirement-and-recovery.md)
+identify the finished ref on NEXT and route cross-repo PARK separately.
+The [Review Bot publication procedure](../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode)
+requires a live hold and disarm check before opted-in label or protection edits.
 
 **TASK-574:** Malformed Fleet project YAML reports the config path and line/column
 when available, without printing config contents or a parser traceback.

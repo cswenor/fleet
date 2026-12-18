@@ -261,17 +261,17 @@ Use the [Review Bot runbook](https://github.com/cswenor/fleet/blob/main/docs/mai
 Log-mode init bootstraps only; after verifying live protection and the hold
 label, authorized operators edit private publication policy. Never switch to
 legacy to activate publication. Pinning and rollout need separate approval.
-Owner/Main stop publication with hold, then disarm/dequeue and verify removal.
-Builders never change hold. Asynchronous checks cannot undo a completed merge.
+Before editing a hold label definition or branch protection, Owner/Main stop
+new releases and arming, apply the configured hold label to affected PRs, then
+disarm/dequeue. Recheck live that each affected PR is held, disarmed and out of
+the queue before editing; unknown evidence blocks proceeding. Keep publication
+paused until the configured label and live protection are reverified. Builders
+never change hold; asynchronous checks cannot undo a completed merge.
 
-Watch semantic hold/draft, armed/disarmed and queue entry/exit events; unknown
-queue evidence is not exit. Review commit IDs and App metadata must match the
-current head/configured App for merge eligibility and before Main releases.
-A review matching the current head remains current regardless of App identity;
-that does not establish configured App authority. An older APPROVED head X
-carried as the first parent of a two-parent current head, with its other parent
-proven an ancestor of the base, is displayed only as **unverified carrier of
-reviewed head X**. It is never exact-head approval or release eligibility.
-Do not claim a clean merge without remerge-diff proof.
-CI and merge-group failures remain visible while held. Completion guards use
-actual task-linked merged PRs, independent of merger identity.
+Watch hold/draft, arming and queue transitions; unknown queue state is not exit.
+Review commit IDs and App identity must match for release. An older APPROVED
+head X carried as the first parent of a two-parent current head, with its other
+parent proven an ancestor of the base, is only an **unverified carrier of reviewed
+head X**, not exact-head approval. Do not claim a clean merge without remerge-diff
+proof. CI and merge-group failures remain visible while held. Completion guards
+use actual task-linked merged PRs, independent of merger identity.
