@@ -379,15 +379,16 @@ must agree on `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins that stat
 For either mode, custom user manager search paths and startup/service lookup
 changes outside Fleet (including `XDG_CONFIG_DIRS`, `environment.d`,
 `import-environment`, and `set-environment`) are outside the installation contract.
-Fleet checks for existing unit files, drop-ins and dependency
-directories, refreshes the manager while the name is absent, and refuses
-unexpected dependencies visible to the manager or a different effective unit.
-An unloaded unit started after provisioning can add dependencies the installer
-could not see. Fleet verifies that the service is active before and after
-enabling it. Check for a fresh matching supervisor snapshot
-before launching builders. On a refusal after startup, Fleet stops the new unit
-and removes only its own enablement link, reports any unverified cleanup, and
-retains its files for reconciliation. The installer handles one SIGINT or SIGTERM
+For log-mode installs only, Fleet checks for existing unit files, drop-ins
+and dependency directories, refreshes the manager while the name is absent,
+and refuses unexpected dependencies visible to the manager or a different
+effective unit. An unloaded unit started after provisioning can add
+dependencies the installer could not see. In log mode, Fleet verifies that
+the service is active before and after enabling it. Check for a fresh matching
+supervisor snapshot before launching builders. On a refusal after startup,
+Fleet stops the new unit and removes only its own enablement link, reports any
+unverified cleanup, and retains its files for reconciliation.
+The installer handles one SIGINT or SIGTERM
 before committing activation. After successful post-enable verification and the commit decision,
 a late signal does not undo the installation. Repeated interruptions or
 interruption during cleanup are out of scope.
