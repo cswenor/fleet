@@ -61,26 +61,24 @@ def _completed_idle(c, builder):
         fields = item.get('fields', {})
         if isinstance(fields, str):
             fields = json.loads(fields)
-        completed = fields.get('status') == 'done'
-        if not completed:
-            # Match the retirement publication/handoff convention, not prose alone.
-            from . import restart
-            comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item',
-                                 'comments', ref, '--format', 'json'], c['root'])
-            text = attempt['result'] + '\n' + '\n'.join(row['body'] for row in comments)
-            refs = set(re.findall(r'(?<![\w-])[A-Z]+-\d+(?![\w-])', text)) - {ref}
-            for next_ref in sorted(refs):
-                try:
-                    proof = restart._completion(c, next_ref, ref, launch)
-                except ValueError:
-                    continue
-                if proof.get('handoff'):
-                    completed = True
-                    break
-        if completed:
-            # Process-local only. A replacement launch must earn its own proof.
-            cache[slot] = identity
-        return completed
+        if fields.get('status') == 'done':
+            # Pad done alone is mutable: a reopened item must restore the idle alert.
+            return True
+        # Match the retirement publication/handoff convention, not prose alone.
+        from . import restart
+        comments = json_run(['pad', '--workspace', c['pad_workspace'], 'item',
+                             'comments', ref, '--format', 'json'], c['root'])
+        text = attempt['result'] + '\n' + '\n'.join(row['body'] for row in comments)
+        refs = set(re.findall(r'(?<![\w-])[A-Z]+-\d+(?![\w-])', text)) - {ref}
+        for next_ref in sorted(refs):
+            try:
+                proof = restart._completion(c, next_ref, ref, launch)
+            except ValueError:
+                continue
+            if proof.get('handoff'):
+                cache[slot] = identity
+                return True
+        return False
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return False
 

@@ -25,8 +25,9 @@ not a second config pointing at live legacy state.
 A settled builder's idle alert can be suppressed by Pad done on the exact
 workspace and item recorded at launch, or by a verified post-publication
 handoff on a different next item. The settled-completion check keeps the alert
-if it cannot match the launch's Pad identity. Positive completion is cached
-only in supervisor memory for the launch, attempt and Pad binding.
+if it cannot match the launch's Pad identity. Pad done is checked on each idle
+observation so a reopened item can alert again. Verified post-publication
+handoffs are cached in memory for the launch, attempt and Pad binding.
 Raw health flags and other urgent kinds remain unchanged.
 The legacy lane-free and `settled, no ready report` fallbacks are retired,
 including queued retries. Use native

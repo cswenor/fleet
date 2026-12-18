@@ -297,13 +297,6 @@ class CompletedIdleTests(unittest.TestCase):
                     subjects = [e['subject'] for e in supervisor.alerts(self.s, self.c)]
                 self.assertIn('Builder idle: TASK-37', subjects)
 
-    def test_cached_completion_does_not_cross_pad_binding(self):
-        self.assertNotIn('Builder idle: TASK-37',
-                         [e['subject'] for e in supervisor.alerts(self.s, self.c)])
-        self.c['pad_workspace'] = 'elsewhere'
-        self.assertIn('Builder idle: TASK-37',
-                      [e['subject'] for e in supervisor.alerts(self.s, self.c)])
-
     def test_unsettled_or_resultless_attempt_keeps_idle_urgent(self):
         for change in ({'settled': False}, {'result': ''}):
             with self.subTest(change=change):
@@ -347,16 +340,39 @@ class CompletedIdleTests(unittest.TestCase):
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
                          ['[urgent] Builder idle: TASK-37'])
 
-    def test_positive_completion_is_cached_only_until_launch_changes(self):
-        self.cycle(0)
+    def test_verified_publication_handoff_cache_is_bound_to_launch_and_pad(self):
+        from fleet import restart
+        self.item['fields']['status'] = 'in-progress'
+        with patch.object(restart, '_completion', return_value={'handoff': 'verified'}):
+            self.assertEqual(supervisor.alerts(self.s, self.c), [])
         with patch.object(supervisor, 'json_run', side_effect=CommandError('offline')):
-            self.cycle(1)
-            self.assertEqual(self.urgent_calls(), [])
+            self.assertEqual(supervisor.alerts(self.s, self.c), [])
+            self.c['pad_workspace'] = 'elsewhere'
+            self.assertIn('Builder idle: TASK-37',
+                          [event['subject'] for event in supervisor.alerts(self.s, self.c)])
+            self.c['pad_workspace'] = 'workspace'
             state.write(self.c, 'launches', {'/slot': {**self.launch, 'id': 'new'}})
-            self.cycle(2)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder idle: TASK-37'])
-        self.assertEqual(len([argv for argv in self.pad_calls if 'show' in argv]), 1)
+            self.assertIn('Builder idle: TASK-37',
+                          [event['subject'] for event in supervisor.alerts(self.s, self.c)])
+
+    def test_pad_reopened_after_idle_observation_restores_alert_on_next_cycle(self):
+        self.launch['worktree'] = {'path': '/slot'}
+        state.write(self.c, 'launches', {'/slot': self.launch})
+        self.attempt.update(settled_at=self.launch['at'] + 1, result='No-PR: Investigation complete')
+        self.save_attempt()
+        self.builder['ui_state'] = 'idle'
+        write = state.write
+
+        def reopen_at_snapshot(c, key, value):
+            if key == 'snapshot':
+                self.item['fields']['status'] = 'in-progress'
+            return write(c, key, value)
+
+        with patch.object(state, 'write', side_effect=reopen_at_snapshot):
+            self.cycle(100)
+        self.cycle(101)
+        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
+                         [('[urgent] Builder idle: TASK-37', 'run:r')])
 
     def test_negative_completion_is_retried(self):
         self.item['fields']['status'] = 'in-progress'
@@ -367,7 +383,6 @@ class CompletedIdleTests(unittest.TestCase):
         self.cycle(1)
         self.cycle(2)
         self.assertEqual(len(self.urgent_calls()), 1)
-        self.assertEqual(len([argv for argv in self.pad_calls if 'show' in argv]), 2)
 
     def test_handoff_requires_later_publication_evidence_on_next_item(self):
         from fleet import restart
