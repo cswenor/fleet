@@ -34,6 +34,8 @@ class Snapshot:
     shell: dict | None = None
     park: dict | None = None
     released_completion: dict | None = None
+    released_merge_attempt: tuple[str, int, str, str, str] | None = None
+    retirement_started_seq: int | None = None
     last_event: str | None = None
     origin: str | None = None
     accepted_at: float | None = None
@@ -364,7 +366,9 @@ def _apply(current, event):
         park = {key: payload[key] for key in ('launch_id', 'resume_note')}
     origin = current.origin or kind
     released_completion = current.released_completion
+    released_merge_attempt = current.released_merge_attempt
     if kind == 'release':
+        released_merge_attempt = None
         released_completion = current.evidence.get('completion')
         if released_completion and released_completion.get('kind') == 'park':
             # Recover the Fleet branch and Pad identity from the retired launch,
@@ -372,16 +376,26 @@ def _apply(current, event):
             released_completion = {**released_completion, **{
                 key: current.request.get(key) for key in ('branch', 'pad_workspace_id', 'pad_item_id')
             }}
+        if (released_completion and released_completion.get('kind') == 'merge'
+                and 'attestation' not in released_completion
+                and current.evidence['proof'].get('source') == 'orca_terminal_wait'
+                and current.retirement_started_seq is not None):
+            # Reconstruct the original thread scope even for already-released logs.
+            released_merge_attempt = (current.launch_id, current.retirement_started_seq,
+                                      current.session_id, current.terminal, current.incarnation)
     elif kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
         released_completion = None
+        released_merge_attempt = None
     if destination == 'FREE':
         return Snapshot(seq, slot=slot,
                         evidence=current.evidence if kind == 'release' else payload.get('evidence'),
                         shell=payload.get('shell'), park=park, released_completion=released_completion,
+                        released_merge_attempt=released_merge_attempt,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace)
 
     if kind == 'reserve':
         return Snapshot(seq, slot=slot, phase=destination, park=park, released_completion=released_completion,
+                        released_merge_attempt=released_merge_attempt,
                         last_event=kind, origin=origin, cutover_pad_workspace=cutover_pad_workspace, **payload)
     changes = {key: value for key, value in payload.items()
                if key != 'resume_note' and not key.startswith('observed_')}
@@ -409,6 +423,7 @@ def _apply(current, event):
         changes['reason'] = None
     if destination == 'RETIRING':
         changes['evidence'] = None
+        changes['retirement_started_seq'] = current.seq
     return replace(current, **changes)
 
 

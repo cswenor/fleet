@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-545:** After a verified `retire --pr`, Main can [launch the next piece on
+the same ref and in the same slot](main/launch-builders.md#brief-and-launch-builders)
+with `--continue-merged`, when the retired launch recorded same-ref FRESH-READY
+for that PR and a concrete post-merge handoff. The successor uses a separate task
+branch. Ordinary launch, proposals, no-PR retirement and PARK are unchanged.
+
 **TASK-541:** [Private project config](../README.md#supervisor-and-launch) can
 set the three allowed omp LSP toggles for new Fleet builders without changing
 Main or independent review. Fleet rejects unsupported or duplicate keys and

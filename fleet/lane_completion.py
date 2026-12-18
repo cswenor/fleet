@@ -186,7 +186,7 @@ def _has_concrete_action(action):
     return _ACTION_LETTER.search(normalized) is not None and not _ACTION_PLACEHOLDER.search(normalized)
 
 
-def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
+def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float, comment_id=None):
     """Check a NEXT declaration in the original Pad workspace after the selected proof."""
     request = lane.request
     workspace_id = request.get('pad_workspace_id')
@@ -199,6 +199,9 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
     prefix = f'{lane.ref} handoff: Next-Action:'
     for comment in comments:
         if comment.get('workspace_id') != workspace_id:
+            continue
+        if comment_id is not None and (comment.get('id') != comment_id
+                                       or comment.get('item_id') != request.get('pad_item_id')):
             continue
         body = comment['body']
         if (body.startswith(prefix) and _has_concrete_action(body[len(prefix):])

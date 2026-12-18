@@ -501,6 +501,28 @@ def _park(c, lane, slot, log, attempt, save, resume_note, repo_checkout=None):
     return report
 
 
+def _require_same_ref_ready(c, lane):
+    """Match the released merge to the exact retired primary attempt and handoff."""
+    release = lane.released_completion
+    launch_id, seq, session_id, terminal, incarnation = lane.released_merge_attempt
+    ref = release['finished_ref']
+    retired = lanelog.Snapshot(slot=lane.slot, launch_id=launch_id, seq=seq,
+                               session_id=session_id, terminal=terminal, incarnation=incarnation,
+                               ref=ref, request=release)
+    _, attempt = _read_attempt(c, retired)
+    report = attempt.get('next_report', {})
+    completion = report.get('completion', {})
+    handoff = completion.get('handoff')
+    if (report.get('status') != 'sent' or not report.get('recorded') or not report.get('message_id')
+            or report.get('next_ref') != ref or not handoff or report.get('handoff') != handoff
+            or {key: value for key, value in completion.items() if key != 'handoff'} != {
+                key: release[key] for key in ('kind', 'finished_ref', 'pr', 'merged_at', 'head_sha', 'committed_at')
+            }):
+        raise ValueError('launch withheld: continuation requires recorded same-ref FRESH-READY for the retired PR')
+    lane_completion.select_handoff(c, retired, next_ref=ref, boundary=release['merged_at'],
+                                   comment_id=handoff)
+
+
 def _read_attempt(c, lane, *, parked_replay=False):
     # The slot lease covers the read and every atomic replacement.
     digest = sha256(lane.launch_id.encode()).hexdigest()

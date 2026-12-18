@@ -432,6 +432,9 @@ class LaneRetirementTests(unittest.TestCase):
             self.assertEqual(self.attest()['phase'], 'FREE')
         self.assertEqual(self.fold().released_completion['source_branch'], branch)
         self.assertEqual(self.fold().released_completion['attestation'], expected)
+        self.c['builder']['max'] = 1
+        with self.assertRaisesRegex(ValueError, 'ordinary PR retirement'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, continue_merged=True)
 
     def test_attestation_rejects_bad_evidence_unbound_main_and_unsettled_result(self):
         with patch.object(lane_retirement.steering, 'request', return_value={'run': None}) as binding:
@@ -580,6 +583,8 @@ class LaneRetirementTests(unittest.TestCase):
             'evidence': 'no defect found', 'settled_at': self.attempt['result']['settled_at'],
         })
         self.assert_successor_rejects_other_slots()
+        with self.assertRaisesRegex(ValueError, 'ordinary PR retirement'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, continue_merged=True)
 
     def test_investigation_refuses_missing_standalone_marker_or_open_pad_before_idle(self):
         item = {'workspace_id': 'workspace', 'id': 'item', 'fields': {'status': 'in-progress'}}
@@ -702,6 +707,8 @@ class LaneRetirementTests(unittest.TestCase):
             'branch': 'task', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
         })
         self.assert_successor_rejects_other_slots()
+        with self.assertRaisesRegex(ValueError, 'ordinary PR retirement'):
+            launcher._lane_admission(self.c, 'TASK-1', self.slot, continue_merged=True)
 
         new_tree = {**self.tree, 'branch': 'task-2'}
         new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': new_tree['id']}
@@ -809,6 +816,138 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))
         self.assertNotEqual(receipt['session_id'], 'uuid')
         self.assertEqual((git('branch', '--show-current'), git('rev-parse', 'HEAD')), ('task', parked_head))
+        self.assertIsNone(self.fold().released_completion)
+
+    def test_cli_continues_exact_retired_merge_with_same_ref_ready_on_a_new_branch(self):
+        def git(*args):
+            return run(['git', *args], self.slot).strip()
+
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        rules = Path(self.slot) / 'rules.md'
+        rules.write_text('Project rules\n')
+        git('add', rules.name)
+        git('commit', '-qm', 'main')
+        git('clone', '-q', '--bare', '.', 'origin.git')
+        git('remote', 'add', 'origin', 'origin.git')
+        git('switch', '-qc', 'task-1-first')
+        git('commit', '-qm', 'first piece', '--allow-empty')
+        published = git('rev-parse', 'HEAD')
+        git('switch', '-q', 'main')
+        git('commit', '-qm', 'squash first piece', '--allow-empty')
+        main = git('rev-parse', 'HEAD')
+        git('push', '-q', 'origin', 'main')
+        git('switch', '-q', 'task-1-first')
+        launch_request = self.fold().request | {'branch': 'task-1-first'}
+        self.journal.unlink()
+        self.start(launch_request)
+        self.merge.update(head_sha=published, committed_at=self.merge['merged_at'])
+        self.c['builder'].update(max=2, rules_file=rules.name, footer='', model='test/model',
+                                 resolved_model='test/model', thinking='medium')
+        self.c.update(hooks={}, orca='/orca',
+                      _model_selection={'plan_ref': None, 'model_description': 'test/model medium'})
+        self.c['quota']['reserve_percent'] = 10
+
+        def invoke(*args, error=None):
+            stdout, stderr = StringIO(), StringIO()
+            with (patch('fleet.config.load', return_value=self.c),
+                  patch.object(sys, 'argv', ['fleet', 'launch', *args]),
+                  redirect_stdout(stdout), redirect_stderr(stderr)):
+                code = cli.main()
+            self.assertEqual(code, 2 if error else 0, stderr.getvalue())
+            if error:
+                self.assertIn(error, stderr.getvalue())
+                return
+            return json.loads(stdout.getvalue())
+
+        lane = self.fold()
+        name, attempt = lane_threads._read_attempt(self.c, lane)
+        attempt.update(thread_id='fixture-thread', recorded=True)
+        note = {'id': 'handoff', 'workspace_id': 'workspace', 'item_id': 'item',
+                'body': 'TASK-1 handoff: Next-Action: Ship the second piece',
+                'created_at': datetime.fromtimestamp(self.merge['merged_at'] + 60, timezone.utc).isoformat()}
+        fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
+                 'quota': {'provider': 'test', 'fetched_at': time.time()}}
+        item = {'workspace_id': 'workspace', 'id': 'item'}
+        new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': 'worktree'}
+        args = ('TASK-1', '--slot', self.slot, '--continue-merged')
+
+        def send_ready(*_, before_submit):
+            before_submit()
+            return {'message': {'id': 'ready'}}
+
+        with (patch.object(launcher, 'require_descriptor_exec'),
+              patch.object(launcher, 'resolve_model', return_value=self.c),
+              patch.object(launcher.snapshot, 'collect', return_value=fresh),
+              patch.object(launcher, '_log_project_admission', return_value=9),
+              patch.object(launcher, '_log_snapshot_admission', return_value={'may_start': True}),
+              patch.object(launcher, '_require_log_main'),
+              patch.object(launcher.dispatcher, 'check_launch', return_value=item) as pad_item,
+              patch.object(launcher, '_check_next_piece_origin'),  # Local bare origin, real Git checkout.
+              patch.object(launcher, 'gh', side_effect=lambda *cmd: (
+                  [{'headRefOid': published}] if cmd[-1] == 'headRefOid' else [])),
+              patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
+              patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
+              patch.object(launcher, 'check_saved_resets'),
+              patch.object(launcher, 'orca', return_value={'terminal': new_pane}) as native,
+              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+              )),
+              patch.object(lane_completion, 'json_run', return_value=[note]) as comments):
+            invoke(*args, error='STARTED')
+            with (patch.object(lane_threads, 'resolve_model', return_value=self.c),
+                  patch.object(lane_completion, 'select_merge', return_value=self.merge),
+                  patch.object(lane_threads, '_live'),
+                  patch.object(lane_threads, 'request', side_effect=send_ready),
+                  patch.object(lane_threads.threads, 'pad')):
+                ready = lane_threads._next(self.c, lane, self.slot, attempt,
+                                           lambda: state.write(self.c, name, attempt), 'TASK-1', '', 42)
+
+            self.retire()
+            fresh['inventory'] = self.inventory
+            self.assert_successor_rejects_other_slots()
+            other = self.c['builder']['slots'][0]
+            self.inventory['worktrees'].append({'path': other, 'id': 'other-tree'})
+            seed = self.journal.read_bytes()
+            invoke('TASK-1', '--continue-merged', error='explicit --slot')
+            invoke('TASK-1', '--slot', other, '--continue-merged', error='ordinary PR retirement')
+            invoke('TASK-2', *args[1:], error='ordinary PR retirement')
+            invoke('TASK-1', '--slot', self.slot, '--resume-parked', error='completed PARK retirement')
+            with patch.dict(self.c, {'lane_log': 'legacy'}):
+                invoke(*args, error='requires log mode')
+            with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
+                invoke(*args, error='configured Main terminal identity')
+
+            for bad_report in (None, ready | {'status': 'sending'}, ready | {'recorded': False},
+                               ready | {'next_ref': None}, ready | {'next_ref': 'TASK-2'},
+                               ready | {'completion': ready['completion'] | {'pr': 41}}):
+                with self.subTest(report=bad_report):
+                    state.write(self.c, name, self.attempt if bad_report is None else
+                                attempt | {'next_report': bad_report})
+                    invoke(*args, error='recorded same-ref FRESH-READY')
+            state.write(self.c, name, attempt)
+            for bad_note in (note | {'id': 'other'}, note | {'item_id': 'other'},
+                             note | {'body': 'TASK-1 handoff: Next-Action: TBD'},
+                             note | {'created_at': datetime.fromtimestamp(
+                                 self.merge['merged_at'] + 59, timezone.utc).isoformat()}):
+                comments.return_value = [bad_note]
+                invoke(*args, error='no structured handoff')
+            comments.return_value = [note]
+            pad_item.return_value = item | {'id': 'replacement-item'}
+            invoke(*args, error='current Pad workspace and item must match')
+            pad_item.return_value = item
+            self.assertEqual(self.journal.read_bytes(), seed)
+            self.assertEqual(git('branch', '--show-current'), 'task-1-first')
+            native.assert_not_called()
+
+            receipt = invoke(*args)
+            invoke(*args, error='STARTED')
+
+        self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task-1-piece-launch'))
+        self.assertNotEqual(receipt['session_id'], 'uuid')
+        self.assertEqual(git('rev-parse', 'HEAD'), main)
+        self.assertEqual(git('rev-parse', 'task-1-first'), published)
         self.assertIsNone(self.fold().released_completion)
 
     def test_rejects_stale_id_wrong_incarnation_and_busy_composer_before_input(self):
