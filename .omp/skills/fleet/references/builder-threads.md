@@ -40,8 +40,7 @@ do not replace native decision waits or all-type inbox checks; sender IDs remain
 advisory, not authentication. Use the same project config throughout.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
-Background jobs are exempt from the `stalled` alert, so the explicit timeout
-is the hang detector.
+Use the explicit job timeout to detect background hangs.
 
 Emergency only: configured Run-bound Main (or owner in that Main terminal) may
 use `fleet --config CONFIG thread stop TASK-N --reason TEXT [--timeout 120]`.

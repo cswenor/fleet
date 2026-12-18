@@ -84,8 +84,7 @@ expected runtime plus margin, and process its completion when it wakes you.
 Never block your turn in a single foreground wait longer than ~10 minutes.
 On a background timeout or no progress, inspect (output size, stack/py-spy,
 logs) before re-running; a timeout is evidence, not a retry signal.
-Background jobs are exempt from the `stalled` alert, so the explicit timeout
-is the hang detector.
+Use the explicit job timeout to detect background hangs.
 
 If two fixes leave the reported symptom unchanged despite green tests, stop
 patching. Verify the target is running your build, then collect one observation

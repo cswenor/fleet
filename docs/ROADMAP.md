@@ -134,11 +134,17 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (builder-health flag slice):** Fleet no longer sends legacy health
+flag alerts or retries. Builder health, progress and stall observations remain
+visible. Turn-ceiling, expected/stray worktree notices and native completion
+reports are unchanged. Older entries about health alerts, including startup
+grace and alert recovery, describe historical behavior before this slice.
+
 **TASK-543 (lane-free slice):** Fleet no longer sends legacy lane-free
 requests or their queued retries. Existing native receipts still prevent
 duplicate requests. Explicit completion reports and health observations are
-unchanged. Legacy idle mail checks live Pad done status independently of
-lane-free completion so reopening a Pad item can restore the alert.
+unchanged. That slice kept legacy idle mail separate; the builder-health flag
+slice subsequently removed it.
 
 **TASK-543 (alert slice):** Fleet removes legacy Main liveness, collection,
 quota and disk alert mail, including queued retries. Snapshots, status and
