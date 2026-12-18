@@ -45,11 +45,9 @@ records approval before action.
 Enqueue is not approval or proof of wake. Proceed only with unaffected in-scope
 work while a decision is pending. Never bind a builder terminal to any Run;
 scratch Runs belong only to separate owned scratch terminals, closed after use.
-After recording a pending decision and finishing unaffected work, ending the turn
-is acceptable. With delivery and `coordinator.builder_wake` enabled, Fleet wakes
-the proven-idle builder when Main replies. On wake run `thread check REF`, then
-`thread wait REF --timeout 600` using the original `--config` to record the reply
-on Pad before continuing. No settlement, restart or interrupt is authorized.
+Keep a bounded asynchronous `thread wait REF --timeout 600` armed until Main's
+reply is recorded on Pad. Run `thread check REF` between segments for steering;
+it does not read decision replies. Use the original `--config` for both.
 Read-only `thread check` uses only the per-task lock. `--ack` additionally uses a
 tiny publication lock, never the global launcher lock; contention waits at most
 5s then exits 4 with `launch publishing; retry`. Retry later, never loop tightly.

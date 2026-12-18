@@ -1,19 +1,18 @@
-"""Per-project observation and legacy delivery, including builder decision wakes."""
-from contextlib import ExitStack, nullcontext
+"""Per-project observation and legacy delivery."""
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
 import re
-import shlex
 import signal
 import time
 import urllib.request
 from . import critical_path, dispatcher, github, github_idle, health, legacy_pad, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
-from .mailbox import send_with_receipt, terminal_send_with_receipt
+from .mailbox import send_with_receipt
 
 
 def digest(value):
@@ -576,7 +575,7 @@ def stuck_pr_alerts(c, ledger, current, now, *, critical_prs=()):
 
 def enqueue(c, event, recipient):
     # PARK is task-addressed mail: prevent retirement/reuse between proof and
-    # delivery just as for builder wake, without acquiring the global launcher.
+    # delivery without acquiring the global launcher.
     lease = (state.slot_lock(c, event['attempt']['path'])
              if event.get('park') and recipient == event['recipients'][0]
              else nullcontext())
@@ -758,132 +757,6 @@ def github_relays(ledger, events, current):
         streams[scope] = stream
         result.append(event)
     return result
-
-
-def wake_builders(c, ledger, now, deliver):
-    """Wake only current pending decisions with native reply and exact idle proof."""
-    if not c['coordinator'].get('builder_wake', True):
-        return []
-    from . import threads
-    events = []
-    try:
-        with state.lock(c, 'launcher', operation='supervisor builder wake snapshot'):
-            launches = state.read(c, 'launches', {})
-    except (RuntimeError, ValueError, OSError):
-        return []
-    for slot in c.get('builder', {}).get('slots', []):
-        launch = launches.get(slot, {})
-        if not launch.get('id') or not launch.get('terminal'):
-            continue
-        try:
-            refs = [launch.get('ref')]
-            refs.extend(state.read(c, 'carries', {}).get(launch['id'], {}))
-            for ref in dict.fromkeys(refs):
-                if not isinstance(ref, str) or not re.fullmatch(r'[A-Z]+-\d+', ref):
-                    continue
-                with state.slot_lock(c, slot), ExitStack() as decision_lease:
-                    # Exclude decision completion until wake input has returned.
-                    decision_lease.enter_context(state.lock(
-                        c, 'thread-wait-' + launch['terminal'], wait_seconds=0,
-                        operation='supervisor builder wake'))
-                    with state.lock(c, 'threads-' + ref, wait_seconds=0):
-                        # Snapshot only file-backed state under the task lock.
-                        latest = state.read(c, 'launches', {}).get(slot, {})
-                        if any(latest.get(field) != launch.get(field)
-                               for field in ('id', 'terminal', 'terminal_incarnation_id')):
-                            continue
-                        question = next((q for r, q in threads.pending_questions(c, slot, latest)
-                                         if r == ref), None)
-                        if question is None:
-                            continue
-                    # The slot lease excludes restart; the decision lease excludes
-                    # a wait returning and resuming work before wake input arrives.
-                    reply = threads.decision_reply(c, launch, question)
-                    if reply is None:
-                        continue
-                    replied = datetime.fromisoformat(reply['created_at'].replace('Z', '+00:00'))
-                    if replied.tzinfo is None or not math.isfinite(replied.timestamp()):
-                        continue
-                    journal = ledger.setdefault('builder_wakes', {})
-                    lane = journal.get(slot)
-                    if lane is None or lane['launch_id'] != launch['id']:
-                        lane = {'launch_id': launch['id'], 'attempts': {},
-                                'unwakeable': [], 'last_at': None}
-                        journal[slot] = lane
-                    signature = digest([question['message_id'], reply['id']])
-                    if signature in lane['attempts']:
-                        continue
-                    reason = 'builder idle launch/composer or config-path proof unavailable'
-                    try:
-                        # Reusing a ready shell keeps the pane identity. Until
-                        # exact per-slot acceptance, the old receipt cannot
-                        # authorize input. The slot lease excludes new dispatch.
-                        if slot in snapshot.pending_dispatches(c):
-                            reason = f'builder launch {launch["id"]} not proven current; unresolved dispatch'
-                            raise ValueError(reason)
-                        config_path = c.get('_path')
-                        if (not isinstance(config_path, str) or not os.path.isabs(config_path)
-                                or not all(char.isprintable() for char in config_path)):
-                            raise ValueError('Builder config path unproven')
-                        check = shlex.join(['fleet', '--config', config_path,
-                                            'thread', 'check', ref])
-                        wait = shlex.join(['fleet', '--config', config_path,
-                                           'thread', 'wait', ref, '--timeout', '600'])
-                        proof = health.builder_wake_proof(c, launch, slot)
-                    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-                        if (now - replied.timestamp() >= c['coordinator'].get(
-                                'unwakeable_after_seconds', 900)
-                                and signature not in lane['unwakeable']):
-                            lane['unwakeable'].append(signature)
-                            events.append({
-                                'key': 'builder_reply_unwakeable:' + signature,
-                                'subject': ref + ' builder_reply_unwakeable',
-                                'type': 'status', 'branch': None,
-                                'recipients': ['run:' + c['coordinator']['run']],
-                                'body': f'{ref}; question {question["message_id"]}; {reason}'})
-                        continue
-                    if (not deliver or (lane['last_at'] is not None
-                            and now - lane['last_at'] < c['coordinator'].get(
-                                'wake_cooldown_seconds', 600))):
-                        continue
-                    with state.lock(c, 'threads-' + ref, wait_seconds=0):
-                        # Native observation may race settlement or a new decision.
-                        # Revalidate exact authority before journaling permission.
-                        latest = state.read(c, 'launches', {}).get(slot, {})
-                        if (any(latest.get(field) != launch.get(field)
-                                for field in ('id', 'terminal', 'terminal_incarnation_id'))
-                                or not any(r == ref and q == question
-                                           for r, q in threads.pending_questions(c, slot, latest))):
-                            continue
-                        attempt = {'at': now, 'ref': ref, 'question_id': question['message_id'],
-                                   'reply_id': reply['id'], 'proof': proof, 'status': 'attempted'}
-                        lane['attempts'][signature] = attempt
-                        lane['last_at'] = now
-                        state.write(c, 'supervisor', ledger)
-
-                    def save_uncertain_wake():
-                        # Input may already have woken the builder. Do not block
-                        # its decision wait on journaling or read-only recovery.
-                        decision_lease.close()
-                        state.write(c, 'supervisor', ledger)
-
-                    try:
-                        attempt['receipt'] = terminal_send_with_receipt(
-                            orca, c, attempt, save_uncertain_wake,
-                            launch['terminal'], proof['incarnation_id'],
-                            f'fleet: Main replied to your pending decision {question["message_id"]} '
-                            f'on {ref}; run {check}, then {wait} '
-                            'to read and record the decision before continuing.')
-                        attempt['status'] = 'sent'
-                    except (RuntimeError, ValueError):
-                        attempt['status'] = 'unknown'
-                    finally:
-                        decision_lease.close()
-                    state.write(c, 'supervisor', ledger)
-        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
-            # Busy thread/transport/unknown evidence is not permission for input.
-            continue
-    return events
 
 
 def _collection_timing(c, s, previous_snapshot, collection_started):
@@ -1122,7 +995,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     pending.extend(lane_free_reports(c, lane_free, ledger))
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
     pending.extend(_turn_limit_reports(c, s, ledger))
-    pending.extend(wake_builders(c, ledger, time.time(), deliver))
     _collection_timing(c, s, previous_snapshot, collection_started)
     if not c.get('github', {}).get('relay_status_events', False):
         # Consume PR transitions in the snapshot and dedup ledger without

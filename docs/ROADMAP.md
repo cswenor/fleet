@@ -694,11 +694,13 @@ exit evidence; PLAN-9 records Main's confirmation. TASK-456's read-only
 rehearsal blockers were historical, not the current rollout status. Keep the
 [cutover and rollback runbook](main/lane-cutover.md) and pinned migration tooling.
 
-**Legacy deletion remains on hold.** TASK-538 removed legacy Main inbox
-reminders in [#277](https://github.com/cswenor/fleet/pull/277); it did not remove
-builder reply wakes. TASK-539 (builder reply wakes,
-[#280](https://github.com/cswenor/fleet/pull/280), open and unmerged) and TASK-540
-(transition relays, no PR) are parked. TASK-542 (governor and PARK-specific
+TASK-538 removed legacy Main inbox reminders in
+[#277](https://github.com/cswenor/fleet/pull/277). TASK-539 removes legacy
+builder decision reminders and stops generating `builder_reply_unwakeable`
+notices in [#280](https://github.com/cswenor/fleet/pull/280). Builders keep
+[bounded task-thread waits](main/task-threads.md#builder-task-threads) armed.
+Main liveness, delivery retries, old-config validation and log mode are unchanged.
+TASK-540 (transition relays) remains parked. TASK-542 (governor and PARK-specific
 transport) and TASK-543 (remaining generic delivery queue and hooks) are
 reserved in that order, not authorized to start.
 
@@ -1980,6 +1982,8 @@ Main exact-head GO; durable receipts belong on TASK-103/PR.
 Shared deployment remains Main-owned.
 
 ### TASK-101 — Wake idle builders for Main's recorded native reply
+
+Historical behavior; retired by TASK-539.
 
 `coordinator.builder_wake` (boolean, default true) enables a narrow fixed-line
 reminder for a current open primary/carried attempt's pending question. Reply

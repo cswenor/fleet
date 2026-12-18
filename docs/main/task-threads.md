@@ -26,7 +26,8 @@ question. Main replies to the emitted message ID. In legacy mode, a plain status
 remains visible but does not resolve the question or reset the wait deadline.
 Native question subthreads are unique per attempt/question, so a late reply
 cannot authorize another decision/task.
-Builders run `thread wait REF` as an **async background command**; one process
+Keep a bounded asynchronous `thread wait REF` armed until Main's reply is recorded;
+Fleet does not submit decision reminders. Through each wait segment one process
 inspects non-consuming terminal history every two seconds, returning the current
 observation intact. The private index keeps at most 64 newest task/subthread-related
 metadata rows per attempt, never bodies; canonical question replies retain the
@@ -34,8 +35,7 @@ decision body for Pad retries. Any ledger write lazily compacts old indexes,
 including archived attempts. Unrelated mail is not retained; inspect other inbox
 types separately. Only questions, Main decisions and outcomes go to Pad.
 Per-task locks wait at most 15s, then exit 4 with `thread busy` and holder
-PID/operation/UTC start; supervisor wake uses nonblocking task snapshots, never
-holding the task lock across native I/O. The wait returns after the decision is copied
+PID/operation/UTC start. The wait returns after the decision is copied
 to Pad; restart/Pad-write retry reuses that private copy. Native terminal history
 is capped and expires on close: do not close before an unseen reply is copied.
 `thread result REF --body 'publication receipts/outcome'` records the durable

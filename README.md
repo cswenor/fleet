@@ -607,28 +607,11 @@ The supervisor does not send inbox reminders to Main. Use the
 Existing `coordinator.wake` and `wake_after_seconds` settings are accepted for
 config compatibility but no longer control supervision.
 
-In legacy mode, `coordinator.builder_wake` (boolean, default true) permits a fixed
-decision reminder for a current, open builder attempt. Native status mail must
-match its unique pending-question subthread, configured Main sender/Run,
-builder recipient and `Re: <question subject>`; unread/read state alone is not
-reply evidence. The lane must match the authoritative launch's worktree and
-terminal incarnation, remain unbound to any Run, and pass exact-pane
-idle/empty-composer proof. `--no-deliver` never inputs.
-The reminder requires `thread check`, then `thread wait --timeout 600` with the
-supervisor's absolute, printable loaded config path (shell-quoted); an unproven
-path refuses input rather than using a default project.
-`supervisor.json` → `builder_wakes` journals before input and retains one attempt
-per (question ID, reply ID) for the current launch, including unknown sends;
-there is no automatic retry. `wake_cooldown_seconds` also limits different
-decisions in the same lane. Unsafe proof older than `unwakeable_after_seconds`
-from the reply emits one ordinary `builder_reply_unwakeable` status to Main.
-No interrupt, restart, settlement or deployment permission is added.
-
-After recording a pending decision and completing unaffected work, a builder
-may end its turn. With delivery and builder wake enabled, Fleet wakes its
-positively idle pane when Main replies. On wake, run `thread check REF`, then
-`thread wait REF --timeout 600` with the original `--config` to record the
-decision on Pad before continuing; `thread check` alone does not read replies.
+The supervisor does not send decision reminders to builders. Keep a bounded
+[task-thread wait](docs/main/task-threads.md#builder-task-threads) armed for a
+pending decision. Existing `coordinator.builder_wake`, `wake_cooldown_seconds`
+and `unwakeable_after_seconds` settings are accepted for config compatibility
+but no longer control supervision.
 
 Health alert identities include worktree, terminal handle, terminal incarnation
 and flag. Recovery requires `builder.alert_recovery_cycles` consecutive absent
