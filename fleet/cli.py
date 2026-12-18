@@ -29,8 +29,11 @@ def main():
     p = sub.add_parser('launch')
     p.add_argument('ref')
     p.add_argument('--slot')
-    p.add_argument('--resume-parked', action='store_true',
-                   help='log mode only: resume the same ref after PARK retirement in the explicit --slot')
+    successor = p.add_mutually_exclusive_group()
+    successor.add_argument('--resume-parked', action='store_true',
+                           help='log mode only: resume the same ref after PARK retirement in the explicit --slot')
+    successor.add_argument('--continue-merged', action='store_true',
+                           help='log mode only: start the next piece after same-ref FRESH-READY and retire --pr')
     p.add_argument('--drill-usage-file', help='test-only additional launch withhold, never bypasses real quota')
     p.add_argument('--model', help='one-shot resolved provider/model; requires --thinking and an allowed pair')
     p.add_argument('--thinking', help='one-shot thinking level; requires --model')
@@ -398,7 +401,8 @@ def main():
         if args.command == 'launch':
             from .launcher import launch
             print(json.dumps(launch(c, args.ref, args.slot, model=args.model, thinking=args.thinking,
-                                    resume_parked=args.resume_parked), indent=2))
+                                    resume_parked=args.resume_parked,
+                                    continue_merged=args.continue_merged), indent=2))
             return 0
         if args.command == 'restart':
             from .restart import restart

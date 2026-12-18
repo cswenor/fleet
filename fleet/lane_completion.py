@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from . import dispatcher
 from .commands import CommandError, gh, json_run, run
 from .lanelog import Snapshot
-from .restart import _timestamp
+from .restart import _has_handoff_action, _timestamp
 
 _MARGIN = 60
 _REF = re.compile(r'[A-Z]+-\d+')
@@ -110,6 +110,25 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
             'merged_at': merged_at, 'committed_at': committed_at}
 
 
+def _continuation_merge(c, release):
+    """Resolve the exact retired PR to a commit on the next piece's target."""
+    pr = release['pr']
+    refusal = 'launch withheld: continuation requires the exact merge into main for the retired PR'
+    try:
+        pull = gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}/pulls/{pr}')
+        head, base = pull['head'], pull['base']
+        merge = pull['merge_commit_sha']
+        if (pull['number'] == pr and base['ref'] == 'main'
+                and head['repo']['id'] == base['repo']['id'] == release['repo_id']
+                and head['sha'] == release['head_sha']
+                and _timestamp(pull['merged_at']).timestamp() == release['merged_at']
+                and isinstance(merge, str) and _SHA.fullmatch(merge)):
+            return {'main_merge': merge, 'main_repo_id': release['repo_id']}
+    except (CommandError, OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(refusal) from exc
+    raise ValueError(refusal)
+
+
 def require_closed_pr(c, lane: Snapshot, *, pr: int):
     """Refresh closure evidence at the send boundary without reading a commit."""
     _, _, _, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=True)
@@ -177,17 +196,19 @@ def select_attested_no_pr(c, lane: Snapshot, *, settled_at: float):
     return {'kind': 'investigation', 'finished_ref': lane.ref, 'settled_at': settled_at}
 
 
-def _has_concrete_action(action):
+def _has_concrete_action(action, *, reject_angle_fields=False):
     # Only the declaration line counts; context below it cannot supply the action.
     first = next(iter(action.splitlines()), '')
+    if reject_angle_fields and not _has_handoff_action(first, letters_only=True):
+        return False
     # Non-ASCII characters and markup are word separators. Any listed
     # marker vetoes the line, even when it also contains real action text.
     normalized = _ACTION_SEPARATOR.sub(' ', first).lower()
     return _ACTION_LETTER.search(normalized) is not None and not _ACTION_PLACEHOLDER.search(normalized)
 
 
-def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
-    """Check a NEXT declaration in the original Pad workspace after the selected proof."""
+def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float, comment_id=None):
+    """Check NEXT in the original Pad workspace; a recorded continuation needs text outside angle fields."""
     request = lane.request
     workspace_id = request.get('pad_workspace_id')
     if request.get('pad_workspace') != c['pad_workspace'] or not workspace_id:
@@ -200,8 +221,12 @@ def select_handoff(c, lane: Snapshot, *, next_ref: str, boundary: float):
     for comment in comments:
         if comment.get('workspace_id') != workspace_id:
             continue
+        if comment_id is not None and (comment.get('id') != comment_id
+                                       or comment.get('item_id') != request.get('pad_item_id')):
+            continue
         body = comment['body']
-        if (body.startswith(prefix) and _has_concrete_action(body[len(prefix):])
+        if (body.startswith(prefix)
+                and _has_concrete_action(body[len(prefix):], reject_angle_fields=comment_id is not None)
                 and _timestamp(comment['created_at']).timestamp() >= boundary + _MARGIN):
             return comment['id']
     raise ValueError(f'no structured handoff with a concrete Next-Action on {next_ref} '

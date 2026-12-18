@@ -298,21 +298,21 @@ def _investigation_completion(c, finished, record, evidence=None):
             'result': result}
 
 
-def _has_handoff_action(action):
-    if action.casefold() == 'tbd' or (action.startswith('<') and action.endswith('>')):
+def _has_handoff_action(action, *, letters_only=False):
+    if not letters_only and (action.casefold() == 'tbd' or (action.startswith('<') and action.endswith('>'))):
         return False
-    # Matched angle spans can nest. Only text outside them counts as action.
+    # Angle spans can nest. Legacy also counts alphanumerics in unmatched spans.
     open_spans = []
     for char in action:
         if char == '<':
             open_spans.append(False)
         elif char == '>' and open_spans:
             open_spans.pop()
-        elif char.isascii() and char.isalnum():
+        elif char.isascii() and (char.isalpha() if letters_only else char.isalnum()):
             if not open_spans:
                 return True
             open_spans[-1] = True
-    return any(open_spans)
+    return not letters_only and any(open_spans)
 
 
 def _handoff_proofs(c, ref, finished, record, boundaries, *, concrete, structured=False):
