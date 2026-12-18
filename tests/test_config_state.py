@@ -37,15 +37,17 @@ class ConfigStateTests(unittest.TestCase):
 
     def test_cli_malformed_project_yaml_reports_only_path_and_available_location(self):
         for case, document, location in (
-            ('scanner', 'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
-            ('reader', 'version: 1\nprivate: FAKE_SECRET\x00\n', ''),
-            ('scalar', 'version: 1\nprivate: !!bool FAKE_SECRET\n', ' at line 2, column 10'),
-            ('escape', 'version: 1\nprivate: "FAKE_SECRET\\U00110000"\n', ''),
+            ('scanner', b'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
+            ('reader', b'version: 1\r\nprivate: FAKE_SECRET\x00\n', ' at line 2, column 21'),
+            ('encoding', b'version: 1\r\nprivate: FAKE_SECRET\xc3\xa9\xff\n', ' at line 2, column 22'),
+            ('scalar', b'version: 1\nprivate: !!bool FAKE_SECRET\n', ''),
+            ('mapping', b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
+            ('escape', b'version: 1\nprivate: "FAKE_SECRET\\U00110000"\n', ''),
         ):
             with self.subTest(case=case):
-                self.path.write_text(document)
+                self.path.write_bytes(document)
                 result = subprocess.run(
-                    [sys.executable, '-m', 'fleet.cli', '--config', str(self.path),
+                    [sys.executable, '-X', 'utf8', '-m', 'fleet.cli', '--config', str(self.path),
                      'status', '--lane-log', '--json'],
                     capture_output=True, text=True, timeout=5,
                 )

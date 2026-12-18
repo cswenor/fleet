@@ -154,15 +154,21 @@ class PreflightTests(unittest.TestCase):
         argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
                 '--plan', str(self.plan_path)]
 
-        with (patch('sys.argv', argv), redirect_stdout(StringIO()) as out,
-              redirect_stderr(StringIO()) as err, patch.object(restart, '_caller'),
-              patch.object(restart, '_notify') as notify, patch.object(restart, 'run') as mutation):
-            self.assertEqual(cli.main(), 2)
-        self.assertEqual(out.getvalue(), '')
-        self.assertEqual(err.getvalue(),
-                         f'fleet: invalid YAML in {str(second)!r} at line 2, column 21\n')
-        notify.assert_not_called()
-        mutation.assert_not_called()
+        for document, location in (
+            (b'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
+            (b'version: 1\nprivate: !!bool {=: FAKE_SECRET}\n', ''),
+            (b'version: 1\nprivate: FAKE_SECRET\x00\n', ' at line 2, column 21'),
+        ):
+            with self.subTest(location=location):
+                second.write_bytes(document)
+                with (patch('sys.argv', argv), redirect_stdout(StringIO()) as out,
+                      redirect_stderr(StringIO()) as err, patch.object(restart, '_caller'),
+                      patch.object(restart, '_notify') as notify, patch.object(restart, 'run') as mutation):
+                    self.assertEqual(cli.main(), 2)
+                self.assertEqual(out.getvalue(), '')
+                self.assertEqual(err.getvalue(), f'fleet: invalid YAML in {str(second)!r}{location}\n')
+                notify.assert_not_called()
+                mutation.assert_not_called()
         journal = restart.Journal(plan)
         self.assertFalse(journal.step('preflight'))
         self.assertFalse(journal.step('restart'))

@@ -1,5 +1,6 @@
 """Validated, project-local configuration. No provider credentials belong here."""
 from pathlib import Path
+import locale
 import os
 import math
 import re
@@ -37,16 +38,6 @@ class _FleetYamlPolicyError(ValueError):
 
 class _FleetYamlLoader(yaml.SafeLoader):
     _path = ()
-
-    def construct_object(self, node, deep=False):
-        try:
-            return super().construct_object(node, deep=deep)
-        except (AttributeError, IndexError, KeyError, OverflowError, ValueError):
-            # PyYAML's scalar conversions can raise built-ins instead of YAMLError.
-            if not isinstance(node, yaml.ScalarNode):
-                raise
-            raise yaml.constructor.ConstructorError(
-                None, None, 'invalid YAML scalar', node.start_mark) from None
 
     def compose_node(self, parent, index):
         # Check syntax prior to alias resolution and mapping construction.
@@ -146,16 +137,41 @@ def require_observation_hooks(c):
         raise ValueError('hooks.event is retired; remove it from the supervisor config')
 
 
+def _yaml_input_location(error, text):
+    mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
+    if mark is not None:
+        return mark.line + 1, mark.column + 1
+    if isinstance(error, yaml.reader.ReaderError) and text is not None:
+        prefix = text[:error.position]
+    elif isinstance(error, UnicodeDecodeError):
+        prefix = error.object[:error.start].decode(error.encoding, errors='ignore')
+    else:
+        return None
+    # Match universal newlines and YAML's additional line breaks.
+    line, end = 1, 0
+    for match in re.finditer(r'\r\n|[\n\r\x85\u2028\u2029]', prefix):
+        line += 1
+        end = match.end()
+    return line, len(prefix) - end - prefix.count('\ufeff', end) + 1
+
+
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    text = path.read_text()
+    raw = path.read_bytes()
+    # Retain Path.read_text()'s default encoding and universal newlines.
+    encoding = 'utf-8' if sys.flags.utf8_mode else locale.getencoding()
+    text = None
     try:
+        text = raw.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+        del raw
         c = yaml.load(text, Loader=_FleetYamlLoader)
     except _FleetYamlPolicyError:
         raise
-    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
-        mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
-        location = f' at line {mark.line + 1}, column {mark.column + 1}' if mark is not None else ''
+    except (yaml.YAMLError, AttributeError, IndexError, KeyError, OverflowError,
+            RecursionError, ValueError) as error:
+        # PyYAML conversions can raise built-ins without carrying a mark.
+        coordinates = _yaml_input_location(error, text)
+        location = f' at line {coordinates[0]}, column {coordinates[1]}' if coordinates else ''
         raise ProjectYamlError(f'invalid YAML in {str(path)!r}{location}') from None
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
