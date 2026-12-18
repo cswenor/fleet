@@ -1496,9 +1496,11 @@ To keep LSP available but turn off automatic diagnostics, set
 Use nested YAML, not dotted names. Fleet accepts only the three `lsp` settings
 above, and requires unquoted booleans. Unsupported keys (including Fleet-owned
 settings and legacy omp aliases) and duplicate keys in `omp_settings` are
-config errors. Adding another setting requires a Fleet change that defines
-and tests its type. This does not change Main, independent reviewers, or
-already-running sessions.
+config errors. Use plain YAML mappings and booleans: anchors, aliases, merge
+keys, and explicit tags inside `omp_settings` are rejected. Define the mapping
+directly under `builder`; importing it through surrounding YAML is unsupported.
+Adding another setting requires a Fleet change that defines and tests its type.
+This does not change Main, independent reviewers, or already-running sessions.
 
 The launch receipt is saved before later hooks/metadata updates: an error after
 terminal creation is **not** permission to launch again. Inspect `last-launch.json`.

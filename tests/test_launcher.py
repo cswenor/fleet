@@ -1739,22 +1739,29 @@ class RestartTests(unittest.TestCase):
                  '    lsp: {diagnosticsOnWrite: false}\n', 'omp_settings.lsp'),
                 ('  omp_settings:\n    lsp: {enabled: false, enabled: true}\n',
                  'omp_settings.lsp.enabled'),
-                ('  omp_settings: {lsp: {enabled: false}}\n  omp_settings: {}\n', 'omp_settings'),
-                ('  omp_settings:\n    <<: {lsp: {enabled: false}, lsp: {enabled: true}}\n',
-                 'omp_settings.lsp')):
+                ('  omp_settings: {lsp: {enabled: false}}\n  omp_settings: {}\n', 'omp_settings')):
             with self.subTest(duplicate=duplicate, fragment=fragment):
                 path.write_text(base.replace('builder:\n', 'builder:\n' + fragment, 1))
                 with self.assertRaisesRegex(ValueError, 'duplicate YAML key: builder\\.'
                                             + duplicate.replace('.', r'\.')):
                     config.load(path)
 
-        path.write_text(base.replace('builder:\n', 'builder:\n'
-                                    '  omp_settings:\n    lsp:\n'
-                                    '      <<: {enabled: true}\n      enabled: false\n', 1)
-                        + 'interval_seconds: 30\ninterval_seconds: 60\n')
-        loaded = config.load(path)
-        self.assertEqual(loaded['builder']['omp_settings'], {'lsp': {'enabled': False}})
-        self.assertEqual(loaded['interval_seconds'], 60)
+        path.write_text(base + 'interval_seconds: 30\ninterval_seconds: 60\n')
+        self.assertEqual(config.load(path)['interval_seconds'], 60)
+
+    def test_builder_omp_settings_refuse_yaml_indirection(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        base = yaml.safe_dump(dict(self.c, version=1))
+        quota = yaml.safe_dump({'quota': self.c['quota']})
+        base = base.replace(quota, '', 1)
+        for entry in ('omp_settings: *defaults', 'omp_settings: &settings {}',
+                      'omp_settings: !!map {}', 'omp_settings: {<<: {lsp: {enabled: false}}}',
+                      'omp_settings: {lsp: {enabled: !!bool false}}', '!!str omp_settings: {}'):
+            with self.subTest(entry=entry):
+                path.write_text('quota: &defaults {}\n' + base.replace(
+                    'builder:\n', f'builder:\n  {entry}\n', 1))
+                with self.assertRaisesRegex(ValueError, 'does not allow YAML anchors, aliases, merge keys or tags'):
+                    config.load(path)
 
     def test_plan_and_override_launches_keep_next_launch_default(self):
         self.c['builder'].update(

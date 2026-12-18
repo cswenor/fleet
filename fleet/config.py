@@ -21,52 +21,38 @@ PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
 _OMP_LSP_TOGGLES = ('enabled', 'diagnosticsOnWrite', 'diagnosticsOnEdit')
-_YAML_MERGE = 'tag:yaml.org,2002:merge'
 
 
-def _yaml_mapping_sources(node, seen):
-    if not isinstance(node, yaml.MappingNode) or node in seen:
-        return
-    seen.add(node)
-    yield node
-    for key, value in node.value:
-        if key.tag == _YAML_MERGE:
-            sources = value.value if isinstance(value, yaml.SequenceNode) else (value,)
-            for source in sources:
-                yield from _yaml_mapping_sources(source, seen)
+class _FleetYamlLoader(yaml.SafeLoader):
+    _path = ()
 
-
-def _yaml_entries(node, *, name=None, unique_under=None):
-    for source in _yaml_mapping_sources(node, set()):
-        keys = set() if unique_under is not None else None
-        for key, value in source.value:
-            if not isinstance(key, yaml.ScalarNode) or (name is not None and key.value != name):
-                continue
-            if keys is not None:
-                if key.value in keys:
-                    raise ValueError(f'duplicate YAML key: {unique_under}.{key.value}')
-                keys.add(key.value)
-            yield key.value, value
-
-
-def _load_yaml(text):
-    # Check only the new settings before SafeLoader collapses duplicate keys.
-    # A YAML merge can intentionally override an inherited key; duplicates
-    # are checked per source mapping rather than across merged mappings.
-    loader = yaml.SafeLoader(text)
-    try:
-        root = loader.get_single_node()
-        if root is None:
-            return None
-        for _, builder in _yaml_entries(root, name='builder'):
-            for _, settings in _yaml_entries(builder, name='omp_settings', unique_under='builder'):
-                for key, section in _yaml_entries(settings, unique_under='builder.omp_settings'):
-                    if key == 'lsp':
-                        for _ in _yaml_entries(section, unique_under='builder.omp_settings.lsp'):
-                            pass
-        return loader.construct_document(root)
-    finally:
-        loader.dispose()
+    def compose_node(self, parent, index):
+        # Check syntax prior to alias resolution and mapping construction.
+        path = self._path
+        if isinstance(index, yaml.ScalarNode):
+            self._path = path + (index.value,)
+        try:
+            scoped = self._path[:2] == ('builder', 'omp_settings')
+            if scoped or self._path == ('builder',) and index is None:
+                event = self.peek_event()
+                settings_key = isinstance(event, yaml.ScalarEvent) and event.value == 'omp_settings'
+                if (scoped or settings_key) and (
+                        getattr(event, 'anchor', None) is not None
+                        or getattr(event, 'tag', None) is not None
+                        or isinstance(event, yaml.ScalarEvent) and event.value == '<<'):
+                    raise ValueError('builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
+            node = super().compose_node(parent, index)
+            if isinstance(node, yaml.MappingNode) and (scoped or self._path == ('builder',)):
+                seen = set()
+                for key, _ in node.value:
+                    if not isinstance(key, yaml.ScalarNode) or (not scoped and key.value != 'omp_settings'):
+                        continue
+                    if key.value in seen:
+                        raise ValueError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
+                    seen.add(key.value)
+            return node
+        finally:
+            self._path = path
 
 
 def _validate_builder_omp_settings(settings):
@@ -78,6 +64,7 @@ def _validate_builder_omp_settings(settings):
                    for key, value in lsp.items())):
         allowed = ', '.join(f'lsp.{key}' for key in _OMP_LSP_TOGGLES)
         raise ValueError(f'builder.omp_settings allows only nested boolean settings: {allowed}')
+    return {'lsp': dict(lsp)} if 'lsp' in settings else {}
 
 
 def validate_model_policy(builder):
@@ -133,7 +120,7 @@ def resolve_orca(c):
 
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    c = _load_yaml(path.read_text())
+    c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     if c.get('lane_log', 'legacy') not in ('legacy', 'log'):
@@ -185,7 +172,7 @@ def load(path, *, require_orca=True):
         raise ValueError('invalid builder.thinking')
     validate_model_policy(b)
     if 'omp_settings' in b:
-        _validate_builder_omp_settings(b['omp_settings'])
+        b['omp_settings'] = _validate_builder_omp_settings(b['omp_settings'])
     if not isinstance(b['max'], int) or b['max'] < 1:
         raise ValueError('builder.max must be positive')
     if not isinstance(b['slots'], list) or not all(isinstance(s, str) for s in b['slots']):

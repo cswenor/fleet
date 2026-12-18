@@ -25,6 +25,7 @@ builder:
   plan_models: {}
   # Optional settings for new Fleet builders only. Under lsp, only these boolean
   # keys are allowed: enabled, diagnosticsOnWrite, diagnosticsOnEdit.
+  # Plain YAML only in omp_settings: no anchors, aliases, merge keys, or tags.
   # omp_settings:
   #   lsp:
   #     enabled: false
