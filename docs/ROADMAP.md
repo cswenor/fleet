@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-550:** The [vendored Fleet skill](../.omp/skills/fleet/SKILL.md#fleet-workflow)
+lists Hestia's mailbox for infrastructure help and non-blocking questions for
+Chris. Secret values stay out of mail; Fleet decision routes are unchanged.
+
 **TASK-547:** Log-mode [`thread send`](design/lane-event-log.md#task-thread-delivery)
 can steer a builder while an unrelated lane holds its lease. The target lane
 still requires an exclusive lease and the same open, live launch before delivery.

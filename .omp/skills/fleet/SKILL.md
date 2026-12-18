@@ -18,6 +18,11 @@ command. `orca` below means the executable selected by the installed orca-cli sk
 not an assumed Linux binary. Load orca-cli/orchestration before native operations.
 Never print credentials, provider identities, environments or sensitive deploy logs.
 
+**Contact:** For infra, models, DNS, tokens, or a non-blocking question for Chris,
+reach Hestia (Chris's assistant) with `orca orchestration send --to run:run_e285f5071e94`.
+Hestia never mails secrets: she installs them as `dev` with mode `0600` and shares
+the path. Never paste secrets into mail. Keep Fleet decisions in their task thread.
+
 ## Project policy precedence
 
 A project's own review policy, `AGENTS.md`, and committed project docs take
