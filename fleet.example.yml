@@ -126,6 +126,8 @@ github:
     review_rounds: 6
     max_finding: 15
     diff_lines: 0
+  # Optional absolute path to stock gh for calls using a Fleet-issued App token.
+  # gh: /absolute/path/to/gh
   # Optional read-budget isolation; explicit existing Builder App credentials.
   # read_auth:
   #   app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git

@@ -35,6 +35,14 @@ class PublicationConfigTests(unittest.TestCase):
         self.assertEqual(self.load({}), expected)
         self.assertEqual(self.load({'mode': 'manual'}), expected)
 
+    def test_app_gh_requires_absolute_executable_path(self):
+        for executable in ('gh', './bin/gh', '', None, 1, '/bin/gh\0'):
+            with self.subTest(executable=executable), self.assertRaisesRegex(ValueError, 'github.gh'):
+                self.path.write_text(yaml.safe_dump(dict(self.raw, github={'gh': executable})))
+                config.load(self.path)
+        self.path.write_text(yaml.safe_dump(dict(self.raw, github={'gh': '/opt/stock gh'})))
+        self.assertEqual(config.load(self.path)['github']['gh'], '/opt/stock gh')
+
     def test_review_verdict_configuration(self):
         for review, expected in ((None, None), ({}, None),
                                  ({'accepted_verdicts': ['PASS']}, ['PASS']),

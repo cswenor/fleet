@@ -78,12 +78,14 @@ class ArmingTests(unittest.TestCase):
         return publication.arm(self.c, 7, HEAD)
 
     def test_pending_checks_do_not_block_builder_only_exact_head_arming(self):
+        self.c['github'] = {'gh': '/trusted/stock-gh'}
         with patch.dict(os.environ, {'GH_TOKEN': 'operator-token', 'GITHUB_TOKEN': 'other-operator',
                                      'GH_ENTERPRISE_TOKEN': 'enterprise-secret', 'REVIEW_PRIVATE_KEY': 'review-key'}):
             result = self.arm()
         self.assertEqual(result['state'], 'armed')
         self.assertEqual(result['arming_actor'], 'project-builder[bot]')
         argv, options = self.executions[0]
+        self.assertEqual(argv[0], '/trusted/stock-gh')
         self.assertEqual(options['env']['GH_TOKEN'], 'fresh-builder-installation-token')
         for name in ('GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'REVIEW_PRIVATE_KEY'):
             self.assertNotIn(name, options['env'])

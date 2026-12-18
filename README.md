@@ -720,8 +720,16 @@ check suite. A replacement that fails remains actionable; legacy statuses are un
 
 ### GitHub read budget and token permissions
 
-Fleet defaults to stock `gh` authentication. To isolate a project's read budget,
-configure an existing GitHub App installation explicitly:
+Fleet defaults to stock `gh` authentication. If `gh` on `PATH` is a project
+shim that substitutes credentials, set `github.gh` in the private Fleet config
+to the absolute path of the stock `gh` executable. Fleet uses that path only
+when it supplies an App token (read authentication or native auto-merge
+arming). It does not retry through `PATH` if the configured executable fails.
+Without this setting, all calls continue to resolve `gh` on `PATH`. Calls that
+use operator authentication, including reads that fall back to it, are unchanged.
+
+To isolate a project's read budget, configure an existing GitHub App
+installation explicitly:
 
 ```yaml
 github:
@@ -748,8 +756,8 @@ each missing permission, e.g. `read_auth App lacks statuses:read`.
 Tokens are cached only in process memory until 60 seconds before expiry, scoped
 by repository, installation, credential file and credential fingerprint. REST and
 GraphQL query reads receive explicit `GH_TOKEN`/`GITHUB_TOKEN` subprocess
-environments, independent of caller or configured root cwd. Parent environments
-and write identities do not change. App unavailability/invalid credentials or
+environments. Parent environments and write identities do not change.
+App unavailability/invalid credentials or
 missing installation grants fall back to stock authentication. Subsequent API
 permission errors and exhausted App budgets remain ordinary read errors/backoff,
 not a switch to the personal pool. Statuses/checks are never silently omitted.
