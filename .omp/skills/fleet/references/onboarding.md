@@ -47,11 +47,20 @@ for processes still running a replaced binary.
 ## Adopting an existing repository
 
 Main preserves existing GitHub, Pad and project policy; do not reseed the
-repository or copy the new-project skeleton over it. Link the checkout to its
-Pad workspace and identify the plan, process notes and first eligible task.
-Copy the Fleet skill and overlay as above. Integrate the
+repository or copy the new-project skeleton over it. Before provisioning,
+verify `main` is the project's actual protected PR target and each lane will
+fetch it as `origin/main`, which Fleet uses for new task branches. If the
+project targets another branch, stop adoption until the project separately
+approves and completes a switch to `main`; the mere existence of `main`
+is not enough.
+
+Link the checkout to its Pad workspace and identify the plan, process notes
+and first eligible task. Copy the Fleet skill and overlay as above. Use the
 [decision-rights template](https://github.com/cswenor/fleet/blob/main/templates/AGENTS.decision-rights.md)
-into the existing instructions, filling the project/Main/review/CI/approval bindings.
+for authority and bindings only; do not copy its legacy command examples
+into `builder.rules_file` or other project instructions. Log mode has no
+`thread reopen` or `restart`: use the generated builder prompt and the
+[log-mode retirement and separate launch procedure](https://github.com/cswenor/fleet/blob/main/docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
 Have the target's `.github/review-policy.md` reference the bundled
 [shared review policy](review-policy.md); record the project's threat model,
 actual CI checks and publication constraints. Land the policy and matching
