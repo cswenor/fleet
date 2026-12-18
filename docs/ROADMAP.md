@@ -1,6 +1,6 @@
 # Fleet roadmap
 
-Single source of truth for fleet Main. Updated 2026-12-14. Owner direction:
+Single source of truth for fleet Main. Updated 2026-12-18. Owner direction:
 **fleet dogfoods its workflow; fleet Main coordinates all remaining phases and
 never implements. Project Alpha Main remains Project Alpha-only after handover.**
 
@@ -134,30 +134,35 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-545:** After a verified `retire --pr`, Main can [launch the next piece on
+**TASK-545 ([#281](https://github.com/cswenor/fleet/pull/281)):** After a
+verified `retire --pr`, Main can [launch the next piece on
 the same ref and in the same slot](main/launch-builders.md#brief-and-launch-builders)
 with `--continue-merged`, when the retired launch recorded same-ref FRESH-READY
 for that PR and a concrete post-merge handoff. The successor uses a separate task
 branch. In-progress Git operations block continuation, even on the prepared
 branch. Ordinary launch, proposals, no-PR retirement and PARK are unchanged.
 
-**TASK-541:** [Private project config](../README.md#supervisor-and-launch) can
+**TASK-541 ([#279](https://github.com/cswenor/fleet/pull/279)):**
+[Private project config](../README.md#supervisor-and-launch) can
 set the three allowed omp LSP toggles for new Fleet builders without changing
 Main or independent review. Fleet rejects unsupported or duplicate keys and
 non-boolean toggles at config load.
 
-**TASK-537:** [Log-mode launch admission](design/lane-event-log.md#cutover-switch)
+**TASK-537 ([#278](https://github.com/cswenor/fleet/pull/278)):**
+[Log-mode launch admission](design/lane-event-log.md#cutover-switch)
 briefly retries a busy lane log during initial admission. The previous builder
 opening its task thread no longer causes an immediate cross-slot refusal.
 Persistent contention or a busy lease during final reservation still withholds
 launch and names the recorded holder when available.
 
-**TASK-538:** Fleet no longer submits inbox reminders to Main or generates
+**TASK-538 ([#277](https://github.com/cswenor/fleet/pull/277)):** Fleet no
+longer submits inbox reminders to Main or generates
 `main_unread_unwakeable` notices. [Bound native waits](main/inbox-wait.md#run-the-bound-wait),
 legacy builder decision wakes and Main liveness are unchanged. Historical
 delivery and lane state remain readable.
 
-**TASK-533:** [Private Fleet configuration](../README.md#github-read-budget-and-token-permissions)
+**TASK-533 ([#276](https://github.com/cswenor/fleet/pull/276)):**
+[Private Fleet configuration](../README.md#github-read-budget-and-token-permissions)
 can point Fleet-issued GitHub App calls at the stock `gh` binary to bypass
 project shims. Operator-authenticated calls and the default `PATH` lookup
 are unchanged.
@@ -580,7 +585,7 @@ Shared rollout is Main-owned.
 | 4 additional projects | Project Beta accepted; further rollout owner-gated | TASK-17 receipts below: merged project policy, real launch/thread/event/retirement and three-project the central host proof. Other candidates remain unapproved. |
 | Usage outcome | Before and after collected; retained local scope only | Fleet TASK-18; [results and coverage limits](metrics.md#after-result--nov-1320-utc). No measured savings. |
 | Guarded builder retirement | Implemented TASK-20; publication receipts retained on Pad/PR | One exit only after publication + exact idle/session proof; shell verified before normal fresh launch. Real scratch retirement/fresh Sol medium and refusal evidence below. |
-| Disposable lane log / legacy retirement | Fleet cut over on 2026-12-13; no other rehearsed project was ready on 2026-12-14 | PLAN-9 / TASK-334; TASK-456 readiness and TASK-457 removal inventory below. Owner decision pending. |
+| Disposable lane log / legacy retirement | All projects with builder lanes run `lane_log: log`; remaining legacy deletion is on hold | PLAN-9 / TASK-334; Evermore TASK-3763; TASK-544 macOS decision below. |
 
 **TASK-275:** Projects can opt into `BASELINE-ONLY` in generated builder
 instructions via [`review.accepted_verdicts`](../README.md#publication-policy).
@@ -658,7 +663,7 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 | TASK-388 | [#161](https://github.com/cswenor/fleet/pull/161): Main's pre-launch `wrong_model` check remains the control; #216 closed unmerged. | TASK-451: legacy dispatch-time provider revalidation. |
 | TASK-372 | [#209](https://github.com/cswenor/fleet/pull/209): [manual receiptless governor PARK repair](main/lane-cutover.md#repair-an-orphaned-governor-park) during quiescent legacy cutover, with the pane absent from a complete Orca roster. | TASK-441: automate safe reconciliation. |
 | TASK-417 | [#172](https://github.com/cswenor/fleet/pull/172): [manual moved-branch PARK workaround](main/launch-builders.md#brief-and-launch-builders); #190 and #218 did not ship. | TASK-453: protect untracked paths (including FIFOs) before explicit moved-branch resume; prove clean exact-SHA resume. |
-| TASK-458 / TASK-476 | [Former-slot cutover](main/lane-cutover.md#verify-former-slots-before-attesting) binds Main’s exact receipt dispositions to canonical claims and checks fresh Orca vacancy under existing leases before scratch import. Ambiguous history withholds. | Main owns Matters and Evermore cutover; TASK-475 separately tracks interrupted replacements. |
+| TASK-458 / TASK-476 | [Former-slot cutover](main/lane-cutover.md#verify-former-slots-before-attesting) binds Main’s exact receipt dispositions to canonical claims and checks fresh Orca vacancy under existing leases before scratch import. Ambiguous history withholds. | Matters and Evermore have cut over; TASK-475 separately tracks interrupted replacements. |
 | TASK-274 | [Bot #95](https://github.com/cswenor/fleet-review-bot/pull/95): GitHub's shared-head check ordering is documented; bot #94 closed unmerged. | TASK-422: prevent stale passing checks for open PRs sharing a head. |
 | TASK-359 / TASK-426 / TASK-427 | [Bot #97](https://github.com/cswenor/fleet-review-bot/pull/97): for pre-upgrade rollback history, use `/rereview` and wait for a fresh pass on the current head even if prior App approval or queue checks are green. No automatic backfill, durable review requirement or native fence shipped; TASK-426 was design-only and bot #103 closed unmerged. | TASK-460: durable full-review requirement; blocks TASK-455 and the deferred TASK-426 fence integration. |
 | TASK-329 | [Bot #74](https://github.com/cswenor/fleet-review-bot/pull/74) documents retained App greens after an exact-head blocker; use `/rereview` and wait for a fresh pass on the current head before merging. Bot #102 closed without a new grant fence. | TASK-455: repair cached greens and omitted-group receipts; also tracks deferred rollback-fence integration. |
@@ -668,41 +673,35 @@ Closed-unmerged PRs are not runtime evidence. Bot PRs below refer to
 
 ### PLAN-9 — Legacy retirement (owner decision pending)
 
-TASK-456 rehearsed imports on read-only copies. None of the five projects
-was ready; a successful import of blocking folds is not vacancy proof.
+**Cutover complete (2026-12-18):** Fleet, Email Sherpa, Muster, mp-web-app,
+Matters, Clear Intent and Evermore all run `lane_log: log`. Fleet cut over on
+2026-12-13 (TASK-334). Evermore was the final project: `elsewhere` TASK-3763
+records the completed import and switch to `serve --no-deliver`, with all eight
+lanes launched on Sol medium. Fleet TASK-535 and TASK-536 supplied claim and
+exit evidence; PLAN-9 records Main's confirmation. TASK-456's read-only
+rehearsal blockers were historical, not the current rollout status. Keep the
+[cutover and rollback runbook](main/lane-cutover.md) and pinned migration tooling.
 
-| Proposed order (not approved) | Rehearsal blockers and owning Main's next step |
-|---|---|
-| 1. Email Sherpa | Both lanes `LEGACY_UNRESOLVED`: drain TASK-632's pending question and prove both exact exits before pane closure; disposition PARK history. |
-| 2. Muster | Both lanes `LEGACY_INPUT_PENDING`: drain pending decisions and steering, prove both exits and disposition two STOPs and PARK history. |
-| 3. mp-web-app | `LEGACY_INPUT_PENDING`: disposition the STOP and older decisions; verify lane 1's pane and prove TASK-290's exit. An empty lane is not exit evidence. |
-| 4. Matters | Preserve former `matters-lane3` receipts, resolve current lanes and STOP/PARK claims, then attest and rehearse a fresh mixed import. |
-| 5. Evermore | Resolve the eight former paths’ unproven exits, drain the four configured lanes and historical decisions, and disposition the active launch-backed PARK and four STOPs before a mixed import. |
+**Legacy deletion remains on hold.** TASK-538 removed legacy Main inbox
+reminders in [#277](https://github.com/cswenor/fleet/pull/277); it did not remove
+builder reply wakes. TASK-539 (builder reply wakes,
+[#280](https://github.com/cswenor/fleet/pull/280), open and unmerged) and TASK-540
+(transition relays, no PR) are parked. TASK-542 (governor and PARK-specific
+transport) and TASK-543 (remaining generic delivery queue and hooks) are
+reserved in that order, not authorized to start.
 
-If the owner approves rollout and sets the order, each owning Main follows the
-[cutover runbook](main/lane-cutover.md):
-quiesce legacy writes, drain native input and decisions, record exact exits
-and claim dispositions, prove configured lanes empty, attest the reviewed
-digest, and verify `import_free` folds and fresh inventory-checked capacity
-before switching.
-Verify the live journal authority, native inbox, supervisor snapshots and
-`watch-pr` after switching, plus Central where configured. Keep pinned rollback
-tooling and private backups. Config-only rollback is available only before any
-log-mode lifecycle write or native, Pad or delivery effect. If either boundary
-was crossed or is uncertain, keep both modes quiescent and reconcile first.
-No rollout or restart approval follows from the rehearsal.
+Log-mode builders are Linux-only; the shipped [macOS builder path](#task-36--macos-host-support)
+still uses legacy mode. Keep it until the owner either explicitly withdraws
+macOS builder support or provides a Mac to prove the TASK-544 design (Pad
+comment `9d24f842`): a real-Mac capability spike, then pinned launch image,
+Darwin process and exit proof, and an observation-only LaunchAgent. The design
+is accepted, not implemented or runtime-verified.
 
-TASK-457 inventories about **5,055 Python LOC** and **35 legacy-only Pad task
-closure candidates**, not approved deletions. Before removing legacy mode, prove
-clean-project slot bootstrap and observation-only service setup on Linux and
-macOS, retain a supported Review Bot provisioning/arming path where used, and
-agree replacements or manual controls for missing legacy behavior. After all
-cutovers and a retention decision, preserve the importer in pinned migration
-tooling and keep historical journal readers and claim provenance. Remove
-legacy wakes/delivery and governor first, then legacy steering, threads, PARK,
-retirement and launch paths; simplify config and docs last. Close legacy-only
-remainders as obsolete only when the relevant paths are removed. Preserve
-shared quota, `watch-pr`, Central and bound Run delivery.
+TASK-457's inventory (about **5,055 Python LOC** and **35 legacy-only Pad task
+closure candidates**) is not an approval to delete. Retain historical readers
+and claim provenance, Review Bot provisioning/arming where used, shared quota,
+`watch-pr`, Central and bound Run delivery. Close legacy-only tasks as obsolete
+only after removing their paths.
 
 ### TASK-256 — One append-only event log per lane
 
@@ -784,8 +783,8 @@ including the launch after guarded restart. Legacy refusal records no dispatch
 intent and sends no builder input.
 TASK-367 adds a legacy Main attestation for the complete claim set after
 guarded retirement and verified vacant slots, and the
-[live cutover and rollback runbook](main/lane-cutover.md). Fleet's later live
-cutover and the remaining project gates are recorded under PLAN-9 above.
+[live cutover and rollback runbook](main/lane-cutover.md). The completed rollout
+and the remaining legacy-deletion gate are recorded under PLAN-9 above.
 TASK-250 and PRs #79/#81 are evidence for replacement, not migration bases.
 
 Main rulings `msg_10131e4e9c16` and `msg_eff670868a8a`: no automatic post-exit
