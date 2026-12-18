@@ -136,8 +136,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 **TASK-541:** [Private project config](../README.md#supervisor-and-launch) can
 set the three allowed omp LSP toggles for new Fleet builders without changing
-Main or independent review. Fleet rejects other keys and non-boolean toggles
-at config load.
+Main or independent review. Fleet rejects unsupported or duplicate keys and
+non-boolean toggles at config load.
+
+**TASK-537:** [Log-mode launch admission](design/lane-event-log.md#cutover-switch)
+briefly retries a busy lane log during initial admission. The previous builder
+opening its task thread no longer causes an immediate cross-slot refusal.
+Persistent contention or a busy lease during final reservation still withholds
+launch and names the recorded holder when available.
 
 **TASK-538:** Fleet no longer submits inbox reminders to Main or generates
 `main_unread_unwakeable` notices. [Bound native waits](main/inbox-wait.md#run-the-bound-wait),

@@ -726,6 +726,30 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
     return folds
 
 
+_LANE_ADMISSION_WAIT = 15
+
+
+def _initial_lane_admission(c, ref, requested, *, resume_parked):
+    """Wait briefly for a readable initial fold before external observations."""
+    deadline = time.monotonic() + _LANE_ADMISSION_WAIT
+    last_busy = None
+    while True:
+        try:
+            folds = _lane_admission(c, ref, requested, resume_parked=resume_parked)
+        except state.SlotBusy as busy:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.1, remaining))
+            if time.monotonic() >= deadline:
+                raise
+            last_busy = busy
+        else:
+            if last_busy is not None and time.monotonic() >= deadline:
+                raise last_busy
+            return folds
+
+
 def _check_parked_item(park, item):
     workspace, task = park.get('pad_workspace_id'), park.get('pad_item_id')
     if not workspace or not task or legacy_pad.item_ids(item) != (workspace, task):
@@ -925,13 +949,10 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'auto_merge': c.get('publication', {}).get('mode') == 'auto_merge',
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
-    # Only the admission scan and reservation need the project lock. The exact
-    # slot lease survives independently through native dispatch and startup.
+    # Reserve once against fresh native inventory; never wait using an old sample.
     with state.lock(c, 'lane-admission', track_holder=False):
         folds = _lane_admission(c, ref, path, selected=path, writer=log, resume_parked=resume_parked)
         _veto_unowned_panes(inventory, folds)
-        # Recheck the already-admitted reports before the first journal write.
-        # Nothing external runs between this check and the dispatch intent.
         _require_fresh_dispatch_quota(c, quota_snapshot)
         reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
@@ -997,8 +1018,11 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
                 lease.enter_context(state.slot_lock(c, slot, wait_seconds=15, operation='launch'))
             if pending := snapshot.pending_dispatches(c).get(slot):
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
-        folds = _lane_admission(c, ref, slot, resume_parked=resume_parked) if logged else None
-        park = folds[slot].released_completion if resume_parked else None
+        park = None
+        if logged:
+            folds = _initial_lane_admission(c, ref, slot, resume_parked=resume_parked)
+            if resume_parked:
+                park = folds[slot].released_completion
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
@@ -1032,7 +1056,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         if logged:
             if not existing:
                 raise ValueError('log mode requires an existing Orca worktree in the configured slot')
-            log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True))
+            log = lease.enter_context(lanelog.locked(c, chosen, wait_seconds=15, existing=True, operation='launch'))
             if Path(chosen).resolve() != Path(chosen):
                 raise ValueError('slot path changed before preparation; launch withheld')
             current = _imported_lane(c, log, chosen)

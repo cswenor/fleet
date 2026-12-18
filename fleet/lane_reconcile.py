@@ -47,7 +47,7 @@ def reconcile(c, slot, launch_id, seq):
         raise ValueError('log-mode reconciliation requires local Linux process proof')
     if slot not in c['builder']['slots'] or str(Path(slot).resolve()) != slot:
         raise ValueError('reconcile requires the exact canonical configured slot path')
-    with lanelog.locked(c, slot, wait_seconds=15, existing=True) as log:
+    with lanelog.locked(c, slot, wait_seconds=15, existing=True, operation='reconcile') as log:
         lane = log.snapshot()
         if not lane.imported or not launch_id or lane.launch_id != launch_id:
             raise ValueError('reconcile requires the exact current imported launch ID')
