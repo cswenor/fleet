@@ -13,7 +13,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'stalled', 'main_down', 'builder_turn_limit')
+                 'stalled', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
@@ -194,9 +194,6 @@ def load(path, *, require_orca=True):
     q['provider'] = b['resolved_model'].split('/')[0]
     q.setdefault('reserve_percent', 10)
     q.setdefault('max_age_seconds', 900)
-    q.setdefault('unknown_alert_cycles', 3)
-    if type(q['unknown_alert_cycles']) is not int or q['unknown_alert_cycles'] < 1:
-        raise ValueError('quota.unknown_alert_cycles must be a positive integer')
     max_age = q['max_age_seconds']
     if (not 0 <= q['reserve_percent'] <= 100
             or type(max_age) not in (int, float) or not 0 < max_age <= sys.float_info.max):
@@ -274,7 +271,8 @@ def load(path, *, require_orca=True):
     # Existing configs may still list retired relays.
     if (not isinstance(events, list) or
             any(not isinstance(event, str) or
-                (event not in URGENT_EVENTS and event not in ('merge_group_failure', 'pr_churn', 'pr_stuck'))
+                (event not in URGENT_EVENTS and
+                 event not in ('merge_group_failure', 'pr_churn', 'pr_stuck', 'main_down'))
                 for event in events) or
             len(set(events)) != len(events)):
         raise ValueError('urgent.events must be a list of distinct supported event names')
@@ -288,8 +286,6 @@ def load(path, *, require_orca=True):
             any(not isinstance(pattern, str) or not pattern.strip() or
                 not Path(pattern).is_absolute() for pattern in patterns)):
         raise ValueError('coordinator.expected_worktree_globs must be a list of nonempty absolute path globs')
-    coordinator.setdefault('liveness_minutes', 5)
-    coordinator.setdefault('unknown_alert_cycles', 3)
     # Retired wake settings still parse for compatibility with existing configs.
     coordinator.setdefault('wake', True)
     coordinator.setdefault('builder_wake', True)
@@ -304,15 +300,6 @@ def load(path, *, require_orca=True):
         value = coordinator[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'coordinator.{key} must be a positive finite number')
-    if type(coordinator['unknown_alert_cycles']) is not int or coordinator['unknown_alert_cycles'] < 1:
-        raise ValueError('coordinator.unknown_alert_cycles must be a positive integer')
-    minutes = coordinator['liveness_minutes']
-    if type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0:
-        raise ValueError('coordinator.liveness_minutes must be a positive finite number')
-    escalation = coordinator.get('escalation_run')
-    if escalation is not None and (not isinstance(escalation, str) or
-                                   not re.fullmatch(r'run_[A-Za-z0-9_-]+', escalation)):
-        raise ValueError('coordinator.escalation_run must be a Run ID or null')
     c.setdefault('hooks', {})
     for name, argv in c['hooks'].items():
         if name not in ('before_launch', 'after_launch', 'event') or not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):

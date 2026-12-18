@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (alert slice):** Fleet removes legacy Main liveness, collection,
+quota and disk alert mail, including queued retries. Snapshots, status, quota
+admission, builder-health and lane-free notices are unchanged.
+
 **TASK-543 (missing-ready slice):** Fleet removes the legacy supervisor's
 `settled, no ready report` fallback and queued retries. Native `ready` and
 `needs-next`, lane-free questions and builder-health checks are unchanged.

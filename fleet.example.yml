@@ -92,7 +92,6 @@ quota:
   max_age_seconds: 900
   refresh_seconds: 180 # Shared across local projects per provider; at most max_age_seconds.
   # cache_scope: separate-pool # Non-secret slug; omit for the default host pool.
-  unknown_alert_cycles: 3 # Consecutive unknown cycles before alerting; starts remain withheld.
 disk:
   path: /
   min_free_gb: 20
@@ -102,12 +101,6 @@ coordinator:
   # Main-owned scratch paths only; absolute fnmatch globs, [] by default.
   # Matches remain visible and relay once as status, never urgent.
   expected_worktree_globs: []
-  # Positive finite minutes of observed shell/crash before main_down.
-  liveness_minutes: 5
-  # Consecutive unknown observations before nonurgent main_unknown.
-  unknown_alert_cycles: 3
-  # Optional additional Run ID receiving Main liveness alerts, not a terminal.
-  escalation_run: null
 interval_seconds: 60
 # Optional stock gh override and read-budget isolation for a Fleet-issued App token.
 # github:
@@ -176,7 +169,7 @@ publication:
 # Native Orca delivers these as question with an explicit [urgent] subject.
 urgent:
   # [] keeps every relay ordinary status.
-  events: [provider_stalled, idle, wrong_model, stray_worktree, stalled, main_down, builder_turn_limit]
+  events: [provider_stalled, idle, wrong_model, stray_worktree, stalled, builder_turn_limit]
 status:
   url: ''
   token_env: FLEET_STATUS_TOKEN
