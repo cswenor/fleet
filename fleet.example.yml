@@ -44,8 +44,6 @@ builder:
   # Positive finite minutes without durable session events (not spinner output).
   stall_minutes: 60
   stall_after_ci_minutes: 20
-  # Positive finite minutes; nonurgent missing-ready fallback, once per launch.
-  ready_report_minutes: 15
   footer: |
     Self-publish small PRs and resolve task-caused CI failures.
     While you own an open PR, MUST keep fleet watch-pr PR armed as an async

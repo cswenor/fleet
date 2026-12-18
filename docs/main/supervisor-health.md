@@ -32,13 +32,9 @@ For a legacy No-PR lane-free notice, a fresh Pad read must match that launch
 identity and confirm the item is done. If it cannot, Fleet keeps the idle
 alert and withholds the lane-free notice. Merge and PARK proofs need no Pad
 status refresh.
-Outside TASK-83's verified idle lane-free case, a settled attempt with
-a verified next-ref handoff but no ready message retains nonurgent
-`settled, no ready report` once per
-launch after `builder.ready_report_minutes` (positive finite, default 15) from
-settlement. For legacy attempts without a settlement timestamp, the timer starts
-at the first verified handoff observation and persists in supervisor state.
-This fallback does not write Pad or authorize/schedule a launch.
+The legacy `settled, no ready report` fallback is retired, including queued
+retries. Native [completion reports](task-threads.md#builder-task-threads)
+and the legacy lane-free and idle checks remain.
 
 Main may declare intentional scratch paths with
 `coordinator.expected_worktree_globs: ['/var/tmp/project-scratch/TASK-*/wt*']`.

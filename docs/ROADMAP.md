@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (missing-ready slice):** Fleet removes the legacy supervisor's
+`settled, no ready report` fallback and queued retries. Native `ready` and
+`needs-next`, lane-free questions and builder-health checks are unchanged.
+
 **TASK-543 (first slice):** Fleet removes the legacy supervisor's PR churn
 mail, including queued retries. Snapshots, `watch-pr` churn telemetry and
 Central's bounded projection are unchanged. Other producers, the generic queue,
@@ -3181,12 +3185,9 @@ return that ID, Pad failures retry only recording, and ambiguous sends refuse
 duplicates. Ready never schedules or launches work. Builder guidance separates
 this final launch decision request from in-task `thread question` and progress/PARK status.
 
-The supervisor closes the completed-idle silence gap with one nonurgent
-“settled, no ready report” status per verified launch/handoff, after
-`builder.ready_report_minutes` (positive finite, default 15). New attempts time
-from settlement; legacy attempts start a persisted timer at first verified
-handoff observation. A ready message ID or replacement launch invalidates a
-queued fallback. Other idle suppression and urgency policy remain unchanged.
+TASK-57 also added a nonurgent `settled, no ready report` fallback for
+verified handoffs, later retired by TASK-543 without changing idle suppression
+or the native completion reports.
 
 Main-approved real source-CLI drill used scratch Run `run_0e0412bd2023`,
 source-bound TASK-52/PR53 evidence and a seeded pre-merge scratch launch timestamp,

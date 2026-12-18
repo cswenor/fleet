@@ -611,14 +611,10 @@ is memoised per launch in supervisor process memory until replacement/restart;
 negative/unknown results retry each cycle. Raw health flags and all other alerts
 are unchanged. The supervisor never writes Pad to establish completion.
 
-Outside the verified idle lane-free case described below, a settled
-canonical result with a verified next-ref handoff but no ready report retains the
-nonurgent `settled, no ready report` status once per launch.
-`builder.ready_report_minutes` is a positive finite number, default 15, measured
-from settlement. For legacy attempts without a settlement timestamp, the timer
-starts at the first verified handoff observation and persists in supervisor state.
-A native ready message ID proves enqueue; absence of an ID is not proof of
-reporting. This fallback neither writes Pad nor schedules a launch.
+Fleet no longer sends the legacy `settled, no ready report` fallback or its
+queued retries. Remove `builder.ready_report_minutes` from older configs; it
+has no effect. Use the native [`thread ready` or `thread needs-next` reports](docs/main/task-threads.md#builder-task-threads)
+for settled work.
 
 Coordinator messages target `run:<id>`; owning builders receive durable terminal
 inbox messages, **not terminal keystrokes**. The service uses the explicitly
@@ -1260,8 +1256,8 @@ park or validated no-PR completion. For legacy no-PR completion, the supervisor
 rechecks that Pad is still done before sending; if the status changed or cannot
 be read, it skips the notice for that cycle and reports why in `lane_free_skipped`.
 No next-ref handoff is needed. An existing ready/needs-next report suppresses
-the `Lane free: … needs next task` question, which replaces generic
-idle/missing-ready relays for that completed launch.
+the `Lane free: … needs next task` question, which replaces the generic
+idle alert for that completed launch.
 Blocked, stalled and unproven idle states never qualify; this is not dispatch.
 Supervisor and builder share the same launch-level pre-send journal under the
 launcher lock. A later `needs-next` returns the existing supervisor message ID;
