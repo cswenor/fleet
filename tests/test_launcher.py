@@ -709,7 +709,10 @@ class RestartTests(unittest.TestCase):
     def test_log_reservation_withholds_on_late_thread_open_contention(self):
         self._back_to_back_launches(late=True)
 
-    def _back_to_back_launches(self, *, late):
+    def test_log_admission_withholds_when_successful_retry_finishes_at_deadline(self):
+        self._back_to_back_launches(late=False, expired_retry=True)
+
+    def _back_to_back_launches(self, *, late, expired_retry=False):
         self._log_mode()
         other = Path(self.directory.name).resolve() / 'other'
         other.mkdir()
@@ -774,19 +777,41 @@ class RestartTests(unittest.TestCase):
                         release.set()
                         opened.result(timeout=5)
 
-                with (patch.object(launcher.time, 'sleep', side_effect=release_during_retry),
+                stock_admission = launcher._lane_admission
+                elapsed = 0.0
+
+                def scan(*args, **kwargs):
+                    nonlocal elapsed
+                    if expired_retry and release.is_set() and elapsed < launcher._LANE_ADMISSION_WAIT:
+                        folds = stock_admission(*args, **kwargs)
+                        elapsed = launcher._LANE_ADMISSION_WAIT
+                        return folds
+                    return stock_admission(*args, **kwargs)
+
+                def sleep(delay):
+                    nonlocal elapsed
+                    release_during_retry(delay)
+                    elapsed += delay
+
+                with (patch.object(launcher, 'time', wraps=launcher.time) as clock,
+                      patch.object(launcher, '_lane_admission', side_effect=scan),
                       patch.object(self, 'collect_native', side_effect=collect) as collect_mock):
+                    clock.sleep.side_effect = sleep
+                    if expired_retry:
+                        clock.monotonic.side_effect = lambda: elapsed
                     code, out, err = self._launch_log_cli('TASK-456', str(other))
-                if late:
+                if late or expired_retry:
                     self.assertEqual(code, 4, err)
                     self.assertIn(f'slot {self.slot} busy: recorded holder: pid {os.getpid()} (thread open)', err)
                     self.assertEqual(other_journal.read_bytes(), initial)
+                    if expired_retry:
+                        collect_mock.assert_not_called()
                 else:
                     self.assertEqual(code, 0, err)
                     self.assertEqual(json.loads(out)['phase'], 'STARTED')
             finally:
                 release.set()
-        self.assertEqual(self.created, 1 if late else 2)
+        self.assertEqual(self.created, 1 if late or expired_retry else 2)
 
     def test_log_launch_withholds_when_an_untracked_slot_lease_stays_busy(self):
         journal = self._log_mode()

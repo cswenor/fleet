@@ -732,16 +732,22 @@ _LANE_ADMISSION_WAIT = 15
 def _initial_lane_admission(c, ref, requested, *, resume_parked):
     """Wait briefly for a readable initial fold before external observations."""
     deadline = time.monotonic() + _LANE_ADMISSION_WAIT
+    last_busy = None
     while True:
         try:
-            return _lane_admission(c, ref, requested, resume_parked=resume_parked)
-        except state.SlotBusy:
+            folds = _lane_admission(c, ref, requested, resume_parked=resume_parked)
+        except state.SlotBusy as busy:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise
             time.sleep(min(0.1, remaining))
             if time.monotonic() >= deadline:
                 raise
+            last_busy = busy
+        else:
+            if last_busy is not None and time.monotonic() >= deadline:
+                raise last_busy
+            return folds
 
 
 def _check_parked_item(park, item):
