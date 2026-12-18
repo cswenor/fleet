@@ -198,12 +198,9 @@ def load(path, *, require_orca=True):
     q['provider'] = b['resolved_model'].split('/')[0]
     q.setdefault('reserve_percent', 10)
     q.setdefault('max_age_seconds', 900)
-    q.setdefault('park_timeout_seconds', 1800)
     q.setdefault('unknown_alert_cycles', 3)
     if type(q['unknown_alert_cycles']) is not int or q['unknown_alert_cycles'] < 1:
         raise ValueError('quota.unknown_alert_cycles must be a positive integer')
-    if not isinstance(q['park_timeout_seconds'], (int, float)) or not 0 < q['park_timeout_seconds'] <= 86400:
-        raise ValueError('quota.park_timeout_seconds must be positive and at most 86400')
     max_age = q['max_age_seconds']
     if (not 0 <= q['reserve_percent'] <= 100
             or type(max_age) not in (int, float) or not 0 < max_age <= sys.float_info.max):

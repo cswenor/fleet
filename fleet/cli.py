@@ -87,9 +87,6 @@ def main():
                              help='Pad task with the recorded claims and dispositions')
     p.add_argument('--digest', required=True, help='SHA-256 shown by lane-cutover claims')
     p.add_argument('--evidence', required=True, help='one-line disposition with exact STOP/PARK IDs and former receipt digests')
-    p = sub.add_parser('park-reconcile', help='Main records evidence to resolve an exact active park next cycle')
-    p.add_argument('--launch', required=True, dest='launch_id')
-    p.add_argument('--evidence', required=True, help='non-secret explicit Main reconciliation evidence')
     p = sub.add_parser('carry', help='Main approves a prerequisite ref on an exact live launch')
     p.add_argument('--slot', required=True)
     p.add_argument('--launch', required=True, dest='launch_id')
@@ -385,10 +382,6 @@ def main():
                 from .dispatcher import reconcile
                 result = reconcile(c, args.slot, args.launch_id, args.evidence, clear_fresh_plan=args.clear_fresh_plan)
             print(json.dumps(result, indent=2))
-            return 0
-        if args.command == 'park-reconcile':
-            from .governor import reconcile
-            print(json.dumps(reconcile(c, args.launch_id, args.evidence), indent=2))
             return 0
         if args.command == 'carry':
             from .dispatcher import carry

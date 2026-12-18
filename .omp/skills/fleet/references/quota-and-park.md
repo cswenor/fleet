@@ -1,9 +1,9 @@
 # Quota, PARK and saved resets
 
-Unknown/stale usage withholds new starts and **never** authorizes PARK/kill/retry.
-Known reserve may cooperatively request PARK of one lowest-priority lane; Fleet
-never injects exit/interrupt/kill. On durable PARK, finish the current step,
-commit/push WIP, write a concrete Pad resume comment, then make
+Unknown/stale usage and known reserve withhold new starts; neither authorizes
+PARK/kill/retry. Current Fleet does not request PARK automatically. Main
+coordinates a cooperative PARK without exit/interrupt/kill input. On durable
+PARK, finish the current step, commit/push WIP, write a concrete Pad resume comment, then make
 `fleet --config CONFIG thread parked REF --resume-note COMMENT_ID` the last lane
 action. In legacy mode, PARK verifies clean tracked files and HEAD against the
 actual origin branch and lists up to 50 preserved untracked paths plus the total.

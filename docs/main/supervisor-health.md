@@ -2,15 +2,9 @@
 
 ## Quota and PARK
 
-Settled canonical attempts are not PARK candidates. A verified retirement plus
-newer guarded slot launch supersedes an obsolete park; unknown incarnation alone
-still blocks. Each new blocked quota episode relays once as ordinary status.
-To resolve an active park explicitly, from Main's configured terminal:
-`fleet --config CONFIG park-reconcile --launch EXACT_ID --evidence 'non-secret proof'`.
-The private append-only receipt takes effect on the next supervisor cycle.
-Inspect `supervisor.json` → `governor.reconciliations[receipt_id]` for
-`consumed`/`ignored`; stale receipts never clear later parks. This is not launch
-admission reconciliation and never authorizes stopping a builder.
+Quota reserve withholds launches; it does not request PARK. Main can coordinate
+[explicit log-mode PARK](../../.omp/skills/fleet/references/quota-and-park.md#disposable-log-mode-park).
+For old governor state, use the [pinned legacy cutover procedure](lane-cutover.md#quiesce-and-retire-under-legacy-authority).
 
 Supervisors and admission commands on the same host and state root share aggregate
 provider observations in `${XDG_STATE_HOME:-$HOME/.local/state}/fleet/_shared/`
@@ -118,9 +112,7 @@ Supervisor liveness alerts do not submit input to Main.
 Fleet does not send decision reminders to builders. Use the bounded
 [task-thread wait](task-threads.md#builder-task-threads) for native replies.
 
-Supervisor PARK holds its slot lease across native proof, file revalidation and
-delivery, without the launcher lock. Lane-free proof/transport also stays outside
-launcher.
+Lane-free proof and transport stay outside the launcher lock.
 Lane-free reservations precede transport; known native IDs are merged under the
 short `needs-next` lock, never by reacquiring the launcher lock. After at most 5s
 of receipt-lock contention, the supervisor journals the known ID as a
