@@ -134,11 +134,16 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-543 (turn-count and worktree notice slice):** Fleet no longer sends
+legacy turn-ceiling or expected/stray worktree notices or queued retries.
+Assistant-turn counts and worktree classification remain visible. Legacy
+delivery queue and event-hook teardown are a separate slice.
+
 **TASK-543 (builder-health flag slice):** Fleet no longer sends legacy health
 flag alerts or retries. Builder health, progress and stall observations remain
-visible. Turn-ceiling, expected/stray worktree notices and native completion
-reports are unchanged. Older entries about health alerts, including startup
-grace and alert recovery, describe historical behavior before this slice.
+visible. Native completion reports are unchanged. The later turn-count and
+worktree slice retired those notices separately. Older entries about health
+alerts, startup grace and alert recovery describe historical behavior.
 
 **TASK-543 (lane-free slice):** Fleet no longer sends legacy lane-free
 requests or their queued retries. Existing native receipts still prevent

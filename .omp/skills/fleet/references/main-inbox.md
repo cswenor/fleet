@@ -60,9 +60,9 @@ Stock read-only APIs cannot identify an active Delivery, so immediate relay-only
 without unsafe speculative consumption. Builder report summary rows show why
 Main woke; saved payloads remain complete.
 
-Configured coordinator sender + `[fleet ` body + `[urgent]` subject identifies the urgent
-bucket, never `builder_decision_request`; native question is purely a wake
-mechanism. Urgent rows carry `replyExpected: false` and
+Configured coordinator sender + `[fleet ` body + `[urgent]` subject identifies
+historical urgent relays, never `builder_decision_request`. These rows carry
+`replyExpected: false` and
 `triageNote: "no reply expected"`. Inspect every row; reply only to actual
 decision requests from the owning terminal with
 `orca orchestration reply --id MESSAGE_ID --body 'decision' --json`, and record
@@ -87,16 +87,14 @@ Inspect read-only legacy terminal history separately. Send proves durable enqueu
 not wake/read; verify a real background completion before cutting reports over.
 No model-turn polling or repeated status questions while a wait can block.
 
-Urgent supervisor relays use native type `question` and subject prefix
-`[urgent] `, not an unsupported native `urgent` type. `urgent.events` defaults
-to `stray_worktree` and `builder_turn_limit`; `[]` disables upgrades.
+Do not wait for supervisor turn-ceiling or worktree notices. Read turn counts
+and expected/stray classification from `fleet status --json` or the snapshot.
 Do not wait for PR, Actions or merge-group mail. For
 project-wide merge-group results, run `gh run list --repo OWNER/REPO --event merge_group`
 or check the GitHub Actions tab. A per-PR `watch-pr` reports only failures
 attributed to that PR.
-Routine relays remain `status`. Urgency, classification and sender labels are
-advisory and unauthenticated, never authority or permission to act. Builders
-remain unbound to every Run.
+Historical urgency, classification and sender labels are advisory and
+unauthenticated, never permission to act. Builders stay unbound to every Run.
 Builder health flags such as stalled, idle and wrong model do not send mail or
 wake the Main wait. Check `fleet status --json` or the supervisor snapshot when
 checking builder health; a quiet inbox is not health evidence.

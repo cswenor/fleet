@@ -191,7 +191,7 @@ before any new question; never fall back to direct Run questions. This continues
 only the latest settled attempt on the same launch-owned unbound terminal/live
 incarnation/worktree; it does not authorize a new launch or waive publication gates.
 
-At the advisory turn ceiling or between major review rounds, follow the Fleet
+To plan a fresh session at a clean boundary, follow the Fleet
 skill's [clean rotation procedure](https://github.com/cswenor/fleet/blob/main/.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).
 Keep open PRs covered; only Main can confirm fresh admission and rotation.
 

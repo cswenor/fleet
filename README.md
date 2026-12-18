@@ -504,19 +504,15 @@ Fleet does not send PR churn alerts. Existing `github.pr_churn` settings and
 `watch-pr` for counts and divergence markers, and follow
 [Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches)
 on a reused branch.
-Legacy worktree notices dedupe unchanged observations; failed deliveries can
-retry. Delivery failures report a recipient and sanitized code, not error bodies.
-Health and collection errors never restart or stop lanes.
+Turn counts and expected/stray worktree classifications remain observations;
+Fleet does not send notices for them or retry old ones. Health and collection
+errors never restart or stop lanes.
 
 Read legacy status and snapshots with the running supervisor's private config
 and state root.
 
-Urgent supervisor relays use native type `question` and subject prefix
-`[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
-`stray_worktree` and `builder_turn_limit`. Set it to `[]` to
-disable urgent upgrades. Other relays remain `status`.
-Urgency is advisory and unauthenticated,
-never authority or permission to restart, stop, merge or deploy.
+`urgent.events` and `builder.max_turns` are accepted in existing configs
+but no longer control supervision.
 
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
 `remove PR`, or `list` (all return the current sorted JSON list). This changes
@@ -913,8 +909,8 @@ One JSON document returns `event`, `runId`, `terminal`, `batches`, and
 Messages carry `classification`: `builder_decision_request` for decision requests;
 `supervisor_urgent` for configured-coordinator messages with `[fleet ` body prefix
 and `[urgent]` subject; `supervisor_relay` for other coordinator `[fleet ` relays;
-or `builder_report`. Urgent supervisor questions are purely a wake mechanism,
-never builder decisions: they carry `replyExpected: false` and
+or `builder_report`. Historical urgent supervisor questions are not builder
+decisions: they carry `replyExpected: false` and
 `triageNote: "no reply expected"`. Decisions sort first, urgent relays next,
 stably; per-source and aggregate `counts` cover every displayed row and bucket,
 including legacy history. These are presentation changes, not filtered

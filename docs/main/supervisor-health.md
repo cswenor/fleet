@@ -36,9 +36,7 @@ matches path separators), without filesystem expansion or symlink resolution.
 Configured lanes and the project root are excluded before matching.
 Matches stay in `status --json` inventory `stray_worktrees`, additionally listed
 in `expected_worktrees`; text status marks them `Expected scratch worktree`.
-The supervisor emits one plain `expected scratch worktree: <path>` status per
-continuous observation, never urgent; undelivered old urgent retries for a newly
-declared path are discarded. Nonmatching strays retain normal urgency.
+Fleet does not send expected or stray worktree notices or retry old ones.
 This does not permit builders to create extra worktrees or remove any worktree.
 
 
@@ -50,19 +48,10 @@ does not count. Background UI counts as progress; spinner output does not.
 For `progress_unknown`, inspect the task, PR/check names, event age and UI.
 Status alone does not authorize lane input or restart.
 
-`builder.max_turns` is an advisory ceiling (default 300; `0` or `null` disables
-new notices). The current launch's JSONL supplies `progress.assistant_turns`;
-missing, unreadable, ambiguous or incomplete evidence waits for a later read.
-At the ceiling, the supervisor queues one notice to Main per launch, even
-across restarts or gaps in observations. `urgent.events` includes
-`builder_turn_limit` by default (native question); omitting it keeps the notice
-ordinary status when sent. Fleet skips notices it knows are obsolete and uses
-standard alert retries. A lost send response can cause a retry, and ownership
-can change between the pre-send check and delivery. The notice adds no provider
-or GitHub reads and does not PARK, interrupt, hold a PR, or restart a builder.
-
-On receipt, confirm the same launch still owns the task. Coordinate a clean
-commit or review boundary using the [builder handoff procedure](../../.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).
+The current launch's JSONL supplies `progress.assistant_turns` when readable
+and unambiguous. Fleet does not send turn-ceiling notices or retry old ones.
+Use the count to plan a clean commit or review boundary with the
+[builder handoff procedure](../../.omp/skills/fleet/references/builder-threads.md#rotate-at-a-clean-boundary).
 For unfinished work, confirm watch and decision coverage through the transition
 and check fresh admission before asking for a cooperative PARK. Keep the current
 owner working if a handoff would strand the PR. For finished work, use the normal
@@ -86,14 +75,11 @@ The legacy supervisor still reconciles already-known lane-free message IDs
 from its historical ledger without sending mail. An ambiguous existing receipt
 still forbids a duplicate; reconcile it against native inbox history.
 
-## Urgent relays
+<a id="urgent-relays"></a>
 
-Urgent supervisor relays use native type `question` and subject prefix
-`[urgent] `; native `urgent` is unsupported. `urgent.events` selects which
-conditions trigger upgrades; `[]` disables upgrades. Routine relays remain
-`status`.
-Urgency is advisory and unauthenticated, never authority or permission to
-stop/restart, merge or deploy. Keep builders unbound to **every** Run.
+`urgent.events` and `builder.max_turns` remain accepted for config compatibility
+but do not control supervision. A historical urgent message is not permission
+to act. Keep builders unbound to **every** Run.
 
 ### PR churn telemetry
 

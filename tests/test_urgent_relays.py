@@ -67,14 +67,12 @@ class UrgentRelayTests(unittest.TestCase):
             'github': {}, 'sent': {}, 'active_alerts': {},
             'pending': [
                 {'key': 'pr_churn:1', 'subject': 'Old churn notice', 'body': 'retry', 'pr': 1},
-                {'key': 'stray:/other:123', 'subject': 'Stray project worktree', 'body': '/other'},
             ],
         })
 
         self.cycle(0)
 
-        self.assertEqual([(event['subject'], recipient) for event, recipient in self.calls],
-                         [('Stray project worktree', 'run:r')])
+        self.assertEqual(self.calls, [])
         self.assertEqual(state.read(self.c, 'snapshot')['github']['prs'][0]['churn'], churn)
 
     def test_large_local_churn_marker_does_not_enter_central_snapshot(self):
@@ -90,26 +88,32 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(pushed['github']['prs'], [{k: v for k, v in pr.items() if k != 'churn'}])
         self.assertEqual(len(pr['churn']['divergence']['files']), 500)
 
-    def test_expected_scratch_is_status_once_and_unmatched_stray_stays_urgent(self):
-        self.s['inventory'].update(stray_worktrees=['/scratch/wt', '/other'],
-                                   expected_worktrees=['/scratch/wt'])
-        self.cycle(0)
-        self.cycle(1)
-        self.assertEqual([(e.get('type', 'status'), e['subject']) for e, _ in self.calls],
-                         [('status', 'expected scratch worktree: /scratch/wt'),
-                          ('question', '[urgent] Stray project worktree')])
-        self.assertEqual(self.calls[1][0]['body'], '/other')
-
-    def test_declaring_scratch_discards_pending_urgent_retry(self):
-        self.s['inventory']['stray_worktrees'] = ['/scratch/wt']
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(0)
-        self.s['inventory']['expected_worktrees'] = ['/scratch/wt']
-        self.cycle(1)
-        self.cycle(2)
-        self.assertEqual([(e.get('type', 'status'), e['subject']) for e, _ in self.calls],
-                         [('status', 'expected scratch worktree: /scratch/wt')])
-        self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
+    def test_worktree_and_turn_observations_do_not_generate_or_retry_notices(self):
+        inventory = self.s['inventory']
+        inventory.update(stray_worktrees=['/scratch/wt', '/other'],
+                         expected_worktrees=['/scratch/wt'])
+        inventory['builders'][0].update(
+            ui_state='working', incarnation_id='incarnation',
+            progress={'launch_id': 'launch', 'task': 'TASK-37', 'assistant_turns': 301})
+        state.write(self.c, 'launches', {'/slot': {
+            'id': 'launch', 'at': 10, 'terminal': 'builder',
+            'terminal_incarnation_id': 'incarnation', 'worktree': {'path': '/slot'},
+        }})
+        queued = [
+            {'key': 'expected:/scratch/wt:123', 'subject': 'Expected scratch', 'body': '/scratch/wt'},
+            {'key': 'stray:/other:123', 'subject': 'Stray worktree', 'body': '/other', 'type': 'question'},
+            {'key': 'builder_turn_limit:launch', 'subject': 'Turn ceiling', 'body': 'retry',
+             'slot': '/slot', 'launch_id': 'launch'},
+        ]
+        for deliver in (False, True):
+            with self.subTest(deliver=deliver):
+                state.write(self.c, 'supervisor', {'github': {}, 'sent': {}, 'active_alerts': {},
+                                                   'pending': queued})
+                _, report = supervisor.cycle(self.c, deliver=deliver)
+                saved = state.read(self.c, 'snapshot')['inventory']
+                self.assertEqual(saved, inventory)
+                self.assertEqual(report['pending'], 0)
+                self.assertEqual(self.calls, [])
 
     def test_new_and_queued_builder_health_notices_stay_silent(self):
         builder = self.s['inventory']['builders'][0]
@@ -128,13 +132,6 @@ class UrgentRelayTests(unittest.TestCase):
                 self.assertEqual(state.read(self.c, 'snapshot')['inventory']['builders'], [builder])
                 self.assertEqual(report['pending'], 0)
         self.assertEqual(self.calls, [])
-
-    def test_stray_urgency_can_be_disabled(self):
-        self.c['urgent'] = {'events': ['wrong_model']}
-        self.s['inventory']['stray_worktrees'] = ['/stray']
-        self.cycle(0)
-        self.assertEqual([(e.get('type', 'status'), e['subject']) for e, _ in self.calls],
-                         [('status', 'Stray project worktree')])
 
     def test_critical_path_list_remains_local_without_inactivity_mail(self):
         state.write(self.c, 'critical-path', [1, 2])
@@ -210,8 +207,7 @@ class UrgentRelayTests(unittest.TestCase):
         self.s['inventory']['stray_worktrees'] = ['/stray']
         observed, _ = self.cycle(2700)
         self.assertEqual(observed['errors'], [])
-        self.assertEqual([(e['type'], e['body'], recipient) for e, recipient in self.calls],
-                         [('question', '/stray', 'run:r')])
+        self.assertEqual(observed['inventory']['stray_worktrees'], ['/stray'])
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
                 self.manage_critical('list', None)
@@ -266,19 +262,7 @@ class UrgentRelayTests(unittest.TestCase):
                     self.assertEqual(saved['inventory']['builders'][0]['flags'], ['idle'])
 
 
-class UrgentConfigAndDeliveryTests(unittest.TestCase):
-    def test_native_type_is_question_only_for_explicit_urgent_events(self):
-        c = {'coordinator': {'terminal': 'main', 'run': 'r'}, 'repo': 'owner/project'}
-        event = {'key': 'stray:/other', 'subject': 'Stray project worktree', 'body': '/other'}
-        with patch.object(supervisor, 'orca') as send:
-            supervisor.enqueue(c, supervisor.urgent_event(c, event), 'run:r')
-            argv = send.call_args.args
-            self.assertEqual(argv[argv.index('--type') + 1], 'question')
-            self.assertEqual(argv[argv.index('--subject') + 1], '[urgent] Stray project worktree')
-            supervisor.enqueue(c, event, 'run:r')
-            argv = send.call_args.args
-            self.assertEqual(argv[argv.index('--type') + 1], 'status')
-
+class ObservationConfigTests(unittest.TestCase):
     def test_existing_idle_threshold_is_strictly_exceeded(self):
         terminal = {'connected': True, 'lastOutputAt': 1000,
                     'projection': {'provider': {'model': 'provider/model'}}}

@@ -98,10 +98,10 @@ class DeliveryTests(unittest.TestCase):
                  'root': directory, 'status': {'url': '', 'token_env': ''}}
             current = sample(pr())
             del current['github']
-            only_supported = 'stray:/scratch:100'
+            other_queued_key = 'other:legacy'
             keys = ('pr:1:checks:relay:10', 'group:42:failure:1:relay:10',
                     'group:43:cancelled:superseded', 'github-budget:1000',
-                    'pr_stuck:1:100', only_supported)
+                    'pr_stuck:1:100', other_queued_key)
             state.write(c, 'supervisor', {
                 'github': {}, 'active_alerts': {},
                 'pending': [{'key': key, 'body': '/scratch', 'pr': 1} for key in keys], 'sent': {},
@@ -116,7 +116,7 @@ class DeliveryTests(unittest.TestCase):
                 _, delivered = supervisor.cycle(c)
             self.assertEqual([(event['key'], recipient) for _, event, recipient in
                               (call.args for call in enqueue.call_args_list)],
-                             [(only_supported, 'run:r')])
+                             [(other_queued_key, 'run:r')])
             hook.assert_called_once_with(['hook'], directory)
             self.assertEqual(delivered['pending'], 0)
 
@@ -141,15 +141,12 @@ class DeliveryTests(unittest.TestCase):
                     {'key': key + ':timeout'},
                     {'key': 'quota:12345:recovery'},
                     {'key': 'park-reconciliation:receipt-id'},
-                    {'key': 'stray:/scratch:100', 'body': '/scratch'},
                 ],
             })
             with patch.object(supervisor.snapshot, 'collect', return_value=current), \
                     patch.object(supervisor, 'enqueue', return_value={}) as enqueue:
                 saved, report = supervisor.cycle(c)
-            self.assertEqual([(event['key'], recipient) for _, event, recipient in
-                              (call.args for call in enqueue.call_args_list)],
-                             [('stray:/scratch:100', 'run:r')])
+            enqueue.assert_not_called()
             self.assertEqual(report['pending'], 0)
             self.assertNotIn('governor', saved)
             ledger = state.read(c, 'supervisor')
@@ -235,8 +232,9 @@ class RetiredAlertConfigTests(unittest.TestCase):
             candidate['coordinator'].update(liveness_minutes=5, unknown_alert_cycles=3,
                                             escalation_run='run_safety')
             candidate['builder']['alert_recovery_cycles'] = 3
-            candidate['urgent']['events'].extend(['main_down', 'pr_churn', 'provider_stalled',
-                                                  'idle', 'wrong_model', 'stalled'])
+            candidate['urgent'] = {'events': ['stray_worktree', 'builder_turn_limit', 'main_down',
+                                              'pr_churn', 'provider_stalled', 'idle', 'wrong_model',
+                                              'stalled']}
             path = Path(directory) / 'fleet.yml'
             path.write_text(yaml.safe_dump(candidate))
             self.assertEqual(config.load(path, require_orca=False)['root'], root)
