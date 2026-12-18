@@ -147,6 +147,26 @@ class PreflightTests(unittest.TestCase):
                     'run cutover on a pinned prior revision (docs/main/lane-cutover.md)'])
                 self.assertFalse((self.root / 'journal').exists())
 
+    def test_cli_malformed_secondary_config_does_not_send_blocked_notice(self):
+        second = self.private('second.yml', 'version: 1\nprivate: FAKE_SECRET: extra\n')
+        plan = self.load({**self.plan_data, 'projects': [
+            *self.plan_data['projects'], {'name': 'second', 'config': str(second)}]})
+        argv = ['fleet', '--config', str(self.config_path), 'orca-restart',
+                '--plan', str(self.plan_path)]
+
+        with (patch('sys.argv', argv), redirect_stdout(StringIO()) as out,
+              redirect_stderr(StringIO()) as err, patch.object(restart, '_caller'),
+              patch.object(restart, '_notify') as notify, patch.object(restart, 'run') as mutation):
+            self.assertEqual(cli.main(), 2)
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual(err.getvalue(),
+                         f'fleet: invalid YAML in {str(second)!r} at line 2, column 21\n')
+        notify.assert_not_called()
+        mutation.assert_not_called()
+        journal = restart.Journal(plan)
+        self.assertFalse(journal.step('preflight'))
+        self.assertFalse(journal.step('restart'))
+
     def test_cli_retained_preflight_explains_secondary_legacy_change_without_restart(self):
         data = {**self.config_data, 'repo': 'owner/second',
                 'coordinator': {'run': 'run-2', 'terminal': 'main-2'}}

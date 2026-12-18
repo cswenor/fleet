@@ -39,6 +39,8 @@ class ConfigStateTests(unittest.TestCase):
         for case, document, location in (
             ('scanner', 'version: 1\nprivate: FAKE_SECRET: extra\n', ' at line 2, column 21'),
             ('reader', 'version: 1\nprivate: FAKE_SECRET\x00\n', ''),
+            ('scalar', 'version: 1\nprivate: !!bool FAKE_SECRET\n', ' at line 2, column 10'),
+            ('escape', 'version: 1\nprivate: "FAKE_SECRET\\U00110000"\n', ''),
         ):
             with self.subTest(case=case):
                 self.path.write_text(document)

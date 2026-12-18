@@ -27,8 +27,26 @@ class LegacyLaneConfigError(ValueError):
                          'run cutover on a pinned prior revision (docs/main/lane-cutover.md)')
 
 
+class ProjectYamlError(Exception):
+    """Redacted project config parse failure, not a schema or preflight blocker."""
+
+
+class _FleetYamlPolicyError(ValueError):
+    """Fleet schema validation performed during YAML composition."""
+
+
 class _FleetYamlLoader(yaml.SafeLoader):
     _path = ()
+
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep=deep)
+        except (AttributeError, IndexError, KeyError, OverflowError, ValueError):
+            # PyYAML's scalar conversions can raise built-ins instead of YAMLError.
+            if not isinstance(node, yaml.ScalarNode):
+                raise
+            raise yaml.constructor.ConstructorError(
+                None, None, 'invalid YAML scalar', node.start_mark) from None
 
     def compose_node(self, parent, index):
         # Check syntax prior to alias resolution and mapping construction.
@@ -44,7 +62,8 @@ class _FleetYamlLoader(yaml.SafeLoader):
                         getattr(event, 'anchor', None) is not None
                         or getattr(event, 'tag', None) is not None
                         or isinstance(event, yaml.ScalarEvent) and event.value == '<<'):
-                    raise ValueError('builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
+                    raise _FleetYamlPolicyError(
+                        'builder.omp_settings does not allow YAML anchors, aliases, merge keys or tags')
             node = super().compose_node(parent, index)
             if isinstance(node, yaml.MappingNode) and (scoped or self._path == ('builder',)):
                 seen = set()
@@ -52,7 +71,7 @@ class _FleetYamlLoader(yaml.SafeLoader):
                     if not isinstance(key, yaml.ScalarNode) or (not scoped and key.value != 'omp_settings'):
                         continue
                     if key.value in seen:
-                        raise ValueError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
+                        raise _FleetYamlPolicyError(f'duplicate YAML key: {".".join((*self._path, key.value))}')
                     seen.add(key.value)
             return node
         finally:
@@ -129,12 +148,15 @@ def require_observation_hooks(c):
 
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
+    text = path.read_text()
     try:
-        c = yaml.load(path.read_text(), Loader=_FleetYamlLoader)
-    except yaml.YAMLError as error:
+        c = yaml.load(text, Loader=_FleetYamlLoader)
+    except _FleetYamlPolicyError:
+        raise
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
         mark = getattr(error, 'problem_mark', None) or getattr(error, 'context_mark', None)
         location = f' at line {mark.line + 1}, column {mark.column + 1}' if mark is not None else ''
-        raise ValueError(f'invalid YAML in {str(path)!r}{location}') from None
+        raise ProjectYamlError(f'invalid YAML in {str(path)!r}{location}') from None
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     lane_log = c.get('lane_log', 'legacy')
