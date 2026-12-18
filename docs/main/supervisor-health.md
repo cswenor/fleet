@@ -127,11 +127,6 @@ of receipt-lock contention, the supervisor journals the known ID as a
 `pending_receipts` entry in its own ledger and reconciles next cycle, never
 resending. Unknown/ambiguous native sends still forbid duplicates.
 
-Builders may end their turn after recording a pending decision and finishing
-unaffected work. On the wake reminder, use the original config for `thread check
-REF`, then `thread wait REF --timeout 600` to read and durably record Main's
-reply before continuing. `thread check` only covers steering, not decisions.
-
 ## Urgent relays
 
 Urgent supervisor relays use native type `question` and subject prefix
