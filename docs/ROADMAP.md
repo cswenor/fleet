@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-547:** Log-mode [`thread send`](design/lane-event-log.md#task-thread-delivery)
+can steer a builder while an unrelated lane holds its lease. The target lane
+still requires an exclusive lease and the same open, live launch before delivery.
+
 **TASK-545 ([#281](https://github.com/cswenor/fleet/pull/281)):** After a
 verified `retire --pr`, Main can [launch the next piece on
 the same ref and in the same slot](main/launch-builders.md#brief-and-launch-builders)
