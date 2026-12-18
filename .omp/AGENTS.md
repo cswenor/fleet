@@ -56,8 +56,9 @@ apply here. Record approvals in the assigned fleet Pad task comments.
   for the same decision. Follow-ups use reply/status in the same pending native
   subthread, not a new direct question. Ordinary progress/PARK reports may still
   raw-send native `status`; FRESH-READY uses `thread ready` below. Reply
-  in-thread and record the ruling on Pad; Main escalates owner-only decisions
-  to the owner. Enqueue is not approval or proof of wake. Pending a decision,
+  in-thread and record the ruling on Pad. Main forwards owner-only decisions
+  only via [Hestia's mailbox](skills/fleet/SKILL.md#contact) and includes that rule
+  in every builder brief. Enqueue is not approval or proof of wake. Pending a decision,
   proceed only with unaffected in-scope work.
 - Unknown is not permission: unknown quota blocks starts, unknown liveness
   forbids stop/retry, ambiguous launch receipts forbid duplicate launches.

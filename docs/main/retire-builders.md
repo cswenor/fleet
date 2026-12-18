@@ -206,8 +206,10 @@ assistant message or a thread result does not prove an empty omitted composer.
    resize/refit it once (do not type), then rerun the same fleet command.
    See [Orca #46409](https://github.com/stablyai/orca/issues/46409).
 
-Neither recovery permits interrupting a working agent. If proof fails, stop and
-escalate to Main/owner. Never send Ctrl-L/Escape to an unproven composer.
+Neither recovery permits interrupting a working agent. If proof fails, stop
+recovery and escalate to Main, who routes owner-only requests through
+[Hestia's mailbox](../../.omp/skills/fleet/SKILL.md#contact).
+Never send Ctrl-L/Escape to an unproven composer.
 No stock CLI terminal resize/refresh command was found; no exit override was added.
 Upstream geometry/resize API changes require an owner decision. See
 [the feature map](../orca-feature-map.md#task-88-post-restart-screen-investigation-2026-11-10).

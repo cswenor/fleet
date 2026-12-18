@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-552:** [Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact) is the
+only route to Chris. Builders still send decisions to their Main via
+`fleet thread question`; Main forwards owner-only requests and records rulings.
+
 **TASK-550:** The [vendored Fleet skill](../.omp/skills/fleet/SKILL.md#fleet-workflow)
 lists Hestia's mailbox for infrastructure help and non-blocking questions for
 Chris. Secret values stay out of mail; Fleet decision routes are unchanged.
