@@ -681,7 +681,7 @@ def _send(c, args):
     caller = steering._main(c)
     matches = []
     for slot in c['builder']['slots']:
-        lane = lanelog.read_snapshot(c, slot)
+        lane = lanelog.observe_snapshot(c, slot)
         if lane.phase == 'STARTED' and lane.ref == args.ref:
             matches.append((slot, lane.launch_id))
     if len(matches) != 1:

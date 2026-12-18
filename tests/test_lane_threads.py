@@ -24,26 +24,7 @@ class LaneThreadTests(unittest.TestCase):
                   'pad_workspace': 'scratch', 'repo': 'owner/project'}
         self.pane = {'handle': 'pane', 'worktreePath': self.slot, 'worktreeId': 'tree',
                      'incarnationId': 'inc', 'connected': True, 'writable': True}
-        key = state.slot_key(self.slot)
-        with lanelog.locked(self.c, self.slot) as log:
-            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
-                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
-            }}, expected_seq=0)
-            log.append('reserve', {'launch_id': 'launch', 'ref': 'TASK-1', 'session_id': 'uuid',
-                       'request': {'worktree': 'tree', 'branch': 'task-1', 'journal_dir': self.slot,
-                                   'argv': ['/bin/omp', '--session-id', 'uuid'], 'pty_process': 'exec-omp',
-                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
-                                   'run': 'run_test', 'pad_workspace': 'scratch',
-                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
-                                   'repo': 'owner/project', 'repo_id': 123}}, expected_seq=1)
-            pending = log.append('dispatch_intent', {'launch_id': 'launch', 'intent': {
-                'mode': 'create', 'slot': key, 'session_id': 'uuid', 'worktree': 'tree',
-            }}, expected_seq=2)
-            log.append('dispatch_accepted', lanelog._native_launch_acceptance(pending, {'terminal': self.pane}),
-                       expected_seq=3)
-            self.lane = log.append('started', {'launch_id': 'launch', 'observed_slot': key, 'observed_seq': 4,
-                                              'observed_session_id': 'uuid', 'proof': {'source': 'journal'}},
-                                   expected_seq=4)
+        self.lane = self.start_lane(self.pane, 'TASK-1', 'launch', 'uuid')
         (tmp / 'scratch_uuid.jsonl').touch()
         # Invalid legacy receipts must never be read or changed.
         for name in ('threads-TASK-1', 'launches', 'needs-next'):
@@ -71,6 +52,29 @@ class LaneThreadTests(unittest.TestCase):
                 'kind': 'merge', 'pr': 42, 'merged_at': self.lane.accepted_at + 120}))
         self.handoff = self.enterContext(patch.object(lane_completion, 'select_handoff', return_value='merged-next'))
         self.delivered = []
+
+    def start_lane(self, pane, ref, launch_id, session_id):
+        slot, tree = pane['worktreePath'], pane['worktreeId']
+        key = state.slot_key(slot)
+        with lanelog.locked(self.c, slot) as log:
+            log.append('import_free', {'observed_slot': key, 'observed_seq': 0, 'evidence': {
+                'disposition': 'NO-LEGACY-OCCUPANCY', 'proof': {'source': 'fixture'},
+            }}, expected_seq=0)
+            log.append('reserve', {'launch_id': launch_id, 'ref': ref, 'session_id': session_id,
+                       'request': {'worktree': tree, 'branch': ref.lower(), 'journal_dir': slot,
+                                   'argv': ['/bin/omp', '--session-id', session_id], 'pty_process': 'exec-omp',
+                                   'authority': {'executable': '/bin/omp', 'file_identity': [1, 2, 3, 4]},
+                                   'run': 'run_test', 'pad_workspace': 'scratch',
+                                   'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
+                                   'repo': 'owner/project', 'repo_id': 123}}, expected_seq=1)
+            pending = log.append('dispatch_intent', {'launch_id': launch_id, 'intent': {
+                'mode': 'create', 'slot': key, 'session_id': session_id, 'worktree': tree,
+            }}, expected_seq=2)
+            log.append('dispatch_accepted', lanelog._native_launch_acceptance(pending, {'terminal': pane}),
+                       expected_seq=3)
+            return log.append('started', {'launch_id': launch_id, 'observed_slot': key, 'observed_seq': 4,
+                                          'observed_session_id': session_id, 'proof': {'source': 'journal'}},
+                              expected_seq=4)
 
     def receipt(self):
         path, = Path(self.c['_state']).glob('slot-*-thread-*.json')
@@ -1011,6 +1015,32 @@ class LaneThreadTests(unittest.TestCase):
         self.assertEqual(self.thread('check', ack=first['token'])['messages'], [second])
         self.assertEqual(self.thread('check', ack=second['token'])['messages'], [])
         self.assertEqual(self.thread('check', ack=None)['messages'], [])
+
+    def test_cli_steers_only_with_the_target_lane_lease(self):
+        self.thread('open')
+        other = Path(self.slot, 'other')
+        other.mkdir()
+        self.start_lane(self.pane | {'worktreePath': str(other), 'worktreeId': 'other-tree',
+                                    'handle': 'other-pane', 'incarnationId': 'other-inc'},
+                        'TASK-2', 'other-launch', 'other-uuid')
+        self.c['builder']['slots'].insert(0, str(other))
+        with (patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'main'}),
+              patch.object(lane_threads.steering, 'request', return_value={
+                  'run': {'id': 'run_test', 'coordinator_handle': 'main'}}),
+              patch('fleet.config.load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', 'send', 'TASK-1', '--body', 'Hold edits'])):
+            with (state.slot_lock(self.c, str(other), existing=True),
+                  redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+                self.assertEqual(cli.main(), 0, err.getvalue())
+            sent = json.loads(out.getvalue())
+            with (state.slot_lock(self.c, self.slot, existing=True),
+                  patch.object(state.time, 'monotonic', side_effect=[0, 15]),
+                  redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+                self.assertEqual(cli.main(), 4)
+                self.assertIn(f'slot {self.slot} busy:', err.getvalue())
+                self.assertEqual(out.getvalue(), '')
+        self.assertEqual([msg['--to'] for msg in self.delivered], ['pane'])
+        self.assertEqual(self.thread('check', ack=None)['messages'], [sent])
 
     def test_cli_routes_disposable_threads_and_keeps_pr_flag_log_only(self):
         with patch('fleet.config.load', return_value=self.c), redirect_stdout(StringIO()) as out:

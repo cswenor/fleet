@@ -30,9 +30,11 @@ The dispatcher holds the slot lease from intent through native input and its
 outcome. This excludes reconcile while the command owns the lease; acquiring it
 after a crash does not prove that a subprocess or an enqueued native request
 cannot still take effect. Do not hold a project admission or shared ledger lock
-over native I/O. Readers take the same slot lease for a consistent prefix. A busy read is
-unavailable, not `FREE`. If spanning several observations to make an actionable
-claim, revalidate the relevant sequence and attempt before acting. Reconciliation
+over native I/O. Readers take the same slot lease for a consistent prefix except
+for steering target discovery, which only reads committed records to find a
+candidate. A busy leased read is unavailable, not `FREE`. If spanning several
+observations to make an actionable claim, revalidate the relevant sequence and
+attempt before acting. Reconciliation
 must acquire the lease, establish exact evidence, and append the resolution; it
 must not infer a result from absence, timeout, or handle identity alone.
 
@@ -597,8 +599,10 @@ and write are not atomic: a prior write that lands after the absence check is
 outside this guarantee. Retrying the same ruling in that window can duplicate
 its comment. Native replies may wake the builder, but enqueue does not prove
 wake. Keep a bounded asynchronous decision wait armed.
-Main can use `thread send` for normal steering. `thread check` lists exact-attempt
-steering receipts in send order as JSON lines; acknowledge only after processing.
+Main can use `thread send` for normal steering even when an unrelated lane holds
+its lease. The unique matching launch is rechecked under its own exclusive
+lease before proof or delivery. `thread check` lists exact-attempt steering
+receipts in send order as JSON lines; acknowledge only after processing.
 Neither command types into the pane. `thread reopen`, `stop` and `pending`
 remain unavailable. Before planned Main rebinds, use the
 [per-builder decision drain](../main/task-threads.md#log-mode-decision-drain-before-rebind).
