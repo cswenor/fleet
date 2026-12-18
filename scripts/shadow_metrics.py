@@ -43,7 +43,8 @@ def check_runs(repo, head):
 
 
 def record(summary, head, enrolled):
-    matches = [(match[1], line[match.end():]) for line in (summary or "").splitlines()
+    # JSON strings can contain literal Unicode line separators, but not LF.
+    matches = [(match[1], line[match.end():]) for line in (summary or "").split("\n")
                if (match := MARKER.match(line))]
     if not matches:
         return None  # The App also publishes neutral checks without a measurement.

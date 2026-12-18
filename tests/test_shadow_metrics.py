@@ -22,7 +22,7 @@ def run(check_id, pr, verdict, *, second=0, head=HEAD, round_index=1, **fields):
     return {"id": check_id, "name": "codex-review-shadow", "app": {"slug": APP},
             "head_sha": head, "status": "completed", "completed_at": f"2026-12-18T19:18:{second:02}Z",
             "output": {"summary": f"Advisory measurement only.\n\nshadow-measurement-v{version}: "
-                                  + json.dumps(record)}}
+                                  + json.dumps(record, ensure_ascii=False)}}
 
 
 def response(*pages):
@@ -66,7 +66,7 @@ class ShadowMetricsTests(unittest.TestCase):
 
     @patch("scripts.shadow_metrics.subprocess.run")
     def test_v2_truncated_findings_and_multiple_enrolled_heads(self, gh):
-        findings = [{"id": "F1", "severity": "blocking", "category": "correctness", "title": "Lost update"}]
+        findings = [{"id": "F1", "severity": "blocking", "category": "correctness", "title": "Lost\u2028update"}]
         gh.side_effect = [response([run(100, 1, "block", version=2)]), response([
             run(101, 1, "block", head=SECOND_HEAD, round_index=4, version=2,
                 blocking_finding_count=3, blocking_findings=findings, blocking_findings_truncated=True),
