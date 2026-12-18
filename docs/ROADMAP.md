@@ -704,9 +704,10 @@ reserved in that order, not authorized to start.
 
 **TASK-564:** Builder hosts are Linux-only. Existing macOS installs remain on
 their prior pin. A legacy Linux project must [cut over on the pinned path](main/lane-cutover.md)
-before upgrading, reinstalling or renaming with current Fleet. Repo renames
-require vacant log lanes and observation-only supervision. The
-accepted TASK-544 design (Pad comment `9d24f842`) needs an owner-provided Mac
+before upgrading, reinstalling or renaming with current Fleet. Log-mode
+renames are held until TASK-567 supplies a reviewed observation-only procedure.
+
+The accepted TASK-544 design (Pad comment `9d24f842`) needs an owner-provided Mac
 for a capability spike and acceptance: pinned launch image, Darwin process and
 exit proof, and an observation-only LaunchAgent. No implementation or Mac
 runtime proof has shipped.

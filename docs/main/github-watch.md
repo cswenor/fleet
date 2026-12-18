@@ -48,8 +48,8 @@ a restart of the project supervisor before re-arming. With owner approval, use
 repository; check the project binding. Only a resolved App permits direct PR
 reads, and the PR's base repository must have the verified ID. Do not rename or
 transfer the repository or reassign its slug while Fleet is watching it.
-Follow the [rename and cutover procedure](installation.md#repo-moved-or-renamed)
-before changing the slug or owner. `status` reuses fresh shared GitHub data while
+See the [rename hold](installation.md#repo-moved-or-renamed) before changing
+the slug or owner. `status` reuses fresh shared GitHub data while
 still refreshing local health/quota; admission remains independent.
 Unchanged armed PRs double their interval to a 300-second cap, resetting on change.
 `fleet status` / JSON `github_usage` shows top hourly process consumers (60-second

@@ -119,7 +119,7 @@ For isolated log-mode probes, see [disposable reconcile](main/retire-builders.md
 [Use and reconcile the sanctioned emergency stop](main/steer-builders.md#emergency-lane-stop-task-89-source-only).
 
 ### Repo moved or renamed
-[Migrate a renamed repository without losing live receipts](main/installation.md#repo-moved-or-renamed).
+[Hold the rename and preserve live receipts](main/installation.md#repo-moved-or-renamed).
 
 ### Waiting and inboxes
 [Run the bound Main wait](main/inbox-wait.md#run-the-bound-wait) or [watch a builder PR](main/github-watch.md#keep-the-builder-watch-armed).

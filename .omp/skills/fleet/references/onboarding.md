@@ -11,8 +11,9 @@ and disposition legacy state with the
 [pinned prior Fleet revision](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority),
 then finish the cutover before using current Fleet.
 
-**Rename only:** keep the active Fleet pin. Skip the copy and package commands
-below and use the [log-mode rename runbook](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed).
+**Rename only:** keep the active Fleet pin and skip the copy and package
+commands below. [Log-mode renames are held](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed)
+pending a reviewed procedure.
 
 Preserve the project's decision rights, local customization and lane history.
 Owner chooses the project and rollout. No public registry publication without

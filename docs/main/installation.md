@@ -199,49 +199,17 @@ the new project. Fleet never moves or merges the retired state automatically.
 
 ### Repo moved or renamed
 
-**Linux log mode only.** Keep the active Fleet pin for a rename; do not copy
-the skill or replace the package. Verify the installer and new unit resolve
-to that same build. If still in legacy mode (including an omitted setting),
-hold the rename. Use the [pinned cutover](lane-cutover.md)
-under the old identity to disposition legacy work before proceeding. If GitHub
-already moved the repo and outstanding work cannot be retired under its recorded
-identity, stop and escalate to Fleet Main; do not rewrite receipts.
+A project in `lane_log: legacy` (including an omitted setting) must not use
+current Fleet for a rename. Follow the [pinned cutover](lane-cutover.md) under
+the old identity first. If GitHub already moved the repo, preserve receipts
+and ask Fleet Main for disposition; do not rewrite the recorded identity.
+
+**Log-mode renames are held pending TASK-567.** Keep the active Fleet pin.
+Do not copy the skill, replace the package, move state, or reinstall a
+supervisor for a rename. The [old rename commands](https://github.com/cswenor/fleet/blob/b4e82660f2c3b2a1da9dc1c3eff99fdf2913a796/docs/main/installation.md#repo-moved-or-renamed)
+are historical legacy instructions, not a supported log-mode procedure.
 
 `status` reports `repo moved/renamed` when GitHub's `full_name` differs from
 configured `repo` (case-insensitive). A redirect or unavailable identity is
 not proof that the destination is the same repository. Fleet does not
 rewrite configuration or re-key state automatically.
-
-1. With owner approval, freeze new launches. Before the GitHub rename, finish
-   or durably park work, settle threads and use [guarded log-mode retirement](../design/lane-event-log.md#disposable-log-mode-retire-and-launch)
-   on every active launch under the old slug. Require all configured lanes
-   `FREE` with inventory-checked vacancy and no unresolved lifecycle effects.
-   Finish builder PRs and their watches. Record the GitHub repository ID and
-   verify a distinct, unused state path and unit name on a host meeting the
-   [new log-unit prerequisites](../../README.md#supervisor-and-launch).
-   Freeze remaining Fleet writers, then stop and disable only the old unit:
-   `systemctl --user disable --now fleet-OLDOWNER-NAME.service`.
-2. Rename or transfer on GitHub, then verify the canonical new name and the
-   unchanged repository ID. Keep private backups. Move the real state directory under
-   `${XDG_STATE_HOME:-$HOME/.local/state}/fleet/` from `OLDOWNER--NAME` to
-   `NEWOWNER--NAME`; refuse an existing destination, including a symlink.
-   Preserve the journals and locks together. Keep an old-path compatibility
-   symlink if historical receipts reference absolute artifact paths there;
-   the configured new path must remain a real directory.
-3. Set private `repo:` to the canonical name, keeping `lane_log: log`, slot
-   paths and Pad binding. Update `origin` in the project root and each lane
-   with `git remote set-url origin NEW_URL`, preserving transport and other
-   remotes.
-4. Install the distinct new unit with `fleet --config CONFIG install-service`
-   **without `--deliver`**, retaining the private `--environment-file PATH`
-   if used. Never run both project supervisors. If the project already
-   publishes to Central, coordinate the approved new slug's Central
-   allowlist and token binding. Restore `--push-status` in an `ExecStart`
-   override that keeps all installer arguments, including `serve --no-deliver`
-   and the pinned state home. Reload and restart only the new unit; require
-   a fresh Central snapshot for the new slug before thawing.
-5. Verify effective `serve --no-deliver`, a fresh local snapshot for the new
-   slug and same repository ID, and `status --json` with no errors and
-   inventory-checked free lanes. Only then remove the obsolete unit and its
-   own drop-ins, reload the user manager and thaw launches. If any check
-   fails, keep launches frozen and reconcile before retrying.
