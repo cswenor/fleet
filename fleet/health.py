@@ -125,39 +125,27 @@ def omp_ui(text):
         return 'background'
     return 'working' if current_footer else 'unknown'
 
-def main_wake_proof(c):
-    """Positive own-Run, exact-pane OMP idle proof; never infer idle screenlessly."""
-    return _wake_proof(c, c['coordinator']['terminal'], c['coordinator']['run'])
-
-
 def builder_wake_proof(c, launch, slot):
     """Require the authoritative lane incarnation and an unbound, idle OMP pane."""
-    return _wake_proof(c, launch['terminal'], launch=launch, slot=slot)
-
-
-def _wake_proof(c, handle, run_id=None, *, launch=None, slot=None):
+    handle = launch['terminal']
     terminal = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
     keys = ('handle', 'incarnationId', 'worktreeId', 'tabId', 'leafId')
     if (terminal.get('handle') != handle or not all(terminal.get(k) for k in keys)
             or terminal.get('connected') is not True or terminal.get('writable') is not True
             or terminal.get('orphaned') or terminal.get('agentIdentity') != 'omp'):
-        raise ValueError('Main terminal identity unproven')
-    if launch is not None:
-        worktree = launch.get('worktree', {})
-        if (not launch.get('terminal_incarnation_id')
-                or terminal['incarnationId'] != launch['terminal_incarnation_id']
-                or not worktree.get('id') or worktree.get('path') != slot
-                or terminal['worktreeId'] != worktree['id']):
-            raise ValueError('Builder launch identity unproven')
+        raise ValueError('Builder terminal identity unproven')
+    worktree = launch.get('worktree', {})
+    if (not launch.get('terminal_incarnation_id')
+            or terminal['incarnationId'] != launch['terminal_incarnation_id']
+            or not worktree.get('id') or worktree.get('path') != slot
+            or terminal['worktreeId'] != worktree['id']):
+        raise ValueError('Builder launch identity unproven')
     binding = orca(c, 'orchestration', 'run-current', '--from', handle)
-    if launch is not None:
-        if 'run' not in binding or binding['run'] is not None:
-            raise ValueError('Builder terminal is Run-bound')
-    elif (binding.get('run') or {}).get('id') != run_id:
-        raise ValueError('Main Run binding unproven')
+    if 'run' not in binding or binding['run'] is not None:
+        raise ValueError('Builder terminal is Run-bound')
     processes = orca(c, 'worktree', 'ps')
     if processes.get('truncated') or processes.get('hostScope', {}).get('omittedHostIds'):
-        raise ValueError('Main pane inventory incomplete')
+        raise ValueError('Builder pane inventory incomplete')
     pane = terminal['tabId'] + ':' + terminal['leafId']
     agents = [a for w in processes['worktrees'] if w.get('worktreeId') == terminal['worktreeId']
               for a in w.get('agents', []) if a.get('paneKey') == pane and not a.get('parentPaneKey')]
@@ -165,18 +153,18 @@ def _wake_proof(c, handle, run_id=None, *, launch=None, slot=None):
             or agents[0].get('state') not in ('idle', 'done') or agents[0].get('interrupted')
             or (agents[0].get('programStatus') is not None
                 and agents[0]['programStatus'].get('state') not in ('idle', 'done'))):
-        raise ValueError('Main exact pane is not idle')
+        raise ValueError('Builder exact pane is not idle')
     screen = orca(c, 'terminal', 'read', '--terminal', handle, '--screen')['terminal']
     if screen.get('source') == 'screen-unavailable':
-        raise ValueError('Main screen unavailable')
+        raise ValueError('Builder screen unavailable')
     ui = omp_ui('\n'.join(screen.get('tail', [])))
     if ui != 'idle':
-        raise ValueError('Main composer state: ' + ui)
+        raise ValueError('Builder composer state: ' + ui)
     current = orca(c, 'terminal', 'show', '--terminal', handle)['terminal']
     if (any(current.get(k) != terminal[k] for k in keys)
             or current.get('connected') is not True or current.get('writable') is not True
             or current.get('orphaned') or current.get('agentIdentity') != 'omp'):
-        raise ValueError('Main terminal identity changed')
+        raise ValueError('Builder terminal identity changed')
     return {'terminal': handle, 'incarnation_id': terminal['incarnationId'],
             'worktree': terminal['worktreeId'], 'pane': pane,
             'ui': ui, 'composer': 'empty', 'source': screen.get('source'),

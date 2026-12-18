@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-538:** Fleet no longer submits inbox reminders to Main or generates
+`main_unread_unwakeable` notices. [Bound native waits](main/inbox-wait.md#run-the-bound-wait),
+legacy builder decision wakes and Main liveness are unchanged. Historical
+delivery and lane state remain readable.
+
 **TASK-533:** [Private Fleet configuration](../README.md#github-read-budget-and-token-permissions)
 can point Fleet-issued GitHub App calls at the stock `gh` binary to bypass
 project shims. Operator-authenticated calls and the default `PATH` lookup

@@ -579,30 +579,17 @@ project Run and optional `coordinator.escalation_run` (a bare Run ID such as
 Configure an independently attended escalation Run: alerting only the dead Main's
 own Run cannot ensure anyone notices. Delivery means durable enqueue, not wake/read.
 
-`coordinator.wake` (boolean, default true) is a narrow Main-only input exception:
-read-only peek of its own Run, actionable unread age ≥ `wake_after_seconds` (default 120)
-and positive bound-Run/exact-pane idle OMP + empty composer proof permit a fixed
-inbox reminder. No working/background UI, draft, dialog, unknown
-identity or unavailable screen is permitted. Null restored `programStatus` needs
-idle/done agent state, no interrupt and every remaining proof. Actionable means
-native question/escalation: the decision/urgent classes in `fleet wait`. Status-only
-backlogs never wake or relay. Unsafe states relay nonurgent
-`main_unread_unwakeable` to the escalation Run only after the oldest actionable
-message reaches `unwakeable_after_seconds` (default 900), once per actionable set.
-`wake_cooldown_seconds` (default 600) limits each actionable set; all three durations
-must be positive finite numbers. New status messages change neither age nor
-cooldown/relay dedupe. A valid capped 100-row oldest-first prefix can still wake
-Main for observed actionable mail; restart capture remains incomplete at that cap. Attempts are
-journaled before input in `supervisor.json` → `main_wakes`, with metadata and
-screen hash, not raw screen contents. Attempt/signature lists retain 200 entries.
-`--no-deliver` never inputs; peeks never consume or acknowledge Main mail.
+The supervisor does not send inbox reminders to Main. Use the
+[bound `fleet wait`](docs/main/inbox-wait.md#run-the-bound-wait) for native mail.
+Existing `coordinator.wake` and `wake_after_seconds` settings are accepted for
+config compatibility but no longer control supervision.
 
-`coordinator.builder_wake` (boolean, default true) separately permits a fixed
+In legacy mode, `coordinator.builder_wake` (boolean, default true) permits a fixed
 decision reminder for a current, open builder attempt. Native status mail must
 match its unique pending-question subthread, configured Main sender/Run,
 builder recipient and `Re: <question subject>`; unread/read state alone is not
 reply evidence. The lane must match the authoritative launch's worktree and
-terminal incarnation, remain unbound to any Run, and pass the same exact-pane
+terminal incarnation, remain unbound to any Run, and pass exact-pane
 idle/empty-composer proof. `--no-deliver` never inputs.
 The reminder requires `thread check`, then `thread wait --timeout 600` with the
 supervisor's absolute, printable loaded config path (shell-quoted); an unproven
