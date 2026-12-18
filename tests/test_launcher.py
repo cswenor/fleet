@@ -709,7 +709,10 @@ class RestartTests(unittest.TestCase):
     def test_log_reservation_retries_without_holding_project_admission_during_wait(self):
         self._back_to_back_launches(late=True)
 
-    def _back_to_back_launches(self, *, late):
+    def test_log_reservation_refuses_if_host_disappears_during_contention(self):
+        self._back_to_back_launches(late=True, omitted_host=True)
+
+    def _back_to_back_launches(self, *, late, omitted_host=False):
         self._log_mode()
         other = Path(self.directory.name).resolve() / 'other'
         other.mkdir()
@@ -717,7 +720,9 @@ class RestartTests(unittest.TestCase):
         self.c['builder']['slots'].append(str(other))
         self.s['inventory']['worktrees'].append({'path': str(other), 'id': 'other-tree'})
         self.s['inventory']['builders'] = []
-        self._log_mode(str(other))
+        other_journal = self._log_mode(str(other))
+        initial = other_journal.read_bytes()
+        stock_collect = health.collect
 
         def native(c, *args):
             if args[:4] == ('terminal', 'create', '--worktree', 'id:other-tree'):
@@ -756,9 +761,12 @@ class RestartTests(unittest.TestCase):
                 opened = pool.submit(open_thread)
                 self.assertTrue(holding.wait(5), 'thread open did not reach Pad under the lease')
 
-            def collect(_):
+            def collect(c):
                 if late and collect_mock.call_count == 2:
                     start_open()
+                if omitted_host and release.is_set():
+                    with patch.object(health, 'orca', return_value={'hostScope': {'omittedHostIds': ['host']}}):
+                        return stock_collect(c)
                 return self.s['inventory']
 
             try:
@@ -776,11 +784,16 @@ class RestartTests(unittest.TestCase):
                 with (patch.object(launcher.time, 'sleep', side_effect=release_during_retry),
                       patch.object(self, 'collect_native', side_effect=collect) as collect_mock):
                     code, out, err = self._launch_log_cli('TASK-456', str(other))
-                self.assertEqual(code, 0, err)
-                self.assertEqual(json.loads(out)['phase'], 'STARTED')
+                if omitted_host:
+                    self.assertEqual(code, 2, err)
+                    self.assertIn('Orca inventory omits hosts', err)
+                    self.assertEqual(other_journal.read_bytes(), initial)
+                else:
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(json.loads(out)['phase'], 'STARTED')
             finally:
                 release.set()
-        self.assertEqual(self.created, 2)
+        self.assertEqual(self.created, 1 if omitted_host else 2)
 
     def test_log_launch_withholds_when_an_untracked_slot_lease_stays_busy(self):
         journal = self._log_mode()

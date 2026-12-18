@@ -729,24 +729,19 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
 _LANE_ADMISSION_WAIT = 15
 
 
-@contextmanager
-def _launch_lane_scan(c, ref, requested, *, writer=None, resume_parked=False):
-    """Retry a contended fold without sleeping under the project admission lock."""
+def _retry_slot_busy(attempt):
+    """Retry pre-reservation contention with no project lock held while waiting."""
     deadline = time.monotonic() + _LANE_ADMISSION_WAIT
     while True:
-        admission = state.lock(c, 'lane-admission', track_holder=False) if writer else nullcontext()
-        with admission:
-            try:
-                folds = _lane_admission(c, ref, requested, selected=requested if writer else None,
-                                        writer=writer, resume_parked=resume_parked)
-            except state.SlotBusy:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise
-            else:
-                yield folds
-                return
-        time.sleep(min(0.1, remaining))
+        try:
+            return attempt()
+        except state.SlotBusy:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.1, remaining))
+            if time.monotonic() >= deadline:
+                raise
 
 
 def _check_parked_item(park, item):
@@ -936,7 +931,7 @@ def _require_fresh_dispatch_quota(c, quota_snapshot):
             raise ValueError(f"launch withheld: {prefix}{report['provider']} usage unavailable or stale")
 
 
-def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session_dir, executable_id,
+def _dispatch_logged(c, log, w, ref, nonce, session_id, argv, session_dir, executable_id,
                      command, item, repo_id, *, quota_snapshot, resume_parked=False):
     path = w['path']
     intent = {'mode': 'create', 'slot': state.slot_key(path),
@@ -948,15 +943,20 @@ def _dispatch_logged(c, log, w, inventory, ref, nonce, session_id, argv, session
                'auto_merge': c.get('publication', {}).get('mode') == 'auto_merge',
                'pad_workspace_id': item.get('workspace_id'), 'pad_item_id': item.get('id'),
                'authority': {'executable': argv[0], 'file_identity': executable_id}}
-    # Only the admission scan and reservation need the project lock. The exact
-    # slot lease survives independently through native dispatch and startup.
-    with _launch_lane_scan(c, ref, path, writer=log, resume_parked=resume_parked) as folds:
-        _veto_unowned_panes(inventory, folds)
-        # Recheck the already-admitted reports before the first journal write.
-        # Nothing external runs between this check and the dispatch intent.
-        _require_fresh_dispatch_quota(c, quota_snapshot)
-        reserved = log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
+    def reserve():
+        # A contended scan invalidates this sample. Refresh it outside the
+        # project lock on every attempt; only the fold and reserve are serialized.
+        inventory = health.collect(c)
+        if _exact_tree(inventory, path)['id'] != w['id']:
+            raise ValueError('slot worktree identity changed during preparation; launch withheld')
+        with state.lock(c, 'lane-admission', track_holder=False):
+            folds = _lane_admission(c, ref, path, selected=path, writer=log, resume_parked=resume_parked)
+            _veto_unowned_panes(inventory, folds)
+            _require_fresh_dispatch_quota(c, quota_snapshot)
+            return log.append('reserve', {'launch_id': nonce, 'ref': ref, 'session_id': session_id,
                                           'request': request}, expected_seq=folds[path].seq)
+
+    reserved = _retry_slot_busy(reserve)
     pending = log.append('dispatch_intent', {'launch_id': nonce, 'intent': intent}, expected_seq=reserved.seq)
     try:
         result = orca(c, 'terminal', 'create', '--worktree', 'id:' + w['id'], '--title', ref + ' builder',
@@ -1021,9 +1021,9 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
         park = None
         if logged:
-            with _launch_lane_scan(c, ref, slot, resume_parked=resume_parked) as folds:
-                if resume_parked:
-                    park = folds[slot].released_completion
+            folds = _retry_slot_busy(lambda: _lane_admission(c, ref, slot, resume_parked=resume_parked))
+            if resume_parked:
+                park = folds[slot].released_completion
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
@@ -1339,10 +1339,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
             # Finish the slower Main proof before sampling native lane
             # membership for the local reservation.
             _require_log_main(c)
-            native = health.collect(c)
-            if _exact_tree(native, chosen)['id'] != w['id']:
-                raise ValueError('slot worktree identity changed during preparation; launch withheld')
-            outcome = _dispatch_logged(c, log, w, native, ref, nonce, session_id, argv,
+            outcome = _dispatch_logged(c, log, w, ref, nonce, session_id, argv,
                                        session_dir, executable_id, command, item, repo_id,
                                        quota_snapshot=fresh, resume_parked=resume_parked)
             orca(c, 'worktree', 'set', '--worktree', 'id:' + w['id'], '--workspace-status',
