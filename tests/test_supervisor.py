@@ -438,15 +438,16 @@ class RetiredAlertConfigTests(unittest.TestCase):
     def test_existing_alert_settings_do_not_prevent_config_load(self):
         with tempfile.TemporaryDirectory() as directory:
             candidate = yaml.safe_load(Path('fleet.example.yml').read_text())
-            candidate.update(root=directory, lane_log='log')
-            candidate['builder']['slots'] = [directory]
+            root = str(Path(directory).resolve())
+            candidate.update(root=root, lane_log='log')
+            candidate['builder']['slots'] = [root]
             candidate['quota']['unknown_alert_cycles'] = 3
             candidate['coordinator'].update(liveness_minutes=5, unknown_alert_cycles=3,
                                             escalation_run='run_safety')
             candidate['urgent']['events'].extend(['main_down', 'pr_churn'])
             path = Path(directory) / 'fleet.yml'
             path.write_text(yaml.safe_dump(candidate))
-            self.assertEqual(config.load(path, require_orca=False)['root'], directory)
+            self.assertEqual(config.load(path, require_orca=False)['root'], root)
 
 
 if __name__ == '__main__':
