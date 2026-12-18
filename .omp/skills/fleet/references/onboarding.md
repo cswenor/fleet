@@ -1,12 +1,15 @@
 # Onboard / update a project
 
 For a brand-new Linux project, use [ship-first setup](#setting-up-a-new-project).
-Builder hosts are Linux-only. For an existing project with `lane_log: legacy`
-(including an omitted setting), **stop before upgrading, reinstalling or
-renaming**. On Linux, quiesce, drain and disposition legacy state with the
+Builder hosts are Linux-only. **On macOS, stop here**: use the
+[pinned host procedure](macos-onboarding.md), not the copy or package commands
+below. Existing installs stay on their prior pin.
+
+For an existing Linux project with `lane_log: legacy` (including an omitted
+setting), **stop before upgrading, reinstalling or renaming**. Quiesce, drain
+and disposition legacy state with the
 [pinned prior Fleet revision](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority),
-then finish the cutover before using current Fleet. Existing macOS
-installations stay on their prior pinned revision.
+then finish the cutover before using current Fleet.
 
 Preserve the project's decision rights, local customization and lane history.
 Owner chooses the project and rollout. No public registry publication without
@@ -70,7 +73,7 @@ File existence alone is not proof.
    (`serve --no-deliver`). Do not reinstall it. Use the [unit configuration
    and verification steps](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md#import-verify-then-switch)
    for an approved project-only restart, or the [log-mode rename runbook](https://github.com/cswenor/fleet/blob/main/docs/main/installation.md#repo-moved-or-renamed)
-   for a rename. On macOS use the [pinned host procedure](macos-onboarding.md).
+   for a rename.
 
 ## Setting up a new project
 

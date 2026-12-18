@@ -232,9 +232,14 @@ rewrite configuration or re-key state automatically.
    remotes.
 4. Install the distinct new unit with `fleet --config CONFIG install-service`
    **without `--deliver`**, retaining the private `--environment-file PATH`
-   if used. Never run both project supervisors. Verify effective `serve
-   --no-deliver`, a fresh snapshot for the new slug and same repository ID,
-   and `status --json` with no errors and inventory-checked free lanes.
-   Only then remove the obsolete unit and its own drop-ins, reload the user
-   manager and thaw launches. If any check fails, keep launches frozen and
-   reconcile before retrying.
+   if used. Never run both project supervisors. If the project already
+   publishes to Central, coordinate the approved new slug's Central
+   allowlist and token binding. Restore `--push-status` in an `ExecStart`
+   override that keeps all installer arguments, including `serve --no-deliver`
+   and the pinned state home. Reload and restart only the new unit; require
+   a fresh Central snapshot for the new slug before thawing.
+5. Verify effective `serve --no-deliver`, a fresh local snapshot for the new
+   slug and same repository ID, and `status --json` with no errors and
+   inventory-checked free lanes. Only then remove the obsolete unit and its
+   own drop-ins, reload the user manager and thaw launches. If any check
+   fails, keep launches frozen and reconcile before retrying.

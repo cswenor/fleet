@@ -34,5 +34,3 @@ state stays under XDG_STATE_HOME / ~/.local/state.
 Historical macOS builder acceptance applied to the prior release only. For
 outstanding legacy state, preserve receipts and ask Fleet Main for an
 owner-approved disposition on the pinned revision; do not start a builder.
-
-Apply the [common adoption steps](onboarding.md) as well.

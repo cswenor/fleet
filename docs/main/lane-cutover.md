@@ -218,13 +218,15 @@ taking another copy. Never edit receipts to manufacture vacancy.
    and verify each matches the rehearsal. On partial copy, keep both
    authorities stopped and reconcile before continuing. Do not replace old logs
    or locks.
-   Switch the private config to `lane_log: log`. On systemd, use a project-unit
-   drop-in that clears `ExecStart=` and repeats the installed command with
-   `serve --no-deliver`. For live Central publishing, append `--push-status`
-   to the `ExecStart` in the `lane-log.conf` drop-in. Do not run
-   `install-service` on this existing unit. Preserve the existing environment-file drop-in. Reload
-   and start only this project's unit. Verify the effective arguments, fresh
-   snapshot, and inventory-checked FREE at the live path before unfreezing.
+   Switch the private config to `lane_log: log`. Select the exact rehearsed
+   candidate for the live CLI and supervisor, not the legacy pin. In the
+   project unit's `lane-log.conf`, clear `ExecStart=` and use the candidate's
+   absolute pinned executable with `serve --no-deliver` (append `--push-status`
+   only for approved Central publishing). Preserve other arguments and the
+   environment-file drop-in; do not run `install-service`. Reload and start
+   only that unit. Verify the running executable and loaded package resolve
+   to the rehearsed revision, effective arguments are observation-only, the
+   live snapshot is fresh and lanes are inventory-checked `FREE` before thawing.
 4. From bound Main, select an eligible fresh task manually. Run plain
    `may-start` for full preflight, then `fleet --config "$CONFIG" launch "$REF"
    --slot "$SLOT"` once. Auto-merge projects must pass the same live publication
