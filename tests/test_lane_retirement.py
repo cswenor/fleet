@@ -699,7 +699,7 @@ class LaneRetirementTests(unittest.TestCase):
         self.assertEqual(self.actions, [('--text', '/exit', '--enter')])
         self.assertEqual(self.fold().released_completion, {
             'kind': 'park', 'finished_ref': 'TASK-1', 'launch_id': 'launch', 'resume_note': 'note',
-            'branch': 'task',
+            'branch': 'task', 'pad_workspace_id': 'workspace', 'pad_item_id': 'item',
         })
         self.assert_successor_rejects_other_slots()
 
@@ -727,6 +727,7 @@ class LaneRetirementTests(unittest.TestCase):
         launcher._lane_admission(self.c, 'TASK-1', self.c['builder']['slots'][0])
 
     def test_cli_same_ref_park_resume_only_on_retired_fleet_branch(self):
+        self.enterContext(patch.object(launcher, 'require_descriptor_exec'))
         self.record_park()
 
         def git(*args):
@@ -770,16 +771,22 @@ class LaneRetirementTests(unittest.TestCase):
             invoke(*resume, error='requires log mode')
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'builder'}):
             invoke(*resume, error='configured Main terminal identity')
+        for hook in ('before_launch', 'after_launch'):
+            with self.subTest(hook=hook), patch.dict(self.c['hooks'], {hook: ['git', 'switch', '-c', 'hook-ran']}):
+                invoke(*resume, error=f'does not allow configured launch hooks: {hook}')
+        self.assertEqual(git('branch', '--list', 'hook-ran'), '')
+        self.c['hooks']['event'] = ['/bin/false']  # Event hooks do not block resume.
 
         fresh = {'inventory': self.inventory, 'github': {'repo_id': 9},
                  'quota': {'provider': 'test', 'fetched_at': time.time()}}
         new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': 'worktree'}
+        item = {'workspace_id': 'workspace', 'id': 'item'}
         with (patch.object(launcher, 'resolve_model', return_value=self.c),
               patch.object(launcher.snapshot, 'collect', return_value=fresh),
               patch.object(launcher, '_log_project_admission', return_value=9),
               patch.object(launcher, '_log_snapshot_admission', return_value={'may_start': True}),
               patch.object(launcher, '_require_log_main'),
-              patch.object(launcher.dispatcher, 'check_launch', return_value={'workspace_id': 'workspace', 'id': 'item'}),
+              patch.object(launcher.dispatcher, 'check_launch', return_value=item) as pad_item,
               patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
               patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
               patch.object(launcher, 'check_saved_resets'),
@@ -789,9 +796,14 @@ class LaneRetirementTests(unittest.TestCase):
               ))):
             git('switch', '-qc', 'task-1-different')
             invoke(*resume, error='requires checked-out branch task; found task-1-different')
+            git('switch', '-q', 'task')
+            pad_item.side_effect = [item | {'workspace_id': 'different-workspace'}]
+            invoke(*resume, error='current Pad workspace and item must match')
+            pad_item.side_effect = [item, item | {'id': 'replacement-item'}]
+            invoke(*resume, error='current Pad workspace and item must match')
             self.assertEqual(self.journal.read_bytes(), seed)
             native.assert_not_called()
-            git('switch', '-q', 'task')
+            pad_item.side_effect = None
             receipt = invoke(*resume)
 
         self.assertEqual((receipt['phase'], receipt['branch']), ('STARTED', 'task'))

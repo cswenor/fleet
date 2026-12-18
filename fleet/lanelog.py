@@ -367,9 +367,11 @@ def _apply(current, event):
     if kind == 'release':
         released_completion = current.evidence.get('completion')
         if released_completion and released_completion.get('kind') == 'park':
-            # Derive it from the retired Fleet launch, including for old logs
-            # and cross-repo PARK. The Pad note does not select this branch.
-            released_completion = {**released_completion, 'branch': current.request.get('branch')}
+            # Recover the Fleet branch and Pad identity from the retired launch,
+            # including for older logs and cross-repo PARK.
+            released_completion = {**released_completion, **{
+                key: current.request.get(key) for key in ('branch', 'pad_workspace_id', 'pad_item_id')
+            }}
     elif kind in ('dispatch_accepted', 'reconcile_dispatch_accepted'):
         released_completion = None
     if destination == 'FREE':

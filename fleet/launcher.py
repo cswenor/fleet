@@ -726,6 +726,12 @@ def _lane_admission(c, ref, requested, *, selected=None, writer=None, resume_par
     return folds
 
 
+def _check_parked_item(park, item):
+    workspace, task = park.get('pad_workspace_id'), park.get('pad_item_id')
+    if not workspace or not task or legacy_pad.item_ids(item) != (workspace, task):
+        raise ValueError('launch withheld: current Pad workspace and item must match the retired PARK launch')
+
+
 def _veto_unowned_panes(inventory, folds):
     seen = set()
     for pane in inventory.get('panes', []):
@@ -956,8 +962,13 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
     if _keep_uncommitted and not _locked:
         raise ValueError('keeping uncommitted work requires guarded same-task relaunch')
     logged = c.get('lane_log') == 'log'
-    if resume_parked and (not logged or not slot):
-        raise ValueError('--resume-parked requires log mode and an explicit --slot')
+    if resume_parked:
+        if not logged or not slot:
+            raise ValueError('--resume-parked requires log mode and an explicit --slot')
+        hooks = [name for name in ('before_launch', 'after_launch') if c['hooks'].get(name)]
+        if hooks:
+            raise ValueError('launch withheld: --resume-parked does not allow configured launch hooks: '
+                             + ', '.join(hooks))
     if logged:
         require_descriptor_exec()
     if c.get('publication', {}).get('mode') == 'auto_merge':
@@ -987,6 +998,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             if pending := snapshot.pending_dispatches(c).get(slot):
                 raise ValueError('launch withheld: ' + snapshot.dispatch_reason(slot, pending))
         folds = _lane_admission(c, ref, slot, resume_parked=resume_parked) if logged else None
+        park = folds[slot].released_completion if resume_parked else None
         c = resolve_model(c, ref, model=model, thinking=thinking)
         s = snapshot.collect(c, admission_only=logged)
         inventory = s.get('inventory', {})
@@ -1012,6 +1024,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             orca(c, 'terminal', 'show', '--terminal', c['coordinator']['terminal'])
             orca(c, 'orchestration', 'run-show', '--id', c['coordinator']['run'])
         item = dispatcher.check_launch(c, ref, inventory, chosen)
+        if park is not None:
+            _check_parked_item(park, item)
         if not logged:
             pad_identity = legacy_pad.capture(c, item)
         existing = chosen is not None and Path(chosen).is_dir()
@@ -1080,7 +1094,7 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         preparation.update(stage='preparation-attempted', action='task-branch')
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
-            resume_branch=current.released_completion['branch'] if resume_parked else None)
+            resume_branch=park['branch'] if park is not None else None)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
@@ -1114,6 +1128,8 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
         # Reuse the final eligibility read for the plan and item checks.
         item = dispatcher.check_launch(c, ref, fresh['inventory'], w['path'],
                                        expected_plan=c['_model_selection']['plan_ref'])
+        if park is not None:
+            _check_parked_item(park, item)
         if not logged and legacy_pad.capture(c, item) != pad_identity:
             raise ValueError('launch withheld: Pad workspace or item changed during preparation')
         b = c['builder']

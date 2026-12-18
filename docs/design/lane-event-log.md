@@ -433,10 +433,11 @@ Run and the canonical result ID before input. This does not change `thread ready
 Do not launch until retirement or reconcile reports `FREE`. Ordinary launch
 and `next` still require a different eligible task while the released completion
 blocks the old ref. For a completed PARK only, Main can use
-`launch REF --slot SLOT --resume-parked` on the exact retired ref and slot,
-with the recorded Fleet branch already checked out. No checkout switch or
-reset occurs. An accepted successor consumes the release proof; a canceled
-reservation or a proved unapplied dispatch does not.
+`launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,
+with the recorded Fleet branch already checked out. Fleet refuses if
+`before_launch` or `after_launch` is configured; it does not skip those hooks.
+No checkout switch or reset occurs. An accepted successor consumes the release
+proof; a canceled reservation or a proved unapplied dispatch does not.
 If launch refuses
 before input, correct the refusal and use `launch` again; after a dispatch
 intent use reconcile, not replay. No `restart` wrapper or live flip.

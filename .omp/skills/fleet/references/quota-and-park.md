@@ -44,8 +44,9 @@ A completed `PARKED` fold remains occupied until Main retires the idle lane:
 `fleet --config CONFIG retire --slot SLOT --launch EXACT_ID` (no `--pr`).
 After `FREE`, Main can separately launch a different eligible ref or run
 `fleet --config CONFIG launch REF --slot SLOT --resume-parked` for the exact
-parked ref in that slot. Resume requires the recorded Fleet branch already
-checked out and starts a fresh session under normal admission. Once a different
+parked Pad item in that slot. Resume requires the recorded Fleet branch already
+checked out and neither `before_launch` nor `after_launch` configured. It starts
+a fresh session under normal admission. Once a different
 ref is accepted, the former ref returns to ordinary admission. Do not use legacy
 restart or reconcile, log-mode ready, or log-mode needs-next to release it.
 
