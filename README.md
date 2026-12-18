@@ -338,6 +338,43 @@ the fixture** (a fixture cannot permit a real-quota refusal). Use an isolated
 `XDG_STATE_HOME`, config, scratch Run and owned scratch terminals: a drill still
 sends real inbox/Pad messages. Never point a drill at live builders.
 
+## Shadow review metrics
+
+Create a JSON file listing only the enrolled PR/head pairs. Use full commit SHAs;
+a PR can have multiple enrolled heads, and multiple PRs can share a head.
+
+```json
+[{"pr": 3524, "head_sha": "82c8258e0471f69be80f18f743520c4278c88fb6"}]
+```
+
+```sh
+python3 scripts/shadow_metrics.py --repo EvermoreVTT/evermore \
+  --app evermore-fleet-review-shadow cohort.json
+```
+
+The script uses authenticated `gh` to read all pages of check runs once per
+distinct head. It makes no GitHub writes. It filters by check name, App and
+enrolled pair, then retains the valid completed record with the latest
+completion time per pair (higher check-run ID breaks ties). It lists pairs
+with no valid completed record and reports malformed check-run IDs separately.
+A failed GitHub read aborts instead of reporting unread pairs as missing.
+
+- **Block rate** is `block / (block + approve)` over retained pairs. Missing,
+  ambiguous and unavailable results are not scored. A zero denominator yields
+  `null`.
+- **Rounds per PR** is the highest bot-reported `round_index` among the PR's
+  retained records, or `null` if it has none. This is the cumulative review
+  round observed on the enrolled heads, not a count of the enrolled heads.
+- **Blocking precision** requires human labels. The report retains each
+  record's check-run ID, attempt nonce and blocking finding count. For `block`
+  verdicts it totals reported findings, those with IDs available to label, and
+  the gap. It does not estimate precision from missing labels. V1 provides no
+  finding details (`null`). V2 can include `blocking_findings` with string `id`
+  and `severity` and optional `category` and `title`. If the list omits some
+  findings, `blocking_findings_truncated: true` distinguishes it from a full
+  list; the count still covers all findings. A V2 record may also omit the
+  list entirely.
+
 ## Development
 
 ```sh
