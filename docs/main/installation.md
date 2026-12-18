@@ -84,7 +84,7 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    `XDG_STATE_HOME`. Copy every existing receipt named below from the
    quiescent source; preserve intentional absences. Never copy a live tree
    under an alias, copy existing slot logs, or omit a claim to get `FREE`.
-   Run the copy command on the pinned legacy build, with
+   Run the copy and import commands on the pinned legacy build, with
    `CONFIG` the absolute disposable legacy config and `SOURCE` its existing,
    canonical quiescent state directory. Use the source's original
    `XDG_STATE_HOME` (leave it unset if that source used the default).
@@ -115,10 +115,9 @@ and the [Main-only live cutover runbook](lane-cutover.md).
        shutil.copy2(receipt, dest)' "$CONFIG" "$SOURCE" "$COPY"
    ```
 
-   Stop on any copy error or incomplete source. Make a private `LOG_CONFIG`
-   copy of `CONFIG` with `lane_log: log`, retaining the same source bindings.
-   Still using the original `XDG_STATE_HOME`, run the candidate importer below.
-   It writes to `COPY`, not `SOURCE`.
+   Stop on any copy error or incomplete source. Keep the original legacy
+   `CONFIG` and `XDG_STATE_HOME` for the importer; former-slot attestations
+   require legacy mode. The importer writes to `COPY`, not `SOURCE`.
    Do not use `COPY` as the configured state directory for the import itself.
    Configured-only import remains file-only. With former slots, the importer
    requires both existing canonical supervisor and launcher leases, matching
@@ -133,12 +132,15 @@ and the [Main-only live cutover runbook](lane-cutover.md).
    from fleet.lane_import import import_legacy
    rows = import_legacy(load(sys.argv[1], require_orca=False), sys.argv[2])
    print(json.dumps(rows, indent=2))
-   sys.exit(any(row["phase"] == "UNAVAILABLE" for row in rows.values()))' "$LOG_CONFIG" "$COPY"
+   sys.exit(any(row["phase"] == "UNAVAILABLE" for row in rows.values()))' "$CONFIG" "$COPY"
    ```
 
    On any failed or partial import, keep the artifacts and use a fresh copy.
    Do not resume a partial import or edit a receipt or fold to clear it.
-3. **Compare file and native evidence before changing authority.**
+3. **Compare file and native evidence before changing authority.** Make a
+   private `LOG_CONFIG` copy of `CONFIG` with `lane_log: log`, retaining the
+   same project, slots and Pad workspace. Run both previews on the candidate
+   build against the imported scratch copy.
 
    ```bash
    XDG_STATE_HOME="$DRILL/xdg" python3 -m fleet.cli --config "$LOG_CONFIG" status --lane-log --json
