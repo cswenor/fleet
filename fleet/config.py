@@ -21,6 +21,52 @@ PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
 _OMP_LSP_TOGGLES = ('enabled', 'diagnosticsOnWrite', 'diagnosticsOnEdit')
+_YAML_MERGE = 'tag:yaml.org,2002:merge'
+
+
+def _yaml_mapping_sources(node, seen):
+    if not isinstance(node, yaml.MappingNode) or node in seen:
+        return
+    seen.add(node)
+    yield node
+    for key, value in node.value:
+        if key.tag == _YAML_MERGE:
+            sources = value.value if isinstance(value, yaml.SequenceNode) else (value,)
+            for source in sources:
+                yield from _yaml_mapping_sources(source, seen)
+
+
+def _yaml_entries(node, *, name=None, unique_under=None):
+    for source in _yaml_mapping_sources(node, set()):
+        keys = set() if unique_under is not None else None
+        for key, value in source.value:
+            if not isinstance(key, yaml.ScalarNode) or (name is not None and key.value != name):
+                continue
+            if keys is not None:
+                if key.value in keys:
+                    raise ValueError(f'duplicate YAML key: {unique_under}.{key.value}')
+                keys.add(key.value)
+            yield key.value, value
+
+
+def _load_yaml(text):
+    # Check only the new settings before SafeLoader collapses duplicate keys.
+    # A YAML merge can intentionally override an inherited key; duplicates
+    # are checked per source mapping rather than across merged mappings.
+    loader = yaml.SafeLoader(text)
+    try:
+        root = loader.get_single_node()
+        if root is None:
+            return None
+        for _, builder in _yaml_entries(root, name='builder'):
+            for _, settings in _yaml_entries(builder, name='omp_settings', unique_under='builder'):
+                for key, section in _yaml_entries(settings, unique_under='builder.omp_settings'):
+                    if key == 'lsp':
+                        for _ in _yaml_entries(section, unique_under='builder.omp_settings.lsp'):
+                            pass
+        return loader.construct_document(root)
+    finally:
+        loader.dispose()
 
 
 def _validate_builder_omp_settings(settings):
@@ -87,7 +133,7 @@ def resolve_orca(c):
 
 def load(path, *, require_orca=True):
     path = Path(path).expanduser().resolve()
-    c = yaml.safe_load(path.read_text())
+    c = _load_yaml(path.read_text())
     if not isinstance(c, dict) or c.get('version') != 1:
         raise ValueError('fleet.yml requires version: 1')
     if c.get('lane_log', 'legacy') not in ('legacy', 'log'):

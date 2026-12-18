@@ -1609,6 +1609,31 @@ class RestartTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     config.load(path)
 
+    def test_builder_omp_settings_reject_duplicate_yaml_keys_without_global_strict_mode(self):
+        path = Path(self.directory.name) / 'fleet.yml'
+        base = yaml.safe_dump(dict(self.c, version=1))
+        for fragment, duplicate in (
+                ('  omp_settings:\n    lsp: {enabled: false}\n'
+                 '    lsp: {diagnosticsOnWrite: false}\n', 'omp_settings.lsp'),
+                ('  omp_settings:\n    lsp: {enabled: false, enabled: true}\n',
+                 'omp_settings.lsp.enabled'),
+                ('  omp_settings: {lsp: {enabled: false}}\n  omp_settings: {}\n', 'omp_settings'),
+                ('  omp_settings:\n    <<: {lsp: {enabled: false}, lsp: {enabled: true}}\n',
+                 'omp_settings.lsp')):
+            with self.subTest(duplicate=duplicate, fragment=fragment):
+                path.write_text(base.replace('builder:\n', 'builder:\n' + fragment, 1))
+                with self.assertRaisesRegex(ValueError, 'duplicate YAML key: builder\\.'
+                                            + duplicate.replace('.', r'\.')):
+                    config.load(path)
+
+        path.write_text(base.replace('builder:\n', 'builder:\n'
+                                    '  omp_settings:\n    lsp:\n'
+                                    '      <<: {enabled: true}\n      enabled: false\n', 1)
+                        + 'interval_seconds: 30\ninterval_seconds: 60\n')
+        loaded = config.load(path)
+        self.assertEqual(loaded['builder']['omp_settings'], {'lsp': {'enabled': False}})
+        self.assertEqual(loaded['interval_seconds'], 60)
+
     def test_plan_and_override_launches_keep_next_launch_default(self):
         self.c['builder'].update(
             plan_models={'PLAN-1': {'model': 'other/planned', 'thinking': 'high'}},
