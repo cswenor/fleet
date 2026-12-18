@@ -83,12 +83,10 @@ def _install(unit_name, arguments, directory, description, environment_file=None
         manager = _manager_environment('HOME', 'XDG_CONFIG_HOME')
         manager_home = Path(manager.get('XDG_CONFIG_HOME') or Path(manager.get('HOME', '')) / '.config')
         _require_matching_home('XDG_CONFIG_HOME', config_home, manager_home)
-        # show-environment reports the environment for services, which can differ
-        # from the manager process's own unit lookup paths.
-        destination = units.resolve()
-        if not any(Path(path).resolve() == destination for path in _user_unit_paths()):
-            raise ValueError(f'{unit_name}: XDG_CONFIG_HOME unit directory is not in the systemd '
-                             'user manager search path; use the manager startup config home')
+        destination = fragment.resolve()
+        resolved = _fragment_path(unit_name)
+        if resolved is not None and resolved != destination:
+            raise ValueError(f'{unit_name}: systemd resolves a different unit file; reconcile it before installing')
     if new_log_unit:
         client = run(['systemctl', '--version']).removeprefix('systemd ')
         _require_systemd_version(client, 'systemctl client')
@@ -159,6 +157,9 @@ WantedBy=default.target
         with fragment.open(write_mode) as out:
             out.write(unit)
         _systemctl('daemon-reload')
+        if legacy_supervisor and _fragment_path(unit_name) != destination:
+            raise ValueError(f'{unit_name}: systemd did not load the installed unit file; '
+                             'reconcile it before enabling or restarting')
         _systemctl('enable', unit_name)
         _systemctl('restart', unit_name)
         _systemctl('is-active', '--quiet', unit_name)
@@ -196,6 +197,16 @@ def _legacy_supervisor_write_mode(fragment, description):
 
 def _systemctl(*args, **kwargs):
     return run(['systemctl', '--user', *args], **kwargs)
+
+
+def _fragment_path(name):
+    value = _systemctl('show', '--property=FragmentPath', '--value', name).removesuffix('\n')
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError(f'{name}: could not verify the systemd unit file path')
+    return path.resolve()
 
 
 def _require_systemd_version(value, source):
@@ -289,16 +300,9 @@ def _systemd_paths(value):
     return paths if end == len(value) else []
 
 
-def _user_unit_paths():
-    paths = _systemd_paths(_systemctl('show', '--property=UnitPath', '--value').rstrip('\n'))
-    if not paths or not all(Path(path).is_absolute() for path in paths):
-        raise ValueError('could not verify the systemd user unit search path')
-    return paths
-
-
 def _require_unused_name(fragment):
-    paths = _user_unit_paths()
-    if str(fragment.parent) not in paths:
+    paths = _systemd_paths(_systemctl('show', '--property=UnitPath', '--value').rstrip('\n'))
+    if str(fragment.parent) not in paths or not all(Path(path).is_absolute() for path in paths):
         raise ValueError('could not verify the systemd user unit search path')
     for directory in paths:
         for suffix in ('', '.d', '.wants', '.requires', '.upholds'):

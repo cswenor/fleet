@@ -135,9 +135,9 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-524:** [Linux legacy supervisor installation](../README.md#supervisor-and-launch)
-refuses when the invoking shell and user manager disagree on the config home or
-the manager does not search the destination. Matching overrides and per-service
-state homes remain supported.
+refuses when the shell and manager service config homes disagree or the manager
+resolves a different unit. Fleet checks the resolved unit again after reload,
+before enabling or restarting. Per-service state homes remain supported.
 TASK-507 and TASK-513 clarify cross-repo PARK and legacy same-ref PARK recovery.
 
 **TASK-510:** [Ordinary launches](main/launch-builders.md#brief-and-launch-builders)

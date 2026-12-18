@@ -352,14 +352,15 @@ Keep that checkout at a stable path and install system PyYAML first. Service nam
 `fleet-owner-project.service`. Inspect with `systemctl --user status` and
 `journalctl --user -u fleet-owner-project.service`. Reinstalling applies changed
 arguments by restarting only this supervisor, never its builders.
-On Linux, legacy installation requires the shell and user manager to agree on
-`XDG_CONFIG_HOME` (if unset, `$HOME/.config`) and checks that the manager searches
-the destination. Run from a shell using the manager's startup config home;
-importing a shell override into the service environment does not change unit
-lookup. Fleet also refuses to replace a destination unit file unless its
-`[Unit]` description identifies the configured repository. Existing unit names
-are unchanged. Serialize installs for the same name across legacy and log mode,
-and stop the old service before reassigning a unit by hand.
+On Linux, legacy installation compares the shell's `XDG_CONFIG_HOME` with the
+user manager's service environment (if unset, `$HOME/.config`). It refuses
+before writing if they disagree, if systemd resolves the name to a different
+unit file, or if the destination unit's `[Unit]` description does not identify
+the configured repository. After reload, Fleet enables and restarts only if
+systemd resolves the installed file; refusal at this point leaves the written
+file for inspection. Existing unit names are unchanged. Serialize installs for
+the same name across legacy and log mode, and stop the old service before
+reassigning a unit by hand.
 Installation fails unless the user service is active; a successful unit-file
 write or `enable --now` alone is not startup proof.
 The installer keeps existing absolute PATH directories in order, except `/tmp/.mount_*` AppImage paths; if none remain, it uses `/usr/local/bin:/usr/bin:/bin`.
@@ -375,8 +376,9 @@ reinstall refuses to overwrite a unit with the log-mode drop-in at the install
 destination, but can still set its state home in its `EnvironmentFile`.
 Install Fleet on PATH first. For a log-mode install, the shell and user manager
 must agree on `XDG_CONFIG_HOME` and `XDG_STATE_HOME`; the service pins that state root.
-Fleet does not support a custom user manager unit search path or changes to its
-lookup environment outside Fleet, including via `import-environment` or `set-environment`.
+For either mode, custom user manager search paths and startup/service lookup
+changes outside Fleet (including `XDG_CONFIG_DIRS`, `environment.d`,
+`import-environment`, and `set-environment`) are outside the installation contract.
 Fleet checks for existing unit files, drop-ins and dependency
 directories, refreshes the manager while the name is absent, and refuses
 unexpected dependencies visible to the manager or a different effective unit.
