@@ -440,9 +440,10 @@ and `next` still require a different eligible task while the released completion
 blocks the old ref. For a merged piece, Main can explicitly use
 `launch REF --slot SLOT --continue-merged` in the same slot after ordinary
 `retire --pr N`. Fleet requires the retired launch's recorded same-ref
-FRESH-READY for that exact PR and its concrete post-merge Pad handoff. The
-successor uses a separate `task-N-piece-<retired-launch-id>` branch prepared
-from `origin/main` on first launch, not the published branch. Investigation,
+FRESH-READY for that exact PR and its concrete post-merge Pad handoff. Fleet
+fetches and verifies GitHub `main`, checks that it contains the PR's merge
+commit, and pins the base of a separate `task-N-piece-<retired-launch-id>`
+branch. A retry accepts that branch only at its pinned base. Investigation,
 attestation and PARK do not qualify. Configured launch hooks withhold this
 path. For a completed PARK, Main can instead use
 `launch REF --slot SLOT --resume-parked` on the exact retired Pad item and slot,

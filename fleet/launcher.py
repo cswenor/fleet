@@ -399,7 +399,11 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
     multiple = len(candidates) > 1
     if multiple and git_has_promisor_remote(slot):
         raise ValueError('next-piece selection across multiple merges requires a non-partial Git clone')
-    pins = state.read(c, 'piece-branches', {})
+    # Log mode serializes one slot at a time; do not share a read/modify/write
+    # map across independent log-mode launches.
+    pins_name = (state.slot_key(slot) + '-piece-branch' if c.get('lane_log') == 'log'
+                 else 'piece-branches')
+    pins = state.read(c, pins_name, {})
     pin = pins.get(slot, {})
     destination = (pin['base'] if not dry_run and pin.get('launch_id') == previous['id']
                    and pin.get('branch') == branch else None)
@@ -446,7 +450,7 @@ def _prepare_next_piece(c, slot, current, previous, branch, candidates, *, dry_r
         return proof
     if not existing:
         pins[slot] = {'launch_id': previous['id'], 'branch': branch, 'base': destination}
-        state.write(c, 'piece-branches', pins)
+        state.write(c, pins_name, pins)
         fd = os.open(state.directory(c), os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
@@ -535,7 +539,7 @@ def _check_prepared_ordinary_checkout(slot, branch, *, keep_uncommitted):
 
 def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False,
                     next_piece_branch=None, next_piece_candidates=(), resume_branch=None,
-                    merged_launch=None):
+                    merged_piece=None):
     """Return branch, inventory (selected proof on dry run), and fresh-piece repo ID if any."""
     env = _ordinary_git_env()
 
@@ -581,11 +585,19 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
     # Task-thread readers trim branch output; refuse an identity they cannot recover.
     if raw_branch != current:
         raise ValueError('launch withheld: branch name contains surrounding whitespace')
+    if merged_piece is not None:
+        _check_branch_git_context(slot, env, switching=True)
+        _require_ordinary_clean_tracked(slot, env)
+        from .lane_completion import _continuation_merge
+        proof = _continuation_merge(c, merged_piece)
+        launch_id = merged_piece['launch_id']
+        branch = f'{ref.lower()}-piece-{launch_id}'
+        _prepare_next_piece(c, slot, current, {'id': launch_id}, branch, (proof,), dry_run=False)
+        return branch, _untracked(slot, env=env), proof['main_repo_id']
     if resume_branch is not None and current != resume_branch:
         raise ValueError(f'launch withheld: PARK resume requires checked-out branch {resume_branch}; '
                          f'found {current}. Switch the lane back to {resume_branch} and retry')
-    if merged_launch is None and (resume_branch is not None or same_ref
-                                  or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower())):
+    if resume_branch is not None or same_ref or re.match(re.escape(ref.lower()) + r'(?:-|$)', current.lower()):
         _check_branch_git_context(slot, env, switching=False)
         if same_ref:
             from .parking import completion
@@ -619,11 +631,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
                        '--head', current, '--limit', '1', '--json', 'headRefOid')
         if not published or published[0].get('headRefOid') != head:
             raise ValueError('launch withheld: current branch has unpushed work')
-    if merged_launch is not None:
-        base = f'{ref.lower()}-piece-{merged_launch}'
-    else:
-        slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
-        base = ref.lower() + ('-' + slug if slug else '')
+    slug = re.sub(r'[^a-z0-9]+', '-', item['title'].lower()).strip('-')[:80].rstrip('-')
+    base = ref.lower() + ('-' + slug if slug else '')
     refs = set(git('for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/remotes/origin/').splitlines())
     branch = base
     suffix = 1
@@ -1148,16 +1157,13 @@ def launch(c, ref, slot=None, *, model=None, thinking=None, resume_parked=False,
             run(c['hooks']['before_launch'], w['path'])
         preparation.update(slot=w['path'], worktree=w, stage='prepared')
         preparation.update(stage='preparation-attempted', action='task-branch')
-        if merged is not None:
-            _check_next_piece_origin(c, w['path'])
         branch, (untracked_files, untracked_count), piece_repo_id = _prepare_branch(
             c, ref, item, w['path'], keep_uncommitted=_keep_uncommitted,
-            resume_branch=park['branch'] if park is not None else None,
-            merged_launch=merged['launch_id'] if merged is not None else None)
+            resume_branch=park['branch'] if park is not None else None, merged_piece=merged)
         tracked_files = _tracked(w['path']) if _keep_uncommitted else []
         w = dict(w, branch=branch)
         preparation.update(worktree=w, branch=branch, stage='prepared')
-        if piece_repo_id is not None or merged is not None:
+        if piece_repo_id is not None:
             # Checkout can activate branch-dependent Git configuration.
             _check_next_piece_origin(c, w['path'])
         if logged:
@@ -1369,7 +1375,7 @@ Auto-merge armed or queued is not completion. Keep watch-pr armed and process ev
         # A log-mode create replaces the PTY's original shell. Legacy reuse
         # still runs in a subshell so the operator gets their shell back.
         command = cwd + (clean_exec if logged else f'({clean_exec})')
-        if piece_repo_id is None:
+        if piece_repo_id is None or merged is not None:
             # Checkout can run a successful hook that leaves tracked edits.
             _check_prepared_ordinary_checkout(w['path'], branch, keep_uncommitted=_keep_uncommitted)
         if logged:

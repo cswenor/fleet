@@ -1,4 +1,4 @@
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 import json
@@ -831,9 +831,12 @@ class LaneRetirementTests(unittest.TestCase):
         git('commit', '-qm', 'main')
         git('clone', '-q', '--bare', '.', 'origin.git')
         git('remote', 'add', 'origin', 'origin.git')
+        git('fetch', '-q', 'origin')
+        git('config', 'remote.origin.fetch', '+refs/heads/task-1-first:refs/remotes/origin/task-1-first')
         git('switch', '-qc', 'task-1-first')
         git('commit', '-qm', 'first piece', '--allow-empty')
         published = git('rev-parse', 'HEAD')
+        git('push', '-q', 'origin', 'task-1-first')
         git('switch', '-q', 'main')
         git('commit', '-qm', 'squash first piece', '--allow-empty')
         main = git('rev-parse', 'HEAD')
@@ -872,29 +875,39 @@ class LaneRetirementTests(unittest.TestCase):
         item = {'workspace_id': 'workspace', 'id': 'item'}
         new_pane = {'handle': 'new-pane', 'incarnationId': 'new-inc', 'worktreeId': 'worktree'}
         args = ('TASK-1', '--slot', self.slot, '--continue-merged')
+        pull = {'number': 42, 'head': {'sha': published, 'repo': {'id': 9}},
+                'base': {'ref': 'main', 'repo': {'id': 9}}, 'merge_commit_sha': main,
+                'merged_at': datetime.fromtimestamp(self.merge['merged_at'], timezone.utc).isoformat()}
 
         def send_ready(*_, before_submit):
             before_submit()
             return {'message': {'id': 'ready'}}
 
-        with (patch.object(launcher, 'require_descriptor_exec'),
-              patch.object(launcher, 'resolve_model', return_value=self.c),
-              patch.object(launcher.snapshot, 'collect', return_value=fresh),
-              patch.object(launcher, '_log_project_admission', return_value=9),
-              patch.object(launcher, '_log_snapshot_admission', return_value={'may_start': True}),
-              patch.object(launcher, '_require_log_main'),
-              patch.object(launcher.dispatcher, 'check_launch', return_value=item) as pad_item,
-              patch.object(launcher, '_check_next_piece_origin'),  # Local bare origin, real Git checkout.
-              patch.object(launcher, 'gh', side_effect=lambda *cmd: (
-                  [{'headRefOid': published}] if cmd[-1] == 'headRefOid' else [])),
-              patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
-              patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
-              patch.object(launcher, 'check_saved_resets'),
-              patch.object(launcher, 'orca', return_value={'terminal': new_pane}) as native,
-              patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
-                  'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
-              )),
-              patch.object(lane_completion, 'json_run', return_value=[note]) as comments):
+        with ExitStack() as mocks:
+            for context in (
+                patch.object(launcher, 'require_descriptor_exec'),
+                patch.object(launcher, 'resolve_model', return_value=self.c),
+                patch.object(launcher.snapshot, 'collect', return_value=fresh),
+                patch.object(launcher, '_log_project_admission', return_value=9),
+                patch.object(launcher, '_require_log_main'),
+                patch.object(launcher, '_check_next_piece_origin'),  # Local bare origin, real Git checkout.
+                patch.object(lane_completion, 'gh', return_value=pull),
+                patch.object(launcher, 'gh', return_value={'data': {'repository': {
+                    'databaseId': 9, 'ref': {'prefix': 'refs/heads/', 'name': 'main', 'target': {'oid': main}},
+                }}}),
+                patch.object(launcher, 'require_session_id_support', return_value=('/bin/omp', [1, 2, 3, 4])),
+                patch.object(launcher, 'pin_executable', return_value=nullcontext(4)),
+                patch.object(launcher, 'check_saved_resets'),
+                patch.object(launcher, '_observe_startup', side_effect=lambda accepted, *_: (
+                    'started', {**lanelog._launch_observation(accepted), 'proof': {'source': 'journal'}},
+                )),
+            ):
+                mocks.enter_context(context)
+            admission = mocks.enter_context(patch.object(
+                launcher, '_log_snapshot_admission', return_value={'may_start': True}))
+            pad_item = mocks.enter_context(patch.object(launcher.dispatcher, 'check_launch', return_value=item))
+            native = mocks.enter_context(patch.object(launcher, 'orca', return_value={'terminal': new_pane}))
+            comments = mocks.enter_context(patch.object(lane_completion, 'json_run', return_value=[note]))
             invoke(*args, error='STARTED')
             with (patch.object(lane_threads, 'resolve_model', return_value=self.c),
                   patch.object(lane_completion, 'select_merge', return_value=self.merge),
@@ -937,10 +950,25 @@ class LaneRetirementTests(unittest.TestCase):
             pad_item.return_value = item | {'id': 'replacement-item'}
             invoke(*args, error='current Pad workspace and item must match')
             pad_item.return_value = item
+            with patch.dict(pull['base'], {'ref': 'release'}):
+                invoke(*args, error='exact merge into main')
+            with patch.dict(pull, {'merge_commit_sha': published}):
+                invoke(*args, error='merge commit is not reachable from fetched main')
             self.assertEqual(self.journal.read_bytes(), seed)
             self.assertEqual(git('branch', '--show-current'), 'task-1-first')
             native.assert_not_called()
 
+            admission.return_value = {'may_start': False, 'reasons': ['quota expired']}
+            invoke(*args, error='quota expired')
+            self.assertEqual(git('rev-parse', 'HEAD'), main)
+            self.assertEqual(self.journal.read_bytes(), seed)
+            native.assert_not_called()
+            admission.return_value = {'may_start': True}
+            git('commit', '-qm', 'Unpublished work on the prepared branch', '--allow-empty')
+            invoke(*args, error='already exists outside its pinned base')
+            native.assert_not_called()
+            git('switch', '-q', 'task-1-first')
+            git('branch', '-f', 'task-1-piece-launch', main)
             receipt = invoke(*args)
             invoke(*args, error='STARTED')
 

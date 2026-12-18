@@ -110,6 +110,25 @@ def select_merge(c, lane: Snapshot, *, pr: int, allow_closed=False):
             'merged_at': merged_at, 'committed_at': committed_at}
 
 
+def _continuation_merge(c, release):
+    """Resolve the exact retired PR to a commit on the next piece's target."""
+    pr = release['pr']
+    refusal = 'launch withheld: continuation requires the exact merge into main for the retired PR'
+    try:
+        pull = gh(c, 'api', f'https://api.github.com/repos/{c["repo"]}/pulls/{pr}')
+        head, base = pull['head'], pull['base']
+        merge = pull['merge_commit_sha']
+        if (pull['number'] == pr and base['ref'] == 'main'
+                and head['repo']['id'] == base['repo']['id'] == release['repo_id']
+                and head['sha'] == release['head_sha']
+                and _timestamp(pull['merged_at']).timestamp() == release['merged_at']
+                and isinstance(merge, str) and _SHA.fullmatch(merge)):
+            return {'main_merge': merge, 'main_repo_id': release['repo_id']}
+    except (CommandError, OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(refusal) from exc
+    raise ValueError(refusal)
+
+
 def require_closed_pr(c, lane: Snapshot, *, pr: int):
     """Refresh closure evidence at the send boundary without reading a commit."""
     _, _, _, merged_at = _pull(c, lane, pr, exact_branch=True, allow_closed=True)
