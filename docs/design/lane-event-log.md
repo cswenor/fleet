@@ -774,7 +774,7 @@ Log-mode `serve --no-deliver` does not produce a local PR notice journal or
 deliver stuck or churn notices. Main checks the latest supervisor snapshot
 and GitHub directly for unattended PRs, inactivity, churn, critical-path
 stalls and queue-ahead progress. Treat unknown queue evidence as unknown, not
-an exit. As in legacy mode, draft, parked and configured auto-merge hold
+an exit. Draft, parked and configured auto-merge hold
 labels pause inactivity triage, not failure triage. The configured Review App
 and GitHub still enforce publication gates. `watch-pr` reports hold/draft,
 auto-merge, queue and CI transitions to builders; it does not track inactivity.

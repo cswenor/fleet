@@ -2,7 +2,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -143,109 +142,34 @@ class UrgentRelayTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0]['subject'], 'Builder wrong_model: TASK-37')
         self.assertEqual(self.calls[-1][0].get('type', 'status'), 'status')
 
-    def test_stuck_boundary_ignores_comment_churn_and_persists_dedup(self):
+    def test_critical_path_list_remains_local_without_inactivity_mail(self):
+        state.write(self.c, 'critical-path', [1, 2])
         self.cycle(100)
-        self.cycle(2799)
-        self.assertEqual(self.urgent_calls(), [])
-        self.s['github']['prs'][0].update(updated_at='later', comments=[{'id': 9}])
-        self.cycle(2800)
-        self.assertEqual([(e['subject'], r) for e, r in self.calls],
-                         [('[urgent] PR #1 stuck', r) for r in ('run:r', 'builder')])
-        self.assertEqual(state.read(self.c, 'supervisor')['pr_progress']['1']['since'], 100)
-        self.cycle(5000)
-        self.assertEqual(len(self.urgent_calls()), 2)
-        del self.s['github']
-        self.cycle(5100)
-        self.s['github'] = snapshot()['github']
-        self.cycle(5200)
-        self.assertEqual(len(self.urgent_calls()), 2)
-
-    def test_reused_state_and_legacy_timers_restart_the_stall_interval(self):
-        for old_id in (456, None):
-            with self.subTest(old_id=old_id):
-                self.calls.clear()
-                current = self.s['github']
-                ledger = {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}}
-                supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-                timer = ledger['pr_progress']['1']
-                if old_id is None:
-                    timer.pop('repo_id', None)
-                else:
-                    timer['repo_id'] = old_id
-                state.write(self.c, 'supervisor', ledger)
-
-                self.cycle(2700)
-                self.cycle(5399)
-                self.assertEqual(self.urgent_calls(), [])
-                self.cycle(5400)
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                                 ['[urgent] PR #1 stuck'] * 2)
-
-    def test_critical_path_replaces_ordinary_alert_until_progress(self):
-        pr = self.s['github']['prs'][0]
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            self.cycle(0)
-            self.assertEqual(self.manage_critical('add', 1), [1])
-            self.assertEqual(self.manage_critical('list', None), [1])
-            for now, pause in ((3600, {'draft': True}), (7201, {'labels': ['Parked']})):
-                pr.update(**pause)
-                self.cycle(now)
-                pr.update(draft=False, labels=[])
-                self.cycle(now + 1)
-            self.assertEqual(self.urgent_calls(), [])
-            self.cycle(9902)  # The ordinary 45-minute threshold.
-            self.cycle(10801)
-            self.assertEqual(self.urgent_calls(), [])
-            self.cycle(10802)
-            self.cycle(10902)
-            self.assertEqual(self.manage_critical('remove', 1), [])
             self.assertEqual(self.manage_critical('list', None), [])
-            self.cycle(11002)
-            self.assertEqual(
-                [(e['subject'], e['body'], r) for e, r in self.urgent_calls()],
-                [('[urgent] Critical path stalled: PR #1, 60m since last activity', pr['url'], r)
-                 for r in ('run:r', 'builder')])
-            self.manage_critical('add', 1)
-        pr['head'] = 'newsha'
-        self.cycle(12000)
-        self.cycle(15599)
-        self.assertEqual(len(self.urgent_calls()), 2)
-        self.cycle(15660)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()[2:]],
-                         ['[urgent] Critical path stalled: PR #1, 61m since last activity'] * 2)
+            self.assertEqual(self.manage_critical('add', 1), [1])
+            self.assertEqual(self.manage_critical('add', 2), [1, 2])
+        ledger = state.read(self.c, 'supervisor')
+        queued = {'key': 'pr_stuck:1:100', 'pr': 1, 'repo_id': 123, 'branch': 'feature'}
+        ledger['pending'].append(queued)
+        sent = supervisor.digest([queued['key'], 'run:r'])
+        ledger['sent'][sent] = {'at': 100, 'receipt': {'accepted': True}}
+        state.write(self.c, 'supervisor', ledger)
+        _, report = self.cycle(3700)
+        self.assertEqual(report['pending'], 0)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn('pr_progress', state.read(self.c, 'supervisor'))
+        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
+            self.assertEqual(self.manage_critical('remove', 1), [2])
+            self.assertEqual(self.manage_critical('list', None), [2])
 
-    def test_replacement_repo_does_not_inherit_the_critical_threshold(self):
-        self.c['urgent'] = {'critical_path_stall_minutes': 5}
+    def test_replacement_repo_does_not_inherit_critical_path_list(self):
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             self.cycle(0)
             self.assertEqual(self.manage_critical('add', 1), [1])
-            self.cycle(300)
-            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                             ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
-
-            self.calls.clear()
             self.s['github']['repo_id'] = 456
             self.cycle(301)
-            self.cycle(601)
-            self.cycle(3000)
-            self.assertEqual(self.calls, [])
             self.assertEqual(self.manage_critical('list', None), [])
-            self.cycle(3001)
-            self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                             ['[urgent] PR #1 stuck'] * 2)
-
-    def test_legacy_designations_are_inert_until_readded(self):
-        self.c['urgent'] = {'critical_path_stall_minutes': 5}
-        state.write(self.c, 'critical-path', [1, 2])
-        with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-            self.cycle(0)
-            self.cycle(300)
-            self.assertEqual(self.calls, [])
-            self.assertEqual(self.manage_critical('list', None), [])
-            self.assertEqual(self.manage_critical('add', 1), [1])
-        self.cycle(301)
-        self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Critical path stalled: PR #1, 5m since last activity'] * 2)
 
     def test_failed_identity_lookup_leaves_designations_unchanged(self):
         self.cycle(0)
@@ -287,316 +211,17 @@ class UrgentRelayTests(unittest.TestCase):
                         self.manage_critical(action, pr)
                     self.assertEqual(state.read(self.c, 'critical-path', None), saved)
 
-    def test_existing_stall_can_upgrade_to_urgent_without_progress(self):
-        self.c['urgent'] = {'events': []}
-        self.cycle(0)
-        self.cycle(2700)
-        self.assertEqual([e['subject'] for e, _ in self.calls], ['PR #1 stuck'] * 2)
-        self.c['urgent']['events'] = ['pr_stuck']
-        self.cycle(2701)
-        self.c['urgent']['events'] = []
-        self.cycle(2702)
-        self.c['urgent']['events'] = ['pr_stuck']
-        self.cycle(2703)
-        self.assertEqual([e['subject'] for e, _ in self.calls],
-                         ['PR #1 stuck'] * 2 + ['[urgent] PR #1 stuck'] * 2)
-
-    def test_legacy_ordinary_stall_preserves_urgency_across_upgrade(self):
-        for already_urgent in (False, True):
-            with self.subTest(already_urgent=already_urgent):
-                self.calls.clear()
-                self.c['urgent'] = {'events': []}
-                self.cycle(0)
-                ledger = {'github': {}, 'pending': [], 'sent': {}, 'active_alerts': {}}
-                current = self.s['github']
-                supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-                alert, = supervisor.stuck_pr_alerts(self.c, ledger, current, 2700)
-                if already_urgent:
-                    alert = supervisor.urgent_event({}, alert)
-                ledger['active_alerts'][alert['key']] = supervisor.event_signature(alert)
-                state.write(self.c, 'supervisor', ledger)
-                with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
-                    self.manage_critical('add', 1)
-                self.cycle(3600)
-                self.c['urgent']['events'] = ['pr_stuck']
-                self.cycle(3601)
-                expected = [] if already_urgent else [
-                    '[urgent] Critical path stalled: PR #1, 60m since last activity'] * 2
-                self.assertEqual([e['subject'] for e, _ in self.urgent_calls()], expected)
-
     def test_invalid_critical_path_state_does_not_stop_supervision(self):
         state.write(self.c, 'critical-path', None)
         self.s['inventory']['builders'][0]['flags'] = ['wrong_model']
-        self.cycle(0)
         observed, _ = self.cycle(2700)
-        self.assertIn('critical-path.json unavailable', observed['errors'][-1])
+        self.assertEqual(observed['errors'], [])
         self.assertEqual([e['subject'] for e, _ in self.urgent_calls()],
-                         ['[urgent] Builder wrong_model: TASK-37', '[urgent] PR #1 stuck',
-                          '[urgent] PR #1 stuck'])
+                         ['[urgent] Builder wrong_model: TASK-37'])
         with patch.dict('os.environ', {'ORCA_TERMINAL_HANDLE': 'main'}):
             with self.assertRaisesRegex(ValueError, r'critical-path\.json'):
                 self.manage_critical('list', None)
             self.assertEqual(self.manage_critical('add', 1), [1])
-        self.cycle(3600)
-        self.assertEqual(len(self.urgent_calls()), 3)
-
-    def test_paused_prs_clear_timers_and_resume_with_full_interval(self):
-        for pause in ({'draft': True}, {'labels': ['Parked']},
-                      {'draft': True, 'labels': ['parked']}):
-            with self.subTest(pause=pause):
-                current = snapshot()['github']
-                pr = current['prs'][0]
-                ledger = {}
-                supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-                pr.update(pause)
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 2700), [])
-                self.assertEqual(ledger['pr_progress'], {})
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 9000), [])
-                pr.update(draft=False, labels=[])
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 9001), [])
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 11700), [])
-                self.assertEqual([e['pr'] for e in supervisor.stuck_pr_alerts(
-                    self.c, ledger, current, 11701)], [1])
-
-    def test_configured_parked_labels_and_empty_override(self):
-        current = snapshot()['github']
-        current['prs'][0]['labels'] = ['On Hold']
-        self.c['github'] = {'parked_labels': ['on hold']}
-        ledger = {}
-        supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-        self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 2700), [])
-        self.c['github']['parked_labels'] = []
-        supervisor.stuck_pr_alerts(self.c, ledger, current, 2701)
-        self.assertEqual([e['pr'] for e in supervisor.stuck_pr_alerts(
-            self.c, ledger, current, 5401)], [1])
-        current['prs'][0]['draft'] = True
-        self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 8101), [])
-
-    def test_auto_merge_hold_resets_timer_without_hiding_failures(self):
-        self.c['publication'] = {'mode': 'auto_merge', 'hold_label': 'release hold'}
-        self.c['github'] = {'parked_labels': []}
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        self.s['github']['prs'][0].update(
-            labels=['RELEASE HOLD'],
-            checks=[{'id': 1, 'name': 'CI', 'status': 'completed', 'conclusion': 'failure'}])
-        self.cycle(2701)
-        self.assertFalse(any(e['key'].startswith('pr_stuck:') for e, _ in self.calls))
-        observed_pr, = state.read(self.c, 'snapshot')['github']['prs']
-        self.assertEqual(observed_pr['checks'], self.s['github']['prs'][0]['checks'])
-        self.assertEqual(state.read(self.c, 'supervisor')['pr_progress'], {})
-        self.s['github']['prs'][0]['labels'] = []
-        self.cycle(3000)
-        self.cycle(5699)
-        self.assertFalse(any(e['key'].startswith('pr_stuck:') for e, _ in self.calls))
-        self.cycle(5700)
-        self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
-                         ['run:r', 'builder'])
-
-    def test_manual_hold_does_not_pause_unless_explicitly_parked(self):
-        self.c['publication'] = {'mode': 'manual', 'hold_label': 'hold'}
-        current = snapshot()['github']
-        current['prs'][0]['labels'] = ['hold']
-        ledger = {}
-        supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-        self.assertEqual([e['pr'] for e in supervisor.stuck_pr_alerts(
-            self.c, ledger, current, 2700)], [1])
-
-    def test_pause_discards_pending_stuck(self):
-        for pause, legacy in (({'draft': True}, False), ({'labels': ['parked']}, False),
-                              ({'labels': ['parked']}, True)):
-            with self.subTest(pause=pause, legacy=legacy):
-                self.s = snapshot()
-                self.calls.clear()
-                state.write(self.c, 'supervisor', {
-                    'pending': [], 'sent': {}, 'github': {}, 'active_alerts': {}})
-                self.cycle(0)
-                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-                    self.cycle(2700)
-                ledger = state.read(self.c, 'supervisor')
-                notice, = ledger['pending']
-                if legacy:
-                    del notice['repo_id']
-                    state.write(self.c, 'supervisor', ledger)
-                self.s['github']['prs'][0].update(
-                    **pause, checks=[{'id': 1, 'name': 'CI', 'conclusion': 'failure'}])
-                self.cycle(2701)
-                self.assertFalse(any(e['key'].startswith('pr_stuck:') for e, _ in self.calls))
-                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
-
-    def test_progress_recovers_then_stuck_can_recur(self):
-        for field, value in [('state', 'closed'), ('head', 'newsha'), ('merge_state', 'CLEAN'),
-                             ('checks', [{'id': 1, 'name': 'CI', 'status': 'completed', 'conclusion': 'success'}]),
-                             ('reviews', [{'id': 2, 'state': 'APPROVED', 'submitted_at': 'later'}])]:
-            with self.subTest(field=field):
-                ledger = {}
-                current = snapshot()['github']
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 0), [])
-                self.assertEqual(len(supervisor.stuck_pr_alerts(self.c, ledger, current, 2700)), 1)
-                current['prs'][0][field] = value
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 2701), [])
-                if field == 'state':
-                    self.assertEqual(ledger['pr_progress'], {})
-                    current['prs'][0]['state'] = 'open'
-                    supervisor.stuck_pr_alerts(self.c, ledger, current, 2701)
-                self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 5400), [])
-                self.assertEqual(len(supervisor.stuck_pr_alerts(self.c, ledger, current, 5401)), 1)
-        self.cycle(0)
-        self.cycle(2700)
-        self.s['github']['prs'][0]['head'] = 'newsha'
-        self.cycle(2701)
-        self.cycle(5401)
-        self.assertEqual(len(self.urgent_calls()), 4)
-
-    def test_check_and_review_order_is_not_progress_and_queue_change_is(self):
-        ledger = {}
-        current = snapshot()['github']
-        current['prs'][0].update(checks=[{'id': 2}, {'id': 1}], reviews=[{'id': 4}, {'id': 3}])
-        supervisor.stuck_pr_alerts(self.c, ledger, current, 0)
-        current['prs'][0]['checks'].reverse()
-        current['prs'][0]['reviews'].reverse()
-        self.assertEqual(len(supervisor.stuck_pr_alerts(self.c, ledger, current, 2700)), 1)
-        current['merge_queue'] = [{'state': 'QUEUED', 'pullRequest': {'number': 1}}]
-        self.assertEqual(supervisor.stuck_pr_alerts(self.c, ledger, current, 2701), [])
-        current['prs'] = []
-        supervisor.stuck_pr_alerts(self.c, ledger, current, 2800)
-        self.assertEqual(ledger['pr_progress'], {})
-
-    def test_short_threshold_retry_survives_recovery_without_resending_run(self):
-        self.c['urgent'] = {'pr_stuck_minutes': 0.5}
-        self.cycle(0)
-        def fail_builder(c, event, recipient):
-            self.enqueue(c, event, recipient)
-            if recipient == 'builder':
-                raise CommandError('offline')
-        with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
-            _, report = self.cycle(30)
-            self.assertEqual(report['pending'], 1)
-        self.s['github']['prs'][0]['head'] = 'progress'
-        self.cycle(31)
-        stuck = [(e, r) for e, r in self.urgent_calls() if e['key'].startswith('pr_stuck:')]
-        self.assertEqual([r for _, r in stuck], ['run:r', 'builder', 'builder'])
-        self.assertEqual(stuck[0][0]['key'], stuck[-1][0]['key'])
-        self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
-
-    def test_stuck_retry_drops_only_on_known_repository_mismatch(self):
-        for case in ('replacement', 'legacy', 'github_unavailable'):
-            with self.subTest(case=case):
-                self.s = snapshot()
-                self.calls.clear()
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                   'active_alerts': {}})
-                self.cycle(0)
-
-                def fail_builder(c, event, recipient):
-                    if recipient == 'builder':
-                        raise CommandError('offline')
-                    return self.enqueue(c, event, recipient)
-
-                with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
-                    _, report = self.cycle(2700)
-                    self.assertEqual(report['pending'], 1)
-                if case == 'github_unavailable':
-                    del self.s['github']
-                else:
-                    self.s['github']['repo_id'] = 456
-                    if case == 'legacy':
-                        ledger = state.read(self.c, 'supervisor')
-                        ledger['pending'][0].pop('repo_id')
-                        state.write(self.c, 'supervisor', ledger)
-                self.cycle(2701)
-                expected = ['run:r'] if case == 'replacement' else ['run:r', 'builder']
-                self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
-                                 expected)
-                self.assertEqual(state.read(self.c, 'supervisor')['pending'], [])
-
-    def test_pending_stuck_retry_after_hook_failure_and_github_outage(self):
-        for case in ('replacement', 'parked', 'active', 'unknown_repo', 'legacy_notice'):
-            with self.subTest(case=case):
-                self.s = snapshot()
-                self.calls.clear()
-                state.write(self.c, 'supervisor', {'github': {}, 'pending': [], 'sent': {},
-                                                   'active_alerts': {}})
-                self.cycle(0)
-                with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-                    self.cycle(2700)
-                ledger = state.read(self.c, 'supervisor')
-                notice, = ledger['pending']
-                if case == 'legacy_notice':
-                    del notice['repo_id']
-                ledger['pending'].insert(0, {'key': 'unrelated', 'subject': 'Other notice',
-                                             'body': 'Other notice', 'branch': None})
-                state.write(self.c, 'supervisor', ledger)
-                if case == 'replacement':
-                    self.s['github']['repo_id'] = 456
-                elif case != 'active':
-                    self.s['github']['prs'][0]['labels'] = ['parked']
-                    if case == 'unknown_repo':
-                        del self.s['github']['repo_id']
-                self.c.update(root=self.c['_state'],
-                              hooks={'event': [sys.executable, '-c', 'raise SystemExit(23)']})
-                with self.assertRaisesRegex(CommandError, 'exited 23'):
-                    self.cycle(2701)
-                self.assertEqual([(e['key'], r) for e, r in self.calls], [('unrelated', 'run:r')])
-
-                self.c['hooks'].clear()
-                del self.s['github']
-                self.cycle(2702)  # Reload the on-disk ledger without a fresh PR observation.
-                expected = [('unrelated', 'run:r')]
-                if case not in ('replacement', 'parked'):
-                    expected.extend((notice['key'], r) for r in ('run:r', 'builder'))
-                self.assertEqual([(e['key'], r) for e, r in self.calls], expected)
-
-    def test_verified_pause_drops_stuck_retry_even_when_snapshot_write_fails(self):
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        self.s['github']['prs'][0]['labels'] = ['parked']
-        write = state.write
-
-        def fail_snapshot(c, key, value):
-            if key == 'snapshot':
-                raise OSError('snapshot write failed')
-            return write(c, key, value)
-
-        with (patch.object(state, 'write', side_effect=fail_snapshot),
-              self.assertRaisesRegex(OSError, 'snapshot write failed')):
-            self.cycle(2701)
-
-        del self.s['github']
-        self.cycle(2702)
-        self.assertEqual(self.calls, [])
-
-    def test_unknown_queue_holds_pending_stuck_delivery(self):
-        self.cycle(0)
-        with patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-            self.cycle(2700)
-        before = len(self.calls)
-        self.s['github']['merge_queue_unknown'] = True
-        self.cycle(3000)
-        self.assertEqual(len(self.calls), before)
-        self.s['github']['merge_queue_unknown'] = False
-        self.cycle(3001)
-        self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
-                         ['run:r', 'builder'])
-
-    def test_unknown_queue_preserves_partial_receipts_past_retention(self):
-        self.cycle(0)
-
-        def fail_builder(c, event, recipient):
-            if recipient == 'builder':
-                raise CommandError('offline')
-            return self.enqueue(c, event, recipient)
-
-        with patch.object(supervisor, 'enqueue', side_effect=fail_builder):
-            self.cycle(2700)
-        self.s['github']['merge_queue_unknown'] = True
-        self.cycle(8 * 86400)
-        self.s['github']['merge_queue_unknown'] = False
-        self.cycle(8 * 86400 + 1)
-        self.assertEqual([r for e, r in self.calls if e['key'].startswith('pr_stuck:')],
-                         ['run:r', 'builder'])
 
 
 class CompletedIdleTests(unittest.TestCase):
@@ -799,8 +424,6 @@ class MissingReadyReportTests(unittest.TestCase):
         proof = patch.object(restart, '_completion', side_effect=completion)
         self.proof = proof.start()
         self.addCleanup(proof.stop)
-        # Keep these tests focused on missing-ready delivery, not PR-stuck timers.
-        self.s.pop('github')
 
     def fallback_calls(self):
         return [(event, recipient) for event, recipient in self.calls
@@ -1266,34 +889,24 @@ class UrgentConfigAndDeliveryTests(unittest.TestCase):
                              'rules_file': 'rules', 'slots': [str(Path(directory).resolve())]},
                  'coordinator': {'run': 'r', 'terminal': 'main'}}
             path.write_text(yaml.safe_dump(c))
-            self.assertEqual(config.load(path)['urgent'],
-                             {'events': list(config.URGENT_EVENTS), 'pr_stuck_minutes': 45,
-                              'critical_path_stall_minutes': 60})
-            for github in (None, [], {'parked_labels': 'parked'},
-                           {'parked_labels': [None]}, {'parked_labels': [' ']}):
+            defaults = config.load(path)['urgent']['events']
+            self.assertIn('wrong_model', defaults)
+            self.assertNotIn('pr_stuck', defaults)
+            for github in (None, []):
                 c['github'] = github
                 path.write_text(yaml.safe_dump(c))
                 with self.subTest(github=github), self.assertRaisesRegex(ValueError, 'github'):
                     config.load(path)
-            for labels in ([], ['parked'], ['on hold', 'paused']):
-                c['github'] = {'parked_labels': labels}
-                path.write_text(yaml.safe_dump(c))
-                self.assertEqual(config.load(path)['github']['parked_labels'], labels)
-            c['github'] = {'pr_churn': {'enabled': True, 'commits': 10}}
+            c['github'] = {'parked_labels': ['parked'], 'pr_churn': {'enabled': True, 'commits': 10}}
             for urgent in [{'events': []}, {'events': ['merge_group_failure', 'pr_churn', 'wrong_model']},
-                           {'events': ['wrong_model'], 'pr_stuck_minutes': 0.5,
+                           {'events': ['pr_stuck', 'wrong_model'], 'pr_stuck_minutes': 0.5,
                                             'critical_path_stall_minutes': 1.5}]:
                 c['urgent'] = urgent
                 path.write_text(yaml.safe_dump(c))
                 loaded = config.load(path)['urgent']
                 self.assertEqual(loaded['events'], urgent['events'])
-                for key in ('pr_stuck_minutes', 'critical_path_stall_minutes'):
-                    if key in urgent:
-                        self.assertEqual(loaded[key], urgent[key])
             for urgent in [None, [], {'events': 'all'}, {'events': ['unknown']},
-                           {'events': ['idle', 'idle']}, {'events': [None]},
-                           *({key: x} for key in ('pr_stuck_minutes', 'critical_path_stall_minutes')
-                             for x in [0, -1, True, '45', None, float('inf'), float('nan'), 10**309])]:
+                           {'events': ['idle', 'idle']}, {'events': [None]}]:
                 with self.subTest(urgent=urgent):
                     c['urgent'] = urgent
                     path.write_text(yaml.safe_dump(c))

@@ -89,17 +89,14 @@ No model-turn polling or repeated status questions while a wait can block.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `, not an unsupported native `urgent` type. `urgent.events` defaults
-to conditions including stalled, idle, wrong-model, stray-worktree and PR-stuck;
+to conditions including stalled, idle, wrong-model and stray-worktree;
 `[]` disables upgrades. Do not wait for PR, Actions or merge-group mail. For
 project-wide merge-group results, run `gh run list --repo OWNER/REPO --event merge_group`
 or check the GitHub Actions tab. A per-PR `watch-pr` reports only failures
 attributed to that PR.
-`urgent.pr_stuck_minutes` defaults to 45.
-The persisted timer starts at first observation and resets on state/head/
-merge-state/check/review progress, not comments or `updated_at`. Routine relays
-remain `status`. Urgency, classification and sender labels are advisory and
-unauthenticated, never authority or permission to act. Builders remain unbound
-to every Run.
+Routine relays remain `status`. Urgency, classification and sender labels are
+advisory and unauthenticated, never authority or permission to act. Builders
+remain unbound to every Run.
 Idle alerts exclude positively completed boundaries only: matching current launch
 and terminal incarnation, canonical thread result, and Pad done or a verified
 post-publication handoff on a different next item. Next refs come from the result

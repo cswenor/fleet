@@ -13,7 +13,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit')
+                 'stalled', 'main_down', 'builder_turn_limit')
 
 THINKING_LEVELS = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto')
 
@@ -229,10 +229,6 @@ def load(path, *, require_orca=True):
         executable = github['gh']
         if not isinstance(executable, str) or '\0' in executable or not Path(executable).is_absolute():
             raise ValueError('github.gh must be an absolute path to the stock gh executable')
-    github.setdefault('parked_labels', ['parked'])
-    if (not isinstance(github['parked_labels'], list) or
-            any(not isinstance(label, str) or not label.strip() for label in github['parked_labels'])):
-        raise ValueError('github.parked_labels must be a list of nonempty label names')
     if 'read_auth' in github:
         auth = github['read_auth']
         if (not isinstance(auth, dict) or set(auth) != {'app_env_file', 'installation_id'}
@@ -275,20 +271,14 @@ def load(path, *, require_orca=True):
     if not isinstance(urgent, dict):
         raise ValueError('urgent must be a mapping')
     urgent.setdefault('events', list(URGENT_EVENTS))
-    urgent.setdefault('pr_stuck_minutes', 45)
-    urgent.setdefault('critical_path_stall_minutes', 60)
     events = urgent['events']
-    # Existing log-mode configs may still list the retired group relay.
+    # Existing configs may still list retired relays.
     if (not isinstance(events, list) or
             any(not isinstance(event, str) or
-                (event not in URGENT_EVENTS and event not in ('merge_group_failure', 'pr_churn'))
+                (event not in URGENT_EVENTS and event not in ('merge_group_failure', 'pr_churn', 'pr_stuck'))
                 for event in events) or
             len(set(events)) != len(events)):
         raise ValueError('urgent.events must be a list of distinct supported event names')
-    for key in ('pr_stuck_minutes', 'critical_path_stall_minutes'):
-        minutes = urgent[key]
-        if type(minutes) not in (int, float) or not 0 < minutes <= sys.float_info.max:
-            raise ValueError(f'urgent.{key} must be a positive finite number')
     for key in ('terminal', 'run'):
         if not c['coordinator'].get(key):
             raise ValueError(f'missing coordinator.{key}')

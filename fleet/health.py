@@ -498,11 +498,3 @@ def collect(c, now=None, *, isolate_lane_conflicts=False):
         if lane_errors:
             result['lane_errors'] = lane_errors
     return result
-
-
-def owner(inventory, head):
-    trees = [w for w in inventory['worktrees'] if w['branch'] == branch(head)]
-    if len(trees) != 1:
-        return None
-    candidates = [b for b in inventory['builders'] if b['worktree'] == trees[0]['id'] and b['connected'] and active(b)]
-    return candidates[0]['terminal'] if len(candidates) == 1 else None
