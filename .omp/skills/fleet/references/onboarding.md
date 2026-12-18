@@ -7,15 +7,30 @@ For an existing repository that has never run Fleet, use
 a legacy supervisor needs the [cutover runbook and pinned legacy build](https://github.com/cswenor/fleet/blob/main/docs/main/lane-cutover.md),
 not empty logs. For an existing log-mode setup, update only the vendored files
 below after reviewing local differences; do not bootstrap or reinstall.
-Owner chooses the project and rollout. Use a pinned Fleet source checkout:
+Owner chooses the project and rollout. Use a pinned Fleet source checkout.
 
-```sh
-mkdir -p /path/to/project/.omp/skills/fleet
-cp -R /path/to/fleet/.omp/skills/fleet/. /path/to/project/.omp/skills/fleet/
-cp /path/to/fleet/.omp/unadvised-review.yml /path/to/project/.omp/unadvised-review.yml
-# Initial adoption only; never overwrite configured fleet.yml on update:
-cp -n /path/to/fleet/fleet.example.yml /path/to/project/fleet.yml
-```
+### Inspect destinations before copying
+
+Before any copy, inventory the whole batch: the files under
+`.omp/skills/fleet/`, `.omp/unadvised-review.yml`, and any template files you
+are installing. Map each source file to its exact destination and include
+dotfiles. Check each existing parent component below the project root:
+directories are fine, symlinks or other types stop the copy.
+
+- For an existing destination, require a regular file, not a symlink.
+  Use `cmp -s -- "$SOURCE_FILE" "$DEST_FILE"`; reuse an identical file in place.
+  A difference, unreadable file or non-regular destination stops the batch
+  **before any files are written**. Explicitly reconcile with the project
+  maintainer, preserving local changes, then inspect again. Do not blanket-copy
+  over an existing directory, even on first adoption.
+- After all destinations pass, create missing parent directories and copy
+  only absent files with `cp -n -- "$SOURCE_FILE" "$DEST_FILE"`. Do not run
+  competing setup processes or write into the destinations during this step.
+
+On update, never replace project policy or config via this copy procedure.
+Reconcile intentional changes to vendored files in a reviewed project change.
+Use `fleet.example.yml` as the reference for the private config, not as an
+instruction to overwrite an existing one.
 
 This is the install/update mechanism; no plugin or registry needed. Registry
 publication is planned pending owner access; version metadata is not proof of a
@@ -88,10 +103,9 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
 1. **Seed Pad and instructions before any project agent session.** Bootstrap
    the project's Pad workspace with a plan, process lessons and an actionable
    first task; set `workspace` in the repo's `.pad.toml`. Install Fleet from the
-   pinned source checkout as above. Copy the
-   contents of [`templates/new-project`](../templates/new-project/) to the
-   new repository root, including dot directories, and install the skill and
-   unchanged unadvised overlay as above. Render the `{{…}}` bindings: project
+   pinned source checkout as above. Render
+   [`templates/new-project`](../templates/new-project/) in private scratch
+   before any template copy. Fill the `{{…}}` bindings: project
    slug, Pad workspace, private Fleet config path, plan/lessons refs and CI
    check names. Main writes `docs/design-brief.md` from the product answer,
    naming its non-negotiables and choosing the stack, toolchain and verification.
@@ -101,8 +115,11 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    trusted infrastructure, and out-of-scope compromises. Do not copy another
    project's assumptions or leave any of the three bindings unfilled. Main owns
    the declaration; a review-policy edit needs an owner `Gate:` only if it
-   changes a non-negotiable. Keep the root instructions, OMP router and separate
-   decision-rights doc. Before **any** agent session (even a discovery probe),
+   changes a non-negotiable. Use the
+   [destination preflight and copy procedure](#inspect-destinations-before-copying)
+   for the rendered templates, skill and unchanged overlay. Keep the root
+   instructions, OMP router and separate decision-rights doc. Before **any**
+   agent session (even a discovery probe),
    verify the checked-in `.omp/config.yml` pins `autoRedeem`, `autoRedeem5h`,
    `autoRedeemWeekly` and `autoRedeemFable` to quoted `'no'` for both
    `codexResets` and `claudeResets`, and `codexResets.expirySalvage: false`.
@@ -152,8 +169,9 @@ cutover or recovery. Do not start a state writer during bootstrap.
    root, Pad workspace/status mapping, Orca repo ID, Main terminal and Run,
    disk/quota and two lane paths. Set `lane_log: log`, `publication.mode: manual`,
    `builder.max: 2`, and `builder.rules_file` to the project's instructions.
-   Keep the default Sol medium builder. Remove the example `builder.footer`
-   to use log-mode instructions, and omit `hooks.event`. Keep the absolute
+   Keep the default Sol medium builder. Set `builder.footer: ''` explicitly
+   to keep only generated log-mode directions; omitting it selects legacy
+   footer text. Omit `hooks.event`. Keep the absolute
    `CONFIG` outside Git, mode 0600, with no credentials. Use the same config
    for Main, builders and supervisor.
    Seed from an **empty** private scratch directory on the same host. Run
