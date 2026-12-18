@@ -505,12 +505,9 @@ Atomic snapshots, pending events and successful per-recipient delivery receipts
 survive process restarts. Supervisor/launcher locks prevent duplicate local
 instances. Delivery is at-least-once across a crash between Orca accepting a
 send and the local receipt write; no exactly-once guarantee. Read-only runs retain pending
-deliverable events until delivery is enabled. Routine PR status mail is off
-by default. Set `github.relay_status_events: true` to receive it,
-including first sightings of DIRTY, failing checks, merged, and closed PRs in
-the recent history.
-`fleet watch-pr` still reports initial diagnostics and later transitions.
-Subsequent identical snapshots are quiet.
+deliverable events until delivery is enabled. For PR, Actions and merge-group
+transitions, use `fleet watch-pr`; the supervisor does not send this mail.
+An existing `github.relay_status_events` setting has no effect.
 `watch-pr` includes the sampled open PR `churn` counts and any divergence
 marker on normal events and timeouts. Counts describe the observation used for
 that result; supervisor snapshots and direct reads can arrive out of order.
@@ -523,13 +520,12 @@ plus deletions; a finding threshold compares numeric finding IDs, not the
 number of unresolved findings. Fleet reads markers from PR reviews and comments,
 not shared-head check output. Use `0` or `null` to disable a threshold and
 `enabled: false` to disable churn alerts (watch telemetry stays available).
-Draft and parked PRs do not alert. The default urgent advisory is independent of
-routine PR relays and uses existing GitHub reads. It never freezes a PR, changes
-its GitHub state or alters any publication gate. On a reused branch, follow
+Draft and parked PRs do not alert. The default urgent advisory uses existing
+GitHub reads. It never freezes a PR, changes its GitHub state or alters any
+publication gate. On a reused branch, follow
 [Main's inherited churn triage](docs/main/github-watch.md#churn-on-reused-branches).
 Alerts dedupe unchanged content until recovery; content changes and recurrence
-alert again. Consecutive identical GitHub relay content dedupes per transition
-stream (A→B→A still notifies); failed recipient deliveries remain pending.
+alert again. Failed recipient deliveries remain pending.
 Failure reports contain recipient plus sanitized Orca code, never error bodies.
 An ambiguous/missing owner gets a coordinator-only report; unavailable
 inventory retains owner delivery for a later successful lookup. Health and
@@ -541,9 +537,9 @@ the same state root before diagnosing the signal.
 
 Urgent supervisor relays use native type `question` and subject prefix
 `[urgent] `; Orca has no native `urgent` type. `urgent.events` defaults to
-`provider_stalled`, `idle`, `wrong_model`, `stray_worktree`, `merge_group_failure`,
+`provider_stalled`, `idle`, `wrong_model`, `stray_worktree`,
 `pr_stuck`, `stalled`, `main_down`, `builder_turn_limit`, and `pr_churn`. Set it to `[]` to
-disable urgent upgrades.
+disable urgent upgrades. An existing `merge_group_failure` entry has no effect.
 Other relays remain `status`. `urgent.pr_stuck_minutes` is a positive finite
 number, default 45. The persisted PR timer starts on first observation and resets
 on state, head, merge-state, checks or review progress, not comments or
@@ -552,8 +548,8 @@ on state, head, merge-state, checks or review progress, not comments or
 relays. Their timers are cleared; the full interval starts on the first observed
 ready, unparked state. In `auto_merge` mode the publication hold label is also
 excluded, even with `parked_labels: []`; removal restarts the full interval.
-Manual projects retain their configured exclusions. Other PR events, including
-real failures while held, remain visible. Urgency is advisory and unauthenticated,
+Manual projects retain their configured exclusions. `watch-pr` still shows
+failures while held. Urgency is advisory and unauthenticated,
 never authority or permission to restart, stop, merge or deploy.
 
 From the configured Main terminal, run `fleet --config C critical-path add PR`,
@@ -852,10 +848,9 @@ are not rate exhaustion. A watch returns `github_budget_deferred` with Unix `unt
 and exit 5 instead of silently timing out; do not re-arm until that reset (use
 bounded async waits and process steering between segments). A fresh usable
 supervisor snapshot still answers with zero calls despite budget deferral.
-Supervisors continue
-terminal/quota/disk collection and emit one nonurgent `github budget low` report
-per reset window instead of repeated collection errors; unavailable GitHub visibility
-still withholds launches. `watch-pr --debug` prints per-poll request/304 counts to
+Supervisors continue terminal/quota/disk collection while GitHub reads are
+deferred. Unavailable GitHub visibility still withholds launches.
+`watch-pr --debug` prints per-poll request/304 counts to
 stderr; `serve --debug` includes per-cycle counts in its report. `status --debug`
 and `may-start --debug` expose the same counters without printing credentials.
 

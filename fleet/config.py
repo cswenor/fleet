@@ -13,7 +13,7 @@ STATUS_DEFAULTS = {'not_started': ['open'], 'in_progress': ['in-progress'],
                    'terminal': ['done', 'cancelled']}
 
 URGENT_EVENTS = ('provider_stalled', 'idle', 'wrong_model', 'stray_worktree',
-                 'merge_group_failure', 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit',
+                 'pr_stuck', 'stalled', 'main_down', 'builder_turn_limit',
                  'pr_churn')
 
 PR_CHURN_DEFAULTS = {'commits': 10, 'review_rounds': 6, 'max_finding': 15, 'diff_lines': 0}
@@ -235,9 +235,6 @@ def load(path, *, require_orca=True):
         executable = github['gh']
         if not isinstance(executable, str) or '\0' in executable or not Path(executable).is_absolute():
             raise ValueError('github.gh must be an absolute path to the stock gh executable')
-    github.setdefault('relay_status_events', False)
-    if type(github['relay_status_events']) is not bool:
-        raise ValueError('github.relay_status_events must be a boolean')
     churn = github.setdefault('pr_churn', {})
     if not isinstance(churn, dict) or set(churn) - (PR_CHURN_DEFAULTS.keys() | {'enabled'}):
         raise ValueError('github.pr_churn must map enabled and supported thresholds')
@@ -296,8 +293,11 @@ def load(path, *, require_orca=True):
     urgent.setdefault('pr_stuck_minutes', 45)
     urgent.setdefault('critical_path_stall_minutes', 60)
     events = urgent['events']
+    # Existing log-mode configs may still list the retired group relay.
     if (not isinstance(events, list) or
-            any(not isinstance(event, str) or event not in URGENT_EVENTS for event in events) or
+            any(not isinstance(event, str) or
+                (event not in URGENT_EVENTS and event != 'merge_group_failure')
+                for event in events) or
             len(set(events)) != len(events)):
         raise ValueError('urgent.events must be a list of distinct supported event names')
     for key in ('pr_stuck_minutes', 'critical_path_stall_minutes'):

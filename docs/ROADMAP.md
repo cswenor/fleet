@@ -19,7 +19,7 @@ statuses are `open`, `in-progress`, `done`, `cancelled`, not elsewhere's `todo`.
 | 2 | Fresh supervised omp workers, pinned model, retry-of, effective launch check | **Superseded/NO-GO for builders**. `fleet launch` uses terminal omp with explicit Sol + medium and fresh overlay; actual session events prove resolved model/thinking, not launch.effective alone. Restart still open. |
 | 3 | One Run/project; ask/reply/send/check/worker_done; Pad durable | Fleet's Run receives typed questions/status; thread wait caches terminal history and copies Main decisions to Pad. Decision-first presentation never filters or changes whole-batch ack. |
 | 4 | Main wakes on worker_done/escalation/question via background check --wait | TASK-10 implements `fleet wait`: bound Run receives both Run- and bound-terminal-addressed mail; native replay/ack, timeout/error distinction, read-only legacy diagnostics. Project Alpha cutover remains open. |
-| 5 | Builders use async builds/CI; supervisor relays PR/review/queue/merge events | `fleet watch-pr` surfaces PR transitions to builders. TASK-177 makes routine PR status mail to Main opt-in; merge-group relays, actionable supervisor alerts, and snapshot-backed watches continue. |
+| 5 | Builders use async builds/CI; supervisor relays PR/review/queue/merge events | `fleet watch-pr` surfaces PR, review and queue transitions. The log-mode supervisor publishes observations without sending PR notices; Main uses manual PR checks. |
 | 6 | Per-project supervisor: health, PR watcher, Pad dispatcher, quota, snapshot | Health/watch/push/install implemented. TASK-12 adds read-only `fleet next` proposals; owner chose Main-confirmed explicit launch, never automatic starts. |
 | 7 | Quota reserve, no silent builder fallback, fail-closed | New launches withheld with unknown/stale/reserve/cap/disk failure; TASK-11 adds known-reserve cooperative priority parking, recovery reporting and explicit saved-reset consent policy (no spending command). |
 | 8 | Fresh task context; Sol compaction fixed ~200K; extended context off | `fleet launch` overlay enforces `f200000`, no auto-resume, extendedContext false. Repo config also fixes threshold; native Main/helper fallback policy mirrors Project Alpha, builder overlay overrides it. |
@@ -133,6 +133,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
   no shared restart/deployment. TASK-34 separately owns restart race/self-claim.
 
 ## Phase status and evidence
+
+**TASK-540 (2c-1):** Fleet removes the legacy supervisor's PR, Actions and
+merge-group transition mail and GitHub-budget reminder, including queued
+retries. `watch-pr`, GitHub budget enforcement and snapshot evidence are
+unchanged. Other legacy delivery families, the quota PARK governor and queue,
+and historical readers/import/cutover are outside this slice.
 
 **TASK-552:** [Hestia's mailbox](../.omp/skills/fleet/SKILL.md#contact) is the
 only route to Chris. Builders still send decisions to their Main via
@@ -2029,6 +2035,8 @@ accepted the existing runtime proof without another lane wake: that builder
 already ran `thread wait` and durably recorded its decision.
 
 ### TASK-100 — Superseded cancelled merge groups are status
+
+Historical behavior; retired by TASK-540.
 
 Supervisor merge-group relays downgrade a cancelled run only when the current
 queue is known and its nonempty head SHA matches no entry head. One coordinator

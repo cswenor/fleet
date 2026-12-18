@@ -185,27 +185,6 @@ class DeliveryTests(unittest.TestCase):
                             supervisor.enqueue(c, event, 'builder')
                     self.assertEqual(len(deliveries), 0 if replaced else 1)
 
-    def test_partial_failure_survives_restart_without_resending_coordinator(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            c['github'] = {'relay_status_events': True}
-            calls = []
-            def enqueue(config, event, recipient):
-                calls.append(recipient)
-                if recipient == 'run:r' and calls.count('run:r') == 1:
-                    raise CommandError('offline')
-                return {'accepted': True}
-            with patch.object(supervisor.snapshot, 'collect', return_value=sample(pr())), patch.object(supervisor, 'enqueue', side_effect=enqueue):
-                supervisor.cycle(c)
-            with patch.object(supervisor.snapshot, 'collect', return_value=sample(pr('merged'))), patch.object(supervisor, 'enqueue', side_effect=enqueue):
-                _, failed = supervisor.cycle(c)
-                self.assertEqual(failed['pending'], 1)
-                _, recovered = supervisor.cycle(c)
-                self.assertEqual(recovered['pending'], 0)
-                supervisor.cycle(c)
-            self.assertEqual(calls, ['run:r', 'run:r'])
-            self.assertEqual(state.read(c, 'supervisor')['pending'], [])
-
     def test_alert_recovery_allows_a_new_warning(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
@@ -222,46 +201,6 @@ class DeliveryTests(unittest.TestCase):
                 supervisor.cycle(c)
             self.assertEqual([subject for subject in calls if subject == 'Fleet quota reserve: new builders withheld'],
                              ['Fleet quota reserve: new builders withheld'] * 2)
-
-    def test_initial_unhealthy_or_terminal_pr_is_delivered_once_to_coordinator(self):
-        scenarios = [pr('merged'), pr('closed'), {**pr(), 'merge_state': 'DIRTY'},
-                     {**pr(), 'checks': [{'name': 'CI', 'conclusion': 'failure'}]}]
-        for p in scenarios:
-            with self.subTest(pr=p), tempfile.TemporaryDirectory() as directory:
-                c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-                c['github'] = {'relay_status_events': True}
-                calls = []
-                with patch.object(supervisor.snapshot, 'collect', return_value=sample(p)), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(r)):
-                    supervisor.cycle(c)
-                    supervisor.cycle(c)
-                self.assertEqual(calls, ['run:r'])
-
-    def test_inventory_outage_does_not_defer_coordinator_only_relay(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            c['github'] = {'relay_status_events': True}
-            calls = []
-            unavailable = sample(pr('merged'))
-            del unavailable['inventory']
-            with patch.object(supervisor.snapshot, 'collect', return_value=unavailable), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(r)):
-                _, report = supervisor.cycle(c)
-                self.assertEqual(report['pending'], 0)
-            with patch.object(supervisor.snapshot, 'collect', return_value=sample(pr('merged'))), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(r)):
-                _, report = supervisor.cycle(c)
-                self.assertEqual(report['pending'], 0)
-            self.assertEqual(calls, ['run:r'])
-
-    def test_old_saved_baseline_is_not_proof_of_an_initial_notification(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            c['github'] = {'relay_status_events': True}
-            s = sample({**pr(), 'merge_state': 'DIRTY'})
-            state.write(c, 'supervisor', {'github': s['github'], 'pending': [], 'sent': {}, 'active_alerts': []})
-            calls = []
-            with patch.object(supervisor.snapshot, 'collect', return_value=s), patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append((r, e['subject']))):
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-            self.assertEqual(calls, [('run:r', 'PR #1 initial state: DIRTY')])
 
     def test_alert_content_change_notifies_without_repeating_identical_content(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -283,64 +222,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertNotEqual(calls[0], calls[1])
             self.assertEqual(calls[1], calls[2])
 
-    def test_identical_github_relays_dedupe_across_restart_but_transitions_recur(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            c['github'] = {'relay_status_events': True}
-            calls = []
-            def event(occurrence, body):
-                return {'key': f'pr:1:checks:{occurrence}', 'subject': 'Checks changed',
-                        'body': body, 'branch': 'feature'}
-            events = [[event('one', 'failure')], [event('two', 'failure')],
-                      [event('three', 'success')], [event('one', 'failure')]]
-            with patch.object(supervisor.snapshot, 'collect', return_value=sample(pr())), \
-                    patch.object(supervisor.github, 'events', side_effect=events), \
-                    patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append((r, e['body']))):
-                for _ in events:
-                    supervisor.cycle(c)
-            self.assertEqual(calls, [('run:r', 'failure'), ('run:r', 'success'),
-                                     ('run:r', 'failure')])
-
-    def test_duplicate_github_event_does_not_resend_successful_recipient(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            c['github'] = {'relay_status_events': True}
-            calls = []
-            def enqueue(config, event, recipient):
-                calls.append(recipient)
-                if recipient == 'run:r' and len(calls) == 1:
-                    raise CommandError('private message', code='recipient_run_mismatch')
-                return {'accepted': True}
-            def events(before, current, **kwargs):
-                return [{'key': 'pr:1:checks:' + str(len(calls)), 'subject': 'Checks',
-                         'body': 'same failure', 'branch': 'feature'}]
-            with patch.object(supervisor.snapshot, 'collect', return_value=sample(pr())), \
-                    patch.object(supervisor.github, 'events', side_effect=events), \
-                    patch.object(supervisor, 'enqueue', side_effect=enqueue):
-                _, first = supervisor.cycle(c)
-                _, second = supervisor.cycle(c)
-            self.assertEqual(calls, ['run:r', 'run:r'])
-            self.assertEqual(first['pending'], 1)
-            self.assertEqual(second['pending'], 0)
-            self.assertEqual(second['delivery_failures'], [])
-
-    def test_group_failure_recovery_recurrence_is_not_suppressed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {}, 'status': {'url': '', 'token_env': ''}}
-            group = {'id': 42, 'conclusion': 'failure', 'prs': [1],
-                     'url': 'https://example/group/42', 'membership_complete': True}
-            state.write(c, 'supervisor', {'github': {'prs': [pr()], 'merge_group_runs': []},
-                                        'pending': [], 'sent': {}, 'active_alerts': []})
-            calls = []
-            for conclusion in ['failure', 'failure', 'success', 'failure', 'failure']:
-                s = sample(pr())
-                s['github']['merge_group_runs'] = [{**group, 'conclusion': conclusion}]
-                with patch.object(supervisor.snapshot, 'collect', return_value=s), \
-                        patch.object(supervisor, 'enqueue', side_effect=lambda c, e, r: calls.append(r)):
-                    supervisor.cycle(c)
-            self.assertEqual(calls, ['run:r', 'run:r'])
-
-    def test_routine_changes_stay_in_snapshots_and_only_new_changes_relay_after_opt_in(self):
+    def test_pr_transitions_stay_visible_to_watch_and_snapshot_consumers(self):
         with tempfile.TemporaryDirectory() as directory:
             c = {'_state': directory, 'repo': 'owner/project', 'hooks': {},
                  'coordinator': {'run': 'r', 'terminal': 'main'},
@@ -349,14 +231,11 @@ class DeliveryTests(unittest.TestCase):
             changed = sample({**pr(), 'head': 'new', 'merge_state': 'BLOCKED',
                               'checks': [{'name': 'CI', 'status': 'in_progress'}],
                               'comments': [{'id': 1}], 'reviews': [{'id': 2}]})
-            later = sample({**changed['github']['prs'][0], 'merge_state': 'CLEAN',
-                            'comments': [{'id': 3}], 'reviews': [{'id': 4}],
-                            'checks': [{'name': 'CI', 'status': 'completed', 'conclusion': 'success'}]})
-            for observation in (before, changed, later):
+            for observation in (before, changed):
                 observation['generated_at'] = time.time()
                 observation['github']['repo_id'] = 1234
             with patch.object(supervisor.snapshot, 'collect',
-                              side_effect=[before, changed, changed, later, later]), \
+                              side_effect=[before, changed]), \
                     patch.object(supervisor, 'orca', return_value={}) as native, \
                     patch.object(supervisor, 'push', return_value={}) as push:
                 supervisor.cycle(c)
@@ -373,52 +252,34 @@ class DeliveryTests(unittest.TestCase):
                                      'head changed: open', 'merge_state changed: open',
                                      'checks changed: pending', 'comments changed: open',
                                      'reviews changed: open')])
-                c['github'] = {'relay_status_events': True}
-                supervisor.cycle(c)
-                native.assert_not_called()
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-                args = [call.args[1:] for call in native.call_args_list]
-                self.assertEqual([(a[a.index('--to') + 1], a[a.index('--type') + 1],
-                                   a[a.index('--subject') + 1]) for a in args],
-                                 [('run:r', 'status', 'PR #1 ' + detail) for detail in (
-                                     'merge_state changed: open', 'checks changed: success',
-                                     'comments changed: open', 'reviews changed: open')])
 
-    def test_opt_out_drops_pending_routine_status_even_during_github_outage(self):
+    def test_upgrade_drops_only_retired_retries_during_github_outage(self):
         with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
-                 'status': {'url': '', 'token_env': ''}, 'github': {'relay_status_events': True}}
-            current = sample(pr('merged'))
-            with patch.object(supervisor.snapshot, 'collect', return_value=current), \
-                    patch.object(supervisor, 'enqueue', side_effect=CommandError('offline')):
-                _, report = supervisor.cycle(c)
-                self.assertEqual(report['pending'], 1)
-            c['github']['relay_status_events'] = False
-            unavailable = {key: value for key, value in current.items() if key != 'github'}
-            with patch.object(supervisor.snapshot, 'collect', side_effect=[unavailable, current]), \
-                    patch.object(supervisor, 'enqueue') as enqueue:
-                _, report = supervisor.cycle(c)
-                self.assertEqual(report['pending'], 0)
-                c['github']['relay_status_events'] = True
-                supervisor.cycle(c)
-                enqueue.assert_not_called()
-
-    def test_ordinary_merge_group_failure_remains_actionable_without_urgent_upgrade(self):
-        with tempfile.TemporaryDirectory() as directory:
-            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {},
-                 'status': {'url': '', 'token_env': ''}, 'urgent': {'events': []}}
+            c = {'_state': directory, 'coordinator': {'run': 'r'}, 'hooks': {'event': ['hook']},
+                 'root': directory, 'status': {'url': '', 'token_env': ''}}
             current = sample(pr())
-            current['github']['merge_group_runs'] = [
-                {'id': 42, 'conclusion': 'failure', 'prs': [1], 'url': 'https://example/group/42'}]
+            del current['github']
+            only_supported = 'pr_stuck:1:100'
+            keys = ('pr:1:checks:relay:10', 'group:42:failure:1:relay:10',
+                    'group:43:cancelled:superseded', 'github-budget:1000', only_supported)
+            state.write(c, 'supervisor', {
+                'github': {}, 'active_alerts': {},
+                'pending': [{'key': key, 'pr': 1} for key in keys], 'sent': {},
+            })
             with patch.object(supervisor.snapshot, 'collect', return_value=current), \
-                    patch.object(supervisor, 'enqueue', return_value={}) as enqueue:
-                supervisor.cycle(c)
-                supervisor.cycle(c)
-            enqueue.assert_called_once()
-            _, event, recipient = enqueue.call_args.args
-            self.assertEqual((event['subject'], event.get('type', 'status'), recipient),
-                             ('Merge group 42 failure', 'status', 'run:r'))
+                    patch.object(supervisor, 'enqueue', return_value={}) as enqueue, \
+                    patch.object(supervisor, 'run') as hook:
+                _, observed = supervisor.cycle(c, deliver=False)
+                enqueue.assert_not_called()
+                hook.assert_not_called()
+                self.assertEqual(observed['pending'], 1)
+                _, delivered = supervisor.cycle(c)
+            self.assertEqual([(event['key'], recipient) for _, event, recipient in
+                              (call.args for call in enqueue.call_args_list)],
+                             [(only_supported, 'run:r')])
+            hook.assert_called_once_with(['hook'], directory)
+            self.assertEqual(delivered['pending'], 0)
+
 
 class StartupAlertTests(unittest.TestCase):
     def test_in_progress_preparation_graces_observation_before_final_receipt(self):

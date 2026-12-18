@@ -9,7 +9,7 @@ import re
 import signal
 import time
 import urllib.request
-from . import critical_path, dispatcher, github, github_idle, health, legacy_pad, snapshot, state, governor
+from . import critical_path, dispatcher, github_idle, health, legacy_pad, snapshot, state, governor
 from .commands import orca, run, json_run, CommandError
 from .config import PR_CHURN_DEFAULTS, URGENT_EVENTS
 from .mailbox import send_with_receipt
@@ -483,8 +483,6 @@ def urgent_event(c, event):
         kind = key.split(':', 1)[1]
     elif key.startswith('stray:'):
         kind = 'stray_worktree'
-    elif key.startswith('group:') and not event.get('superseded_cancelled'):
-        kind = 'merge_group_failure'
     elif key.startswith('pr_stuck:'):
         kind = 'pr_stuck'
     elif key.startswith('builder_turn_limit:'):
@@ -690,75 +688,6 @@ def push(c, s, receipt):
     return {'signature': signature, 'at': now}
 
 
-def _group_alerts(events, current):
-    """Downgrade only positively superseded cancellations, once per run."""
-    if 'merge_queue' not in current or current.get('merge_queue_unknown'):
-        return events
-    heads = {(entry.get('headCommit') or {}).get('oid')
-             for entry in current['merge_queue']}
-    superseded = {
-        str(run['id']): run for run in current.get('merge_group_runs', [])
-        if run['conclusion'] == 'cancelled' and run.get('head_sha')
-        and run['head_sha'] not in heads}
-    result = []
-    seen = set()
-    for event in events:
-        parts = event['key'].split(':')
-        run = (superseded.get(parts[1])
-               if parts[0] == 'group' and parts[2] == 'cancelled' else None)
-        if run:
-            if run['id'] in seen:
-                continue
-            seen.add(run['id'])
-            event = {**event, 'key': f'group:{run["id"]}:cancelled:superseded',
-                     'subject': f'Merge group {run["id"]} superseded, cancelled',
-                     'body': run['url'] + '\nsuperseded, cancelled',
-                     'branch': None, 'pr': None, 'type': 'status',
-                     'superseded_cancelled': True}
-        result.append(event)
-    return result
-
-
-def github_relays(ledger, events, current):
-    """Collapse identical consecutive content per GitHub transition stream.
-
-    Retain the last identity, not a forever-seen content set: A→B→A is new.
-    Pending retries share that identity and keep per-recipient receipts.
-    """
-    streams = ledger.setdefault('github_relays', {})
-    # Recovery emits no group relay, but ends this failure occurrence.
-    failed_groups = {
-        f'group:{r["id"]}:{r["conclusion"]}:{number}'
-        for r in current.get('merge_group_runs', [])
-        if r['conclusion'] in ('failure', 'cancelled', 'timed_out', 'action_required')
-        for number in r.get('prs', []) or [None]}
-    failed_groups.update(
-        f'group:{r["id"]}:cancelled:superseded'
-        for r in current.get('merge_group_runs', []) if r['conclusion'] == 'cancelled')
-    # An absent PR has lost its transition baseline. A positively armed
-    # observation also ends the last disarm episode, even without an armed relay.
-    retained_auto_merge = {
-        f'pr:{p["number"]}:auto_merge' for p in current['prs']
-        if p.get('auto_merge') is None or p.get('auto_merge_unknown')}
-    for scope in list(streams):
-        if (scope.startswith('group:') and scope not in failed_groups
-                or scope.startswith('pr:') and scope.endswith(':auto_merge')
-                and scope not in retained_auto_merge):
-            del streams[scope]
-    result = []
-    for event in events:
-        scope = ':'.join(event['key'].split(':')[:3]) if event['key'].startswith('pr:') else event['key']
-        stream = {'signature': event_signature(event)}
-        if scope.startswith('pr:') and scope.endswith(':auto_merge'):
-            stream['repo_id'] = current.get('repo_id')
-        if streams.get(scope) == stream:
-            continue
-        event = {**event, 'key': event['key'] + ':relay:' + str(time.time_ns())}
-        streams[scope] = stream
-        result.append(event)
-    return result
-
-
 def _collection_timing(c, s, previous_snapshot, collection_started):
     finished = time.time()
     started = s.get('generated_at', collection_started)
@@ -831,8 +760,10 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             break
         del ledger['pending_receipts'][launch_id]
     pending = ledger['pending']
-    # Churn retries are projections of the current observation/config, not stale mail.
-    pending[:] = [event for event in pending if not event['key'].startswith('pr_churn:')]
+    # Retired transition and budget mail must not replay from an old queue,
+    # even without a current GitHub observation. Churn retries are regenerated.
+    pending[:] = [event for event in pending if not event['key'].startswith(
+        ('pr:', 'group:', 'github-budget:', 'pr_churn:'))]
     current_g = s.get('github')
     repo_id = current_g.get('repo_id') if current_g is not None else None
     paused_prs = ({p['number'] for p in current_g['prs'] if _stuck_pr_paused(c, p)}
@@ -847,13 +778,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             # cycle without GitHub evidence. Checkpoint before staging new events.
             pending[:] = current_pending
             state.write(c, 'supervisor', ledger)
-    budget = s.get('github_budget', {})
-    if budget.get('blocked') and ledger.get('github_budget_window') != budget.get('reset'):
-        reset = budget['reset']
-        pending.append({'key': f'github-budget:{reset}', 'subject': 'github budget low',
-                        'body': f'GitHub reads deferred until {reset}; terminal and quota health continue.',
-                        'pr': None, 'branch': None})
-        ledger['github_budget_window'] = reset
     pr_alerts = []
     previous_progress = ledger.get('pr_progress', {})
     if current_g is not None:
@@ -862,17 +786,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
             # Keep same-repository failures when permissions go away, not history
             # from a different repository that used the slug.
             current_g['merge_group_runs'] = ledger['github'].get('merge_group_runs', [])
-        changes = github.events(
-            ledger['github'], current_g, aggregate_checks=True,
-            compare_auto_merge=ledger['github'].get('repo_id') == repo_id)
-        seen = set(ledger.get('seen_prs', []))
-        initial = [github.initial_event(p) for p in current_g['prs'] if p['number'] not in seen]
-        initial = [e for e in initial if e is not None]
-        diagnosed = {e['pr'] for e in initial}
-        # A saved baseline from before initial-state support is not a notification receipt.
-        changes = [e for e in changes if not (e.get('pr') in diagnosed and e['key'].startswith('pr:'))]
-        changes = _group_alerts(changes + initial, current_g)
-        pending.extend(github_relays(ledger, [urgent_event(c, e) for e in changes], current_g))
         try:
             critical_prs = critical_path.listed_prs(c, repo_id)
         except (ValueError, OSError):
@@ -880,7 +793,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                                'repair with critical-path add/remove or delete the file')
             critical_prs = ()
         pr_alerts = stuck_pr_alerts(c, ledger, current_g, time.time(), critical_prs=critical_prs)
-        ledger['seen_prs'] = sorted(seen | {p['number'] for p in current_g['prs']})
         ledger['github'] = current_g
         # Retire churn receipts before checking either PR suppression or delivery dedup.
         # Missing collection is not closure; only a current observation can retire them.
@@ -996,12 +908,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     pending.extend(missing_ready_reports(c, s, ledger, time.time(), lane_free))
     pending.extend(_turn_limit_reports(c, s, ledger))
     _collection_timing(c, s, previous_snapshot, collection_started)
-    if not c.get('github', {}).get('relay_status_events', False):
-        # Consume PR transitions in the snapshot and dedup ledger without
-        # delivering them, including retries queued while opted in.
-        pending = [event for event in pending
-                   if not (event['key'].startswith('pr:') and event.get('type', 'status') == 'status')]
-        ledger['pending'] = pending
     if deployment is not None:
         s['deployment'] = deployment
     state.write(c, 'snapshot', s)
@@ -1011,26 +917,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
     failures = []
     lane_free_skipped = []
     protected = set()
-    reclassified_from = {}
-    if current_g is not None:
-        effective = []
-        superseded = set()
-        for event in pending:
-            updated = _group_alerts([event], current_g)[0]
-            if updated.get('superseded_cancelled'):
-                key = updated['key']
-                if key != event['key']:
-                    # A failed downgrade must keep the original classification.
-                    reclassified_from.setdefault(key, []).append(event)
-                    recipient = 'run:' + c['coordinator']['run']
-                    old_key = digest([event['key'], recipient])
-                    if old_key in ledger['sent']:
-                        ledger['sent'][digest([key, recipient])] = ledger['sent'][old_key]
-                if key in superseded:
-                    continue
-                superseded.add(key)
-            effective.append(updated)
-        pending = effective
     for event in pending:
         if event['key'].startswith('builder_turn_limit:'):
             slot = event['slot']
@@ -1100,8 +986,7 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                                  event.get('recipients', ['run:' + c['coordinator']['run']]))
                 continue
         recipients = list(event.get('recipients', ['run:' + c['coordinator']['run']]))
-        # watch-pr already exposes PR/group transitions to builders. Only the
-        # supervisor's inactivity timer has no watch-pr equivalent.
+        # The supervisor's inactivity timer has no watch-pr equivalent.
         if event['key'].startswith('pr_stuck:'):
             owning_terminal = health.owner(inventory, event['branch']) if inventory and event.get('branch') else None
             if owning_terminal:
@@ -1131,20 +1016,6 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
                 if isinstance(receipt, dict) and receipt.get('pending_receipts'):
                     ledger.setdefault('pending_receipts', {}).update(receipt['pending_receipts'])
                 ledger['sent'][key] = {'at': time.time(), 'receipt': receipt}
-                if originals := reclassified_from.get(event['key']):
-                    # Checkpoint the one effective event with its receipt before
-                    # the hook. Recovery need not rediscover the classification.
-                    replaced = {original['key'] for original in originals}
-                    replaced.add(event['key'])
-                    checkpoint = []
-                    inserted = False
-                    for queued in ledger['pending']:
-                        if queued['key'] not in replaced:
-                            checkpoint.append(queued)
-                        elif not inserted:
-                            checkpoint.append(event)
-                            inserted = True
-                    ledger['pending'] = checkpoint
                 if event['key'].startswith('pr_churn:'):
                     ledger['sent'][key].update(churn_pr=event['pr'], repo_id=repo_id)
                 state.write(c, 'supervisor', ledger)
@@ -1155,9 +1026,8 @@ def cycle(c, deliver=True, *, deployment=None, github_scheduler=None, push_statu
         resolved = not event['key'].startswith('pr_stuck:') or inventory is not None
         done = resolved and all(digest([event['key'], r]) in ledger['sent'] for r in recipients)
         if not done:
-            retry = reclassified_from.get(event['key'], (event,))
-            remaining.extend(retry)
-            protected.update(digest([queued['key'], r]) for queued in retry for r in recipients)
+            remaining.append(event)
+            protected.update(digest([event['key'], r]) for r in recipients)
         elif c['hooks'].get('event'):
             run(c['hooks']['event'], c['root'])
     ledger['pending'] = remaining
