@@ -765,8 +765,8 @@ def _prepare_branch(c, ref, item, slot, *, dry_run=False, keep_uncommitted=False
             git(*switch, '--no-track', '-c', branch, commit)
         if logged:
             # A checkout hook can leave a clean branch with a different tip or origin.
-            if local_exists and git('rev-parse', 'HEAD').strip() != commit:
-                raise ValueError(f'launch withheld: existing task branch {branch} changed during checkout')
+            if git('rev-parse', 'HEAD').strip() != commit:
+                raise ValueError(f'launch withheld: task branch {branch} changed during checkout')
             _check_launch_origin(c, slot, purpose='ordinary launch', env=env)
         return branch, inventory, None
 
