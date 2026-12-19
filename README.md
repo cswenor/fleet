@@ -56,8 +56,9 @@ GitHub enforcement, or `watch-pr` events. Required exact-head CI and, where
 used, Review App approval remain merge gates. Fleet reads the list at launch;
 edits take effect in new prompts, not in running builders. Main tells in-flight
 builders when narrowing the list and checks the current project setting before
-each exact-head GO or RELEASE. For immediate suspension of native auto-merge,
-use hold and verified disarm/dequeue; a config edit does not revoke arming.
+each exact-head GO or RELEASE. A config edit does not revoke arming; follow
+[policy maintenance](docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance)
+before changing live publication policy or protection.
 
 Opt-in auto-merge:
 

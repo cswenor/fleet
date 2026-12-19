@@ -261,9 +261,8 @@ Rollout order, with separate owner/Main authorization:
 4. Set `mode: approve`, deploy again and verify effective approve health.
 5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
 
-Rollback approval authority by redeploying `mode: advisory`, or pause publication
-with the hold label. If already armed/queued, disable auto-merge/dequeue and verify
-removal as well; asynchronous hold checks cannot undo an already completed merge.
+Before changing live publication policy or rolling back to `mode: advisory`,
+follow [policy maintenance](auto-merge.md#preserve-pr-holds-during-policy-maintenance).
 
 
 Status observes all four singleton containers' actual image IDs, repository

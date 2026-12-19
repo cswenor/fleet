@@ -251,8 +251,9 @@ queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with t
 merge method from `publication.merge_method`. Dry-run exposes effective values;
 live protection must match. See the [Main runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#native-merge-queue)
 for API ranges.
-Main rollback disarms/dequeues with verified removal, sets false and reviews/reapplies
-the ruleset, restoring `codex-review`. Only the selected Fleet-owned ruleset is migrated.
+For rollback or live policy edits, follow
+[policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance),
+including Main's pause for both release modes.
 Plan human approval count 0:
 the read-only Review App's APPROVE does not satisfy GitHub's ordinary count;
 `app-approval` is the exact-head approval authority.

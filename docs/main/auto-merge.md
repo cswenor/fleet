@@ -78,8 +78,10 @@ Both `auto_merge` release modes require an independent final-head verdict
 accepted by the pinned target's policy and the launch's `review.accepted_verdicts`
 ([default `PASS`](../../README.md#publication-policy)). Main notifies in-flight
 builders if the list narrows. A config edit does not revoke arming; use hold
-and verified disarm/dequeue to suspend publication. Fleet's manual review policy
-is not permission to arm elsewhere.
+and verified disarm/dequeue to suspend publication. Follow the
+[maintenance pause](#preserve-pr-holds-during-policy-maintenance) before changing
+publication protection or mode. Fleet's manual review policy is not permission
+to arm elsewhere.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
@@ -141,6 +143,53 @@ precondition are not atomic merge locks and cannot undo a completed merge.
 
 CI and merge-group failures remain visible while held.
 
+### Preserve PR holds during policy maintenance
+
+Main owns this repository-wide operator procedure for edits to publication or
+merge protection, including switching to advisory and rolling back. It is not
+a Fleet command. Keep the effective `publication.hold_label: hold` and its
+GitHub label ID unchanged. Do not rename, archive, delete or recreate the
+label, even under the same name, or switch the App gate to another label.
+Changing the hold label requires a separately approved migration.
+
+1. **Pause every publisher.** Stop new launches that can publish, releases,
+   arm/enqueue and merges. Get positive acknowledgments from Main, each
+   affected builder (including `release: none`) and other publication
+   authorities or automation that no new attempts can start. Do not rely on
+   a config edit, silence or a queued notice. Keep the pause through edits,
+   rollback, cleanup and final verification.
+2. **Record hold intent.** Main coordinates all hold edits from before the
+   inventory through resume. From a complete live inventory, record the
+   repository and active label IDs and exact open PR numbers with existing
+   `hold` assignments in a durable ledger. Record maintenance-only adds
+   separately, before applying them. Route intentional additions through Main
+   and record them even if the PR already has a temporary `hold`. For newly
+   discovered PRs, record existing holds before adding temporary ones. Defer
+   intentional removals until after maintenance.
+3. **Prove quiescence before each apply or rollback.** Hold open PRs covered
+   by the current or intended publication policy or affected protection.
+   Wait for all started publication operations to finish and reconcile any
+   uncertain request and its outcome on GitHub. Then disable auto-merge/dequeue
+   and verify live `hold`, the same active label ID and explicit absence of
+   auto-merge and queue entries for each affected open PR. A snapshot taken
+   before the drain, a command exit or missing queue data is not proof. Include
+   newly opened, reopened or retargeted PRs that enter scope. Reconcile
+   unexpected merges or other drift. Repeat this proof before editing again
+   if cleanup has already started.
+4. **Prove preservation before resume.** Verify the final (or restored)
+   effective config, live protection and the gate's recognition of `hold`.
+   Remove only confirmed maintenance additions without original or later
+   intentional hold intent. Re-read GitHub while still paused: require the
+   same active label ID, the exact original and newly intentional assignments
+   on their recorded PRs (including any that closed), no remaining
+   maintenance-only holds, and known disarmed/unqueued state for affected
+   open PRs. Compare by PR number, not counts, and reconcile inventory changes.
+   Resume only after Main records explicit clearance and publishers acknowledge
+   the final policy. Do not replay pending arms or reuse pre-pause releases.
+
+At any step, missing coordination, uncertain intent or incomplete live evidence
+blocks the edit or resume. Keep publication paused until reconciled.
+
 ### Native merge queue
 
 Use `review_bot.ruleset.merge_queue: true` when concurrent merges cause strict
@@ -197,8 +246,8 @@ REST observation. If the head changes between reads, the receipt is unknown:
 inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
-Rollback: Main pauses publication with hold, disables auto-merge/dequeues and
-verifies removal, then sets `merge_queue: false`, reviews `ruleset --dry-run`
-and reapplies. Only the explicitly selected Fleet-named ruleset may have its
-queue removed; planning restores App-bound `codex-review` alongside `app-approval`.
+Rollback: follow [policy maintenance](#preserve-pr-holds-during-policy-maintenance)
+before setting `merge_queue: false`, reviewing `ruleset --dry-run` and
+reapplying. Only the explicitly selected Fleet-named ruleset may have its queue
+removed; planning restores App-bound `codex-review` alongside `app-approval`.
 Other rulesets remain project-owned and can still stall queue or rollback.
