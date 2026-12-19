@@ -192,8 +192,10 @@ class RestartTests(unittest.TestCase):
                                       baseline_allowed)
                         self.assertIn('Only after that exact-head Main RELEASE', baseline_allowed)
                     else:
-                        self.assertIn('Immediately after that exact-head accepted verdict is posted', baseline_allowed)
-                        self.assertIn('without waiting for CI or the configured Review App', baseline_allowed)
+                        self.assertIn('post its accepted verdict with the full exact head SHA on the PR.',
+                                      baseline_allowed)
+                        self.assertIn('--kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm',
+                                      baseline_allowed)
 
     def test_launch_records_distinct_session_uuid_in_exact_pane_argv(self):
         with patch.dict(os.environ, {'ORCA_TERMINAL_HANDLE': 'operator'}):

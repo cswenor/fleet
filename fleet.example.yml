@@ -111,11 +111,11 @@ publication:
   # manual self-publishes under project rules; release is ignored.
   mode: manual
   # auto_merge arming: main requires exact-head Main RELEASE (default).
-  # none: builder arms once an accepted independent final-head verdict is posted on PR,
-  # before CI/App completion; GitHub still enforces exact-head App approval,
-  # required checks and App-owned app-approval. No bypass; builder never changes hold.
-  # Before any push after arming: disarm/dequeue and verify removal, then push,
-  # obtain/post an accepted verdict on the new exact head (main also needs fresh RELEASE).
+  # none: post the accepted exact-head verdict and send a typed release_ready report.
+  # Main uses operator protection-read access to arm before CI/App completion.
+  # GitHub still enforces all merge gates; builders never change hold or bypass.
+  # Before any armed push: disarm/dequeue and verify removal. Post a fresh verdict
+  # on the new exact head and repeat the configured report/release policy.
   # Record arming actor; watch until actual merge/close, not just queue entry.
   # Owner/Main stop: hold plus disarm/dequeue with verified removal.
   # Arm ONLY through: fleet --config CONFIG review-bot arm N --head FULL_SHA

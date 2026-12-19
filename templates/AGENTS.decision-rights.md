@@ -119,10 +119,10 @@ still requires exact-head Main GO.
   review, required CI, the configured `publication.review_app` successful check
   and exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
   evidence cannot authorize release; aggregate check success is not eligibility.
-- `none`: immediately after an accepted final-head verdict is posted on the PR,
-  the builder arms native auto-merge before CI/App completion, without Main
-  RELEASE. GitHub itself still enforces configured Review App exact-head APPROVE,
-  required App-owned `app-approval` and CI checks; no bypass is authorized.
+- `none`: post the accepted exact-head verdict and send the same typed
+  `release_ready` report before CI/App completion. Main checks the exact head,
+  verdict and vetoes, arms with operator protection-read access, and replies
+  with native state and actor, not RELEASE. GitHub still enforces all merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. Fleet verifies
@@ -132,8 +132,8 @@ visibility blocks launch and arming; never substitute raw GitHub arming.
 Before **any push after arming**, disable
 auto-merge/dequeue and verify removal; unknown evidence blocks the push. Then
 push, post a fresh accepted independent exact-head verdict on the PR, and rearm.
-For `main`, also obtain fresh CI/App gates and a new RELEASE; pushing invalidates
-the old ruling. Keep watching until GitHub actually merges or closes the PR;
+For `none`, send a new arming report; for `main`, obtain fresh CI/App gates and
+a new RELEASE. Keep watching until GitHub actually merges or closes the PR;
 arming or queue entry is not task completion.
 
 Require Review-App-bound `codex-review` and App-owned `app-approval` on live

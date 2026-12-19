@@ -1651,8 +1651,8 @@ Main's later owner-ruling relay adds `publication.release: main | none` (default
 main, ignored in manual). Auto mode forbids builder direct/admin merge and
 hold-label mutation. With release main, independent review + required CI lead to
 exact-head `release_ready`; Main verifies App success/APPROVE and no hold/veto,
-then issues RELEASE, not MERGE GO. With none, the builder arms immediately after
-posting independent exact-head PASS on the PR, without CI/App/Main waiting;
+then issues RELEASE, not MERGE GO. The original `none` route asked builders to
+arm after posting independent exact-head PASS. TASK-608 moves arming to Main;
 GitHub's required App/check/merge-gate rules still control actual merge.
 Record the arming actor. Before any armed push, disarm/dequeue and verify removal,
 then push, review/post PASS for the new head and satisfy the configured release
