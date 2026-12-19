@@ -4,9 +4,10 @@
 
 Dry-runs are read-only. Before changing App or repository settings, applying
 init or editing rulesets, follow [policy maintenance](publication-maintenance.md),
-including its first-install check. Rollout authorization, GitHub private-repo
-rulesets and public HTTPS ingress are separate prerequisites.
-HTTP403 does not prove a lack of rules.
+including its first-install check. On a previously active repo without a
+hold policy, see [verified new-label bootstrap](publication-maintenance.md#bootstrap-a-verified-new-hold-label)
+before init. Rollout authorization, GitHub private-repo rulesets and public
+HTTPS ingress are separate prerequisites. HTTP403 does not prove absence.
 
 The private project config and App environments must be owned, regular 0600
 files in owned 0700 directories **outside every Git checkout**. `openssl` is

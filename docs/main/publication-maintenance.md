@@ -11,8 +11,9 @@ Before the first mutation, prove there is no prior Review Bot deployment or
 native publication, no active or resumable publishing attempts (including
 manual publishers without an open PR), and no publishing, armed or queued PR.
 Main verifies the publisher inventory and fences new attempts, retries and
-out-of-band publication through the initial apply. An empty PR list, idle builders or missing
-records do not prove this. Otherwise use maintenance; unknown evidence blocks.
+out-of-band publication through the initial apply. An empty PR list, idle
+builders or missing records do not prove this. Otherwise use maintenance;
+unknown evidence blocks.
 A first advisory install does not authorize later activation: once advisory has
 been deployed, apply the maintenance and authority-change gates before approve.
 
@@ -35,6 +36,23 @@ start publishers under an intermediate policy. After apply or rollback, admit
 only fresh attempts with the verified final policy; do not restore old attempts.
 If publishers already ran under the policy being rolled back, fence and prove
 their exit before the rollback too.
+
+## Bootstrap a verified new hold label
+
+For a previously active repository adopting Fleet's hold gate, create the
+label before the maintenance inventory if there has never been a publication
+hold label to preserve. Main must verify the live repository identity,
+positive absence of `hold` with label-read access, and no existing hold policy
+or prior label identity or assignments that would be replaced. Unknown, archived,
+renamed or previously deleted labels do not qualify.
+
+Fence and retire old publishers as above; keep all new publication paused.
+Drain and reconcile in-flight operations, then disarm/dequeue and verify both
+absent on every affected PR. Only then create `hold` with GitHub's no-overwrite
+label creation (no `--force`). Do not change protection or activate publication
+under this exception. Re-read GitHub and record the active label ID; reconcile
+an ambiguous create before any retry. Now complete the full steps below with
+that ID, while publishers remain paused.
 
 ## Pause, record and verify
 
