@@ -105,8 +105,10 @@ review path.
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
 - `none`: after pushing the exact head, the builder sends the same typed report
   without waiting for CI/App completion. If `review.accepted_verdicts` is set,
-  first obtain and post an accepted exact-head local verdict. Main checks the
-  current head, any required verdict and vetoes, runs the guarded arm command
+  first obtain and post an accepted exact-head local verdict. Otherwise cite
+  the pinned policy adopting the configured App as sole reviewer, or withhold
+  the request if that binding is unclear. Main checks the current head, verdict
+  or App-only binding, and vetoes, runs the guarded arm command
   and replies with observed state and actor, not RELEASE. GitHub still enforces
   merge gates.
 
@@ -115,8 +117,8 @@ the observed actor and PR/head on Pad, plus RELEASE for `main`. It rechecks live
 protection with operator auth and invokes native auto-merge using only the separate
 Builder App token and configured merge method. Never substitute raw GitHub arming.
 Before **any push after arming**, disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. After pushing, repeat the
-configured review and arming sequence for the new head.
+verify removal; unknown evidence blocks the push. Repeat the sequence for a
+new publication candidate, never for a PARK/WIP push.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.

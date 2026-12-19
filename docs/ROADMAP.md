@@ -135,8 +135,8 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 ## Phase status and evidence
 
 **TASK-619:** With [`publication.release: none`](main/auto-merge.md#opt-in-native-auto-merge-publication)
-and no `review.accepted_verdicts`, builders report each pushed head to Main
-without a local verdict. The configured Review App is the sole reviewer;
+and no `review.accepted_verdicts`, builders report a publication candidate's
+exact head and cite the pinned policy adopting the Review App as sole reviewer;
 exact-head App approval and required CI still gate merge. Explicit verdict
 lists, `release: main` and Fleet manual publication retain local review.
 

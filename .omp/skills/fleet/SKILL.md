@@ -80,9 +80,8 @@ requirements. A changed head requires fresh review and CI. Follow the
 [configured arming order](references/review-and-publication.md#opt-in-botnative-auto-merge-mode);
 a manual-only `BASELINE-ONLY` verdict never authorizes arming.
 
-This clause governs the skill's recipe, not Fleet's generated launcher policy.
-The configured release mode controls the generated prompt and is not overridden
-by project docs. Main must reconcile any mismatch before launching: use
+Configuration selects the generated workflow; the pinned target must permit
+the selected reviewer and arming order. Main reconciles mismatches before launching: use
 `publication.release: main` when project policy requires CI, Review App approval
 or other sign-off before arming. Use `none` only when the pinned policy permits
 arming on the exact-head report before CI/App completion.

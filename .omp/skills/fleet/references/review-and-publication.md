@@ -221,10 +221,10 @@ and pinned target.
   insufficient; generic check success is not eligibility.
 - `none`: push and immediately send the same exact-head report, before CI/App
   completion. With `review.accepted_verdicts`, first obtain and post the accepted
-  local verdict. Omit the key only if the pinned policy permits the configured
-  Review App as sole reviewer; do not run a local review or post a verdict then.
-  Main checks head, any required verdict and vetoes, arms and reports native
-  state and actor. This requests arming, not RELEASE. GitHub enforces merge gates.
+  local verdict. Otherwise cite the pinned policy explicitly adopting the App
+  as sole reviewer; withhold if missing or unclear. No local review or verdict.
+  Main verifies head, verdict or App-only binding, and vetoes before arming.
+  This requests arming, not RELEASE. GitHub still enforces merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
 `REVIEW_REPO`. Operator gh auth verifies live protection and bypass visibility;
@@ -233,8 +233,8 @@ Main runs it; never give builders operator credentials. Unknown protection
 blocks launch/arming; no raw GitHub substitute. Record observed actor and
 PR/head on Pad, plus RELEASE for `main`; an unknown actor is not proof.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. After pushing, repeat the
-configured review and arming sequence for the new head.
+verify removal; unknown evidence blocks the push. Repeat the sequence only
+for a publication candidate, never a PARK/WIP push.
 Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.
 

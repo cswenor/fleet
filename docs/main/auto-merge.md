@@ -77,9 +77,12 @@ dispatch.
 `release: main` requires a local independent final-head verdict (`PASS` if
 `review.accepted_verdicts` is omitted). With `release: none`, omitting that key
 selects the configured Review App as sole reviewer; use this only when the
-pinned target policy permits it. An explicit list requires a local verdict
-allowed by both the list and the pinned target. Main notifies in-flight
-builders if the list narrows. A config edit does not revoke arming; use hold
+pinned target policy explicitly adopts that App as sole reviewer. Before
+upgrading a `release: none` project that still requires local review, ensure
+its config includes the appropriate explicit verdict list. An explicit list
+requires a local verdict allowed by both the list and the pinned target.
+Main notifies in-flight builders if the list narrows. A config edit does not
+revoke arming; use hold
 and verified disarm/dequeue to suspend publication. Fleet's manual review policy
 is not permission to arm elsewhere.
 
@@ -107,10 +110,12 @@ requires fresh review/CI/App approval and a new ruling.
 With `release: none`, after pushing the builder sends
 `thread report --kind release_ready` with the PR and full head SHA. If
 `review.accepted_verdicts` is set, first post the accepted exact-head verdict
-and include its evidence. Otherwise do not run a local review or post a
-verdict. Do not wait for CI/App completion. This is an arming request, not a
-RELEASE decision. Main matches the live PR/head, verifies any required
-verdict, checks for holds or vetoes, and runs
+and include its evidence. Otherwise cite the pinned policy binding for
+App-only review instead of running or posting a local review. Withhold the
+request if the binding is missing or unclear. Do not wait for CI/App
+completion. This is an arming request, not a RELEASE decision. Main matches
+the live PR/head, verifies the required verdict or App-only binding and
+arming order, checks for holds or vetoes, and runs
 `fleet --config CONFIG review-bot arm N --head FULL_SHA` using operator
 protection-read access. Do not give builders operator credentials. Main
 replies in the original thread with observed native state and actor; record
@@ -118,8 +123,8 @@ both with PR/head on Pad. GitHub still enforces the same merge gates.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
-Only then push and repeat the configured review and arming sequence for the
-new exact head.
+Only then push. Repeat the configured review and arming sequence for a new
+publication candidate, never for a PARK/WIP push.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.
