@@ -79,12 +79,9 @@ for the exact head and target.
 The window between preflight and merge is a known limitation (Fleet TASK-353).
 Strict (up-to-date) required checks, where configured, refuse a merge if the
 head is not up to date with the PR's target branch at merge time. They do not
-pin the recorded branch or commit. Without verified strict required checks,
-Main keeps at most one outstanding manual authorization per repository,
-counting ordinary GO and Main waivers together. Before issuing another GO or
-recording a waiver, confirm the prior merge has settled or its authorization
-has been withdrawn and its holder will not merge. Neither mitigation replaces
-the preflight.
+pin the recorded branch or commit. Without strict required checks, Main keeps
+at most one outstanding manual GO per repository to reduce overlap between
+approved merges. Neither mitigation replaces the preflight.
 
 ## Main-only waiver
 
@@ -97,7 +94,14 @@ on the pinned target. It does not apply to Fleet itself, bot-reviewed repos
 After a `WITHHOLD` in round two or later, the builder stops corrective pushes and
 reports the completed exact-head review to Main through the task thread.
 Main verifies the full independent review evidence, round history and all
-required CI green on that head. Use a waiver only when every remaining finding
+required CI green on that head. Main must also verify live, strict up-to-date
+required CI protection on the authorized target before recording a waiver and
+again immediately before the guarded merge. Inspect the active branch rules
+(`gh api --hostname github.com repos/OWNER/REPO/rules/branches/BRANCH`) or classic branch protection
+(`gh api --hostname github.com repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks`),
+as applicable. Require the actual required CI checks under strict enforcement;
+a local setting or green check rollup is not proof. No waiver on missing,
+unknown or non-strict protection. Use a waiver only when every remaining finding
 is demonstrably non-critical under the pinned policy. Missing review evidence,
 unresolved severity, secret or credential leakage, cross-user exposure, data loss
 or corruption, broken core acceptance, broken build or CI, and any separate
@@ -109,13 +113,15 @@ Before merging, Main records the same decision on the PR and assigned Pad task:
 MAIN WAIVER REPO owner/repo PR N HEAD FULL_SHA TARGET BRANCH BASE TARGET_SHA REVIEW SESSION_ID
 Round: N (2 or later); verdict: WITHHOLD
 Required CI: exact-head check and run links
+Strict target protection: authorized branch, observed enforced checks, lookup source and time
 Waived findings: finding, rationale for accepting it, and Pad backlog ref for each
 ```
 
 Keep the actual verdict and review evidence unchanged. Main alone takes the
 guard inputs from this record and runs the same synchronous preflight and merge
 above. Verify the resulting merge. The guard checks identity and live base/head,
-not the waiver rationale, review completeness or CI; Main checks those before
-running it. A changed head or target invalidates the record. The builder keeps
+not the waiver rationale, review completeness, CI or protection; Main checks
+those before running it. Strict protection does not atomically pin the target
+branch or tip. A changed head or target invalidates the record. The builder keeps
 watching for the observed merge, never self-merges on the waiver, and never
 reuses the record for an ordinary GO, RELEASE or arming.
