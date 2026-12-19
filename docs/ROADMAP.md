@@ -134,6 +134,12 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-567:** The [log-mode repository rename procedure](main/installation.md#repo-moved-or-renamed)
+requires quiescent lanes, a repository-ID match, live configured App auth and
+a replacement observation-only supervisor pinned to the moved state home.
+Legacy projects disposition claims on a pinned prior build before cutover.
+No repository move or rollout is part of this change.
+
 **TASK-632:** App-only `publication.release: none` launch prompts tell builders
 to report `release_ready` after exact-head required CI and Review App approval
 unless the pinned target review policy explicitly permits earlier arming.
