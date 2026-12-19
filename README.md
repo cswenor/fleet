@@ -37,10 +37,11 @@ requires [cutover](docs/main/lane-cutover.md) on a pinned legacy build.
 ### Publication policy
 
 `publication.mode` defaults to `manual`, preserving existing launch prompts and
-self-publication after independent review + required final-head CI. For Fleet's
-own manual publication, Main can accept a [BASELINE-ONLY review](docs/main/independent-review.md#independent-review)
-with tracked pre-existing findings. It is not PASS. Green CI and exact-head
-Main GO are still required.
+self-publication after independent review + required final-head CI. Fleet's
+own [manual publication](docs/main/independent-review.md#independent-review)
+requires one local independent review and exact-head Main GO, including for
+docs-only PRs. Under the current policy, advisory findings do not block `PASS`
+or require pre-merge Pad filing. Older targets retain their pinned verdict rules.
 
 `review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
 `BASELINE-ONLY` verdicts. Omit it to preserve the existing builder prompt:

@@ -222,19 +222,17 @@ Before accepting a verdict, Main checks that the review request recorded in the
 session JSONL includes every invariant in the current brief; if any is missing,
 rerun the review.
 
-For triage, follow-up filing and the two-round cap, use the shared policy.
-An eligible verdict for a changed head requires a fresh review.
-If Main changes the brief, reconcile the head with it and obtain a fresh review
-before GO, even if the head SHA or the brief's listed invariants did not change.
-For Fleet's manual publication, an accepted `PASS` with or without FOLLOW-UP
-satisfies gate one. Only Main may accept `BASELINE-ONLY` for manual exact-head
-GO, after every PRE-EXISTING finding has a Pad follow-up ref recorded with the
-review evidence and final-head CI is green. GO verification applies the project's
-current `review.accepted_verdicts` if set, in addition to the pinned target review
-policy. If Main narrows the list, notify in-flight builders; their launch prompts
-do not update. A Fleet manual verdict cannot authorize arming.
+Use the shared policy for triage and the two-round cap. An eligible verdict for
+a changed head requires a fresh review. If Main changes the brief, reconcile the
+head with it and obtain a fresh review before GO, even if the SHA or listed
+invariants did not change. Fleet requires local independent review on every
+PR, including docs-only. Under the current policy, `PASS` with advisory
+FOLLOW-UP satisfies gate one without a Pad filing requirement. For older pinned
+policy, use its verdict rules. GO also checks the project's current
+`review.accepted_verdicts` if set. If Main narrows it, notify in-flight builders;
+their launch prompts do not update. A Fleet manual verdict cannot authorize arming.
 
-Before accepting either verdict, match the intended repository, PR number and
+Before accepting a verdict, match the intended repository, PR number and
 head to the private directory name and `review-input.json` written before omp.
 Match the six repository, PR, branch and SHA fields to `review-receipt.json`
 beside it. Run the same

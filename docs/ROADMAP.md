@@ -134,10 +134,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
-**TASK-591:** [New-project guidance](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
-limits the P0/P1 threshold to ordinary triage. Independent review can withhold
-on any qualifying introduced finding under the pinned target policy; a severity
-label or Pad follow-up cannot clear that gate. Publication behavior is unchanged.
+**TASK-596 (Main ruling `msg_0e346affc600`):** Fleet PR CI keeps both required
+contexts. Linux runs focused checks on documentation-only changes; macOS tests
+run on pushes to `main`. The [shared review policy](../.omp/skills/fleet/references/review-policy.md)
+uses the single-owner blocking bar and makes baseline findings advisory.
+This supersedes TASK-591's new-project threshold and TASK-205's baseline filing
+gate for targets adopting it. Fleet still requires one local review, exact-head
+CI and Main GO. Consumer adoption of one enforcing bot reviewer is separate;
+launcher, arming, and live project configuration are unchanged.
 
 **TASK-589 (owner via Hestia, 2026-12-19; PLAN-9):** Fleet Main starts on
 Sol 6.2 medium in both the [startup command](MAIN.md#start) and the project

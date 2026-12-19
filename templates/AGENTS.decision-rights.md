@@ -10,9 +10,8 @@ This is agent policy, not additional `fleet.yml` schema.
 | Agent instructions | `<AGENTS path>` | `.omp/AGENTS.md` |
 | Main destination | `run:<coordinator.run>` | `run:run_ca3dd4d80c5a` |
 | Owner approval record | `<durable decision location>` | Assigned fleet Pad task comments |
-| Reviewer | `<model and effort>` | Fresh Sol medium |
+| Independent reviewer | `<local model and effort, or explicitly adopted enforcing Review Bot>` | Fresh Sol medium; no bot |
 | CI gate | `<required final-head checks>` | GitHub CI |
-| Additional review bot | `<none or project-required bot>` | None |
 | Dispatch mode | `<owner-approved mode>` | Main-confirmed `fleet launch`; no auto-dispatch |
 | Publication mode | `manual` or `auto_merge`; release `main` (default) / `none`; Review App slug / hold label / merge method | `manual`; exact-head Main GO |
 
@@ -100,8 +99,9 @@ the workflow skill and use its stock omp review procedure. Other reviewer
 bindings require Main-approved project policy, not a silent model substitution.
 Use the shared policy for reviewer evidence, verdicts and round handling.
 
-Do not assume a review bot exists or count CI as a second model review. A project
-may require its own bot in addition to these gates. Verify the actual changed
+Do not assume a review bot exists or count CI as a second model review. Use the
+[reviewer selection policy](../.omp/skills/fleet/references/review-policy.md#choose-the-independent-reviewer)
+if a project explicitly adopts an enforcing Review Bot. Verify the actual changed
 surface and, where applicable, probe both what was added and what was removed.
 Record underlying exit codes from logs, not wrappers, and list unrun suites
 with reasons in the PR and durable result.

@@ -14,7 +14,7 @@ Saved-reset spend requires recorded owner approval before redemption. Main can p
 
 ## Bias to shipping
 
-Decide and keep moving. In ordinary triage, only P0/P1 findings block; log smaller issues as Pad follow-ups and continue. The [project review policy](../.github/review-policy.md#merge-criteria) governs independent `WITHHOLD`; the triage threshold and follow-ups do not clear it. Required publication gates, real prerequisites and product non-negotiables still hold. Main does not make builder launch contingent on a question Main can answer. If a genuine owner decision is pending, defer only work that needs it and launch eligible independent work. Unknown quota or liveness and ambiguous native input still fail closed.
+Decide and keep moving. Apply the [project review policy](../.github/review-policy.md#merge-criteria) to concrete blockers; route advisory notes to low-priority backlog without delaying publication. Required gates, real prerequisites and product non-negotiables still hold. Main does not make builder launch contingent on a question Main can answer. If a genuine owner decision is pending, defer only work that needs it and launch eligible independent work. Unknown quota or liveness and ambiguous native input still fail closed.
 
 ## Workflow decisions without a gate
 

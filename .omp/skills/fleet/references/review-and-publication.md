@@ -1,7 +1,9 @@
 # Publication: two independent gates
 
-Open a small PR with Pad ref and runtime evidence. Set `REVIEW_REPO=OWNER/REPO`
-from Fleet config or the intended PR URL. Set `REVIEW_TARGET_BRANCH` to the
+Open a small PR with Pad ref and runtime evidence. Use the local recipe unless
+the [pinned reviewer policy](review-policy.md#choose-the-independent-reviewer)
+assigns the gate to an enforcing bot. Set `REVIEW_REPO=OWNER/REPO` from Fleet
+config or the intended PR URL. Set `REVIEW_TARGET_BRANCH` to the
 branch authorized by project policy or Main, not the PR's reported base.
 Verify `git remote get-url origin` names that GitHub.com repository, not a fork.
 Save the verified URL as `REVIEW_ORIGIN`. Before fetching, require the PR's
@@ -155,10 +157,8 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    patch and policy reads, relevant head content and applicable `SKILL.md`
    reads (both for docs, policy or contracts; otherwise `code-review` only).
    Only unlisted skills fall back to the prompt. Escalate missing evidence.
-   Default: `PASS`. `BASELINE-ONLY` requires pinned policy and
-   `review.accepted_verdicts` approval and filed Pad refs in the PR body.
-   Manual-only verdicts never authorize arming. `WITHHOLD` or missing
-   evidence never passes.
+   Apply the pinned verdict rules and configured allowlist. Manual-only
+   verdicts never authorize arming. `WITHHOLD` or missing evidence never passes.
 2. Green GitHub CI on the **same final head**. Keep
    `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously;
    process events and re-arm on every completion, including errors and timeouts.
