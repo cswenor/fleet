@@ -30,8 +30,12 @@ Do not use the historical `install-service --deliver` path.
    ID. Determine the old unit's effective state home: `serve --state-home`
    wins; otherwise use its effective `XDG_STATE_HOME` (default `$HOME/.local/state`).
    Match that absolute root to the existing journals and old snapshot, not
-   an interactive shell default. Do not dump the service environment. Identify
-   the old and new unit names; Fleet replaces `/` with `-` for ordinary slugs.
+   an interactive shell default. Do not dump the service environment. Before
+   changing GitHub, require systemd 255+ on both the client and user manager
+   and verify the installing shell and user manager agree on both XDG homes.
+   The agreed `XDG_STATE_HOME` must be the one containing the journals. Do not
+   change the shared user manager environment to force an install. Identify the
+   old and new unit names; Fleet replaces `/` with `-` for ordinary slugs.
    If the names coincide or the new name is already provisioned, stop for a
    separate reviewed unit plan. Disable and stop only the old unit; confirm
    it is inactive with no pending job. Privately back up the config, unit and
@@ -59,9 +63,7 @@ Do not use the historical `install-service --deliver` path.
 
    Use the pinned log-mode Fleet executable on `PATH`. Set `STATE_HOME` to
    the verified absolute state home from step 2 and `CONFIG` to the canonical
-   private config. The installing shell and the systemd user manager must
-   agree on **both** XDG homes; stop if they differ. Do not change the shared
-   user manager environment to force an install.
+   private config. Recheck the agreed XDG homes before installing:
 
    ```sh
    XDG_STATE_HOME="$STATE_HOME" fleet --config "$CONFIG" install-service
@@ -82,17 +84,34 @@ Do not use the historical `install-service --deliver` path.
    canonical `repo` and `.github.repo_id` equal to the original ID. Verify
    `status --json` has no errors, reports `.github_snapshot.source: fresh`,
    and projects every lane `FREE` at its original sequence. Verify journal
-   hashes and compare with fresh Orca inventory. With a configured read App,
-   require `.github_auth.kind: app_installation` and the intended installation
-   in that **new supervisor snapshot**, not `stock` with a fallback. Also run
-   plain `fleet --config "$CONFIG" may-start --json` from Main with the pinned
-   state home and require `may_start: true`. Its live ID lookup uses the
-   configured App or, if none is configured, stock credentials. Cached
-   snapshot evidence cannot substitute. Keep launches frozen if either check
-   fails; successful stock collection cannot substitute for configured App
-   auth. Verify a fresh Central receipt under the new slug if enabled.
-   Re-arm watches for the new slug only after these checks; initial events can
-   recur. Keep the old unit disabled and archive its definition after verification.
+   hashes and compare with fresh Orca inventory. Verify a fresh Central receipt
+   under the new slug if enabled.
+
+   With a configured read App, the snapshot's `.github_auth` reports only the
+   last identity, not the identity used throughout collection. Require the
+   intended `app_installation` there **and** verify a full collection
+   (`.github.full_collection: true`) from the new unit. Use the private
+   `github-usage.json` in the moved directory, not the top-ten summary:
+   match `kind: supervisor`, the new unit's `MainPID`, the new slug and the
+   minute buckets spanning the collection. Require attributable requests
+   (`rest`, `graphql` or `not_modified` counts) under the intended
+   `app_installation:<installation_id>` and no requests under stock, unknown
+   or another installation. Check the unit's journal for request attribution
+   errors without sharing raw logs. Hold if the unit restarted, attribution
+   is truncated, or the collection cannot be accounted for. A successful
+   stock fallback does not qualify.
+
+   From Main with the pinned state home, require `may_start: true` from plain
+   `fleet --config "$CONFIG" may-start --json`. Its live lookup requires the
+   configured App, or stock credentials if no App is configured. This is
+   separate from supervisor collection and does not report the live ID.
+   **Immediately before unfreezing**, repeat the direct GitHub.com lookup of
+   `repos/$NEW_REPO`. Compare both `full_name` and numeric ID to the intended
+   slug and original ID, not only to a snapshot by slug. Keep GitHub name and
+   ownership changes frozen through resumption. A missing or mismatched
+   observation blocks resumption. Then re-arm watches for the new slug;
+   initial events can recur. Keep the old unit disabled and archive its
+   definition after verification.
 
 On failure or unknown outcome, keep the old unit disabled and lifecycle writers
 frozen. If the replacement used the wrong state home, stop it and retain both
