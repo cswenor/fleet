@@ -27,7 +27,7 @@ jobs:
           # Compare the checked-out synthetic merge to its target parent. Disable
           # rename detection so moving code to a docs path still runs full CI.
           if git diff --quiet --no-renames HEAD^1 HEAD -- \
-            ':(exclude)README.md' ':(exclude)budgets.json' \
+            ':(exclude)README.md' \
             ':(exclude,glob)docs/**/*.md' ':(exclude,glob)templates/**/*.md'; then
             echo "docs_only=true" >> "$GITHUB_OUTPUT"
           fi
