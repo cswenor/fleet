@@ -134,6 +134,14 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-614 (owner via Hestia `msg_23034386c431` / `msg_93235743a884`):** Muster,
+Clear Intent and My Palate may bind the [Main-only manual waiver](../.omp/skills/fleet/references/manual-publication.md#main-only-waiver)
+in their target policy. The project Main can merge after a completed exact-head
+Sol review in round two or later if only non-critical findings remain and
+required CI is green. Main records each waiver, rationale and backlog ref on
+the PR and Pad before running the existing guarded merge. Consumer adoption is
+Main-owned. Fleet and bot repositories keep their existing gates and Hestia route.
+
 **TASK-577:** Plain `fleet status` lists merge-group runs that require action,
 even when Fleet cannot identify their PRs. JSON status and PR-scoped `watch-pr`
 are unchanged.

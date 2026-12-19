@@ -119,6 +119,7 @@ pushes and ask Main through the task thread. Give Main the findings and a
 narrower approach for any real blocker; a revised approach needs fresh
 exact-head evidence. Move advisory findings to low-priority backlog without a
 filing gate. If older or project-specific policy still holds the PR solely over
-non-critical findings, Main can use the authorized
-[Hestia Override route](../SKILL.md#review-overrides), not a builder bypass.
-The cap never clears a critical finding, missing evidence or red required CI.
+non-critical findings, Main follows the [review override routing](../SKILL.md#review-overrides).
+Only use a [Main-only waiver](manual-publication.md#main-only-waiver) under an
+explicit pinned project binding. Neither route is a builder bypass or clears
+a critical finding, missing evidence or nongreen required CI.
