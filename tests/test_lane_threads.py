@@ -796,6 +796,26 @@ class LaneThreadTests(unittest.TestCase):
         self.assertNotEqual(other['thread_id'], q['thread_id'])
         self.assertEqual(len(self.delivered), 2)
 
+    def test_wait_records_native_reply_to_prefixed_subject_and_allows_settlement(self):
+        self.thread('open')
+        subject = 'Re: Churn: Matter-page Start feedback (5b)'
+        q = self.thread('question', body='Change scope?', subject=subject)
+        reply = {'id': 'msg_right', 'thread_id': q['thread_id'], 'body': 'Proceed',
+                 'from_handle': 'main', 'to_handle': 'pane', 'type': 'status',
+                 'run_id': self.c['coordinator']['run'], 'subject': subject, 'sequence': 1}
+        wrong = dict(reply, id='msg_wrong', subject='Re: ' + subject, sequence=2)
+        self.native.side_effect = None
+        self.native.return_value = {'messages': [reply, wrong], 'count': 2}
+
+        with (patch('fleet.config.load', return_value=self.c),
+              patch.object(sys, 'argv', ['fleet', 'thread', 'wait', 'TASK-1', '--timeout', '1']),
+              redirect_stdout(StringIO()) as out):
+            self.assertEqual(cli.main(), 0)
+        self.assertEqual(json.loads(out.getvalue())['reply'], reply)
+        self.assertIn('Reply: msg_right\n', self.pad.call_args.args[-1])
+        self.native.side_effect = self.send
+        self.assertTrue(self.thread('result', body='done')['settled'])
+
     def test_retry_records_fresh_authorized_reply_instead_of_unrecorded_cache(self):
         self.thread('open')
         q = self.thread('question', body='Change scope?', subject=None)

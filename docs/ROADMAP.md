@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-549:** `fleet thread wait` records native replies to questions whose
+subject already starts with `Re: `, without requiring a second prefix.
+Unrelated statuses still cannot settle a pending decision.
+
 **TASK-641:** [`publication.release: main`](main/auto-merge.md#opt-in-native-auto-merge-publication)
 with no `review.accepted_verdicts` uses the configured Review App as sole
 reviewer when adopted by the pinned target policy. Builders report exact-head

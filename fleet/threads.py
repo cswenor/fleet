@@ -347,7 +347,10 @@ def wait(c, ref, timeout=900):
 
 
 def _has_native_reply_envelope(question, message):
-    return (message.get('subject') == 'Re: ' + question['subject']
+    subject = question['subject']
+    if not subject.startswith('Re: '):
+        subject = 'Re: ' + subject
+    return (message.get('subject') == subject
             and isinstance(message.get('id'), str)
             and re.fullmatch(r'msg_[A-Za-z0-9_-]+', message['id']) is not None)
 
