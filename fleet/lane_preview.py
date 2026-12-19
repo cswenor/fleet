@@ -15,8 +15,10 @@ def collect(c):
     return _collect(c)
 
 
-def supervise(c, inventory):
-    """Project locked folds; native inventory can veto, never grant capacity."""
+def supervise(c, inventory, repo_id):
+    """Project locked folds and separately report branches claimed by live lanes."""
+    owned_branches = set()
+
     def conflict(path, lane):
         directory = Path(path)
         try:
@@ -41,11 +43,17 @@ def supervise(c, inventory):
             return 'Orca pane membership conflicts with the lane log'
         if not panes and lane.phase in ('DISPATCHED', 'UNCONFIRMED', 'STARTED', 'PARKED'):
             return 'journaled Orca pane missing from inventory'
+        if lane.phase in ('RESERVED', 'DISPATCHED', 'UNCONFIRMED', 'STARTED'):
+            request = lane.request
+            if (request.get('repo', c['repo']) == c['repo']
+                    and request.get('repo_id', repo_id) == repo_id
+                    and (branch := request.get('branch'))):
+                owned_branches.add(branch)
         return None
 
     result = _collect(c, conflict=conflict)
-    return {**result['lane_log'], 'lane_capacity_available': result['lane_capacity_available'],
-            'reasons': result['reasons']}
+    return ({**result['lane_log'], 'lane_capacity_available': result['lane_capacity_available'],
+             'reasons': result['reasons']}, owned_branches)
 
 
 def _collect(c, *, conflict=None):

@@ -759,6 +759,91 @@ class LaneSupervisorTests(unittest.TestCase):
             self.observe()
         opener.assert_not_called()
 
+    def orphan_pr(self, *, number=11, age=11000):
+        stamp = datetime.fromtimestamp(time.time() - age, timezone.utc).isoformat()
+        return {'number': number, 'state': 'open', 'draft': False, 'head': 'a' * 40,
+                'updated_at': stamp, 'branch': 'task-1-builder', 'head_in_project': False,
+                'url': f'https://github.com/owner/scratch/pull/{number}'}
+
+    def test_old_non_draft_pr_is_reported_in_status_without_delivery(self):
+        old = self.orphan_pr()
+        self.github['prs'] = [old, self.orphan_pr(number=12, age=10000),
+                              self.orphan_pr(number=13, age=20000) | {'draft': True},
+                              self.orphan_pr(number=14, age=20000) | {'state': 'closed'}]
+        self.observe()
+        self.collect_github = lambda *_, **__: self.fail('status must reuse the fresh GitHub snapshot')
+        code, out, err = self.run_cli('status', '--json')
+        self.assertEqual(code, 0, err)
+        rows = json.loads(out)['orphan_prs']
+        self.assertEqual(rows, [{k: old[k] for k in ('number', 'head', 'updated_at', 'url')}])
+        code, out, err = self.run_cli('status')
+        self.assertEqual(code, 0, err)
+        self.assertIn('Idle, unowned PR #11', out)
+        self.assertNotIn('Idle, unowned PR #12', out)
+        self.assertNotIn('Idle, unowned PR #13', out)
+        self.assertNotIn('Idle, unowned PR #14', out)
+        self.c['github'] = {'orphan_pr_idle_seconds': 9000}
+        code, out, err = self.run_cli('status', '--json')
+        self.assertEqual(code, 0, err)
+        self.assertEqual([pr['number'] for pr in json.loads(out)['orphan_prs']], [11, 12])
+
+    def test_parked_lane_does_not_own_its_pr_but_started_lane_does(self):
+        self.dispatch(accepted=True)
+        self.terminals = [{'handle': 'pane', 'worktreeId': 'left', 'worktreePath': self.a,
+                           'incarnationId': 'exact', 'connected': True}]
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            lane = log.snapshot()
+            started = log.append('started', {**lanelog._launch_observation(lane),
+                                             'proof': {'source': 'omp_session_header',
+                                                       'session_id': lane.session_id}},
+                                 expected_seq=lane.seq)
+        same_branch = self.orphan_pr() | {'head_in_project': True, 'checks': []}
+        fork = self.orphan_pr(number=12)
+        self.github['prs'] = [same_branch, fork]
+        self.observe()
+        self.assertEqual([pr['number'] for pr in state.read(self.c, 'snapshot')['orphan_prs']], [12])
+        with lanelog.locked(self.c, self.a, existing=True) as log:
+            log.append('parked', {**lanelog._launch_observation(started), 'resume_note': 'note'},
+                       expected_seq=started.seq)
+        self.observe()
+        self.assertEqual([pr['number'] for pr in state.read(self.c, 'snapshot')['orphan_prs']], [11, 12])
+
+    def test_opt_in_notifies_once_per_revision_even_across_restarts(self):
+        pr = self.orphan_pr()
+        self.github['prs'] = [pr]
+        args = ('serve', '--once', '--no-deliver', '--notify-orphan-prs')
+
+        def request(_, verb, *argv, before_submit, **_kwargs):
+            self.assertEqual(verb, 'send')
+            self.assertEqual(argv[:6], ('--from', 'main', '--to', 'run:run-scratch', '--type', 'status'))
+            self.assertIn(pr['url'], argv[-1])
+            before_submit()
+            if sent.call_count == 2:
+                raise CommandError('lost native reply')
+            return {'message': {'id': 'msg_ok'}}
+
+        updated = self.orphan_pr(age=12000)['updated_at']
+        with patch.object(mailbox, 'request', side_effect=request) as sent:
+            for head, stamp, expected_calls, expected_failures in (
+                ('a', pr['updated_at'], 1, []), ('a', pr['updated_at'], 1, []),
+                ('b', pr['updated_at'], 2, ['PR #11 orphan notice not confirmed']),
+                ('b', pr['updated_at'], 2, []), ('b', updated, 3, []), ('b', updated, 3, []),
+            ):
+                pr.update(head=head * 40, updated_at=stamp)
+                code, out, err = self.run_cli(*args)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(sent.call_count, expected_calls)
+                self.assertEqual(json.loads(out)['delivery_failures'], expected_failures)
+
+    def test_unavailable_evidence_does_not_classify_as_unowned(self):
+        self.github['prs'] = [self.orphan_pr()]
+        with lanelog.locked(self.c, self.a, existing=True):
+            self.observe()
+        self.assertNotIn('orphan_prs', state.read(self.c, 'snapshot'))
+        self.github['repo_move_error'] = 'repository moved'
+        self.observe()
+        self.assertEqual(state.read(self.c, 'snapshot')['orphan_prs'], [])
+
     def test_delivery_and_event_hook_are_refused_before_any_supervisor_state(self):
         from fleet import service
         for args, hooks, diagnostic in (

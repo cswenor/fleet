@@ -98,8 +98,9 @@ coordinator:
   # Matches remain visible in status and snapshots; no inbox notices.
   expected_worktree_globs: []
 interval_seconds: 60
-# Optional stock gh override and read-budget isolation for a Fleet-issued App token.
+# Optional PR inactivity threshold, stock gh override, and read-budget isolation.
 # github:
+#   orphan_pr_idle_seconds: 10800 # Idle, unowned PRs in status; native notices are opt-in.
 #   gh: /absolute/path/to/gh
 #   read_auth:
 #     app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git

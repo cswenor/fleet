@@ -270,6 +270,9 @@ def load(path, *, require_orca=True):
     github = c.setdefault('github', {})
     if not isinstance(github, dict):
         raise ValueError('github must be a mapping')
+    orphan_idle = github.get('orphan_pr_idle_seconds', 10800)
+    if type(orphan_idle) is not int or orphan_idle < 1:
+        raise ValueError('github.orphan_pr_idle_seconds must be a positive integer')
     if 'gh' in github:
         executable = github['gh']
         if not isinstance(executable, str) or '\0' in executable or not Path(executable).is_absolute():

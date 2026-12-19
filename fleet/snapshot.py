@@ -198,10 +198,13 @@ def collect(c, *, shared_github=False, github_scheduler=None, lane_projection=Fa
         result['errors'].append(label)
         result.setdefault('error_details', {})[label] = _collection_reason(error)
     if lane_projection:
-        from . import lane_preview
-        lanes = lane_preview.supervise(c, result.get('inventory'))
+        from . import lane_preview, orphan_prs
+        github_view = result.get('github') or {}
+        lanes, owned_branches = lane_preview.supervise(c, result.get('inventory'), github_view.get('repo_id'))
         result['lane_log'] = lanes
         result['errors'].extend(lanes['errors'])
+        if not lanes['errors']:
+            result['orphan_prs'] = orphan_prs.detect(c, github_view, owned_branches, now)
     return result
 
 
@@ -304,6 +307,8 @@ def render(s):
     for p in prs:
         if p.get('merged_at') and p['merged_at'] >= since:
             lines.append(f"  #{p['number']} {p.get('title') or 'title unavailable'} merged in {duration(p['time_to_merge_seconds'])}")
+    for p in s.get('orphan_prs', []):
+        lines.append(f"  Idle, unowned PR #{p['number']} (last update {p['updated_at']}) {p['url']}")
     lines.append('Merge queue: ' + ', '.join(f"#{x['pullRequest']['number']}:{x['state']}" for x in g.get('merge_queue', [])))
     for r in g.get('merge_group_runs', []):
         if r['conclusion'] in ('failure', 'cancelled', 'timed_out', 'action_required'):

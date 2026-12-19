@@ -305,11 +305,14 @@ After verifying the fresh supervisor snapshot, bound Main confirms each
 `fleet --config "$CONFIG" launch TASK-123 --slot /path/to/slot-a`. Builders arm
 `watch-pr` asynchronously; Main uses [guarded `retire` and separate `launch`](docs/design/lane-event-log.md#disposable-log-mode-retire-and-launch).
 
-Fleet supervisors only observe. For a one-shot snapshot, run
+Fleet supervisors observe by default. For a one-shot snapshot, run
 `fleet --config "$CONFIG" serve --once --no-deliver`. Omitting `--no-deliver`
 is refused, as is `install-service --deliver`. Project configs must specify
 `lane_log: log`. Legacy runtime, including observation and service installation,
 requires a [pinned historical build](docs/main/lane-cutover.md#quiesce-and-retire-under-legacy-authority).
+`fleet status` lists [idle, unowned PRs](docs/main/github-watch.md#idle-unowned-prs).
+A service can opt in to a deduplicated native status notice to Main with
+`--notify-orphan-prs`; no GitHub writes or legacy relays are enabled.
 
 On Linux, inspect `fleet-owner-project.service` with `systemctl --user status`
 and `journalctl --user -u fleet-owner-project.service`. The historical legacy

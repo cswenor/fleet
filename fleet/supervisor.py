@@ -5,7 +5,7 @@ import os
 import signal
 import time
 import urllib.request
-from . import github_idle, snapshot, state
+from . import github_idle, orphan_prs, snapshot, state
 from .config import require_observation_hooks
 
 
@@ -85,7 +85,7 @@ def _push_logged(c, s):
         state.write(c, 'snapshot-push', receipt)
 
 
-def cycle(c, *, deployment=None, github_scheduler=None, push_status=False):
+def cycle(c, *, deployment=None, github_scheduler=None, push_status=False, notify_orphan_prs=False):
     previous_snapshot = state.read(c, 'snapshot', {})
     collection_started = time.time()
     s = snapshot.collect(c, github_scheduler=github_scheduler, lane_projection=True)
@@ -94,6 +94,11 @@ def cycle(c, *, deployment=None, github_scheduler=None, push_status=False):
         s['deployment'] = deployment
     state.write(c, 'snapshot', s)
     report = {'pending': 0, 'delivery_failures': [], 'delivery_enabled': False, 'lane_log': s['lane_log']}
+    if notify_orphan_prs and s.get('orphan_prs'):
+        try:
+            report['delivery_failures'].extend(orphan_prs.notify(c, s['github']['repo_id'], s['orphan_prs']))
+        except (OSError, ValueError):
+            report['delivery_failures'].append('orphan PR notice state unavailable')
     if push_status:
         try:
             _push_logged(c, s)
@@ -105,7 +110,7 @@ def cycle(c, *, deployment=None, github_scheduler=None, push_status=False):
     return s, report
 
 
-def serve(c, *, once=False, deployment, push_status=False):
+def serve(c, *, once=False, deployment, push_status=False, notify_orphan_prs=False):
     require_observation_hooks(c)
     stopping = False
     def stop(*_):
@@ -117,7 +122,7 @@ def serve(c, *, once=False, deployment, push_status=False):
         github_scheduler = None if once else github_idle.Scheduler(c['interval_seconds'])
         while not stopping:
             _, report = cycle(c, deployment=deployment, github_scheduler=github_scheduler,
-                              push_status=push_status)
+                              push_status=push_status, notify_orphan_prs=notify_orphan_prs)
             print(json.dumps(report), flush=True)
             if once:
                 break
