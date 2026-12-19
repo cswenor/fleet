@@ -35,17 +35,12 @@ process incarnation; it does not prove a builder turn started. Missing or
 inconclusive receipts still require reconciliation. Fleet never reissues the
 send. Terminal creation is unchanged.
 
-```text
-Pad-Ref: TASK-N
-Goal / Why (optional): outcome, motivation, and where to exercise judgment.
-Target: exact fleet files/surface; non-goals.
-Change: concrete desired behavior, API and policy.
-Constraints: invariants, no secrets, no extra worktrees/stash, no Project Alpha edits.
-Traps (optional): known false leads or assumptions to check.
-Ownership: one configured lane, task branch, no competing writers.
-Observable acceptance: real CLI/service/browser scenario, failure boundaries,
-independent read-only unadvised Sol review then final-head green CI, small PR.
-```
+Use the [Fleet brief template](../../.omp/skills/fleet/SKILL.md#brief-propose-launch).
+For Fleet, name the exact files and invariants, keep Project Alpha out of
+scope, and require a real CLI/service/browser scenario, independent unadvised
+Sol review and final-head green CI. Decide any
+[cross-subsystem split or material growth](../../.omp/skills/fleet/references/builder-threads.md#keep-the-brief-bounded)
+in the task thread before the builder expands the change.
 
 A task ref in the checkout's name does not authorize log-mode recovery. Use
 [recorded PARK resume or merged continuation](../design/lane-event-log.md#disposable-log-mode-retire-and-launch).

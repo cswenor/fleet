@@ -102,10 +102,10 @@ verdict accepted by the project (`PASS` by default).
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: immediately after an accepted independent final-head verdict is posted
-  on the PR, the builder arms native auto-merge, before CI/App completion, without a
-  Main ruling. GitHub still enforces the configured Review App's exact-head
-  APPROVE, required checks and `app-approval`; arming is not permission to bypass.
+- `none`: after posting the accepted exact-head verdict, the builder sends the
+  same typed report without waiting for CI/App completion. Main checks the
+  current head, verdict and vetoes, runs the guarded arm command and replies
+  with observed state and actor, not RELEASE. GitHub still enforces merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. It rechecks live
@@ -114,7 +114,8 @@ Builder App token and configured merge method. Never substitute raw GitHub armin
 Before **any push after arming**, disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
 accepted independent exact-head verdict and post it on the PR before rearming.
-With `main`, also obtain fresh CI/App gates and a new RELEASE; a push invalidates the old one.
+With `none`, send a new arming report; with `main`, obtain fresh CI/App gates
+and a new RELEASE.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.

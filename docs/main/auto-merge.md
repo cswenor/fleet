@@ -102,18 +102,21 @@ the observed actor and exact release/head. Builders never merge
 directly/admin or touch the hold label. A new push invalidates RELEASE and
 requires fresh review/CI/App approval and a new ruling.
 
-With `release: none`, immediately after the accepted independent final-head verdict
-is posted on the PR, the builder arms that same native auto-merge command, before
-CI/App completion, without requesting or waiting for Main RELEASE. Record the
-actual arming actor and PR/head on Pad. GitHub itself must enforce configured
-Review App exact-head APPROVE, required checks and App-owned `app-approval`; this policy
-changes arming timing, never merge eligibility or bypass authority.
+With `release: none`, the builder posts the accepted independent verdict for
+the exact head and immediately sends `thread report --kind release_ready`
+with the PR, full head SHA and verdict evidence. Do not wait for CI/App
+completion. This is an arming request, not a RELEASE decision. Main matches
+the live PR/head to the evidence, checks for holds or vetoes, and runs
+`fleet --config CONFIG review-bot arm N --head FULL_SHA` using operator
+protection-read access. Do not give builders operator credentials. Main
+replies in the original thread with observed native state and actor; record
+both with PR/head on Pad. GitHub still enforces the same merge gates.
 
 In either variant, **before any push after arming**, the builder must disable
 auto-merge/dequeue and verify removal. Unknown removal evidence blocks pushing.
 Only then push, obtain a fresh accepted independent verdict, and post it with
-the new head SHA on the PR before rearming. `main` additionally requires fresh
-CI/App gates and a new RELEASE.
+the new head SHA on the PR before rearming. `none` requires a new arming
+report; `main` requires fresh CI/App gates and a new RELEASE.
 
 Keep `watch-pr` armed until actual merge or closure. Arming, queue entry and
 generic `checks_conclusion: success` do not prove merge eligibility or completion.
