@@ -215,6 +215,27 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(services['control']['environment']['REVIEW_BOT_MODE'], 'approve')
                 self.assertEqual(services['control']['environment']['MERGE_LANE_ENABLED'], 'false')
                 self.assertEqual(services['control']['environment']['MERGE_BATCH_ENABLED'], 'false')
+                key = 'REVIEW_MAX_TIME_SECONDS'
+                self.assertNotIn(key, services['control']['environment'])
+                for deadline in ('600', '1200', '1800'):
+                    with self.subTest(deadline=deadline):
+                        environment('control-runtime', {**control, key: deadline})
+                        result = deploy(c, apply=True, github=owner)
+                        services = documents[-1]['services']
+                        self.assertEqual(services['control']['environment'][key], deadline)
+                        self.assertNotIn(key, result['compose']['services']['control']['environment'])
+                        for role in ('runner', 'broker', 'gateway'):
+                            self.assertNotIn(key, services[role]['environment'])
+                for deadline in ('', '599', '1801', '600.5', 'six-hundred'):
+                    with self.subTest(deadline=deadline), self.assertRaisesRegex(ValueError, key):
+                        environment('control-runtime', {**control, key: deadline})
+                        deploy(c, apply=True, github=owner)
+                environment('control-runtime', control)
+                for role in ('runner', 'broker', 'gateway'):
+                    with self.subTest(role=role), self.assertRaisesRegex(ValueError, role + ' environment'):
+                        environment(role + '-runtime', {**values[role], key: '900'})
+                        deploy(c, apply=True, github=owner)
+                    environment(role + '-runtime', values[role])
                 live['bypass_actors'] = [{'actor_id': 1, 'actor_type': 'Integration', 'bypass_mode': 'always'}]
                 with self.assertRaises(ValueError):
                     deploy(c, apply=True, github=owner)
@@ -222,4 +243,4 @@ class DeploymentTests(unittest.TestCase):
                 environment('runner-runtime', {**values['runner'], 'BUILDER_GITHUB_APP_PRIVATE_KEY_B64': 'builder-private'})
                 with self.assertRaises(ValueError):
                     deploy(c, apply=True, github=owner)
-            self.assertEqual(len(documents), 1)
+            self.assertEqual(len(documents), 4)

@@ -291,8 +291,13 @@ def deploy(c, *, apply=False, github=None):
         'control': {'GITHUB_APP_ID', 'GITHUB_APP_CLIENT_ID', 'GITHUB_APP_PRIVATE_KEY_B64', 'GITHUB_WEBHOOK_SECRET',
                     'OMP_GATEWAY_TOKEN', 'TYPESAFE_API_KEY', 'REVIEW_BOT_LOGIN', 'REVIEW_BOT_USER_ID',
                     'BUILDER_BOT_LOGIN', 'BUILDER_BOT_USER_ID', 'REVIEW_APPROVERS', 'REVIEW_MODEL',
-                    'REVIEW_THINKING', 'REVIEW_CONCURRENCY', 'RETENTION_DAYS', 'RECONCILE_INTERVAL_MS'},
+                    'REVIEW_THINKING', 'REVIEW_CONCURRENCY', 'RETENTION_DAYS', 'RECONCILE_INTERVAL_MS',
+                    'REVIEW_MAX_TIME_SECONDS'},
     }
+    deadline = envs['control'].get('REVIEW_MAX_TIME_SECONDS')
+    if deadline is not None and (not re.fullmatch(r'[1-9][0-9]{2,3}', deadline)
+                                 or not 600 <= int(deadline) <= 1800):
+        raise ValueError('REVIEW_MAX_TIME_SECONDS must be an integer from 600 to 1800')
     for role, values in envs.items():
         if set(values) - allowed[role] or not all(values.values()):
             raise ValueError(role + ' environment contains unexpected or empty authority/configuration fields')
