@@ -246,8 +246,8 @@ bound to its producer and visibly no bypass. Outside native queue mode also requ
 App-bound `codex-review`; queue mode omits it because it is not published on synthetic
 heads and exact-head App APPROVE already requires passing review. Required CI must
 trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflow warnings.
-For live queue changes (including enablement and rollback), follow
-[policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance)
+Before queue changes (including enablement and rollback) outside verified first
+install, follow [policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance)
 for both release modes. Enable `review_bot.ruleset.merge_queue: true` or a
 queue-parameter mapping; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
 merge method from `publication.merge_method`. Dry-run exposes effective values;
@@ -258,8 +258,9 @@ the read-only Review App's APPROVE does not satisfy GitHub's ordinary count;
 `app-approval` is the exact-head approval authority.
 The generic Actions `merge-gate` is hold-only, not bot-approval authority.
 Use the [Review Bot runbook](https://github.com/cswenor/fleet/blob/main/docs/main/review-bot.md#review-bot-apps-pins-and-live-protection).
-Log-mode init bootstraps only; after verifying live protection and the hold
-label, authorized operators edit private publication policy. Never switch to
+Log-mode init bootstraps only. The linked runbook separates first install from
+maintenance of an existing installation. Verify live protection and the hold
+label before authorized operators edit private publication policy. Never switch to
 legacy to activate publication. Pinning and rollout need separate approval.
 Owner/Main stop publication with hold, then disarm/dequeue and verify removal.
 Builders never change hold. Asynchronous checks cannot undo a completed merge.

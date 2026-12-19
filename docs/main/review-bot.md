@@ -2,12 +2,12 @@
 
 ### Review Bot Apps, pins and live protection
 
-Installation is separate from owner-approved rollout. Keep publication manual
-while bootstrapping. For an already publishing project, follow
+Installation is separate from owner-approved rollout. Dry-run is read-only.
+Outside a verified first install, follow
 [policy maintenance](auto-merge.md#preserve-pr-holds-during-policy-maintenance)
-before editing live protection or publication settings. GitHub private-repository
-ruleset capability, public HTTPS webhook ingress and operator authorization are
-prerequisites. HTTP403 is a blocker, never evidence that no rules exist.
+before changing repository or App settings, applying init or editing rulesets.
+GitHub private-repository rulesets, public HTTPS ingress and operator
+authorization are prerequisites. HTTP403 does not prove a lack of rules.
 
 The private project config and App environments must be owned, regular 0600
 files in owned 0700 directories **outside every Git checkout**. `openssl` is
@@ -95,8 +95,8 @@ not validate OMP settings or guarantee runner compatibility.
 Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
 `UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
-Keep `lane_log: log` and publication manual during setup. Enable repository
-auto-merge, then bootstrap Apps and review and apply the ruleset:
+For a verified first install keep `lane_log: log` and publication manual.
+Enable repository auto-merge, then bootstrap Apps and review and apply the ruleset:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
@@ -170,9 +170,13 @@ No deployment, calibration approval or project adoption is authorized by init.
 
 ### Review Bot deployment and observed status
 
-`review-bot deploy` defaults to a read-only Compose plan. Missing pins, App
-receipts or host inputs remain explicit blockers; a plan never claims a running
-service. Configure the commented `review_bot.deployment` example with an existing
+Use `review-bot deploy --dry-run` and `review-bot status` for read-only
+planning and observation. Before changing deployment config, host policy,
+running services, rulesets or mode (including advisory rollback) outside a
+verified first install, follow
+[policy maintenance](auto-merge.md#preserve-pr-holds-during-policy-maintenance).
+Rollout authorization is separate. Missing pins, App receipts or host inputs
+block apply. Configure the `review_bot.deployment` example with an existing
 local/SSH Docker context and owner-approved host/HTTPS ingress. Only control
 joins the existing external bridge network; the proxy routes the configured
 origin to control port 8080. No service publishes raw ports or mounts a Docker
@@ -250,22 +254,18 @@ Compose files, Pad, PRs, shell tracing or logs.
 
 ```sh
 fleet --config /absolute/private/project.yml review-bot deploy --dry-run
-# Only after separate owner/Main host rollout authorization:
-fleet --config /absolute/private/project.yml review-bot deploy --apply
 fleet --config /absolute/private/project.yml review-bot status
 ```
 
-Rollout order, with separate owner/Main authorization:
+After rollout authorization and the maintenance prerequisite above where
+applicable, use `fleet --config /absolute/private/project.yml review-bot deploy --apply`.
+For a verified first install, the authorized rollout order is:
 1. Deploy `mode: advisory` and verify status.
 2. Prove a real scratch PR receives the expected App review/checks.
 3. Review `review-bot ruleset --dry-run`, then apply with
    `review-bot ruleset --apply --plan RULESET_PLAN_ID`.
 4. Set `mode: approve`, deploy again and verify effective approve health.
 5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
-
-Before changing live publication policy or rolling back to `mode: advisory`,
-follow [policy maintenance](auto-merge.md#preserve-pr-holds-during-policy-maintenance).
-
 
 Status observes all four singleton containers' actual image IDs, repository
 digests, OCI source revisions and Docker health, plus bounded HTTPS `/health`,

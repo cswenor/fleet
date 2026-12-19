@@ -145,9 +145,13 @@ CI and merge-group failures remain visible while held.
 
 ### Preserve PR holds during policy maintenance
 
-Main owns this repository-wide operator procedure for edits to publication or
-merge protection, including switching to advisory and rolling back. It is not
-a Fleet command. Keep the effective `publication.hold_label: hold` and its
+Main owns this repository-wide operator procedure before changing protection,
+deployment, publication mode or queue settings, including rollback. Use it
+on live and previously active repositories; treat unknown activity as live.
+Read-only planning does not require a pause. First install is separate: verify
+there was no prior Review Bot deployment or Fleet native publication and no
+current publishing, armed or queued PRs before using bootstrap instead.
+This procedure is not a Fleet command. Keep `publication.hold_label: hold` and its
 GitHub label ID unchanged. Do not rename, archive, delete or recreate the
 label, even under the same name, or switch the App gate to another label.
 Changing the hold label requires a separately approved migration.
@@ -192,9 +196,8 @@ blocks the edit or resume. Keep publication paused until reconciled.
 
 ### Native merge queue
 
-On a live publishing project, follow
-[policy maintenance](#preserve-pr-holds-during-policy-maintenance) before
-enabling the queue, changing its settings or applying other live changes here.
+Dry-run is read-only. Before enabling or tuning the queue outside a verified
+first install, follow [policy maintenance](#preserve-pr-holds-during-policy-maintenance).
 
 Use `review_bot.ruleset.merge_queue: true` when concurrent merges cause strict
 up-to-date-head (`BEHIND`) churn. GitHub tests a synthetic head against the latest
