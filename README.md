@@ -36,6 +36,10 @@ requires [cutover](docs/main/lane-cutover.md) on a pinned legacy build.
 
 ### Publication policy
 
+Before editing live publication policy or protection, including a change to
+`publication.release` alone, follow [policy maintenance](docs/main/publication-maintenance.md).
+A config edit does not revoke publication authority or existing arms.
+
 `publication.mode` defaults to `manual`, preserving existing launch prompts and
 self-publication after independent review + required final-head CI. Fleet's
 own [manual publication](docs/main/independent-review.md#independent-review)

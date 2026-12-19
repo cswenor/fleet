@@ -2,10 +2,11 @@
 
 ### Review Bot Apps, pins and live protection
 
-Installation is separate from owner-approved rollout. Keep publication manual
-while bootstrapping. GitHub private-repository ruleset capability, public HTTPS
-webhook ingress and operator authorization are prerequisites, not inferred from
-committed workflows. HTTP403 is a blocker, never evidence that no rules exist.
+Dry-runs are read-only. Before changing App or repository settings, applying
+init or editing rulesets, follow [policy maintenance](publication-maintenance.md),
+including its first-install check. Rollout authorization, GitHub private-repo
+rulesets and public HTTPS ingress are separate prerequisites.
+HTTP403 does not prove a lack of rules.
 
 The private project config and App environments must be owned, regular 0600
 files in owned 0700 directories **outside every Git checkout**. `openssl` is
@@ -93,8 +94,9 @@ not validate OMP settings or guarantee runner compatibility.
 Only known legacy pins may ignore `baselineUnchangedMin`. Datasets marked
 `UNCALIBRATED` block activation; operators assess calibration evidence separately.
 
-Keep `lane_log: log` and publication manual during setup. Enable repository
-auto-merge, then bootstrap Apps and review and apply the ruleset:
+For first install keep `lane_log: log` and publication manual. After the
+applicable gate above, enable repository auto-merge, bootstrap Apps and review
+and apply the ruleset:
 
 ```sh
 fleet review-bot init --config CONFIG --dry-run
@@ -122,8 +124,9 @@ gh api --hostname github.com "repos/$REPO/labels/hold" \
   --jq '(.name | ascii_downcase) == "hold" and .archived_at == null'
 ```
 
-Require `true`; missing, archived or unknown blocks opt-in. The authorized
-operator then sets private [publication policy](../../README.md#publication-policy):
+Require `true`; missing, archived or unknown blocks opt-in. Complete the
+[authority-change gate](publication-maintenance.md#fence-changes-to-publication-authority)
+and maintenance pre-edit proof before setting private publication policy:
 `mode: auto_merge`, the installed Review App slug as `review_app`, literal
 `hold_label: hold`, and the approved `release` and `merge_method`. Never rerun
 init or switch to legacy to activate. Launch and arm recheck live protection.
@@ -169,9 +172,10 @@ No deployment, calibration approval or project adoption is authorized by init.
 
 ### Review Bot deployment and observed status
 
-`review-bot deploy` defaults to a read-only Compose plan. Missing pins, App
-receipts or host inputs remain explicit blockers; a plan never claims a running
-service. Configure the commented `review_bot.deployment` example with an existing
+Deploy dry-run and status are read-only. Before changing config, host policy,
+services or rulesets, follow [policy maintenance](publication-maintenance.md)
+and obtain rollout authorization. Missing pins, App receipts or host inputs
+block apply. Configure `review_bot.deployment` with an existing
 local/SSH Docker context and owner-approved host/HTTPS ingress. Only control
 joins the existing external bridge network; the proxy routes the configured
 origin to control port 8080. No service publishes raw ports or mounts a Docker
@@ -253,23 +257,16 @@ Compose files, Pad, PRs, shell tracing or logs.
 
 ```sh
 fleet --config /absolute/private/project.yml review-bot deploy --dry-run
-# Only after separate owner/Main host rollout authorization:
-fleet --config /absolute/private/project.yml review-bot deploy --apply
 fleet --config /absolute/private/project.yml review-bot status
 ```
 
-Rollout order, with separate owner/Main authorization:
-1. Deploy `mode: advisory` and verify status.
-2. Prove a real scratch PR receives the expected App review/checks.
-3. Review `review-bot ruleset --dry-run`, then apply with
-   `review-bot ruleset --apply --plan RULESET_PLAN_ID`.
-4. Set `mode: approve`, deploy again and verify effective approve health.
-5. Prove a PR merges through guarded native auto-merge; arming is not merge proof.
-
-Rollback approval authority by redeploying `mode: advisory`, or pause publication
-with the hold label. If already armed/queued, disable auto-merge/dequeue and verify
-removal as well; asynchronous hold checks cannot undo an already completed merge.
-
+After the applicable prerequisite and rollout authorization, run
+`review-bot deploy --apply`. Verify initial advisory health and review/checks on
+a scratch PR. Before applying approval rules or switching to `mode: approve`,
+follow the [maintenance and authority-change gates](publication-maintenance.md);
+advisory is already deployed. Review the ruleset dry-run before applying. Verify
+effective approve health before resume and an actual guarded merge afterward.
+Advisory rollback uses the same gates.
 
 Status observes all four singleton containers' actual image IDs, repository
 digests, OCI source revisions and Docker health, plus bounded HTTPS `/health`,

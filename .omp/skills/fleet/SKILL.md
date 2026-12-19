@@ -85,6 +85,8 @@ the selected reviewer and arming order. Main reconciles mismatches before launch
 `publication.release: main` when project policy requires CI, Review App approval
 or other sign-off before arming. Use `none` only when the pinned policy permits
 arming on the exact-head report before CI/App completion.
+This describes arming order, not an edit procedure. Before changing mode or
+release (even release alone), use the [operator route](references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
 
 Project policy cannot weaken Fleet's owner-only approvals or safety invariants:
 record owner consent before spending saved resets, keep secrets out of shared

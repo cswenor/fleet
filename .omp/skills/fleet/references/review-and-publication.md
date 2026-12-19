@@ -204,6 +204,13 @@ the [guarded manual merge](manual-publication.md) after both gates and any Main 
 
 ### Opt-in bot/native auto-merge mode
 
+Operator changes (including release-only edits, App/ruleset/deploy changes and
+queue enablement, tuning or rollback) start at
+[policy maintenance](https://github.com/cswenor/fleet/blob/main/docs/main/publication-maintenance.md).
+The project runbook distinguishes verified first install from live maintenance
+and requires an old-authority fence for changes to who can publish.
+These builder instructions assume an already configured project.
+
 In `auto_merge`, never merge directly or via `--admin`, or touch
 `publication.hold_label` (default `hold`). `publication.release` is `main`
 (default) or `none`, ignored in manual mode. An explicit `review.accepted_verdicts`
@@ -245,25 +252,9 @@ trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflo
 `false` plans non-strict checks and accepts either explicit live setting. With
 live strictness off and no native queue, stale-base PRs can merge with green
 head-only CI; Review App approval still must match the exact head.
-[Quiesce arming and approve deploy before edits](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#opt-in-native-auto-merge-publication).
-
-Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
-queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
-merge method from `publication.merge_method`. Dry-run exposes effective values;
-live protection must match. See the [Main runbook](https://github.com/cswenor/fleet/blob/main/docs/MAIN.md#native-merge-queue)
-for API ranges.
-Main rollback disarms/dequeues with verified removal, sets false and reviews/reapplies
-the ruleset, restoring `codex-review`. Only the selected Fleet-owned ruleset is migrated.
-Plan human approval count 0:
-the read-only Review App's APPROVE does not satisfy GitHub's ordinary count;
-`app-approval` is the exact-head approval authority.
-The generic Actions `merge-gate` is hold-only, not bot-approval authority.
-Use the [Review Bot runbook](https://github.com/cswenor/fleet/blob/main/docs/main/review-bot.md#review-bot-apps-pins-and-live-protection).
-Log-mode init bootstraps only; after verifying live protection and the hold
-label, authorized operators edit private publication policy. Never switch to
-legacy to activate publication. Pinning and rollout need separate approval.
-Owner/Main stop publication with hold, then disarm/dequeue and verify removal.
-Builders never change hold. Asynchronous checks cannot undo a completed merge.
+The Review App's APPROVE does not satisfy GitHub's ordinary human approval
+count. The generic Actions `merge-gate` is hold-only, not App approval
+authority. Asynchronous checks cannot undo a completed merge.
 
 Watch semantic hold/draft, armed/disarmed and queue entry/exit events; unknown
 queue evidence is not exit. Review commit IDs and App metadata must match the

@@ -74,10 +74,9 @@ spellings. `merge_method` defaults to `squash` and also accepts `merge` or
 ignored in manual mode. This does not install a bot, deploy anything or enable
 dispatch.
 
-Before editing [`publication.strict_required_checks`](../../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode),
-pause new arming and approve deployments and let in-flight operations finish:
-they use the configuration loaded at startup. Editing config does not undo
-existing arming. Use hold and verify disarm/dequeue to suspend publication.
+Before editing publication settings (including `release` alone or
+`strict_required_checks`), follow [policy maintenance](publication-maintenance.md).
+Editing config neither revokes launch-time instructions nor cancels existing arms.
 
 With either release mode, omitting `review.accepted_verdicts` selects the
 configured Review App as sole reviewer. Use this only when the pinned target
@@ -171,6 +170,9 @@ CI and merge-group failures remain visible while held.
 
 ### Native merge queue
 
+Dry-run is read-only. Before enabling or tuning the queue, follow
+[policy maintenance](publication-maintenance.md), including its first-install check.
+
 Use `review_bot.ruleset.merge_queue: true` when concurrent merges cause strict
 up-to-date-head (`BEHIND`) churn. GitHub tests a synthetic head against the latest
 base instead of repeatedly merging main into every PR and triggering full review.
@@ -227,8 +229,8 @@ REST observation. If the head changes between reads, the receipt is unknown:
 inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
-Rollback: Main pauses publication with hold, disables auto-merge/dequeues and
-verifies removal, then sets `merge_queue: false`, reviews `ruleset --dry-run`
-and reapplies. Only the explicitly selected Fleet-named ruleset may have its
-queue removed; planning restores App-bound `codex-review` alongside `app-approval`.
+Rollback: follow [policy maintenance](publication-maintenance.md) before setting
+`merge_queue: false`, reviewing `ruleset --dry-run` and reapplying. Only the
+explicitly selected Fleet-named ruleset may have its queue removed; planning
+restores App-bound `codex-review` alongside `app-approval`.
 Other rulesets remain project-owned and can still stall queue or rollback.

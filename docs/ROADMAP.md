@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-647 / TASK-582:** [Publication maintenance](main/publication-maintenance.md)
+keeps operator-authored PR holds through apply and rollback. Changes to
+publication authority also require proof that old-policy publishers cannot
+resume. This is an operator procedure, not a new runtime gate.
+
 **TASK-549:** `fleet thread wait` records native replies to questions whose
 subject already starts with `Re: `, without requiring a second prefix.
 Unrelated statuses still cannot settle a pending decision.
