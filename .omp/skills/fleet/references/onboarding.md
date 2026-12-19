@@ -140,9 +140,11 @@ permission for paid resources, a shared-runtime restart or a cross-project rollo
    using the actual check producer, and no force push, deletion or bypass.
    Verify the live rules and check names. Default to manual publication:
    independent review, required CI and exact-head Main GO; no Review Bot
-   or automatic arming. Only P0/P1 findings block; log smaller issues as
-   Pad follow-ups. An independent WITHHOLD still blocks until Main resolves
-   it; severity labels don't waive it. Required gates and product invariants still apply.
+   or automatic arming. Apply the P0/P1 threshold only in ordinary triage;
+   log smaller issues as Pad follow-ups. Use the
+   [review policy template](../templates/new-project/.github/review-policy.md#merge-criteria)
+   for independent `WITHHOLD`: neither a severity label nor a Pad follow-up
+   clears it. Required gates and product invariants still apply.
 3. Continue to [bootstrap log mode](#bootstrap-log-mode).
 
 ## Bootstrap log mode

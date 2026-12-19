@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-591:** [New-project guidance](../.omp/skills/fleet/references/onboarding.md#setting-up-a-new-project)
+limits the P0/P1 threshold to ordinary triage. Independent review can withhold
+on any qualifying introduced finding under the pinned target policy; a severity
+label or Pad follow-up cannot clear that gate. Publication behavior is unchanged.
+
 **TASK-589 (owner via Hestia, 2026-12-19; PLAN-9):** Fleet Main starts on
 Sol 6.2 medium in both the [startup command](MAIN.md#start) and the project
 default. Helper roles, native fallbacks, builder and reviewer pins, and
