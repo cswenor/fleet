@@ -114,20 +114,25 @@ with reasons in the PR and durable result.
 In `publication.mode: auto_merge`, both gates remain required for merge, not
 necessarily for arming. Builders NEVER merge directly or with admin bypass, and
 NEVER modify the hold label. `publication.release` is `main` (default) or `none`
-and is ignored in manual mode. For either release mode, require a final-head
-verdict allowed by both the pinned target review policy and
-`review.accepted_verdicts` (default `[PASS]`). Fleet's own manual publication
-still requires exact-head Main GO.
+and is ignored in manual mode. An explicit `review.accepted_verdicts` requires
+a local exact-head verdict allowed by both the list and the pinned target policy.
+Fleet's own manual publication still requires exact-head Main GO.
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
   "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
-  review, required CI, the configured `publication.review_app` successful check
+  review (`PASS` if the list is omitted), required CI, the configured
+  `publication.review_app` successful check
   and exact-head APPROVE, and no hold/draft/veto. Unknown, stale-head or wrong-App
   evidence cannot authorize release; aggregate check success is not eligibility.
-- `none`: post the accepted exact-head verdict and send the same typed
-  `release_ready` report before CI/App completion. Main checks the exact head,
-  verdict and vetoes, arms with operator protection-read access, and replies
-  with native state and actor, not RELEASE. GitHub still enforces all merge gates.
+- `none`: push the publication candidate and send the same typed exact-head
+  `release_ready` report before CI/App completion. With an explicit list, post
+  the accepted local verdict first. If the list is omitted, cite the pinned
+  policy explicitly adopting the configured Review App as sole reviewer and
+  permitting early arming. Do not run or post a local review; withhold the
+  report if the binding is missing or unclear. Main verifies the live head,
+  verdict or App-only binding, and vetoes, arms with operator protection-read
+  access, and replies with native state and actor, not RELEASE. Required CI
+  and exact-head Review App approval still gate merge.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. Fleet verifies
@@ -135,11 +140,12 @@ live protection with operator authentication and arms using only the separate
 Builder App token and configured merge method. Unknown protection or bypass
 visibility blocks launch and arming; never substitute raw GitHub arming.
 Before **any push after arming**, disable
-auto-merge/dequeue and verify removal; unknown evidence blocks the push. Then
-push, post a fresh accepted independent exact-head verdict on the PR, and rearm.
-For `none`, send a new arming report; for `main`, obtain fresh CI/App gates and
-a new RELEASE. Keep watching until GitHub actually merges or closes the PR;
-arming or queue entry is not task completion.
+auto-merge/dequeue and verify removal; unknown evidence blocks the push. Repeat
+the configured review and arming sequence for the new publication candidate,
+never for a PARK/WIP push. Follow the
+[auto-merge procedure](https://github.com/cswenor/fleet/blob/main/.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode).
+Keep watching until GitHub actually merges or closes the PR; arming or queue
+entry is not task completion.
 
 Require Review-App-bound `codex-review` and App-owned `app-approval` on live
 PR/synthetic heads, project CI bound to its producer, stale dismissal/last-push

@@ -104,18 +104,24 @@ interval_seconds: 60
 #   read_auth:
 #     app_env_file: /absolute/private/project-builder.env  # owned 0600, outside Git
 #     installation_id: 12345  # active installation selecting ONLY this repo
-# Optional launcher verdict list; cannot override the pinned target review policy.
+# An explicit list requires a local verdict allowed by both the list and the pinned policy.
 # review:
-#   accepted_verdicts: [PASS, BASELINE-ONLY] # omit to retain existing prompts
+#   accepted_verdicts: [PASS, BASELINE-ONLY]
 publication:
-  # manual self-publishes under project rules; release is ignored.
+  # manual uses the pinned target policy; release is ignored.
   mode: manual
-  # auto_merge arming: main requires exact-head Main RELEASE (default).
-  # none: post the accepted exact-head verdict and send a typed release_ready report.
-  # Main uses operator protection-read access to arm before CI/App completion.
-  # GitHub still enforces all merge gates; builders never change hold or bypass.
-  # Before any armed push: disarm/dequeue and verify removal. Post a fresh verdict
-  # on the new exact head and repeat the configured report/release policy.
+  # auto_merge arming (docs/main/auto-merge.md):
+  # main: require a local exact-head verdict (PASS if the list is omitted) and Main RELEASE.
+  # none: push the publication candidate and send a typed exact-head release_ready report.
+  # With an explicit list, post the accepted local verdict before reporting.
+  # With the list omitted, cite the pinned policy explicitly adopting the configured
+  # Review App as sole reviewer and permitting early arming. No local review or
+  # verdict; withhold the report if the binding is missing or unclear.
+  # Main verifies the live head, review evidence or App-only binding, and vetoes,
+  # then uses operator protection-read access to arm before CI/App completion.
+  # Required CI and exact-head Review App approval still gate merge; no bypass.
+  # Before any push after arming: disarm/dequeue and verify removal. Repeat the
+  # configured review and arming sequence for a new candidate, never for PARK/WIP.
   # Record arming actor; watch until actual merge/close, not just queue entry.
   # Owner/Main stop: hold plus disarm/dequeue with verified removal.
   # Arm ONLY through: fleet --config CONFIG review-bot arm N --head FULL_SHA
