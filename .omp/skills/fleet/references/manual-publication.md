@@ -20,8 +20,7 @@ selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
 GO, take them from the accepted review. Reconfirm the applicable policy paths.
 The guard checks the recorded branch and commit against the live target and
 requires the target commit to be an ancestor of the recorded PR head. Those
-target checks are preflight only;
-the merge request sends the expected head, not an expected target branch or SHA.
+checks are preflight only; the merge request sends only the expected head.
 
 Run the guard and synchronous merge together, with no intervening work. Use the
 project's configured `merge_method` in place of `squash` if different.
@@ -80,9 +79,12 @@ for the exact head and target.
 The window between preflight and merge is a known limitation (Fleet TASK-353).
 Strict (up-to-date) required checks, where configured, refuse a merge if the
 head is not up to date with the PR's target branch at merge time. They do not
-pin the recorded branch or commit. Without strict required checks, Main keeps
-at most one outstanding manual GO per repository to reduce overlap between
-approved merges. Neither mitigation replaces the preflight.
+pin the recorded branch or commit. Without verified strict required checks,
+Main keeps at most one outstanding manual authorization per repository,
+counting ordinary GO and Main waivers together. Before issuing another GO or
+recording a waiver, confirm the prior merge has settled or its authorization
+has been withdrawn and its holder will not merge. Neither mitigation replaces
+the preflight.
 
 ## Main-only waiver
 
