@@ -30,7 +30,7 @@ class PublicationConfigTests(unittest.TestCase):
 
     def test_omitted_and_empty_policy_default_to_manual(self):
         expected = {'mode': 'manual', 'release': 'main', 'review_app': '',
-                    'hold_label': 'hold', 'merge_method': 'squash'}
+                    'hold_label': 'hold', 'merge_method': 'squash', 'strict_required_checks': True}
         self.assertEqual(self.load(omitted=True), expected)
         self.assertEqual(self.load({}), expected)
         self.assertEqual(self.load({'mode': 'manual'}), expected)
@@ -67,12 +67,13 @@ class PublicationConfigTests(unittest.TestCase):
         for method in ('merge', 'squash', 'rebase'):
             publication = {'mode': 'auto_merge', 'release': 'main',
                            'review_app': 'review-bot-2',
-                           'hold_label': 'human hold', 'merge_method': method}
+                           'hold_label': 'human hold', 'merge_method': method,
+                           'strict_required_checks': False}
             with self.subTest(method=method):
                 self.assertEqual(self.load(publication), publication)
         self.assertEqual(self.load({'mode': 'auto_merge', 'review_app': 'a'}),
                          {'mode': 'auto_merge', 'release': 'main', 'review_app': 'a',
-                          'hold_label': 'hold', 'merge_method': 'squash'})
+                          'hold_label': 'hold', 'merge_method': 'squash', 'strict_required_checks': True})
 
     def test_release_values_are_preserved_in_both_modes(self):
         for mode in ('manual', 'auto_merge'):
@@ -94,11 +95,12 @@ class PublicationConfigTests(unittest.TestCase):
             with self.subTest(publication=publication), self.assertRaisesRegex(ValueError, 'publication'):
                 self.load(publication)
 
-    def test_invalid_modes_labels_and_methods_are_rejected(self):
+    def test_invalid_publication_field_values_are_rejected(self):
         for field, values in (
                 ('mode', [None, False, [], {}, '', 'auto', 'AUTO_MERGE']),
                 ('hold_label', [None, False, [], {}, '', '  ', '\n']),
-                ('merge_method', [None, False, [], {}, '', 'auto', '--admin', 'Squash'])):
+                ('merge_method', [None, False, [], {}, '', 'auto', '--admin', 'Squash']),
+                ('strict_required_checks', [None, [], {}, 0, 1, 'false', 'true'])):
             for value in values:
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'publication.' + field):
                     self.load({field: value})

@@ -1,29 +1,26 @@
 # Publication: two independent gates
 
-Open a small PR with Pad ref and runtime evidence. Use the local recipe unless
-the [pinned reviewer policy](review-policy.md#choose-the-independent-reviewer)
-assigns the gate to an enforcing bot. Set `REVIEW_REPO=OWNER/REPO` from Fleet
-config or the intended PR URL. Set `REVIEW_TARGET_BRANCH` to the
-branch authorized by project policy or Main, not the PR's reported base.
-Verify `git remote get-url origin` names that GitHub.com repository, not a fork.
-Save the verified URL as `REVIEW_ORIGIN`. Before fetching, require the PR's
-`baseRefName` to equal the authorized branch:
+Open a small PR with Pad ref and runtime evidence. Use this recipe unless the
+[pinned policy](review-policy.md#choose-the-independent-reviewer) assigns review to
+an enforcing bot. Set `REVIEW_REPO=OWNER/REPO` from Fleet config or the intended PR
+URL and `REVIEW_TARGET_BRANCH` from project policy or Main, not PR metadata.
+Save `git remote get-url origin` as `REVIEW_ORIGIN` after verifying it points
+to that GitHub.com repository, not a fork. Before fetching, verify `baseRefName`
+matches the authorized branch:
 `GH_HOST=github.com gh pr view "$PR_NUMBER" --repo "github.com/$REVIEW_REPO" --json url,baseRefName,baseRefOid,headRefOid`.
-Require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return it unchanged,
-then fetch `refs/heads/$REVIEW_TARGET_BRANCH` by that URL.
-Keep Git configuration unchanged; URL redirection is out of contract.
-Set `REVIEW_RECIPE_COMMIT` to the fetched SHA (not `baseRefOid`), extract its
-recipe with `git --no-replace-objects show`, set `PR_NUMBER`, and run
-asynchronously in Bash on Linux or macOS.
-The recipe and attribute helper must match the pinned target's copies.
-The authorized target supplies the project policy, overlay and
-[shared Fleet review policy](review-policy.md). Review reads raw blobs
-(symlinks as text, no submodule traversal). Discovery is off; use readable,
-non-symlinked host skills at the listed paths or fall back to the prompt.
-Diffs require Git 2.41+ and target attributes, never ambient attributes.
-Changed `.gitattributes` render as text. The [pinned helper](review-attr-source.sh)
-refuses candidate `.gitattributes` with a leading UTF-8 BOM and warns before
-stripping target BOMs only from the temporary attribute source, not the patch.
+Require `git ls-remote --get-url "$REVIEW_ORIGIN"` to return the same URL
+before fetching `refs/heads/$REVIEW_TARGET_BRANCH`. Never change Git config
+or allow URL rewrites. Set `REVIEW_RECIPE_COMMIT` to the fetched SHA, not
+`baseRefOid`. Extract its recipe with `git --no-replace-objects show`; set
+`PR_NUMBER` and run asynchronously in Bash on Linux or macOS.
+Use the pinned target's recipe, attribute helper, overlay and project and
+[shared review policies](review-policy.md). Read raw blobs (symlinks as text,
+no submodule traversal). Discovery is off: use readable, non-symlinked host
+skills at listed paths or the prompt.
+Diff with Git 2.41+ and target attributes only. Render changed `.gitattributes`
+as text. The [pinned helper](review-attr-source.sh) rejects a leading UTF-8 BOM
+in candidate attributes and warns before stripping target BOMs from the temporary
+attribute source only, not the patch.
 
 ```sh
 review_git() { command git --no-replace-objects "$@"; }
@@ -246,6 +243,12 @@ bound to its producer and visibly no bypass. Outside native queue mode also requ
 App-bound `codex-review`; queue mode omits it because it is not published on synthetic
 heads and exact-head App APPROVE already requires passing review. Required CI must
 trigger on `merge_group`; `ruleset --dry-run` gives best-effort readable-workflow warnings.
+
+`publication.strict_required_checks` defaults to `true` (require up-to-date branches).
+`false` plans non-strict checks and accepts either explicit live setting. With
+live strictness off and no native queue, stale-base PRs can merge with green
+head-only CI; Review App approval still must match the exact head.
+
 Enable `review_bot.ruleset.merge_queue: true` or a queue-parameter mapping for native
 queue publication; defaults ALLGREEN/build5/merge5/min1/wait0/timeout120, with the
 merge method from `publication.merge_method`. Dry-run exposes effective values;

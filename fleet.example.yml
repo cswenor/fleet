@@ -132,6 +132,9 @@ publication:
   review_app: ''
   hold_label: hold
   merge_method: squash # merge | squash | rebase
+  # Review Bot ruleset: false permits stale-base PR merges with green head-only
+  # CI outside the native merge queue. Exact-head Review App approval still applies.
+  strict_required_checks: true
 # Optional Review Bot bootstrap; init does not activate publication in log mode.
 # Keep manual mode until live rules and the hold label verify; see docs/main/review-bot.md.
 # Copy source {repository, version, commit, image} from a verified release.json;

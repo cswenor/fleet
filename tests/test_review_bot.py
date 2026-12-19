@@ -390,6 +390,20 @@ class ReviewBotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'only literal'):
             desired_ruleset(c, existing)
 
+    def test_ruleset_plan_preserves_or_restores_strict_checks_as_configured(self):
+        self.raw['review_bot']['ruleset']['id'] = 1009
+        c = self.installed()
+        live = self.existing(c)
+        live['rules'][1]['parameters']['strict_required_status_checks_policy'] = False
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                c['publication']['strict_required_checks'] = strict
+                plan = ruleset(c, github=self.client(c, live))
+                self.assertEqual(plan['blockers'], [])
+                self.assertIs(
+                    plan['desired']['rules'][1]['parameters']['strict_required_status_checks_policy'], strict)
+                self.assertEqual(bool(plan['diff']), strict)
+
     def test_unrelated_zero_count_ruleset_preserves_last_push_protection(self):
         c = self.installed()
         existing = self.existing(c)
@@ -525,7 +539,9 @@ class ReviewBotTests(unittest.TestCase):
         self.assertNotIn('id', persisted)
 
     def test_init_rejects_config_drift_before_creation_or_activation(self):
-        for during, field in (('pin', 'app'), ('app', 'app'), ('pin', 'merge_method')):
+        changed_publication = {'merge_method': 'rebase', 'strict_required_checks': False}
+        for during, field in (('pin', 'app'), ('app', 'app'), ('pin', 'merge_method'),
+                              ('pin', 'strict_required_checks')):
             with self.subTest(during=during, field=field):
                 c = self.installed()
                 github = self.client(c, None)
@@ -533,8 +549,8 @@ class ReviewBotTests(unittest.TestCase):
                 before_publication = yaml.safe_load(self.path.read_text()).get('publication')
                 def owner_change(*args):
                     document = yaml.safe_load(self.path.read_text())
-                    if field == 'merge_method':
-                        document.setdefault('publication', {})['merge_method'] = 'rebase'
+                    if field in changed_publication:
+                        document.setdefault('publication', {})[field] = changed_publication[field]
                     else:
                         document['review_bot']['apps']['review']['installation_id'] = 9876
                     self.path.write_text(yaml.safe_dump(document))
@@ -546,8 +562,9 @@ class ReviewBotTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         initialize(c, apply=True, plan_id=plan_id, github=github)
                 persisted = yaml.safe_load(self.path.read_text())
-                if field == 'merge_method':
-                    self.assertEqual(persisted['publication'], {**(before_publication or {}), 'merge_method': 'rebase'})
+                if field in changed_publication:
+                    self.assertEqual(persisted['publication'],
+                                     {**(before_publication or {}), field: changed_publication[field]})
                 else:
                     self.assertEqual(persisted['review_bot']['apps']['review']['installation_id'], 9876)
                     self.assertEqual(persisted.get('publication'), before_publication)
@@ -915,6 +932,28 @@ class ReviewBotTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 verify_live_ruleset(c, self.client(c, changed))
 
+    def test_launch_protection_accepts_explicitly_non_strict_checks_only_when_configured(self):
+        self.raw['publication'] = {'mode': 'auto_merge', 'review_app': 'project-review'}
+        c = self.installed()
+        live = self.existing(c)
+        c['review_bot']['ruleset']['id'] = live['id']
+        params = live['rules'][1]['parameters']
+        key = 'strict_required_status_checks_policy'
+        with patch.object(GitHub, 'owner', return_value=self.client(c, live)):
+            for strict, live_strict, accepted in (
+                    (True, True, True), (True, False, False),
+                    (False, True, True), (False, False, True),
+                    (False, 'false', False), (False, 0, False), (False, None, False)):
+                with self.subTest(strict=strict, live_strict=live_strict):
+                    c['publication']['strict_required_checks'] = strict
+                    params[key] = live_strict
+                    self.assertIs(publication.guard(c)['verified'], accepted)
+            del params[key]
+            self.assertFalse(publication.guard(c)['verified'])
+            params[key] = False
+            params['required_status_checks'][-1]['integration_id'] = 1234
+            self.assertFalse(publication.guard(c)['verified'])
+
     def test_app_checks_are_required_independently_of_human_approval_count(self):
         c = self.installed()
         live = self.existing(c)
@@ -983,24 +1022,25 @@ class ReviewBotTests(unittest.TestCase):
                         self.assertTrue(verify_live_ruleset(reloaded, github)['verified'])
 
 
-    def test_publication_method_drift_never_applies_a_stale_queue_plan(self):
+    def test_publication_drift_never_applies_a_stale_queue_plan(self):
         self.raw['review_bot']['ruleset']['merge_queue'] = True
-        c = self.installed()
-        github = self.client(c, None)
-        # The warning probe is optional; keep this fixture focused on mutation safety.
-        with patch('fleet.review_bot_ruleset._queue_workflow_warnings', return_value=[]):
-            plan_id = ruleset(c, github=github)['plan_id']
-            def owner_change(*args):
-                document = yaml.safe_load(self.path.read_text())
-                document['publication'] = {'merge_method': 'merge'}
-                self.path.write_text(yaml.safe_dump(document))
-            with (patch('fleet.review_bot_ruleset.verify_pin', side_effect=owner_change),
-                  patch('fleet.review_bot_ruleset.app_client'),
-                  patch('fleet.review_bot_ruleset.verify_app'),
-                  patch('fleet.review_bot_ruleset.verify_installation')):
-                with self.assertRaisesRegex(ValueError, 'configuration changed'):
-                    ruleset(c, apply=True, plan_id=plan_id, github=github)
-        self.assertEqual(yaml.safe_load(self.path.read_text())['publication']['merge_method'], 'merge')
+        for changed in ({'merge_method': 'merge'}, {'strict_required_checks': False}):
+            with self.subTest(changed=changed):
+                c = self.installed()
+                github = self.client(c, None)
+                def owner_change(*args):
+                    document = yaml.safe_load(self.path.read_text())
+                    document['publication'] = changed
+                    self.path.write_text(yaml.safe_dump(document))
+                with (patch('fleet.review_bot_ruleset._queue_workflow_warnings', return_value=[]),
+                      patch('fleet.review_bot_ruleset.verify_pin', side_effect=owner_change),
+                      patch('fleet.review_bot_ruleset.app_client'),
+                      patch('fleet.review_bot_ruleset.verify_app'),
+                      patch('fleet.review_bot_ruleset.verify_installation')):
+                    plan_id = ruleset(c, github=github)['plan_id']
+                    with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                        ruleset(c, apply=True, plan_id=plan_id, github=github)
+                self.assertEqual(yaml.safe_load(self.path.read_text())['publication'], changed)
 
     def test_queue_mapping_enables_empty_defaults_and_honors_project_overrides(self):
         for selection in (True, {}, {'max_entries_to_build': 1, 'grouping_strategy': 'HEADGREEN'}):
