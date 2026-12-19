@@ -1630,6 +1630,25 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((result['phase'], self.created), ('STARTED', 1))
         self.assertIs(lanelog.read_snapshot(self.c, self.slot).request['auto_merge'], True)
 
+    def test_release_none_prompt_routes_arming_to_main_without_waiting_for_ci(self):
+        self._log_mode()
+        self.c['publication'] = {'mode': 'auto_merge', 'release': 'none', 'review_app': 'example-review'}
+        self.s['publication'] = {'verified': True}
+
+        def dispatch(c, *args):
+            if args[:2] == ('terminal', 'create'):
+                prompt, = Path(c['_state']).glob('prompt-*.txt')
+                text = prompt.read_text().split('PUBLICATION POLICY — auto_merge', 1)[1]
+                self.assertIn('--kind release_ready --pr N --head FULL_SHA', text)
+                self.assertIn('Do not wait for CI or the configured Review App to finish before sending.', text)
+                self.assertRegex(text, r'Main verifies .* then runs .*review-bot arm N --head FULL_SHA')
+                self.assertNotIn('the builder must arm', text)
+            return self._native_logged_start(c, *args)
+
+        with (patch.object(launcher.publication_guard, 'verify_live_ruleset', return_value={'verified': True}),
+              patch.object(self, 'orca', side_effect=dispatch)):
+            self.assertEqual(self.launch()['phase'], 'STARTED')
+
     def test_log_launch_assigns_the_task_without_promising_unavailable_lifecycle_commands(self):
         self._log_mode()
         self.c['review'] = {'accepted_verdicts': ['PASS', 'BASELINE-ONLY']}

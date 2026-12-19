@@ -219,23 +219,22 @@ mode. Fleet's own manual policy still requires exact-head Main GO.
   successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: immediately after an accepted final-head verdict is posted on the PR,
-  the builder arms native auto-merge before CI/App completion, without a Main
-  ruling. GitHub still enforces configured Review App exact-head APPROVE,
-  required checks and the App-owned `app-approval` gate; no bypass is authorized.
+- `none`: post the accepted exact-head verdict and send the same typed
+  `release_ready` report immediately, before CI/App completion. Main checks
+  the current head, verdict and vetoes, arms, and replies with observed native
+  state and actor. This requests arming, not RELEASE. GitHub enforces merge gates.
 
-Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, using
-the same repository as `REVIEW_REPO`. Fleet revalidates live protection
-using operator gh authentication with ruleset
-bypass visibility, then arms as the separate Builder App using the configured
-merge method. Missing protection/visibility blocks launch and arming; never
-substitute raw GitHub arming. Record the observed actor and PR/head on Pad,
-plus the RELEASE ruling for `main`; an unknown actor is not identity evidence.
+Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
+`REVIEW_REPO`. Operator gh auth verifies live protection and bypass visibility;
+the separate Builder App arms using the configured merge method. Under `none`,
+Main runs it; never give builders operator credentials. Unknown protection
+blocks launch/arming; no raw GitHub substitute. Record observed actor and
+PR/head on Pad, plus RELEASE for `main`; an unknown actor is not proof.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
 verify removal; unknown evidence blocks the push. Then push, obtain a new
-accepted independent exact-head verdict and post it before rearming. For `main`,
-also obtain fresh CI/App gates and a new RELEASE; the push invalidates the old
-ruling. Keep `watch-pr` armed through actual merge or closure; arming and queue
+accepted independent exact-head verdict and post it before rearming. For `none`,
+send a new arming report; for `main`, obtain fresh CI/App gates and a new RELEASE.
+Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.
 
 The optional generic [Fleet Review Bot](https://github.com/cswenor/fleet-review-bot)

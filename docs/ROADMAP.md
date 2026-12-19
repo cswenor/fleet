@@ -134,6 +134,30 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-594 / TASK-608:** [Builder briefs](../.omp/skills/fleet/SKILL.md#brief-propose-launch)
+name stock primitives and a subsystem boundary. Main decides splits or rebriefs
+before a fix crosses that boundary or materially grows the diff. The two-blocking-round
+stop still applies to one mechanism. [Focused checks](../.omp/skills/fleet/references/builder-threads.md#verify-the-assigned-work)
+retain requested checks and real-surface proof without duplicating the full
+required remote matrix. The [Hestia contact route](../.omp/skills/fleet/SKILL.md#contact)
+distinguishes delegated engineering decisions from decisions for Chris.
+With [`release: none`](main/auto-merge.md#opt-in-native-auto-merge-publication),
+Main arms on the builder's exact-head report because builders lack the operator
+protection read. Arming still does not waive CI or App approval.
+
+[Email Sherpa #819](https://github.com/swenor-consulting/email-sherpa/pull/819)
+is the worked example: the Home UI change was followed by API/SQL changes,
+concurrent indexes (`432ac632`), grant authority (`fb21f24c`), and snapshot
+reconciliation (`12477897`). A Home UI brief would trigger a split decision
+before taking on the first unbriefed API or storage contract, not after the
+later fixes. Keep focused built-browser proof of Home layout/focus and affected
+caller tests; include focused integration/migration coverage if Main accepts
+those changes. Do not repeat the full local PG17/Vitest and Chromium run when
+narrower checks prove the scenarios and the configured matrix covers the rest.
+The incident reported 7m23s–9m43s of serial local verification and a
+[5m50s CI run](https://github.com/swenor-consulting/email-sherpa/actions/runs/48094200488);
+that is context for reducing duplication, not permission to drop coverage.
+
 **TASK-596 (Main ruling `msg_0e346affc600`):** Fleet PR CI keeps both required
 contexts. Linux runs focused checks on documentation-only changes; macOS tests
 run on pushes to `main`. The [shared review policy](../.omp/skills/fleet/references/review-policy.md)

@@ -90,6 +90,19 @@ result use the continuation; ready still requires a merge after the original
 launch and a later handoff. Supervisor completion/ready memos distinguish attempts.
 
 
+## Keep the brief bounded
+
+Proceed on contained work. Before implementing or pushing a fix that crosses
+the briefed subsystem boundary or materially grows the diff, ask Main for a
+split or rebrief through `thread question`. Judge growth by added behavior,
+contracts and failure modes, not a byte or line limit. Give Main the original
+acceptance, new surface, and a narrower stock or existing-path option. Main
+records whether to keep the fix contained, split an independently useful
+piece, or revise the brief. Continue unaffected work and keep any PR watch
+armed. This checkpoint can fire in the first round; after two blocking rounds
+on the same mechanism the [review stop](review-policy.md#review-rounds-and-escalation)
+also applies, even if the diff has not grown.
+
 ## Rotate at a clean boundary
 
 Use assistant-turn observations to plan a fresh session between major review
@@ -111,9 +124,13 @@ armed; churn does not freeze a PR or change its publication gates.
 
 Implement the assigned scope; escalate decisions before affected work. Preserve
 unexpected edits. Verify the changed CLI/service/browser on the actual build:
-where applicable, probe both added behavior and removed behavior. Record the
-underlying command's exit code from logs, not the wrapper's, and list each
-unrun suite with its reason. After two green-test fixes leave the reported
+where applicable, probe both added behavior and removed behavior. Run the
+smallest checks that cover the change and its callers. Keep requested checks,
+named edge cases and necessary build/browser or other real-surface proof.
+Batch the verified changes into one push per candidate; let required remote
+CI run its full configured matrix instead of duplicating it locally by default.
+Record underlying exit codes, not wrapper status, and each unrun local suite
+with its reason. After two green-test fixes leave the reported
 symptom unchanged, stop patching, verify the target is running your build, and
 get one observation that distinguishes the remaining explanations.
 

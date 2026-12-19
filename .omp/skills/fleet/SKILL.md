@@ -20,10 +20,18 @@ Never print credentials, provider identities, environments or sensitive deploy l
 
 ## Contact
 
-Reach Chris **only through Hestia's mailbox**, including for decisions, GO,
-approvals, clicks and signatures. Hestia also handles infra, models, DNS and
-tokens. Builders keep Fleet decisions in `fleet thread question` to their Main;
-Main forwards owner-only requests through Hestia.
+Builders use `fleet thread question` to Main; Main resolves its own calls and
+routes delegated engineering decisions to Hestia: owner Gate ticks and merges,
+review-check or merge-queue overrides, non-critical waivers past round two,
+closing dead PRs/drafts, parking or deferring, scope cuts, CI/review-policy
+changes, and internal-tool releases/deploys. This route grants no new authority:
+respect the project's approval rules and existing standing approvals.
+Hestia also handles infrastructure, models, DNS and tokens.
+
+Reach Chris **only through Hestia's mailbox**. Reserve `For Chris:` for money,
+deleting repositories or production data, rewriting production or historical
+records, access changes, making things public, external messages, and
+product/business decisions.
 
 ```sh
 orca orchestration send --to run:run_e285f5071e94 --type question --subject 'For Chris: <one line>' --body-file FILE
@@ -45,16 +53,16 @@ with mode `0600` and shares the path. Never paste secrets into mail.
 
 ### Review overrides
 
-After two blocking rounds, builders stop corrective pushes and escalate to
-Main through `fleet thread question`. For a project where the owner has
-authorized overrides for non-critical findings, Main may send Hestia a
-`question` with subject `Override: OWNER/REPO#PR`. Include the exact head,
-green non-review CI evidence, the findings to waive and their backlog task.
-This is a request, not approval; Hestia handles any authorized override and
-merge. Builders do not self-merge on it. Do not request it for missing review
+Follow the [two-round stop](references/review-policy.md#review-rounds-and-escalation).
+If the project's owner authorizes non-critical overrides and only non-critical
+findings still hold the PR, Main sends Hestia a `question` with subject
+`Override: OWNER/REPO#PR`, exact head, green non-review CI evidence, each
+finding to waive and its backlog ref. This is a request, not approval.
+Hestia handles any authorized override and merges as owner; builders do not
+self-merge on it. After an observed merge, use ordinary `--pr` attribution
+for completion and retirement. Do not request an override for missing review
 evidence, real secret leakage, cross-user exposure, data loss or corruption,
-broken core acceptance, or broken build/CI. This route does not change a
-project's required gates or grant bypass authority.
+broken core acceptance, or broken build/CI. Project gates and authority still bind.
 
 ## Project policy precedence
 
@@ -76,7 +84,7 @@ This clause governs the skill's recipe, not Fleet's generated launcher policy.
 The configured release mode controls the generated prompt and is not overridden
 by project docs. Main must reconcile any mismatch before launching: use
 `publication.release: main` when project policy requires CI, Review App approval
-or other sign-off before arming. `none` is for projects that permit arming as
+or other sign-off before arming. `none` is for projects that permit Main to arm as
 soon as the accepted exact-head verdict is posted, subject to holds and vetoes.
 
 Project policy cannot weaken Fleet's owner-only approvals or safety invariants:
@@ -135,13 +143,18 @@ the [owner-contact rule](#contact) in every builder brief:
 ```text
 Pad-Ref: TASK-N
 Goal / Why (optional): outcome and why it matters; use it to flag a better approach.
-Target: exact files/surface and non-goals.
+Target: one independently useful behavior, subsystem boundary, files/surface and non-goals.
 Change: concrete behavior and contract.
+Stock primitives: expected tools or existing paths; explain any custom replacement.
 Constraints: invariants, approvals, no secrets/extra worktrees/stash.
 Traps (optional): known false leads or assumptions to check.
 Ownership: configured slot and task branch; no competing writer.
-Observable acceptance: real scenario, failure boundaries, review + CI receipts.
+Observable acceptance: focused local checks, real-surface scenario, failure boundaries, review + CI receipts.
 ```
+
+Use the [scope checkpoint](references/builder-threads.md#keep-the-brief-bounded)
+if a fix crosses the boundary or materially grows the diff. Contained work
+does not need a separate design approval.
 
 `fleet ... next --json` lists eligibility/slot exclusions; Main applies scope,
 prose dates, budget and dependencies. It reserves nothing. Launch rechecks under
