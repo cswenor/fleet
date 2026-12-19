@@ -207,23 +207,23 @@ the [guarded manual merge](manual-publication.md) after both gates and any Main 
 
 ### Opt-in bot/native auto-merge mode
 
-With `publication.mode: auto_merge`, builders NEVER merge directly or with
-`--admin`, and NEVER touch `publication.hold_label` (default `hold`). Both gates
-above remain necessary for merge, not necessarily for arming.
-Both release modes require an independent exact-head verdict accepted by the
-pinned target and `review.accepted_verdicts` (default `[PASS]`).
-`publication.release` accepts `main` (default) or `none` and is ignored in manual
-mode. Fleet's own manual policy still requires exact-head Main GO.
+In `auto_merge`, builders never merge directly or with `--admin`, or touch
+`publication.hold_label` (default `hold`). `publication.release` accepts
+`main` (default) or `none`; manual mode ignores it. An explicit
+`review.accepted_verdicts` requires a local verdict allowed by both the list
+and pinned target.
 
 - `main`: send `thread report REF --kind release_ready --pr N --head FULL_SHA
-  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies independent
-  review, required current-head CI, the configured `publication.review_app`
-  successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
+  "evidence"` and wait for Main's exact-head **RELEASE**. Main verifies a local
+  verdict (`PASS` if omitted), required current-head CI, the configured
+  `publication.review_app` successful check plus exact-head APPROVE, and no hold/draft/unticked Gate
   box/project veto. Wrong-App, stale/dismissed review or unknown provenance is
   insufficient; generic check success is not eligibility.
-- `none`: post the accepted exact-head verdict and send the same typed
-  `release_ready` report immediately, before CI/App completion. Main checks
-  the current head, verdict and vetoes, arms, and replies with observed native
+- `none`: push and immediately send the same exact-head report, before CI/App
+  completion. With `review.accepted_verdicts`, first obtain and post the accepted
+  local verdict. Omit the key only if the pinned policy permits the configured
+  Review App as sole reviewer; do not run a local review or post a verdict then.
+  Main checks head, any required verdict and vetoes, arms and reports native
   state and actor. This requests arming, not RELEASE. GitHub enforces merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA` against
@@ -233,9 +233,8 @@ Main runs it; never give builders operator credentials. Unknown protection
 blocks launch/arming; no raw GitHub substitute. Record observed actor and
 PR/head on Pad, plus RELEASE for `main`; an unknown actor is not proof.
 Before **any push after arming**, the builder must disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. Then push, obtain a new
-accepted independent exact-head verdict and post it before rearming. For `none`,
-send a new arming report; for `main`, obtain fresh CI/App gates and a new RELEASE.
+verify removal; unknown evidence blocks the push. After pushing, repeat the
+configured review and arming sequence for the new head.
 Keep `watch-pr` armed through actual merge or closure; arming and queue
 entry never qualify as completion or retirement evidence.
 

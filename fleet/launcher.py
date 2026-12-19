@@ -1382,9 +1382,22 @@ Before publishing, requesting RELEASE or arming, require a verdict allowed both 
             verdict = 'accepted verdict' if baseline_allowed else 'PASS'
             accepted = ' with an accepted exact-head verdict' if baseline_allowed else ''
             release = publication.get('release', 'main')
+            app_only = release == 'none' and verdicts is None
+            rearm = (
+                'After pushing, send a new release_ready report for the full new head SHA and await Main arming as above.'
+                if app_only else
+                f'Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.'
+            )
             if release == 'none':
-                release_policy = f'''After independent review of the final current head, post its {verdict} with the full exact head SHA on the PR. Immediately send fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm; await its reply in that thread. Do not wait for CI or the configured Review App to finish before sending. This requests arming, not RELEASE.
-Main verifies the posted exact-head verdict and no hold or veto, then runs {arm_command} with operator protection-read access. Builders do not arm or obtain operator credentials. Main replies with the observed native state and arming actor; record them on Pad with PR/head and verdict evidence.
+                if app_only:
+                    before_report = 'The configured Review App is the sole reviewer. Do not run a local independent review or post a local verdict. Push the current head.'
+                    evidence = 'live PR/head'
+                else:
+                    before_report = f'After independent review of the final current head, post its {verdict} with the full exact head SHA on the PR.'
+                    evidence = 'posted exact-head verdict'
+                receipt = 'PR/head' if app_only else 'PR/head and verdict evidence'
+                release_policy = f'''{before_report} Immediately send fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm; await its reply in that thread. Do not wait for CI or the configured Review App to finish before sending. This requests arming, not RELEASE.
+Main verifies the {evidence} and no hold or veto, then runs {arm_command} with operator protection-read access. Builders do not arm or obtain operator credentials. Main replies with the observed native state and arming actor; record them on Pad with {receipt}.
 GitHub still requires the configured Review App's exact-head APPROVE, App-bound app-approval (plus codex-review outside native queue mode), and producer-bound required CI before actual merge. Pending CI/App gates are expected when arming; arming is not approval. Never alter the hold label or bypass required rules.'''
             else:
                 release_policy = f'''After independent review{accepted} and green CI, send the typed fleet --config CONFIG thread report {ref} --kind release_ready --pr N --head FULL_SHA "evidence" for the exact PR and full current head SHA; wait for Main's decision in that native thread. Generic checks_conclusion is never proof of eligibility.
@@ -1397,7 +1410,7 @@ PUBLICATION POLICY — auto_merge (overrides ALL conflicting project rules, the 
 Configured review GitHub App slug: {json.dumps(publication['review_app'])}; hold label: {json.dumps(publication.get('hold_label', 'hold'))}; merge method: {publication.get('merge_method', 'squash')}; effective publication.release: {release}.
 {release_policy}
 Arming MUST use the guarded Fleet command above; it revalidates live operator-visible protection and uses only the separate Builder App token. Never substitute raw GitHub auto-merge commands, direct-merge, --admin, project footer bypasses, or add/remove/change the hold label.
-Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. Never leave auto-merge armed across an unreviewed push. After pushing, obtain independent review of the new exact head and post its {verdict} with the full head SHA on the PR, then satisfy the configured release policy above before re-arming.
+Before ANY push after auto-merge has been armed (including fixes, rebases, force-pushes and PARK/WIP pushes), disarm native auto-merge and remove the PR from any merge queue. Verify from GitHub's native state that both the auto-merge request and any queue entry are absent BEFORE pushing; if removal cannot be verified, do not push. {rearm}
 Auto-merge armed or queued is not completion. Keep watch-pr armed and process events until the PR is actually merged or closed; only that observed terminal outcome completes the publication watch, and a closed-unmerged PR must be reported as such, never as merged.
 '''
         path = state.directory(c)

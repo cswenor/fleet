@@ -182,16 +182,18 @@ class RestartTests(unittest.TestCase):
                 if mode == 'manual':
                     self.assertNotIn('review-bot arm', baseline_allowed)
                 else:
-                    self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
+                    self.assertIn('post its PASS with the full head SHA on the PR, then', explicit_pass)
                     for prompt in (explicit_pass, baseline_allowed):
                         self.assertIn('does not override the pinned target review policy on verdict eligibility', prompt)
                     self.assertIn('post its accepted verdict with the full head SHA on the PR, then',
                                   baseline_allowed)
                     if release == 'main':
+                        self.assertIn('post its PASS with the full head SHA on the PR, then', legacy)
                         self.assertIn('After independent review with an accepted exact-head verdict and green CI',
                                       baseline_allowed)
                         self.assertIn('Only after that exact-head Main RELEASE', baseline_allowed)
                     else:
+                        self.assertIn('post its PASS with the full exact head SHA on the PR.', explicit_pass)
                         self.assertIn('post its accepted verdict with the full exact head SHA on the PR.',
                                       baseline_allowed)
                         self.assertIn('--kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm',
@@ -1632,7 +1634,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((result['phase'], self.created), ('STARTED', 1))
         self.assertIs(lanelog.read_snapshot(self.c, self.slot).request['auto_merge'], True)
 
-    def test_release_none_prompt_routes_arming_to_main_without_waiting_for_ci(self):
+    def test_release_none_without_verdicts_uses_only_the_review_app(self):
         self._log_mode()
         self.c['publication'] = {'mode': 'auto_merge', 'release': 'none', 'review_app': 'example-review'}
         self.s['publication'] = {'verified': True}
@@ -1640,11 +1642,22 @@ class RestartTests(unittest.TestCase):
         def dispatch(c, *args):
             if args[:2] == ('terminal', 'create'):
                 prompt, = Path(c['_state']).glob('prompt-*.txt')
-                text = prompt.read_text().split('PUBLICATION POLICY — auto_merge', 1)[1]
-                self.assertIn('--kind release_ready --pr N --head FULL_SHA', text)
-                self.assertIn('Do not wait for CI or the configured Review App to finish before sending.', text)
-                self.assertRegex(text, r'Main verifies .* then runs .*review-bot arm N --head FULL_SHA')
-                self.assertNotIn('the builder must arm', text)
+                text = prompt.read_text()
+                self.assertNotIn('INDEPENDENT REVIEW GATE', text)
+                policy = text.split('PUBLICATION POLICY — auto_merge', 1)[1]
+                self.assertIn('The configured Review App is the sole reviewer.', policy)
+                self.assertIn('Do not run a local independent review or post a local verdict.', policy)
+                self.assertIn('Push the current head. Immediately send', policy)
+                self.assertIn('--kind release_ready --pr N --head FULL_SHA "evidence" to ask Main to arm', policy)
+                self.assertIn('Do not wait for CI or the configured Review App to finish before sending.', policy)
+                self.assertRegex(policy, r'Main verifies the live PR/head and no hold or veto, then runs .*review-bot arm N --head FULL_SHA')
+                self.assertIn("configured Review App's exact-head APPROVE", policy)
+                self.assertIn('producer-bound required CI before actual merge', policy)
+                self.assertIn('both the auto-merge request and any queue entry are absent BEFORE pushing', policy)
+                self.assertIn('After pushing, send a new release_ready report for the full new head SHA', policy)
+                for local_requirement in ('After independent review', 'obtain independent review',
+                                          'posted exact-head verdict', 'verdict evidence'):
+                    self.assertNotIn(local_requirement, policy)
             return self._native_logged_start(c, *args)
 
         with (patch.object(launcher.publication_guard, 'verify_live_ruleset', return_value={'verified': True}),

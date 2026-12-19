@@ -44,8 +44,9 @@ docs-only PRs. Under the current policy, advisory findings do not block `PASS`
 or require pre-merge Pad filing. Older targets retain their pinned verdict rules.
 
 `review.accepted_verdicts` is a nonempty list of distinct `PASS` and/or
-`BASELINE-ONLY` verdicts. Omit it to preserve the existing builder prompt:
-`PASS` for auto-merge and project policy for manual publication. An explicit
+`BASELINE-ONLY` verdicts. When omitted, manual publication follows project policy,
+`auto_merge` with `release: main` still requires local `PASS`, and `auto_merge`
+with `release: none` uses the configured Review App as sole reviewer. An explicit
 list narrows eligibility to verdicts also permitted by the pinned target's
 review policy for that publication action. For example, set
 `review: {accepted_verdicts: [PASS, BASELINE-ONLY]}` only if the target permits
@@ -93,8 +94,8 @@ configuration, overlay and calibrated thresholds on `main`.
 See [App/pin/ruleset onboarding](docs/MAIN.md#review-bot-apps-pins-and-live-protection).
 
 In `auto_merge` mode builders never merge directly or with `--admin`, and never
-add/remove the hold label. Both release modes require an independent final-head
-verdict accepted by the project (`PASS` by default).
+add/remove the hold label. The pinned target policy must permit the chosen
+review path.
 `publication.release` selects the arming policy:
 
 - `main` (default): after independent review and green CI send
@@ -102,20 +103,20 @@ verdict accepted by the project (`PASS` by default).
   Main verifies required current-head CI, the configured App's successful check
   and exact-head APPROVE, plus no hold/draft/veto, then records **RELEASE** for
   that PR/head. Only then may the authorized builder or Main arm auto-merge.
-- `none`: after posting the accepted exact-head verdict, the builder sends the
-  same typed report without waiting for CI/App completion. Main checks the
-  current head, verdict and vetoes, runs the guarded arm command and replies
-  with observed state and actor, not RELEASE. GitHub still enforces merge gates.
+- `none`: after pushing the exact head, the builder sends the same typed report
+  without waiting for CI/App completion. If `review.accepted_verdicts` is set,
+  first obtain and post an accepted exact-head local verdict. Main checks the
+  current head, any required verdict and vetoes, runs the guarded arm command
+  and replies with observed state and actor, not RELEASE. GitHub still enforces
+  merge gates.
 
 Arm only with `fleet --config CONFIG review-bot arm N --head FULL_SHA`, recording
 the observed actor and PR/head on Pad, plus RELEASE for `main`. It rechecks live
 protection with operator auth and invokes native auto-merge using only the separate
 Builder App token and configured merge method. Never substitute raw GitHub arming.
 Before **any push after arming**, disable auto-merge/dequeue and
-verify removal; unknown evidence blocks the push. Then push, obtain a new
-accepted independent exact-head verdict and post it on the PR before rearming.
-With `none`, send a new arming report; with `main`, obtain fresh CI/App gates
-and a new RELEASE.
+verify removal; unknown evidence blocks the push. After pushing, repeat the
+configured review and arming sequence for the new head.
 Owner/Main can stop publication with hold plus disarm/dequeue and verified
 removal; builders never touch hold. Keep `watch-pr` armed until actual merge or
 closure; arming/queue entry is never a completion receipt.
