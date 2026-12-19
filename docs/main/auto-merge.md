@@ -148,9 +148,12 @@ CI and merge-group failures remain visible while held.
 Main owns this repository-wide operator procedure before changing protection,
 deployment, publication mode or queue settings, including rollback. Use it
 on live and previously active repositories; treat unknown activity as live.
-Read-only planning does not require a pause. First install is separate: verify
-there was no prior Review Bot deployment or Fleet native publication and no
-current publishing, armed or queued PRs before using bootstrap instead.
+Read-only planning does not require a pause. Use the first-install path only
+after verifying no prior Review Bot deployment or Fleet native publication and
+no current publishing, armed or queued PRs. Otherwise complete the pause and
+pre-edit proof below before changing [private publication settings](../../README.md#publication-policy),
+[Review Bot setup or deployment](review-bot.md#review-bot-apps-pins-and-live-protection),
+or [native queue settings](#native-merge-queue).
 This procedure is not a Fleet command. Keep `publication.hold_label: hold` and its
 GitHub label ID unchanged. Do not rename, archive, delete or recreate the
 label, even under the same name, or switch the App gate to another label.
