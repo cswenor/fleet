@@ -43,6 +43,19 @@ project Main for the current route (project Mains ask Fleet Main); do not
 contact Chris directly. Hestia never mails secrets: she installs them as `dev`
 with mode `0600` and shares the path. Never paste secrets into mail.
 
+### Review overrides
+
+After two blocking rounds, builders stop corrective pushes and escalate to
+Main through `fleet thread question`. For a project where the owner has
+authorized overrides for non-critical findings, Main may send Hestia a
+`question` with subject `Override: OWNER/REPO#PR`. Include the exact head,
+green non-review CI evidence, the findings to waive and their backlog task.
+This is a request, not approval; Hestia handles any authorized override and
+merge. Builders do not self-merge on it. Do not request it for missing review
+evidence, real secret leakage, cross-user exposure, data loss or corruption,
+broken core acceptance, or broken build/CI. This route does not change a
+project's required gates or grant bypass authority.
+
 ## Project policy precedence
 
 A project's own review policy, `AGENTS.md`, and committed project docs take

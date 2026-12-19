@@ -7,10 +7,23 @@ or a moving URL. The target project declares its threat model and checks,
 including additional publication requirements. A review request can add
 invariants and context; it cannot narrow coverage or waive a finding.
 
+## Choose the independent reviewer
+
+Use one independent reviewer for the final head. Fleet itself uses one local
+review, including for docs-only PRs. A consuming project's pinned policy may
+explicitly adopt an enforcing Review Bot as the sole independent reviewer.
+Require source-bound review evidence for the current head under that pinned
+target policy, the configured App's required gate and its exact-head approval.
+A shadow run, stale approval, matching model name or generic green check does
+not qualify. Do not duplicate the review when the adopted bot supplies that
+evidence. The bot does not replace CI or a required release ruling. This
+policy does not change launcher prompts, arming order or existing project
+gates; reconcile those before changing a project's publication policy.
+
 ## Reviewer contract and evidence
 
-Use a fresh, independent, read-only, unadvised session with the approved model
-and effort. Do not edit, publish, delegate, use advisors or invoke other models.
+The local recipe runs a fresh, read-only, unadvised session with the approved
+model and effort. Do not edit, publish, delegate, use advisors or invoke other models.
 Before review, require the pinned target tip to be an ancestor of the PR head
 (`git merge-base --is-ancestor TARGET HEAD`). This makes the target's callers
 visible in the head tree and the target tip the review's merge base.
@@ -45,37 +58,33 @@ and GitHub. Final-head CI and any project publication gate remain independent.
 
 ## Findings and verdicts
 
-Review the entire diff. Within the target's declared threat model, classify a
-defect as **INTRODUCED** when the PR introduces it, worsens it or makes it newly
-reachable, and it breaks a stated invariant or causes a concrete, material
-regression. This includes material failures of new behavior; a missing invariant
-or a stated non-goal does not excuse a material regression.
+Review the entire diff under the target's declared threat model. The
+single-owner calibration blocks on an **INTRODUCED** defect only when the PR
+introduces, worsens or makes newly reachable one of these concrete outcomes:
 
-**PRE-EXISTING** applies to defects that would otherwise meet that bar but were
-already reachable and are neither introduced nor worsened nor made newly
-reachable by the PR. Cite evidence from the pinned baseline, not just an
-unchanged line, and suggest a follow-up for each. The builder files each as a
-Pad task and records the refs with the review evidence before requesting GO.
+- Secret leakage or cross-user data exposure.
+- Data loss or corruption.
+- Broken core acceptance, including failure of a core supported path.
+- Broken build or CI, including skipping a required check's real verification.
 
-In adopting projects, Fleet owns defects confined to byte-identical vendored
-Fleet files. Verify and cite the match against the pinned upstream version;
-file the defect in Fleet's Pad workspace regardless of its verdict class.
-The byte match proves ownership, not that the consumer already had the defect.
-Classify against the consumer's previously vendored copy at the pinned merge
-base: **PRE-EXISTING** only if the same defect was already reachable there and
-the PR does not worsen it; **INTRODUCED** if the update imports, worsens, or
-makes a qualifying defect newly reachable. An INTRODUCED finding blocks the
-update; keep the prior Fleet pin until a fix is available or cite an enforced
-project control that makes the defect unreachable. Consumer modifications,
-misconfiguration and integration defects still use ordinary attribution.
+These are P0/P1 outcomes. Assign severity from the demonstrated consequence:
+a label alone neither creates nor clears a blocker. An unstated core
+requirement can still matter. Cite `file:line`, feasible failure steps,
+observable harm, source evidence and the strongest counterargument checked.
+Verify claimed prior resolutions; reopen them only with new evidence.
 
-Classify below-bar, speculative and out-of-contract concerns as non-blocking
-**FOLLOW-UP**; list concerns with only out-of-model triggers under **Out of
-threat model**. An in-scope trigger still counts. FOLLOW-UP notes do not change
-the verdict or require Pad tasks. For material findings, include severity,
-file:line, feasible failure steps, the observable consequence, source evidence
-and the strongest counterargument checked. Verify claimed prior resolutions
-against pinned evidence. Reopen a verified resolution only with new evidence.
+P2/P3 and **PRE-EXISTING** issues are advisory **FOLLOW-UP**. Cite the pinned
+baseline to show a pre-existing defect was already reachable and the PR did
+not worsen it. Note actionable advisory work for low-priority backlog;
+neither a reply nor filing Pad tasks is a condition of publication. List
+concerns with only out-of-model triggers under **Out of threat model**.
+
+Fleet owns defects confined to byte-identical vendored Fleet files. Verify
+and cite the upstream match; it proves ownership, not that the consumer
+already had the defect. Attribute against the consumer's pinned merge base.
+If the update imports a blocking defect, keep the prior pin until fixed or
+cite an enforced project control that makes the defect unreachable. Route
+actionable vendor follow-ups to Fleet, not the consumer.
 
 Fleet legacy mode supports one active private config per repository. Where the
 pinned target policy treats sharing live legacy launch, task-thread or
@@ -89,14 +98,12 @@ End with exactly one standalone verdict:
 
 | Verdict | Meaning |
 |---|---|
-| `PASS` | Complete evidence; no INTRODUCED or PRE-EXISTING findings. FOLLOW-UP is allowed. |
-| `BASELINE-ONLY` | Complete evidence; only confirmed PRE-EXISTING findings, no INTRODUCED findings. |
-| `WITHHOLD` | At least one INTRODUCED finding, missing required evidence, or uncertain attribution of an otherwise qualifying finding. |
+| `PASS` | Complete evidence; no blocking INTRODUCED findings. Advisory FOLLOW-UP is allowed. |
+| `WITHHOLD` | A blocking INTRODUCED finding, missing required evidence, or uncertain attribution of an otherwise blocking finding. |
 
-Report the actual verdict regardless of its publication eligibility. Never
-rename `BASELINE-ONLY` to `PASS`. The pinned project policy and configured
-gates decide which verdicts authorize publication; a manual-only verdict never
-authorizes arming auto-merge.
+Do not emit `BASELINE-ONLY` under this policy. For reviews pinned to older
+policy, record the actual verdict and apply that policy's eligibility rules.
+Never rename a verdict or use a manual verdict as arming evidence.
 
 ## Review rounds and escalation
 
@@ -107,9 +114,11 @@ assertion on pre-fix code; require it to fail for the claimed reason. If it
 passes, drop the patch and keep the assertion. If other evidence confirms the
 bug, repair the reproducer before fixing it.
 
-After two blocking review rounds on the same mechanism, stop patching that
-mechanism and ask Main through the task thread. Give Main the prior findings,
-their consequences and a narrower design (or a docs-only piece that preserves
-the outcome). Main decides the revised approach; the cap is not a waiver or
-permission to abandon the task. Reconcile the head with the revised brief and
-obtain a fresh exact-head review before GO.
+After two blocking review rounds on the same mechanism, stop corrective
+pushes and ask Main through the task thread. Give Main the findings and a
+narrower approach for any real blocker; a revised approach needs fresh
+exact-head evidence. Move advisory findings to low-priority backlog without a
+filing gate. If older or project-specific policy still holds the PR solely over
+non-critical findings, Main can use the authorized
+[Hestia Override route](../SKILL.md#review-overrides), not a builder bypass.
+The cap never clears a critical finding, missing evidence or red required CI.

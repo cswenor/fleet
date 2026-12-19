@@ -126,14 +126,12 @@ apply here. Record approvals in the assigned fleet Pad task comments.
 
 ## Publication: two independent gates
 
-Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR has:
+Small PRs to `cswenor/fleet`, with Pad ref and real runtime evidence. Every PR,
+including docs-only, has:
 1. A fresh independent read-only **unadvised Sol medium review** of the final
-   head: `PASS` (allows only FOLLOW-UP), or `BASELINE-ONLY` for Fleet manual
-   publication only. Never record the latter as PASS; confirmed baseline
-   findings need Pad follow-up refs before Main GO. Follow the
-   [shared review policy](skills/fleet/references/review-policy.md) for findings
-   and review rounds, and the [pinned recipe](../docs/main/independent-review.md)
-   for Fleet's receipts.
+   head under the [pinned target policy](skills/fleet/references/review-policy.md).
+   Advisory findings do not block `PASS` under the current policy. Follow the
+   [pinned recipe](../docs/main/independent-review.md) for Fleet's receipts.
 2. Green GitHub **CI** on the final head. Fleet has **no review bot**; CI is the
    second gate, not a claimed second human/model review.
 
