@@ -78,8 +78,10 @@ Both `auto_merge` release modes require an independent final-head verdict
 accepted by the pinned target's policy and the launch's `review.accepted_verdicts`
 ([default `PASS`](../../README.md#publication-policy)). Main notifies in-flight
 builders if the list narrows. A config edit does not revoke arming; use hold
-and verified disarm/dequeue to suspend publication. Fleet's manual review policy
-is not permission to arm elsewhere.
+and verified disarm/dequeue to suspend publication. Follow the
+[maintenance pause](#preserve-pr-holds-during-policy-maintenance) before changing
+publication protection or mode. Fleet's manual review policy is not permission
+to arm elsewhere.
 
 With `release: main`, for each exact-head `release_ready` request, Main checks:
 
@@ -141,7 +143,67 @@ precondition are not atomic merge locks and cannot undo a completed merge.
 
 CI and merge-group failures remain visible while held.
 
+### Preserve PR holds during policy maintenance
+
+Main owns live changes and rollback for [publication](../../README.md#publication-policy),
+[Review Bot](review-bot.md#review-bot-apps-pins-and-live-protection) and
+[queue settings](#native-merge-queue). Read-only planning needs no pause.
+First install requires proof of no prior Review Bot deployment or Fleet native
+publication and no current publishing, armed or queued PRs. Treat previously
+active or unknown as live. Keep `publication.hold_label: hold` and its GitHub
+label ID: no rename, archive, delete, same-name recreation or App gate switch.
+
+**Release-authority migration is separate.** Routine maintenance leaves
+`publication.mode`, `publication.release` and publisher authority unchanged.
+Before a migration (including rollback), Main fences old-policy admission,
+restarts and automatic retries across all publishers, inventories them, and
+proves every old-policy attempt completed and exited under normal guards.
+Pause acknowledgment, idle or Pad done does not prove exit. Never force
+completion, remove holds or reuse stale checkouts to get that proof. Unknown
+inventory, retry or exit means stop before any policy edit and seek a separate
+authority design. Keep the fence through the common procedure below: neither
+resume nor rollback may restore a runnable stale publisher.
+
+1. **Pause every publisher.** Stop publishing launches, releases, arms,
+   enqueues and merges. Get positive acknowledgments from Main, builders
+   (including `release: none`) and other authorities or automation. A config
+   edit, silence or a queued notice is not acknowledgment. Keep the pause
+   through edits, rollback, cleanup and verification.
+2. **Record hold intent.** Main serializes hold edits from before inventory
+   through resume. From complete live evidence, record repository and active
+   label IDs and exact held open PRs in a durable ledger. Inventory existing
+   holds on newly discovered PRs before adding temporary ones. Record temporary
+   additions separately before applying them, and intentional additions through
+   Main even if already held. Defer intentional removals until after maintenance.
+3. **Prove quiescence before each apply or rollback.** Hold open PRs covered
+   by the current or intended publication policy or affected protection.
+   Wait for all started publication operations to finish and reconcile any
+   uncertain request and its outcome on GitHub. Then disable auto-merge/dequeue
+   and verify live `hold`, the same active label ID and explicit absence of
+   auto-merge and queue entries for each affected open PR. A snapshot taken
+   before the drain, a command exit or missing queue data is not proof. Include
+   newly opened, reopened or retargeted PRs that enter scope. Reconcile
+   unexpected merges or other drift. Repeat this proof before editing again
+   if cleanup has already started.
+4. **Prove preservation before resume.** Verify the final (or restored)
+   effective config, live protection and that all publication paths honor `hold`.
+   Remove only confirmed maintenance additions without original or later
+   intentional hold intent. Re-read GitHub while still paused: require the
+   same active label ID, the exact original and newly intentional assignments
+   on their recorded PRs (including any that closed), no remaining
+   maintenance-only holds, and known disarmed/unqueued state for affected
+   open PRs. Compare by PR number, not counts, and reconcile inventory changes.
+   Resume only with explicit Main clearance and verified effective instructions
+   for each publisher. After an authority migration, start fresh attempts under
+   the verified final policy. Do not replay arms or reuse pre-pause releases.
+
+At any step, missing coordination, uncertain intent or incomplete live evidence
+blocks the edit or resume. Keep publication paused until reconciled.
+
 ### Native merge queue
+
+Dry-run is read-only. Before enabling or tuning the queue outside a verified
+first install, follow [policy maintenance](#preserve-pr-holds-during-policy-maintenance).
 
 Use `review_bot.ruleset.merge_queue: true` when concurrent merges cause strict
 up-to-date-head (`BEHIND`) churn. GitHub tests a synthetic head against the latest
@@ -197,8 +259,8 @@ REST observation. If the head changes between reads, the receipt is unknown:
 inspect GitHub before retrying or pushing. Null actor is unknown, never identity proof.
 Keep the watcher armed through actual merge and disarm/dequeue before any push.
 
-Rollback: Main pauses publication with hold, disables auto-merge/dequeues and
-verifies removal, then sets `merge_queue: false`, reviews `ruleset --dry-run`
-and reapplies. Only the explicitly selected Fleet-named ruleset may have its
-queue removed; planning restores App-bound `codex-review` alongside `app-approval`.
+Rollback: follow [policy maintenance](#preserve-pr-holds-during-policy-maintenance)
+before setting `merge_queue: false`, reviewing `ruleset --dry-run` and
+reapplying. Only the explicitly selected Fleet-named ruleset may have its queue
+removed; planning restores App-bound `codex-review` alongside `app-approval`.
 Other rulesets remain project-owned and can still stall queue or rollback.

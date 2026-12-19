@@ -134,6 +134,13 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-582:** [Review Bot policy maintenance](main/auto-merge.md#preserve-pr-holds-during-policy-maintenance)
+preserves intentional PR holds during live policy changes and rollback. Main
+pauses publishers, drains in-flight arms and verifies exact PR hold assignments
+under the final policy before resuming. Routine maintenance keeps the hold label
+and release authority unchanged; authority migrations require proof every
+old-policy attempt exited before editing.
+
 **TASK-585:** Ordinary log-mode launch refuses before reserving a lane if
 checkout leaves a new task branch at a different commit than the one Fleet
 selected, even if the checkout is clean. The branch and hook changes are kept.

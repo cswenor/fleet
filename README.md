@@ -36,6 +36,11 @@ requires [cutover](docs/main/lane-cutover.md) on a pinned legacy build.
 
 ### Publication policy
 
+Before editing Review Bot or native auto-merge policy or protection outside a
+verified first install, follow
+[policy maintenance](docs/main/auto-merge.md#preserve-pr-holds-during-policy-maintenance).
+A config edit does not revoke arming.
+
 `publication.mode` defaults to `manual`, preserving existing launch prompts and
 self-publication after independent review + required final-head CI. For Fleet's
 own manual publication, Main can accept a [BASELINE-ONLY review](docs/main/independent-review.md#independent-review)
@@ -56,8 +61,7 @@ GitHub enforcement, or `watch-pr` events. Required exact-head CI and, where
 used, Review App approval remain merge gates. Fleet reads the list at launch;
 edits take effect in new prompts, not in running builders. Main tells in-flight
 builders when narrowing the list and checks the current project setting before
-each exact-head GO or RELEASE. For immediate suspension of native auto-merge,
-use hold and verified disarm/dequeue; a config edit does not revoke arming.
+each exact-head GO or RELEASE.
 
 Opt-in auto-merge:
 
