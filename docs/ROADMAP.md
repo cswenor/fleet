@@ -134,6 +134,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-585:** Ordinary log-mode launch refuses before reserving a lane if
+checkout leaves a new task branch at a different commit than the one Fleet
+selected, even if the checkout is clean. The branch and hook changes are kept.
+
 **TASK-581:** [Ordinary log-mode launch](main/launch-builders.md#brief-and-launch-builders)
 refuses to adopt a task branch published to origin, even when it is already
 checked out or missing from local tracking refs. An unpublished branch at

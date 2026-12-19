@@ -1084,10 +1084,36 @@ class RestartTests(unittest.TestCase):
         hook.chmod(0o755)
         code, _, error = self._launch_log_cli()
         self.assertEqual(code, 2, error)
-        self.assertIn(f'existing task branch {branch} changed during checkout', error)
+        self.assertIn(f'task branch {branch} changed during checkout', error)
         self.assertEqual(git('branch', '--show-current'), branch)
         self.assertEqual(git('rev-parse', 'HEAD^'), main)
         self.assertEqual(git('status', '--porcelain'), '')
+        self.assertEqual(journal.read_bytes(), seed)
+        self.assertEqual((self.sent, self.created), ([], 0))
+
+    def test_log_launch_checks_fresh_tip_after_a_successful_checkout_hook(self):
+        git, journal, _ = self._log_branch_origin()
+        seed = journal.read_bytes()
+        branch = 'task-123-test'
+        main = git('rev-parse', 'HEAD')
+        published = git('ls-remote', '--heads', 'origin')
+        slot = Path(self.slot)
+        user_file = slot / 'local notes'
+        user_file.write_bytes(b'preserve\x00me')
+        hook = slot / '.git/hooks/post-checkout'
+        hook.write_text('#!/bin/sh\nexec git -c user.name=Fixture -c user.email=fixture@example.invalid '
+                        'commit --quiet --allow-empty -m "hook changes the new branch tip"\n')
+        hook.chmod(0o755)
+
+        code, _, error = self._launch_log_cli()
+        self.assertEqual(code, 2, error)
+        self.assertIn(f'task branch {branch} changed during checkout', error)
+        self.assertEqual(git('branch', '--show-current'), branch)
+        self.assertEqual(git('rev-parse', 'HEAD^'), main)
+        self.assertEqual(git('log', '-1', '--format=%s'), 'hook changes the new branch tip')
+        self.assertEqual(git('status', '--porcelain', '--untracked-files=no'), '')
+        self.assertEqual(user_file.read_bytes(), b'preserve\x00me')
+        self.assertEqual(git('ls-remote', '--heads', 'origin'), published)
         self.assertEqual(journal.read_bytes(), seed)
         self.assertEqual((self.sent, self.created), ([], 0))
 
