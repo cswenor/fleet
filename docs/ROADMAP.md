@@ -134,6 +134,11 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 
 ## Phase status and evidence
 
+**TASK-632:** App-only `publication.release: none` launch prompts tell builders
+to report `release_ready` after exact-head required CI and Review App approval
+unless the pinned target review policy explicitly permits earlier arming.
+Publication gates are unchanged.
+
 **TASK-627 (Matters owner decision via Hestia `msg_6599619eb756`):**
 [`publication.strict_required_checks: false`](../.omp/skills/fleet/references/review-and-publication.md#opt-in-botnative-auto-merge-mode)
 allows a live non-strict ruleset for launch, arming and approve deploy, and
