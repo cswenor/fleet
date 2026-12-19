@@ -14,6 +14,7 @@ This is agent policy, not additional `fleet.yml` schema.
 | CI gate | `<required final-head checks>` | GitHub CI |
 | Dispatch mode | `<owner-approved mode>` | Main-confirmed `fleet launch`; no auto-dispatch |
 | Publication mode | `manual` or `auto_merge`; release `main` (default) / `none`; Review App slug / hold label / merge method | `manual`; exact-head Main GO |
+| Main-only manual waiver | None unless the pinned project policy explicitly binds owner-authorized round-two-or-later waivers for a non-bot Sol-reviewed repo | None; Fleet's existing Hestia route is unchanged |
 
 ## Authority
 
@@ -22,8 +23,9 @@ This is agent policy, not additional `fleet.yml` schema.
 - **Main:** scope additions, public CLI/API/config contracts, security posture,
   cost/quota-affecting behavior, gate-waiver requests, cross-project coordination,
   and confirming launches under the owner-approved dispatch mode. A waiver must
-  be explicit and recorded; Main cannot waive owner-only approvals or the two
-  publication gates below.
+  be explicit and recorded; Main cannot waive owner-only approvals, independent
+  review or green required CI. Main may waive findings only under the bound
+  [Main-only manual procedure](../.omp/skills/fleet/references/manual-publication.md#main-only-waiver).
 - **Owner:** budgets, spending saved resets (approval recorded **before** spend),
   rollout projects and order, production/shared-runtime restarts, and dispatcher
   automation mode. Main's cost decisions do not authorize extra budget or resets.
@@ -70,6 +72,9 @@ after BOTH gates on the final head:
 1. Fresh independent read-only unadvised review using the bound reviewer policy;
    resolve findings and retain reviewer/session and exact-head evidence.
 2. Green required CI on that same head; fix task-caused failures before merge.
+
+An eligible Main waiver preserves both gates and the actual verdict. It is
+Main's decision to merge, never a builder's GO or an auto-merge authorization.
 
 While owning an open PR, builders **MUST** keep `fleet --config CONFIG watch-pr N`
 armed as an async background command. Process each event and re-arm after every

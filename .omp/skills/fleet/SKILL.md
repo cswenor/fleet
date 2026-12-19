@@ -22,8 +22,8 @@ Never print credentials, provider identities, environments or sensitive deploy l
 
 Builders use `fleet thread question` to Main; Main resolves its own calls and
 routes delegated engineering decisions to Hestia: owner Gate ticks and merges,
-review-check or merge-queue overrides, non-critical waivers past round two,
-closing dead PRs/drafts, parking or deferring, scope cuts, CI/review-policy
+review-check or merge-queue overrides, non-critical waivers without Main
+delegation, closing dead PRs/drafts, parking or deferring, scope cuts, CI/review-policy
 changes, and internal-tool releases/deploys. This route grants no new authority:
 respect the project's approval rules and existing standing approvals.
 Hestia also handles infrastructure, models, DNS and tokens.
@@ -54,7 +54,9 @@ with mode `0600` and shares the path. Never paste secrets into mail.
 ### Review overrides
 
 Follow the [two-round stop](references/review-policy.md#review-rounds-and-escalation).
-If the project's owner authorizes non-critical overrides and only non-critical
+If the pinned project policy explicitly delegates this decision to Main, use
+the [Main-only manual waiver](references/manual-publication.md#main-only-waiver).
+Otherwise, if the owner authorizes non-critical overrides and only non-critical
 findings still hold the PR, Main sends Hestia a `question` with subject
 `Override: OWNER/REPO#PR`, exact head, green non-review CI evidence, each
 finding to waive and its backlog ref. This is a request, not approval.

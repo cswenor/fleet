@@ -158,7 +158,9 @@ Add project policy via `REVIEW_POLICY_PATHS=(path ...)`. Defaults: shared policy
    reads (both for docs, policy or contracts; otherwise `code-review` only).
    Only unlisted skills fall back to the prompt. Escalate missing evidence.
    Apply the pinned verdict rules and configured allowlist. Manual-only
-   verdicts never authorize arming. `WITHHOLD` or missing evidence never passes.
+   verdicts never authorize arming. `WITHHOLD` is not an accepted verdict;
+   a [Main-only waiver](manual-publication.md#main-only-waiver) is a separate
+   manual path. Missing review evidence always blocks.
 2. Green GitHub CI on the **same final head**. Keep
    `fleet --config CONFIG watch-pr NUMBER --timeout 600` armed asynchronously;
    process events and re-arm on every completion, including errors and timeouts.

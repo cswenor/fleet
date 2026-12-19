@@ -1,24 +1,26 @@
 # Guarded manual merge
 
-Use this only for `publication.mode: manual`, after [accepting the review and
-exact-head CI](review-and-publication.md) and obtaining any project-required Main
-GO. Use the guard from the pinned target, not the candidate. A GO records the
-intended repository, PR, head, target branch, target commit and reviewer session.
+Use this only for `publication.mode: manual`, after [verifying the independent
+review and exact-head CI](review-and-publication.md). Normally this needs an
+accepted verdict and any project-required Main GO. A [Main-only waiver](#main-only-waiver)
+is a separate authorization, not a GO for the builder. Both records identify the
+repository, PR, head, target branch, target commit and reviewer session.
+Use the guard from the pinned target, not the candidate.
 GitHub uses the repository and PR to identify the request and enforces the
 expected head at merge time. The target branch and commit are checked only by
 the preflight immediately before the merge; a retarget or target advance can
 still occur between those steps. Fleet itself uses its
 [project-specific GO and merge procedure](https://github.com/cswenor/fleet/blob/main/docs/main/auto-merge.md#fleet-manual-publication).
 
-In Bash, set `REVIEW_DIR` to the accepted review's private artifact directory.
-Where Main GO is required, take **all** other inputs from that ruling, not
-from the selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
+In Bash, set `REVIEW_DIR` to the verified review's private artifact directory.
+Take **all** other inputs from the GO or Main waiver record, not from the
+selected directory: `REVIEW_REPO` (OWNER/REPO), `PR_NUMBER`,
 `GATED_HEAD`, `GATED_TARGET` (branch), `GATED_BASE` (target commit), and
-`GATED_SESSION` (reviewer session ID). Otherwise take them from the accepted
-review. Reconfirm its applicable policy paths. The guard checks the recorded
-branch and commit against the live target and requires the target commit to be
-an ancestor of the recorded PR head. Those target checks are preflight only;
-the merge request sends the expected head, not an expected target branch or SHA.
+`GATED_SESSION` (reviewer session ID). For an ordinary merge without a required
+GO, take them from the accepted review. Reconfirm the applicable policy paths.
+The guard checks the recorded branch and commit against the live target and
+requires the target commit to be an ancestor of the recorded PR head. Those
+checks are preflight only; the merge request sends only the expected head.
 
 Run the guard and synchronous merge together, with no intervening work. Use the
 project's configured `merge_method` in place of `squash` if different.
@@ -71,7 +73,8 @@ reconcile the PR state. Do not fall back to `gh pr merge`, arm the queue or use
 If a lookup fails, do not merge. On a retarget, restore the recorded target
 branch and recheck. If the target tip moved, merge or rebase onto it, rerun CI
 and review the resulting head against the new tip. Any changed head also
-requires fresh review and CI. Obtain any required new GO for the exact head.
+requires fresh review and CI. Obtain any required new GO or Main waiver
+for the exact head and target.
 
 The window between preflight and merge is a known limitation (Fleet TASK-353).
 Strict (up-to-date) required checks, where configured, refuse a merge if the
@@ -79,3 +82,51 @@ head is not up to date with the PR's target branch at merge time. They do not
 pin the recorded branch or commit. Without strict required checks, Main keeps
 at most one outstanding manual GO per repository to reduce overlap between
 approved merges. Neither mitigation replaces the preflight.
+
+## Main-only waiver
+
+Default: no delegation. This path is only for a non-bot manual repository with
+independent Sol review and an explicit, owner-authorized Main waiver binding
+on the pinned target. It does not apply to Fleet itself, bot-reviewed repos
+(including manual ones), auto-merge or merge queues. Existing
+[Hestia Override instructions](../SKILL.md#review-overrides) remain separate.
+
+After a `WITHHOLD` in round two or later, the builder stops corrective pushes and
+reports the completed exact-head review to Main through the task thread.
+Main verifies the full independent review evidence, round history and all
+required CI green on that head. Main must also verify live, strict up-to-date
+required CI protection on the authorized target before recording a waiver and
+again immediately before the guarded merge. Inspect the active branch rules
+(`gh api --hostname github.com repos/OWNER/REPO/rules/branches/BRANCH`)
+and the ruleset that enforces the required CI; require its bypass list to be
+visible and empty. For classic branch protection, inspect the full branch
+protection (`gh api --hostname github.com repos/OWNER/REPO/branches/BRANCH/protection`)
+and require both `required_status_checks.strict` and `enforce_admins.enabled`
+to be true. In either case verify that strict required CI will be enforced
+against the credential actually used to merge; fail closed if protection is
+missing, non-strict or bypass visibility is missing, or an exemption applies.
+A local setting, green rollup, or omitting `--admin` does not prove enforcement.
+Use a waiver only when every remaining finding
+is demonstrably non-critical under the pinned policy. Missing review evidence,
+unresolved severity, secret or credential leakage, cross-user exposure, data loss
+or corruption, broken core acceptance, broken build or CI, and any separate
+project veto or protection block are not waivable here.
+
+Before merging, Main records the same decision on the PR and assigned Pad task:
+
+```text
+MAIN WAIVER REPO owner/repo PR N HEAD FULL_SHA TARGET BRANCH BASE TARGET_SHA REVIEW SESSION_ID
+Round: N (2 or later); verdict: WITHHOLD
+Required CI: exact-head check and run links
+Strict target protection: branch, enforced checks, evidence of no bypass for the merge credential, lookup source and time
+Waived findings: finding, rationale for accepting it, and Pad backlog ref for each
+```
+
+Keep the actual verdict and review evidence unchanged. Main alone takes the
+guard inputs from this record and runs the same synchronous preflight and merge
+above. Verify the resulting merge. The guard checks identity and live base/head,
+not the waiver rationale, review completeness, CI or protection; Main checks
+those before running it. Strict protection does not atomically pin the target
+branch or tip. A changed head or target invalidates the record. The builder keeps
+watching for the observed merge, never self-merges on the waiver, and never
+reuses the record for an ordinary GO, RELEASE or arming.
