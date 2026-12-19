@@ -16,7 +16,9 @@ def main():
         p.add_argument('--debug', action='store_true', help='report GitHub request and 304 counts')
     p = sub.add_parser('serve')
     p.add_argument('--once', action='store_true')
-    p.add_argument('--no-deliver', action='store_true', help='required: observe without supervisor inbox delivery')
+    p.add_argument('--no-deliver', action='store_true', help='required: disables legacy supervisor inbox delivery')
+    p.add_argument('--notify-orphan-prs', action='store_true',
+                   help='opt in to deduplicated idle, unowned PR status to Main (requires --no-deliver)')
     p.add_argument('--require-log-mode', action='store_true',
                    help='refuse to serve if the config is not in disposable log mode')
     p.add_argument('--state-home', help='pin XDG_STATE_HOME before loading the supervisor config')
@@ -363,7 +365,8 @@ def main():
             if args.push_status and c.get('lane_log') != 'log':
                 raise ValueError('--push-status is only needed in log mode')
             from .supervisor import serve
-            serve(c, once=args.once, deployment=deployment, push_status=args.push_status)
+            serve(c, once=args.once, deployment=deployment, push_status=args.push_status,
+                  notify_orphan_prs=args.notify_orphan_prs)
             return 0
         if args.command == 'next':
             from .dispatcher import propose, render

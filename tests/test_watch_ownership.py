@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fleet import github, state, watcher
+from fleet import github, orphan_prs, state, watcher
 from fleet.commands import GhError
 from test_initial_events import history, pull
 
@@ -47,6 +47,22 @@ class WatchOwnershipTests(unittest.TestCase):
 
     def owners(self, number=7):
         return watcher._watch_state(self.c, number, None)
+
+    def test_live_watch_coverage_is_bound_to_repo_id_and_released_after_timeout(self):
+        def observe():
+            self.assertTrue(watcher.live_watch(self.c, 1234, 7))
+            self.assertFalse(watcher.live_watch(self.c, 4321, 7))
+            self.assertFalse(watcher.live_watch(self.c, 1234, 8))
+            current = {'repo_id': 1234, 'prs': [{
+                'number': 7, 'state': 'open', 'head': 'head', 'url': 'https://example/pull/7',
+                'updated_at': '1970-01-01T00:00:00Z',
+            }]}
+            self.assertEqual(orphan_prs.detect(self.c, current, set(), 20000), [])
+
+        self.sleep_hook = observe
+        result = watcher.watch(self.c, 7, timeout=1, interval=1, terminal='lane-a')
+        self.assertEqual(result['event'], 'timeout')
+        self.assertFalse(watcher.live_watch(self.c, 1234, 7))
 
     def test_same_key_replacement_exits_before_next_collect(self):
         self.sleep_hook = lambda: self.assertEqual(

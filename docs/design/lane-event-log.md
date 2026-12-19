@@ -750,7 +750,8 @@ PRs because the lane projection omits branch details.
 A push failure does not stop local snapshots. No legacy automation, hooks or PR
 relays run. Builders keep
 [`watch-pr`](../main/github-watch.md#keep-the-builder-watch-armed) armed; Main
-uses the [manual PR checks](#manual-pr-notice-fallback).
+uses the [manual PR checks](#manual-pr-notice-fallback) and can opt in to
+[native idle, unowned PR notices](../main/github-watch.md#idle-unowned-prs).
 
 `relays clear-stale --dry-run` uses the current journal pane and dispatch intent
 time, not legacy launch receipts. `orca-restart` still checks native terminal
@@ -776,14 +777,14 @@ receipts are separate protocols, not lane authority.
 
 ### Manual PR notice fallback
 
-Log-mode `serve --no-deliver` does not produce a local PR notice journal or
+Log-mode `serve --no-deliver` does not run the legacy PR notice journal or
 deliver stuck or churn notices. Main checks the latest supervisor snapshot
-and GitHub directly for unattended PRs, inactivity, churn, critical-path
-stalls and queue-ahead progress. Treat unknown queue evidence as unknown, not
-an exit. Draft, parked and configured auto-merge hold
-labels pause inactivity triage, not failure triage. The configured Review App
-and GitHub still enforce publication gates. `watch-pr` reports hold/draft,
-auto-merge, queue and CI transitions to builders; it does not track inactivity.
+and GitHub directly for inactivity, churn, critical-path stalls and queue-ahead
+progress. Draft, parked and configured auto-merge hold labels pause that manual
+inactivity triage, not failure triage. Treat unknown queue evidence as unknown,
+not an exit. The configured Review App and GitHub still enforce publication
+gates. `watch-pr` reports hold/draft, auto-merge, queue and CI transitions to
+builders; it does not track inactivity.
 
 If a test build keeps its stuck timers only in a local notice journal,
 rebuilding that journal resets the timers and can change notice IDs. Main

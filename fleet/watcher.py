@@ -1,7 +1,9 @@
 """Blocking process for async shell completion; no model-turn polling."""
+import fcntl
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import sys
 import time
 import uuid
@@ -41,6 +43,19 @@ def _watch_state(c, number, repo_id):
     repo = c['repo']
     repo_key = sha256(json.dumps([repo, repo_id]).encode()).hexdigest()
     return {'repo': repo, '_state': str(state.directory(c) / 'watch-pr' / repo_key / str(number))}
+
+
+def live_watch(c, repo_id, number):
+    """Only a live holder for the verified repository counts, not stale receipts."""
+    path = Path(_watch_state(c, number, repo_id)['_state']) / 'active.lock'
+    try:
+        with state.open_regular_read(path) as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True  # Held or unavailable; absence of coverage is not established.
+    return False
 
 
 def _receipt(c, caller, number, initial, include_seen=False, record_only=False):
@@ -208,8 +223,12 @@ def _watch_repo(c, number, timeout, interval, caller, include_seen, owners, key,
             return expired
         session.require_app = True
         pr_state = _watch_state(c, number, repo_id)
-        return _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
-                      key, generation, deadline, session, repo_id)
+        # Shared holders let successor invocations start without waiting for the
+        # superseded process. The kernel drops coverage even after a hard exit.
+        with (state.directory(pr_state) / 'active.lock').open('a') as lease:
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            return _watch(c, number, timeout, interval, caller, include_seen, pr_state, owners,
+                          key, generation, deadline, session, repo_id)
 
 
 def _snapshot_unavailable(number, source):

@@ -197,8 +197,8 @@ review signals.
 
 ## Critical paths
 
-Fleet does not send PR inactivity notices. Main uses the
-[manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback).
+Main uses the [manual PR checks](../design/lane-event-log.md#manual-pr-notice-fallback)
+for critical-path inactivity; designations do not send alerts.
 
 Use `fleet --config C critical-path add PR`, `remove PR`, or `list` from Main's
 terminal. Critical-path designations are GitHub.com-only. GitHub Enterprise
@@ -217,3 +217,23 @@ Restart the project's supervisor with owner approval before using the upgraded
 `critical-path add` or `remove`; using those commands with an older running
 supervisor is unsupported. On downgrade, restore the designation backup before
 starting the older supervisor.
+
+## Idle, unowned PRs
+
+`fleet status` and `status --json` (`orphan_prs`) show open non-draft PRs
+with no active lane or live `watch-pr` and no GitHub PR update for at least
+`github.orphan_pr_idle_seconds` (default `10800`, three hours). A PARKed lane
+no longer owns a PR. Fleet uses its existing GitHub.com snapshot reads;
+missing repository or lane evidence does not establish an orphan.
+
+To send an advisory native `status` to the configured Main Run, opt in with
+`serve --no-deliver --notify-orphan-prs`. The service installer leaves it off.
+Fleet uses the configured Main terminal as the native sender; keep its handle
+current, including after an Orca restart.
+On an approved rollout, append the flag to the project's existing `ExecStart`
+in its log-mode drop-in, preserving `--no-deliver` and all other arguments.
+Reload and restart only that unit; verify a fresh snapshot and, when an eligible
+PR exists, the native notice. Remove the flag to turn off mail. The supervisor
+remembers each repository/PR/head/update timestamp across restarts. An uncertain
+send is not repeated; the PR remains visible in status. Native enqueue is not
+proof of a wake. Notices do not change GitHub or assign work.
