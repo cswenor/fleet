@@ -97,11 +97,16 @@ Main verifies the full independent review evidence, round history and all
 required CI green on that head. Main must also verify live, strict up-to-date
 required CI protection on the authorized target before recording a waiver and
 again immediately before the guarded merge. Inspect the active branch rules
-(`gh api --hostname github.com repos/OWNER/REPO/rules/branches/BRANCH`) or classic branch protection
-(`gh api --hostname github.com repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks`),
-as applicable. Require the actual required CI checks under strict enforcement;
-a local setting or green check rollup is not proof. No waiver on missing,
-unknown or non-strict protection. Use a waiver only when every remaining finding
+(`gh api --hostname github.com repos/OWNER/REPO/rules/branches/BRANCH`)
+and the ruleset that enforces the required CI; require its bypass list to be
+visible and empty. For classic branch protection, inspect the full branch
+protection (`gh api --hostname github.com repos/OWNER/REPO/branches/BRANCH/protection`)
+and require both `required_status_checks.strict` and `enforce_admins.enabled`
+to be true. In either case verify that strict required CI will be enforced
+against the credential actually used to merge; fail closed if protection is
+missing, non-strict or bypass visibility is missing, or an exemption applies.
+A local setting, green rollup, or omitting `--admin` does not prove enforcement.
+Use a waiver only when every remaining finding
 is demonstrably non-critical under the pinned policy. Missing review evidence,
 unresolved severity, secret or credential leakage, cross-user exposure, data loss
 or corruption, broken core acceptance, broken build or CI, and any separate
@@ -113,7 +118,7 @@ Before merging, Main records the same decision on the PR and assigned Pad task:
 MAIN WAIVER REPO owner/repo PR N HEAD FULL_SHA TARGET BRANCH BASE TARGET_SHA REVIEW SESSION_ID
 Round: N (2 or later); verdict: WITHHOLD
 Required CI: exact-head check and run links
-Strict target protection: authorized branch, observed enforced checks, lookup source and time
+Strict target protection: branch, enforced checks, evidence of no bypass for the merge credential, lookup source and time
 Waived findings: finding, rationale for accepting it, and Pad backlog ref for each
 ```
 

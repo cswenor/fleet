@@ -138,9 +138,10 @@ PLAN-2685. No product code or shared-runtime restart was performed.
 Clear Intent and My Palate may bind the [Main-only manual waiver](../.omp/skills/fleet/references/manual-publication.md#main-only-waiver)
 in their target policy. The project Main can merge after a completed exact-head
 Sol review in round two or later if only non-critical findings remain and
-required CI is green. Main verifies live strict required CI protection on the
-target, records it with each waiver, rationale and backlog ref on the PR and
-Pad, and rechecks it before the existing guarded merge. Consumer adoption is
+required CI is green. Main verifies that live strict CI protection on the target
+applies to the merge credential, records it with each waiver, rationale and
+backlog ref on the PR and Pad, and rechecks it before the existing guarded
+merge. Consumer adoption is
 Main-owned. Fleet and bot repositories keep their existing gates and Hestia route.
 
 **TASK-577:** Plain `fleet status` lists merge-group runs that require action,
